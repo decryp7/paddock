@@ -50,7 +50,7 @@ fn folders(app: &App) -> Folders {
         log,
         session_start: session_start(),
         main_instance: Some(app.state::<crate::instance::SingleInstance>().0),
-        previous_crash: Some(app.state::<Lifecycle>().previous_crash),
+        waiting_sessions: app.state::<Lifecycle>().waiting_folders(),
         bundle_sources: app.state::<Lifecycle>().session_sources(),
     }
 }

@@ -147,7 +147,7 @@ impl Pipeline {
 
     /// Like [`Pipeline::run`], reporting events in and out of every step.
     pub fn run_with_stats(&self, records: Vec<Record>, source_name: &str) -> (Vec<Record>, Vec<StepStats>) {
-        self.run_marking(records, source_name, &crate::plugin::markers::MarkIndex::default())
+        self.run_marking(records, source_name, &crate::plugin::markers::MarkIndex::default(), None)
     }
 
     /// [`Pipeline::run_with_stats`]; plugin transforms may mark records with
@@ -157,8 +157,9 @@ impl Pipeline {
         mut records: Vec<Record>,
         source_name: &str,
         marks: &crate::plugin::markers::MarkIndex,
+        progress: Option<&crate::workspace::ImportProgress>,
     ) -> (Vec<Record>, Vec<StepStats>) {
-        let ctx = TransformCtx::with_marks(source_name, marks);
+        let ctx = TransformCtx::with_marks(source_name, marks).during(progress);
         let mut stats = Vec::with_capacity(self.steps.len());
         for (when, step) in &self.steps {
             let input = records.len();

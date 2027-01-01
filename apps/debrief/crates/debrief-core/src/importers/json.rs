@@ -335,6 +335,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.clef"),
             file_date: None,
+            progress: None,
         };
         JsonImporter.import(&ctx, content).unwrap()
     }
@@ -416,6 +417,7 @@ mod tests {
             profile: &p,
             path: Path::new("x"),
             file_date: None,
+            progress: None,
         };
         assert_eq!(JsonImporter.sniff(&ctx, "{\"a\":1}\n"), 95);
         assert_eq!(JsonImporter.sniff(&ctx, "[\n"), 60);
@@ -525,7 +527,8 @@ mod tests {
                 &ImportCtx {
                     profile: &CompiledProfile::compile(Profile::default_profile()).unwrap(),
                     path: Path::new("x"),
-                    file_date: None
+                    file_date: None,
+                    progress: None,
                 },
                 "[not json"
             )

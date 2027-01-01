@@ -10,7 +10,6 @@ use proptest::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::OnceLock;
-use std::time::Duration;
 
 const CASES: u32 = 256;
 

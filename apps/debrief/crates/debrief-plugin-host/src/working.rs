@@ -14,11 +14,17 @@ pub struct Patience {
     pub stall: Duration,
     /// This much processor time, and nothing else moves.
     pub spin: Duration,
+    /// Nothing came from it for this long: the import names the plugin and its file.
+    pub tell: Duration,
 }
 
 impl Default for Patience {
     fn default() -> Patience {
-        Patience { stall: STALL, spin: SPIN }
+        Patience {
+            stall: STALL,
+            spin: SPIN,
+            tell: Duration::from_secs(10),
+        }
     }
 }
 
@@ -39,6 +45,7 @@ pub(crate) struct Working {
     looked: Instant,
     /// What came from the plugin for this call: pieces of its answer, and questions of its own.
     came: u64,
+    last: Instant,
 }
 
 impl Working {
@@ -50,11 +57,18 @@ impl Working {
             process: ProcessId::of(pid),
             looked: Instant::now(),
             came: 0,
+            last: Instant::now(),
         }
     }
 
     pub(crate) fn something_came(&mut self) {
         self.came += 1;
+        self.last = Instant::now();
+    }
+
+    /// How long ago something came, or the call began.
+    pub(crate) fn quiet(&self) -> Duration {
+        self.last.elapsed()
     }
 
     /// Looks at the process when it is time to, and says why the call should be given up.

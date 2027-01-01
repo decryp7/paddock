@@ -32,7 +32,7 @@ use debrief_core::ports::{ImportReport, ImportSession, NewEvents, StoreError, St
 use duckdb::{params, Connection};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 /// How long live tail waits for a running import before it gives up for this change.
@@ -292,14 +292,14 @@ impl Inner {
             let s = read_lock(&self.state);
             (s.parsers.clone(), self.schema.clone())
         };
-        let cancel = AtomicBool::new(false);
+        let progress = debrief_core::workspace::ImportProgress::default();
         let encodings = self.encoding_policy(conn);
         let env = ImportEnv {
             importers: self.registry().importers(),
             parsers: &parser_set,
             schema,
             encodings: &encodings,
-            cancel: &cancel,
+            progress: &progress,
             window: None,
         };
         let offsets = writer::clock_offsets(conn).map_err(|e| engine(format!("{e:#}")))?;
@@ -627,7 +627,7 @@ impl Inner {
             parsers: &parser_set,
             schema: self.schema.clone(),
             encodings: &encodings,
-            cancel: progress.cancel_flag(),
+            progress,
             window: None,
         };
         let mut report = ImportReport::default();

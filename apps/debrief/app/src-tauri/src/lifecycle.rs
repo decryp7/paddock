@@ -54,7 +54,7 @@ const SESSIONS_DIR: &str = "sessions";
 const RECOVERED_DIR: &str = "recovered";
 /// How the names in `recovered/` begin that no window gave (`kept-<pid>-<n>`; no window has such a label): a session that had to make
 /// room for a newer one of its window, or that a separate instance handed over at a restart. Debrief deletes no text that the user
-/// pasted without their knowing: "Session backups" in Settings ▸ Storage clears them too.
+/// pasted without their knowing: "Sessions that wait to be restored" in Settings ▸ Storage clears them, and nothing else does.
 const KEPT: &str = "kept-";
 const MAX_KEPT: usize = 20;
 const MANIFEST: &str = "manifest.json";
@@ -533,6 +533,20 @@ impl Lifecycle {
         waiting
     }
 
+    /// The folders of the sessions that still wait to be restored, for whoever removes saved sessions: the recovered ones, those a window
+    /// has and did not save yet among them, and those that could not be copied there. None in a separate instance: see
+    /// [`Lifecycle::waiting`].
+    pub fn waiting_folders(&self) -> WaitingSessions {
+        let Some(sessions) = self.sessions.as_ref().filter(|_| self.scope == InstanceScope::Main) else {
+            return WaitingSessions::default();
+        };
+        let restores = crate::sync::lock(&self.restores);
+        let stayed = restores.stayed.iter().filter(|label| sessions.holds_session(SESSIONS_DIR, label));
+        let files = stayed.filter_map(|label| sessions.file(SESSIONS_DIR, label));
+        let waiting = sessions.waiting().into_iter().map(|(_, file)| file);
+        WaitingSessions(files.chain(waiting).filter_map(|file| Some(file.parent()?.to_path_buf())).collect())
+    }
+
     /// The user does not want what [`Lifecycle::waiting`] lists: it goes at the next start. How many.
     fn dismiss(&self) -> anyhow::Result<usize> {
         let waiting = self.waiting();
@@ -615,8 +629,13 @@ impl Lifecycle {
     /// The store in `dir`, reopened from a session, if it goes with its window. A separate instance gets sessions of the main one
     /// ("Restart in Safe Mode"), which still name their store, so there none does; the process id in its name proves nothing, because ids
     /// come back. A start of the main instance removes it, once no session names it.
+    /// Nor does one that another session still waits with.
     pub fn own_reopened(&self, dir: &Path) -> Option<OwnStore> {
-        (self.scope == InstanceScope::Main).then(|| OwnStore(dir.to_path_buf()))
+        // One that cannot be read may name it.
+        let names_it =
+            |file: &Path| ProjectFile::load(file).map_or(true, |s| s.store.is_some_and(|store| same_file(Path::new(&store), dir)));
+        let free = self.scope == InstanceScope::Main && !self.waiting().iter().any(|(_, file)| names_it(file));
+        free.then(|| OwnStore(dir.to_path_buf()))
     }
 
     /// A window was closed by the user: it is not restored after a crash.
@@ -643,6 +662,17 @@ pub struct NeededStores(Vec<PathBuf>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NeededSources(Vec<PathBuf>);
 
+/// The folders of the sessions that still wait to be restored, for whoever removes saved sessions (as [`NeededStores`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WaitingSessions(Vec<PathBuf>);
+
+impl std::ops::Deref for WaitingSessions {
+    type Target = [PathBuf];
+    fn deref(&self) -> &[PathBuf] {
+        &self.0
+    }
+}
+
 impl std::ops::Deref for NeededStores {
     type Target = [PathBuf];
     fn deref(&self) -> &[PathBuf] {
@@ -662,6 +692,13 @@ impl std::ops::Deref for NeededSources {
 impl From<Vec<PathBuf>> for NeededStores {
     fn from(stores: Vec<PathBuf>) -> NeededStores {
         NeededStores(stores)
+    }
+}
+
+#[cfg(test)]
+impl From<Vec<PathBuf>> for WaitingSessions {
+    fn from(folders: Vec<PathBuf>) -> WaitingSessions {
+        WaitingSessions(folders)
     }
 }
 
@@ -723,8 +760,8 @@ impl std::fmt::Display for SessionUnread {
             SessionUnread::File { file, why } => write!(
                 f,
                 "Debrief cannot read the saved session {} in its data folder ({why}), so what it still needs is not known. Make it readable, or \
-                 clear “Session backups” in Settings, Storage if you do not need it, and try again. After a crash they can be cleared from \
-                 the next start of Debrief on",
+                 clear it in Settings, Storage if you do not need it, and try again: under “Session backups”, or under “Sessions that wait \
+                 to be restored”",
                 file.display(),
             ),
             SessionUnread::OtherInstance => f.write_str(
@@ -900,8 +937,11 @@ impl SessionStore {
     /// back; they stay listed for the next start, and nothing may be saved over them ([`SessionStore::keep_saved`]).
     fn rotate(&self, ended_well: bool, pid: u32) -> BTreeSet<String> {
         let previous = self.windows();
-        for file in self.restored().iter().filter_map(|name| self.file(RECOVERED_DIR, name)) {
-            let Some(folder) = file.parent() else { continue };
+        let waits = self.waits();
+        for (name, file) in self.recovered() {
+            let Some(folder) = file.parent().filter(|_| !waits(&name)) else {
+                continue;
+            };
             if let There::NotKnown(e) = there(std::fs::remove_dir_all(folder)) {
                 log::warn!("A restored session could not be removed ({e}): it is offered again");
             }
@@ -949,7 +989,9 @@ impl SessionStore {
             There::No => {}
             There::Yes(old) if old == bytes => return Ok(None),
             There::Yes(_) | There::NotKnown(_) => {
-                let (_, kept) = self.free_name(pid)?;
+                let (name, kept) = self.free_name(pid)?;
+                // An earlier process with this id may have used the name, and the list still says that one was restored.
+                self.mark_waiting(&name)?;
                 let (old, kept) = to.parent().zip(kept.parent()).context("invalid session folder")?;
                 std::fs::rename(old, kept)?;
             }
@@ -963,7 +1005,7 @@ impl SessionStore {
         let kept = names.iter().filter(|name| name.starts_with(KEPT)).count();
         anyhow::ensure!(
             kept < MAX_KEPT,
-            "{MAX_KEPT} sessions that were not restored still lie there; restore them, or clear the session backups in Settings ▸ Storage"
+            "{MAX_KEPT} sessions that were not restored still lie there; restore them, or clear “Sessions that wait to be restored” in Settings ▸ Storage"
         );
         for n in 1..=MAX_KEPT + 1 {
             let name = format!("{KEPT}{pid}-{n}");
@@ -972,7 +1014,7 @@ impl SessionStore {
                 return Ok((name, file));
             }
         }
-        anyhow::bail!("no name is free for the session; clear the session backups in Settings ▸ Storage")
+        anyhow::bail!("no name is free for the session; clear “Sessions that wait to be restored” in Settings ▸ Storage")
     }
 
     /// The name of the recovered session that `file` is, if it is one.
@@ -1119,10 +1161,17 @@ impl SessionStore {
 
     /// Those of them that were not restored yet.
     fn waiting(&self) -> Vec<(String, PathBuf)> {
-        let restored = self.restored();
+        let waits = self.waits();
         let mut waiting = self.recovered();
-        waiting.retain(|(name, _)| !restored.contains(name));
+        waiting.retain(|(name, _)| waits(name));
         waiting
+    }
+
+    /// Whether a recovered session, by its name, still waits to be restored: the one question before one is offered or removed. It does
+    /// until the manifest names it.
+    fn waits(&self) -> impl Fn(&str) -> bool {
+        let restored = self.restored();
+        move |name| !restored.iter().any(|r| r == name)
     }
 
     /// The names of those that wait and have the same store as `saved`, which a window saved as its own.
@@ -2362,9 +2411,91 @@ mod tests {
         second.save_session(MAIN, &project("newer"), Holds::Work).unwrap();
         let third = run_of(&d, 3);
         let said = third.save_session(MAIN, &project("newest"), Holds::Work).unwrap_err();
-        assert!(format!("{said:#}").contains("clear the session backups"), "{said:#}");
+        assert!(format!("{said:#}").contains("Sessions that wait to be restored"), "{said:#}");
         assert_eq!(name_of(&d.join(SESSIONS_DIR).join(MAIN).join(SESSION_FILE)), "newer");
         assert_eq!(third.waiting().len(), MAX_KEPT + 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// What may be removed says where every session is that still waits: after a clean end too, while a window opens it, and when it
+    /// could not be copied to the others. What a window restored and saved does not wait.
+    #[test]
+    fn a_session_that_waits_is_named_to_whoever_removes_sessions() {
+        let d = temp("waiting-folders");
+        run_of(&d, 1).save_session(MAIN, &project("work"), Holds::Work).unwrap();
+        let waits = [d.join(RECOVERED_DIR).join(MAIN)];
+        run_of(&d, 2).end();
+        let life = run_of(&d, 3);
+        assert_eq!(*life.waiting_folders(), waits, "after a clean end");
+        let file = life.waiting().remove(0).1;
+        let restoring = life.restoring("w-2", &file).unwrap();
+        assert_eq!(*life.waiting_folders(), waits, "while it is opened");
+        restoring.done();
+        assert_eq!(*life.waiting_folders(), waits, "until it is saved");
+        life.save_session("w-2", &project("work"), Holds::Work).unwrap();
+        assert!(life.waiting_folders().is_empty());
+        life.end();
+
+        // The next start removes it, and a file in the place of the folder keeps what w-2 has from being copied there.
+        assert!(!run_of(&d, 4).waiting().iter().any(|(name, _)| name == MAIN));
+        std::fs::remove_dir_all(d.join(RECOVERED_DIR)).unwrap();
+        std::fs::write(d.join(RECOVERED_DIR), "").unwrap();
+        let life = run_of(&d, 5);
+        life.save_session("w-2", &project("more"), Holds::Work).unwrap();
+        let life = run_of(&d, 6);
+        assert_eq!(*life.waiting_folders(), [d.join(SESSIONS_DIR).join("w-2")]);
+        let separate = Lifecycle::begin_in(Some(d.clone()), true, InstanceScope::Separate);
+        assert!(separate.waiting_folders().is_empty());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Debrief ends in the middle of a restore, twice: the work of the first run waits after both, beside what the windows saved of it.
+    #[test]
+    fn a_session_whose_restore_is_interrupted_twice_goes_on_waiting() {
+        let d = temp("interrupted-twice");
+        run_of(&d, 1).save_session(MAIN, &project("work"), Holds::Work).unwrap();
+        for (pid, half) in [(2, "half"), (3, "another half")] {
+            let life = run_of(&d, pid);
+            let (_, file) = life.waiting().into_iter().find(|(_, file)| name_of(file) == "work").unwrap();
+            let restoring = life.restoring(MAIN, &file).unwrap();
+            life.save_session(MAIN, &project(half), Holds::Work).unwrap();
+            assert!(life.waiting_folders().iter().any(|f| name_of(&f.join(SESSION_FILE)) == "work"));
+            drop(restoring);
+        }
+        let life = run_of(&d, 4);
+        assert_eq!(names_of(life.waiting()), ["another half", "half", "work"]);
+        assert_eq!(life.waiting_folders().len(), 3);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The name that a waiting session gets may be that of one restored long ago, by a process with the same id.
+    #[test]
+    fn a_session_that_makes_room_waits_under_its_new_name() {
+        let d = temp("used-name");
+        let store = SessionStore::new(d.clone());
+        for (folder, work) in [(RECOVERED_DIR, "older"), (SESSIONS_DIR, "newer")] {
+            write_session(&store.file(folder, MAIN).unwrap(), &serde_json::to_vec(&project(work)).unwrap()).unwrap();
+        }
+        store.write_restored(vec!["kept-7-1".into()]).unwrap();
+        store.make_room(MAIN, 7).unwrap().unwrap();
+        assert_eq!(names_of(store.waiting()), ["older"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The store of a session that waits goes with no window.
+    #[test]
+    fn a_store_that_a_waiting_session_names_belongs_to_no_window() {
+        let d = temp("store-of-a-waiting-session");
+        let store = d.join("stores").join("w-2-1-1");
+        std::fs::create_dir_all(&store).unwrap();
+        let mut session = project("work");
+        session.store = Some(store.to_string_lossy().into_owned());
+        run_of(&d, 1).save_session("w-2", &session, Holds::Work).unwrap();
+        let life = run_of(&d, 2);
+        assert_eq!(life.own_reopened(&store), None);
+        let file = life.waiting().remove(0).1;
+        life.restoring("w-3", &file).unwrap().done();
+        assert!(life.own_reopened(&store).is_some(), "all of it is in a window");
         std::fs::remove_dir_all(d).unwrap();
     }
 

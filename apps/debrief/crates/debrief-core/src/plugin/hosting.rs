@@ -256,7 +256,7 @@ mod tests {
             rec(4, "also info", Level::Information),
             rec(5, "last error", Level::Error),
         ];
-        let (out, stats) = pipeline.run_marking(records, "s", &marks);
+        let (out, stats) = pipeline.run_marking(records, "s", &marks, None);
         let lines: Vec<u32> = out.iter().map(|r| r.line).collect();
         assert_eq!(lines, [1, 3, 4, 5], "order kept, the dropped one gone");
         assert_eq!(out[0].message, "info stays", "not selected: untouched");
@@ -267,7 +267,7 @@ mod tests {
         assert_eq!((stats[0].input, stats[0].output), (5, 4));
         assert!(r.health().notes("t.batch").iter().any(|n| n.contains("other.plugin/k")));
         // A crash keeps every record and counts.
-        let (out, _) = pipeline.run_marking(vec![rec(1, "panic", Level::Error), rec(2, "x", Level::Error)], "s", &marks);
+        let (out, _) = pipeline.run_marking(vec![rec(1, "panic", Level::Error), rec(2, "x", Level::Error)], "s", &marks, None);
         assert_eq!(out.len(), 2);
         assert_eq!(r.health().get("t.batch").failures, 1);
         // Without a scope (a bare context) marks are refused quietly.

@@ -7,10 +7,12 @@ use debrief_core::guard::Budgets;
 use debrief_core::plugin::annotate::AnnotationsRequest;
 use debrief_core::plugin::tools::{NoTasks, PathAccess, PathKind, PathPolicy, TaskSink, ToolCtx, ToolError, ToolTask};
 use debrief_core::plugin::PluginStatus;
+use debrief_core::workspace::{ImportProgress, NOT_IMPORTED};
 use debrief_core::{PluginRegistry, Profile, Workspace};
 use debrief_ipc::IpcError;
 use debrief_plugin_api::protocol::PluginRequest;
 use debrief_plugin_host::{Builtins, Patience};
+use paddock_proc::{Presence, ProcessId};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -50,6 +52,10 @@ fn pid(r: &PluginRegistry) -> u64 {
         .unwrap()
         .as_u64()
         .unwrap()
+}
+
+fn process_of(ws: &Workspace) -> ProcessId {
+    ProcessId::of(pid(ws.registry()) as u32).expect("the plugin's process runs")
 }
 
 #[test]
@@ -166,10 +172,13 @@ fn after_import(b: &Builtins, what: &str, times: usize) -> debrief_core::plugin:
 #[test]
 fn a_plugin_that_stands_still_or_only_computes_is_given_up() {
     let (soon, never) = (Duration::from_secs(1), Duration::MAX);
-    for (what, patience) in [
-        ("hang", Patience { stall: soon, spin: never }),
-        ("spin", Patience { stall: never, spin: soon }),
-    ] {
+    for (what, patience) in [("hang", (soon, never)), ("spin", (never, soon))] {
+        let (stall, spin) = patience;
+        let patience = Patience {
+            stall,
+            spin,
+            ..Patience::default()
+        };
         let b = builtins_with(patience);
         let info = after_import(&b, what, 1);
         assert_eq!(info.failures, 1, "{what}: {info:?}");
@@ -179,6 +188,97 @@ fn a_plugin_that_stands_still_or_only_computes_is_given_up() {
             "{what}: {error}"
         );
     }
+}
+
+/// Nothing but a Cancel ends a call, and the import says at once which plugin it waits for.
+fn endless() -> Builtins {
+    builtins_with(Patience {
+        stall: Duration::MAX,
+        spin: Duration::MAX,
+        tell: Duration::ZERO,
+    })
+}
+
+/// An import that runs beside the test. Its workspace comes back when it has ended.
+struct Running {
+    progress: Arc<ImportProgress>,
+    ended: std::sync::mpsc::Receiver<Workspace>,
+}
+
+impl Running {
+    /// Imports `path`, and returns when the import waits for the plugin, which computes on it: the quick look before it is over then.
+    fn start(mut ws: Workspace, path: PathBuf) -> Running {
+        let used = |process: ProcessId| paddock_proc::tree_progress(process).expect("the process runs").cpu_micros;
+        let process = process_of(&ws);
+        let before = used(process);
+        let progress = ws.progress();
+        let (tx, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = ws.open(&[path]);
+            let _ = tx.send(ws);
+        });
+        let running = Running { progress, ended };
+        paddock_testkit::wait_until("the import waits for the plugin", || {
+            running.waits_for().is_some() && used(process) > before + 50_000
+        });
+        running
+    }
+
+    fn waits_for(&self) -> Option<(String, String)> {
+        self.progress.snapshot().waiting.map(|w| (w.plugin, w.file))
+    }
+
+    fn cancel(self) -> Workspace {
+        self.progress.cancel();
+        self.ended
+            .recv_timeout(paddock_testkit::HANG_GUARD)
+            .expect("the import ends after its Cancel")
+    }
+}
+
+fn not_imported(ws: &Workspace) {
+    let summary = ws.summary();
+    let reasons: Vec<&str> = summary.unrecognized.iter().map(|u| u.reason.as_str()).collect();
+    assert_eq!(reasons, [NOT_IMPORTED]);
+    let info = summary.plugins.iter().find(|p| p.id == ID).unwrap();
+    assert_eq!(
+        (info.failures, info.status),
+        (0, PluginStatus::Active),
+        "a Cancel is no failure of the plugin"
+    );
+}
+
+#[test]
+fn a_cancelled_import_does_not_wait_for_its_plugin() {
+    for what in ["hang", "spin"] {
+        let b = endless();
+        let dir = tempfile::tempdir().unwrap();
+        let ws = workspace(&b);
+        let first = process_of(&ws);
+        let running = Running::start(ws, file(dir.path(), "a.log", what));
+        assert_eq!(running.waits_for().unwrap().1, "a.log");
+        let mut ws = running.cancel();
+        not_imported(&ws);
+        assert_eq!(first.presence(), Presence::Gone, "{what}: the process that went on has ended");
+        ws.open(&[file(dir.path(), "b.log", "many 3")]).unwrap();
+        assert_eq!(ws.summary().total, 3, "{what}: a fresh process reads the next file");
+    }
+}
+
+/// Two windows import with the same plugin, and one of them cancels.
+#[test]
+fn a_cancel_leaves_the_plugin_to_the_import_of_somebody_else() {
+    let b = endless();
+    let dir = tempfile::tempdir().unwrap();
+    let (mine, other) = (workspace(&b), workspace(&b));
+    let process = process_of(&mine);
+    let other = Running::start(other, file(dir.path(), "other.log", "hang"));
+    let mine = Running::start(mine, file(dir.path(), "mine.log", "spin")).cancel();
+    not_imported(&mine);
+    assert_eq!(process.presence(), Presence::Running, "the other import still uses it");
+    assert_eq!(other.waits_for().unwrap().1, "other.log");
+    not_imported(&other.cancel());
+    assert_eq!(process.presence(), Presence::Gone, "it ends with the last import that used it");
 }
 
 /// A call that takes longer than any budget is no failure while the plugin works, and it is not held against it later.

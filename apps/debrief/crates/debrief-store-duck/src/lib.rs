@@ -734,7 +734,7 @@ impl Inner {
             parsers: &parser_set,
             schema: self.schema.clone(),
             encodings: &encodings,
-            cancel: progress.cancel_flag(),
+            progress,
             window: {
                 let w = *read_lock(&self.import_window);
                 (w.from.is_some() || w.to.is_some()).then_some(w)

@@ -445,6 +445,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.csv"),
             file_date: None,
+            progress: None,
         };
         let content = "Timestamp;Level;Machine;Cpu;Message\n14/10/2026 10:00:00;Warning;WEB01;71.5;\"High CPU; throttling\"\n15/10/2026 10:00:00;Information;WEB02;12;ok\n";
         assert_eq!(CsvImporter.sniff(&ctx, content), 80);
@@ -469,6 +470,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.log"),
             file_date: None,
+            progress: None,
         };
         let content = "2026-10-14 10:00:00,123 INFO a, b\n2026-10-14 10:00:01,000 INFO c\n";
         assert_eq!(CsvImporter.sniff(&ctx, content), 0);
@@ -480,6 +482,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.csv"),
             file_date: None,
+            progress: None,
         };
         CsvImporter.import(&ctx, content)
     }
@@ -661,6 +664,7 @@ mod tests {
             profile: &p,
             path: Path::new("x.csv"),
             file_date: None,
+            progress: None,
         };
         assert!(!first_row_is_data(&ctx, b',', ""));
         assert!(!first_row_is_data(&ctx, b',', "\n\n"));

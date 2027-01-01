@@ -339,7 +339,7 @@ mod tests {
             importers: &importers,
             parsers: &parsers,
             schema: Arc::new(EventSchema::plain()),
-            cancel: progress.cancel_flag(),
+            progress,
             window: None,
         };
         let profile = CompiledProfile::compile(Profile::default_profile()).unwrap();

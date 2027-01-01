@@ -211,6 +211,7 @@ mod tests {
             profile: &p,
             path: std::path::Path::new("x.clef"),
             file_date: None,
+            progress: None,
         };
         let back = crate::importers::JsonImporter.import(&ctx, &text).unwrap();
         let r = &back.records[0];

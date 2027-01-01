@@ -108,6 +108,8 @@ pub struct Candidate<'a> {
     pub bytes: &'a [u8],
     /// Its decoded start, at most [`SCORE_CHARS`]; `None` when it is not text.
     pub text: Option<&'a str>,
+    /// The import that asks: its Cancel stops a plugin that looks at the file.
+    pub progress: Option<&'a crate::workspace::ImportProgress>,
 }
 
 /// Every parser of the library compiled with the profile, and the per-source overrides.
@@ -310,6 +312,7 @@ fn format_score(profile: &CompiledProfile, importers: &Importers, file: &Candida
         profile,
         path: file.path,
         file_date: file.file_date,
+        progress: file.progress,
     };
     let text_sniff = |id: Option<&str>| -> u32 {
         let Some(text) = file.text else { return 0 };
@@ -393,6 +396,7 @@ mod tests {
                 file_date: None,
                 bytes: text.as_bytes(),
                 text: Some(text),
+                progress: None,
             },
             &Importers::default(),
         )
@@ -573,6 +577,7 @@ mod tests {
             file_date: None,
             bytes: b"ElfFile\0",
             text: None,
+            progress: None,
         };
         // Without the Windows plugin nothing reads EVTX.
         assert!(s.choose(&c, &Importers::default()).is_err());
@@ -615,6 +620,7 @@ mod tests {
             file_date: None,
             bytes,
             text,
+            progress: None,
         }
     }
 

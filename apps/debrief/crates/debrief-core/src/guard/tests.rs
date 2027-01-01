@@ -143,6 +143,7 @@ fn ctx_run<T>(f: impl FnOnce(&ImportCtx) -> T) -> T {
         profile: &compiled,
         path: std::path::Path::new("x.log"),
         file_date: None,
+        progress: None,
     })
 }
 

@@ -131,6 +131,7 @@ fn snapshot_of(rel: &str, profile: &CompiledProfile, importers: &Importers) -> S
         profile,
         path: Path::new(rel),
         file_date: debrief_plugin_api::time::ymd(y, m, d),
+        progress: None,
     };
     let head: String = content.chars().take(64 * 1024).collect();
     let importer = importers

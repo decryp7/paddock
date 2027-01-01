@@ -791,6 +791,7 @@ pub(crate) fn open_project_file_in_job(
     apply_window_profile(state, profile)?;
     state.set_profile_doc(doc.clone());
     let store = project.store.as_deref().map(PathBuf::from);
+    let session_store = store.clone().filter(|d| d.starts_with(state.engine.scratch_root()));
     // A store that is there and is not opened may hold what its files do not: notes, pasted text.
     let store_gone = store
         .as_deref()
@@ -798,12 +799,9 @@ pub(crate) fn open_project_file_in_job(
     let reopened = match store.filter(|d| d.is_dir()) {
         Some(dir) => {
             let win = state.arc().clone();
-            let kind = Some(&dir)
-                .filter(|d| d.starts_with(win.engine.scratch_root()))
-                .and_then(|d| life.own_reopened(d))
-                .map_or(StoreKind::Project, StoreKind::Scratch);
             let reopen = move || -> Result<_, CmdError> {
-                let store = win.engine.reopen(&dir, kind)?;
+                // Not the window's own before all of the session is here: a session that goes on waiting keeps its store.
+                let store = win.engine.reopen(&dir, StoreKind::Project)?;
                 crate::engine::annotate::run(&win, store.as_ref(), &|_| {});
                 Ok(store)
             };
@@ -850,6 +848,9 @@ pub(crate) fn open_project_file_in_job(
     // All of it is here: its store, or every file it names when the store is gone.
     if let Some(restoring) = restoring.filter(|_| reopened || (store_gone && missing.is_empty())) {
         restoring.done();
+        if let Some(own) = session_store.filter(|_| reopened).and_then(|dir| life.own_reopened(&dir)) {
+            state.engine.owns(own);
+        }
     }
     Ok(OpenedProject {
         path: shown,
