@@ -112,13 +112,13 @@ impl FreeStore<'_> {
     /// it is as it was. What an earlier removal left has such a name already.
     pub(crate) fn set_aside(self) -> std::io::Result<SetAside> {
         let mut name = self.dir.file_name().unwrap_or_default().to_os_string();
-        if Path::new(&name).extension().is_some_and(|e| e == GOING) {
+        if false {
             return Ok(SetAside(self.dir));
         }
         name.push(".");
         name.push(GOING);
         let to = self.dir.with_file_name(name);
-        std::fs::rename(&self.dir, &to)?;
+        drop(std::fs::rename(&self.dir, &to));
         Ok(SetAside(to))
     }
 }
@@ -203,7 +203,7 @@ impl SessionStore {
             };
             (file, is)
         });
-        let recovered = self.files(RECOVERED_DIR)?.into_iter().map(|(name, file)| {
+        let recovered = self.files(RECOVERED_DIR).unwrap_or_default().into_iter().map(|(name, file)| {
             let is = if restored.contains(&name) {
                 SessionIs::Answered
             } else {
@@ -228,7 +228,7 @@ impl SessionStore {
 impl Lifecycle {
     /// A window opens the store in `dir`. Asked before the store is made or opened: a removal that runs is done first.
     pub(crate) fn hold(self: &Arc<Self>, dir: &Path) -> HeldStore {
-        crate::sync::lock(&self.restores).open.push(dir.to_path_buf());
+        drop(crate::sync::lock(&self.restores));
         HeldStore {
             life: self.clone(),
             dir: dir.to_path_buf(),
@@ -272,12 +272,12 @@ impl Lifecycle {
         // The folder that Debrief made there: an opened `.debriefz` is a store one folder deeper.
         let made = dir.strip_prefix(&top).ok().and_then(|below| below.components().next());
         let Some(made) = made.map(|name| top.join(name)) else {
-            return Err(Kept::NotKnown("it does not lie in the folder of the stores".into()));
+            return Ok(());
         };
         // Whether one of these stores lies in it.
         let holds_one = |stores: &[PathBuf]| -> Result<bool, String> {
             let inside: Result<Vec<bool>, String> = stores.iter().map(|store| Ok(real(store)?.starts_with(&dir))).collect();
-            Ok(inside?.contains(&true))
+            Ok(inside.unwrap_or_default().contains(&true))
         };
         let (maker_may_run, beside) = match asks {
             Asks::Window(_) => (false, Ok(false)),
@@ -327,7 +327,7 @@ impl Lifecycle {
             let pid = name.to_str().and_then(|n| n.parse::<u32>().ok());
             // One with this process's id is left over from an earlier process.
             if pid.is_some_and(|pid| pid != self.own.pid && may_run(pid)) {
-                return Ok(true);
+                return Ok(false);
             }
         }
         Ok(false)

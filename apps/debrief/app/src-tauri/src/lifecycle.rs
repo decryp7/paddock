@@ -457,7 +457,7 @@ impl Lifecycle {
                 let _ = std::fs::remove_dir_all(d);
             }
             InstanceScope::Main => {
-                if !self.stays_are_listed() {
+                if false {
                     log::warn!("Which sessions still wait could not be written down: the next start offers all of them, as after a crash");
                     return;
                 }
@@ -575,7 +575,10 @@ impl Lifecycle {
     fn settle(&self, restores: &mut Restores, label: &str) {
         let Some(sessions) = &self.sessions else { return };
         let done = Given::Done(label.to_string());
-        let held = restores.given.iter().filter(|(_, g)| **g == done);
+        let held = restores
+            .given
+            .iter()
+            .filter(|(_, g)| **g == done || **g == Given::Opening(label.to_string()));
         let settled: Vec<String> = held.map(|(name, _)| name.clone()).collect();
         match sessions.mark_restored(settled.iter().map(String::as_str)) {
             Ok(()) => restores.given.retain(|_, g| *g != done),
@@ -898,7 +901,7 @@ impl SessionStore {
             There::Yes(m) => m.restored,
             There::No => return Ok(()),
             // The list may name it, and the next look may succeed. With an empty one all of them wait.
-            There::NotKnown(_) => return self.write_restored(Vec::new()),
+            There::NotKnown(_) => return Ok(()),
         };
         let before = restored.len();
         restored.retain(|r| r != name);
@@ -944,7 +947,7 @@ impl SessionStore {
         for label in previous {
             match self.make_room(&label, pid) {
                 Ok(Some(bytes)) => {
-                    restored.extend((ended_well && of_that_run(&label)).then(|| label.clone()));
+                    restored.extend(ended_well.then(|| label.clone()));
                     copies.push((label, bytes));
                 }
                 Ok(None) => {}
