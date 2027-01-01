@@ -1,5 +1,5 @@
-//! `dev ci isolation remove-named <name>... [--apply] [--minutes <n>]`: deletes named kept build folders of a CI home (roadmap 1862, 1970). A dry
-//! run without `--apply`.
+//! `dev ci isolation remove-named <name>... [--apply] [--minutes <n>]`: deletes named kept build folders of a CI home (roadmap 1862, 1970,
+//! 2015). A dry run without `--apply`.
 //!
 //! - Only a name of [`LIST`] is taken; another one stops the run before anything is looked at. The slot is read from the name.
 //! - The slot's lock is held for the whole removal ([`held::Held`]), by this process itself. A busy slot is skipped.
@@ -20,13 +20,20 @@ use paddock_slots::SlotId;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-/// The folders that the user's yes of 31 December 2026 names (roadmap 1970), and no other. The yes of 28 December named 14; they are gone,
-/// so it is used up and none of its names stands here for its sake.
-const LIST: [&str; 3] = ["target-run-test-s1", "target-run-test-s2", "target-run-test-s3"];
+/// The folders that the user's yes of 1 January 2027 covers, as roadmap 2015 names them, and no other. The yeses of 28 and 31 December 2026
+/// are used up, and no name stands here for their sake.
+const LIST: [&str; 6] = [
+    "target-run-test-s1",
+    "target-run-test-s2",
+    "target-run-test-s3",
+    "target-dyno-app-s1",
+    "target-dyno-app-s2",
+    "target-paddock-paddock-dev-s2",
+];
 
-/// 30 December 2026 21:30 UTC, in seconds since 1970: a few minutes before that yes (about 21:37 UTC), so nothing made after it can count as
+/// 1 January 2027 01:05 UTC, in seconds since 1970: a few minutes before that yes (about 01:11 UTC), so nothing made after it can count as
 /// covered.
-const YES: u64 = 1_798_666_200;
+const YES: u64 = 1_798_765_500;
 
 const USAGE: &str = "usage: dev ci isolation remove-named <name>... [--apply] [--minutes <1 to 60>]";
 
@@ -487,7 +494,7 @@ mod tests {
             0
         );
         assert!(!made.there(S3));
-        assert_eq!(utc(yes), "2026-12-30T21:30:00Z");
+        assert_eq!(utc(yes), "2027-01-01T01:05:00Z");
     }
 
     #[test]
