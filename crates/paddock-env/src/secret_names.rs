@@ -118,70 +118,140 @@ pub fn is_sign_in_header(name: &str) -> bool {
     SIGN_IN.iter().any(|end| up.ends_with(end))
 }
 
-/// `text` with the whole value of each [sign-in header](is_sign_in_header) replaced by `mask`, and how many there were.
+/// `text` with the whole value of each [sign-in header](is_sign_in_header) replaced by `mask`, and how many pieces that were.
 ///
 /// The value goes up to its closing quotation mark, and without one to the end of the line: what stands in it depends on the scheme (`Negotiate`,
 /// `NTLM`, `Digest` with its list, one not known here), so no word of it is read. What follows it in the same line goes too.
 ///
-/// The name and the value may also stand apart (`{"name": "Cookie", "value": "a=1"}`). Not seen: a value that stands before its name.
+/// Where the header's name is itself the value of a field (`{"name": "Cookie", "value": "a=1"}`), every other string value between the same
+/// braces goes, before the name and behind it.
 pub fn mask_sign_in(text: &str, mask: &str) -> (String, u32) {
     let (mut out, mut count) = (String::with_capacity(text.len()), 0);
     for line in text.split_inclusive('\n') {
-        let mut rest = line;
-        while let Some((from, to)) = sign_in_value(rest) {
-            out.push_str(&rest[..from]);
-            out.push_str(mask);
-            rest = &rest[to..];
-            count += 1;
+        let mut done = 0;
+        for (from, to) in sign_in_values(line.trim_end_matches(['\n', '\r'])) {
+            // Two can overlap, and then the second one has only its rest to add.
+            if from >= done {
+                out.push_str(&line[done..from]);
+                out.push_str(mask);
+                count += 1;
+            }
+            done = done.max(to);
         }
-        out.push_str(rest);
+        out.push_str(&line[done..]);
     }
     (out, count)
 }
 
-/// Where the value of the first sign-in header in `line` begins and ends, without its quotation marks.
-fn sign_in_value(line: &str) -> Option<(usize, usize)> {
-    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
-    let whole = line.trim_end_matches(['\n', '\r']);
-    whole.match_indices([':', '=', ',']).find_map(|(at, mark)| {
-        let before = whole[..at].trim_end();
-        let name = before.trim_end_matches(['"', '\'', '\\']);
-        // A comma stands behind a name only in a list such as `("Cookie", "a=1")`.
-        if mark == "," && name.len() == before.len() {
-            return None;
+/// Where the values of the sign-in headers in `line` begin and end, without their quotation marks, in the order of the line.
+fn sign_in_values(line: &str) -> Vec<(usize, usize)> {
+    let mut all: Vec<(usize, usize)> = line
+        .match_indices(['"', '\''])
+        .filter(|(at, _)| {
+            let word = &line[at + 1..];
+            let end = word.find(|c| !in_a_name(c)).unwrap_or(word.len());
+            word[end..].starts_with(['"', '\'', '\\'])
+                && is_sign_in_header(&word[..end])
+                && is_a_fields_value(&line[..*at])
+        })
+        .flat_map(|(at, _)| others_in_the_braces(line, at))
+        .collect();
+    let mut at = 0;
+    while let Some((from, to)) = next_value(&line[at..]) {
+        all.push((at + from, at + to));
+        at += to;
+    }
+    all.sort_unstable();
+    all
+}
+
+fn in_a_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+}
+
+/// Whether a quoted word behind `before` is the value of a field: `"name": "Cookie"`.
+fn is_a_fields_value(before: &str) -> bool {
+    before
+        .trim_end_matches(['"', '\'', '\\'])
+        .trim_end()
+        .ends_with(':')
+}
+
+/// The string values between the braces around the quotation mark at `name`, without the word that begins there. Where a brace is missing the
+/// line ends the pair, and where the strings can't be told apart (one text inside another) all goes from the brace to the end of the line.
+fn others_in_the_braces(line: &str, name: usize) -> Vec<(usize, usize)> {
+    let (mut open, mut strings) = (Vec::new(), Vec::new());
+    // Where the pair begins, and how many braces were open there.
+    let mut pair: Option<(usize, usize)> = None;
+    let mut end = line.len();
+    let mut at = 0;
+    while let Some(c) = line[at..].chars().next() {
+        match c {
+            '"' | '\'' => match closing(&line[at..], c) {
+                Some(len) => {
+                    if at == name {
+                        pair = Some((open.last().copied().unwrap_or(0), open.len()));
+                    } else {
+                        strings.push((at + 1, at + len));
+                    }
+                    at += len;
+                }
+                None if pair.is_some() => {
+                    strings.push((at + 1, line.len()));
+                    break;
+                }
+                None => {}
+            },
+            '{' => open.push(at),
+            '}' if pair.is_some_and(|(_, depth)| depth >= open.len()) => {
+                end = at;
+                break;
+            }
+            '}' => {
+                open.pop();
+            }
+            _ => {}
         }
-        let begins = name.rfind(|c| !part(c)).map_or(0, |i| {
+        at += c.len_utf8();
+    }
+    let Some((begin, _)) = pair else {
+        return vec![(line[..name].rfind('{').map_or(0, |at| at + 1), line.len())];
+    };
+    strings.retain(|&(from, to)| {
+        let behind = line.get(to + 1..).unwrap_or_default();
+        let is_a_key = behind.trim_start().starts_with(':');
+        from > begin && from < to && to <= end && !is_a_key
+    });
+    strings
+}
+
+/// Where the value of the first sign-in header in `line` that has its value behind it begins and ends, without its quotation marks.
+fn next_value(line: &str) -> Option<(usize, usize)> {
+    line.match_indices([':', '=', ',']).find_map(|(at, mark)| {
+        let before = line[..at].trim_end();
+        let name = before.trim_end_matches(['"', '\'', '\\']);
+        let begins = name.rfind(|c| !in_a_name(c)).map_or(0, |i| {
             i + name[i..].chars().next().map_or(1, char::len_utf8)
         });
+        // A comma stands behind a name only in a list such as `("Cookie", "a=1")`.
+        if mark == "," && (name.len() == before.len() || is_a_fields_value(&name[..begins])) {
+            return None;
+        }
         if !is_sign_in_header(&name[begins..]) {
             return None;
         }
-        let (from, to) = value_at(whole, at + 1);
-        // `{"name": "Cookie", "value": "a=1"}`: what follows the comma is a name too, and the value stands behind it.
-        let behind = whole[to..].trim_start_matches(['"', '\'']).trim_start();
-        let (from, to) = match behind.strip_prefix(':') {
-            Some(rest) if mark == "," && whole[from..to].eq_ignore_ascii_case("value") => {
-                value_at(whole, whole.len() - rest.len())
-            }
-            // Some other field: where the value stands isn't known, so all of it goes.
-            Some(_) if mark == "," => (from, whole.len()),
-            _ => (from, to),
+        let value = line[at + 1..].trim_start();
+        let from = line.len() - value.len();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let (from, to) = match quote {
+            Some(quote) => (
+                from + 1,
+                closing(value, quote).map_or(line.len(), |end| from + end),
+            ),
+            None => (from, line.len()),
         };
         (from < to).then_some((from, to))
     })
-}
-
-/// Where the value that begins behind `at` begins and ends: inside its quotation marks, and without them it goes to the end.
-fn value_at(whole: &str, at: usize) -> (usize, usize) {
-    let value = whole[at..].trim_start();
-    let from = whole.len() - value.len();
-    match value.chars().next().filter(|c| matches!(c, '"' | '\'')) {
-        Some(quote) => (
-            from + 1,
-            closing(value, quote).map_or(whole.len(), |end| from + end),
-        ),
-        None => (from, whole.len()),
-    }
 }
 
 /// Where the `quote` that `value` begins with is closed: one behind a `\` belongs to the value.
@@ -250,12 +320,28 @@ mod tests {
                 r#"[{"name": "Authorization", "value": "***"}, {"name": "Accept", "value": "x"}]"#,
             ),
             (
-                r#"{"name":"Cookie","VALUE":17,"x":1}"#,
-                r#"{"name":"Cookie","VALUE":***"#,
+                r#"{"a": {"value": "Digest a", "name": "Authorization"}, "b": "x"}"#,
+                r#"{"a": {"value": "***", "name": "Authorization"}, "b": "x"}"#,
             ),
             (
-                r#"{"name": "Authorization", "kind": "a", "value": "Digest a"}"#,
-                r#"{"name": "Authorization", "***"#,
+                r#"it's Header { name: "Cookie", value: Some("a=\"1\"") }, "x""#,
+                r#"it's Header { name: "Cookie", value: Some("***") }, "x""#,
+            ),
+            (
+                r#"{'value': "a='1'", 'name': 'Cookie'}"#,
+                r#"{'value': "***", 'name': 'Cookie'}"#,
+            ),
+            (
+                r#"{"name": "Cookie", "n": 1, "value": "cut off"#,
+                r#"{"name": "Cookie", "n": 1, "value": "***"#,
+            ),
+            (
+                r#""value": "no brace", "name": "Cookie""#,
+                r#""value": "***", "name": "Cookie""#,
+            ),
+            (
+                r#"{"a": "{\"value\": \"b\", \"name\": \"Cookie\"}"}"#,
+                r#"{"a": "{***"#,
             ),
             ("proxy_authorization=NTLM abc", "proxy_authorization=***"),
             ("Authorization: \"cut off", "Authorization: \"***"),
@@ -268,6 +354,9 @@ mod tests {
         }
         let two = mask_sign_in("Cookie: a\nCookie: b\n", "***");
         assert_eq!(two, ("Cookie: ***\nCookie: ***\n".to_string(), 2));
+        let both = mask_sign_in(r#"{"kind": "a", "name": "Cookie", "value": "b"}"#, "***");
+        let want = r#"{"kind": "***", "name": "Cookie", "value": "***"}"#;
+        assert_eq!(both, (want.to_string(), 2));
         for text in [
             "",
             "Authorization:",
@@ -276,6 +365,7 @@ mod tests {
             "author: me",
             "Cookies: none",
             r#"{"name": "Authorization", "value":"#,
+            r#"{"name": "Authorization"}, {"name": "Accept", "value": "x"}"#,
         ] {
             assert_eq!(mask_sign_in(text, "***"), (text.to_string(), 0), "{text}");
         }
