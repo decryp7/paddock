@@ -9,6 +9,7 @@ You still have Dyno 1.1.0? Uninstall it first; the user guide has the steps, und
 - On Windows, Dyno showed the time in which the processor has nothing to do as a program named "[System Process]". It stood in the lists with a high CPU share, and after 15 quiet minutes an alarm said that it used over 50% CPU. Now it is no program any more. The history and the weekly report can still show the name for the days before the update, until Dyno deletes those measurements.
 - "Other users" in the administrator readings on Windows counted one process too many.
 - On Windows, the popup at the icon no longer has a pale strip and a shadow around the space above it.
+- On Windows, the installer could stop with "Dyno could not be closed for every signed-in user", although Dyno was just closing by itself. Now it waits a moment for that.
 
 ## [1.2.2] - 2027-01-01
 
