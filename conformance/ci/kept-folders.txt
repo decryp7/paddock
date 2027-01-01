@@ -18,7 +18,8 @@
 #   way; it goes whole after 14 days without a job (PADDOCK_CI_ORPHAN_DAYS).
 #
 # A line `# daily: <folder with {slot}> delete=on|off` names a build folder that goes whole with the first job after the day (UTC) on which it
-#   was made, under its slot's lock, before that job builds. With `delete=off` the job only says how much that would be.
+#   was made, under its slot's lock: that of the job's own slot before it builds, those of idle slots when it has ended. With `delete=off` the
+#   job only says how much that would be in its own slot.
 #
 # daily: target-run-test-{slot} delete=off
 #

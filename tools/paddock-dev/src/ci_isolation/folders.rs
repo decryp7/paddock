@@ -97,14 +97,18 @@ fn made(folder: &Path) -> std::io::Result<SystemTime> {
     std::fs::metadata(folder.join(cachedir::FILE_NAME))?.modified()
 }
 
-/// The daily folders of slot `n` with this `delete` that were made before today (UTC). One without a tag stays and is named.
+/// The daily folders of slot `n` with this `delete` that were made before today (UTC). One whose day isn't known stays and is named.
 pub fn daily(kept: &Kept, home: &Path, n: u32, delete: bool, now: SystemTime) -> Due {
     let mut due = Due::default();
     for one in kept.daily.iter().filter(|one| one.delete == delete) {
         for f in expand_dirs(home, &glob_of(&one.layout, &format!("s{n}"), true), &mut due.unread) {
             match made(&f).map(day) {
-                Ok(made) if made < day(now) => due.folders.push((f, "it is made anew every day".to_string())),
-                Ok(_) => {}
+                Ok(made) if made < day(now) => due.folders.push((f, "it was made before today".to_string())),
+                Ok(made) if made == day(now) => {}
+                Ok(_) => due.unread.push(format!(
+                    "{} does not go today: its tag is from a later day, so a clock was wrong",
+                    f.display()
+                )),
                 Err(why) => due.unread.push(format!(
                     "{} does not go today: on which day it was made is not known ({why})",
                     f.display()
@@ -113,6 +117,18 @@ pub fn daily(kept: &Kept, home: &Path, n: u32, delete: bool, now: SystemTime) ->
         }
     }
     due
+}
+
+/// Which folders of a slot a sweep takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sweep {
+    /// At the start of a job: those of an old layout, above the kept slots or unused for long. Not the daily ones: their delete can take
+    /// minutes, and a job that begins holds a slot already, so the next job could find none.
+    JobBegins,
+    /// At the end of a job, which has given its slot back: these and the daily ones.
+    JobEnded,
+    /// Every folder, because too little disk is free.
+    All,
 }
 
 /// What a sweep removes, and what it can't tell.
@@ -124,12 +140,12 @@ pub struct Due {
     pub unread: Vec<String>,
 }
 
-/// What a sweep removes now from slot `n`. With `all`, every folder (too little disk is free); for a slot above
-/// the kept slots, every folder; else the daily ones of an earlier day and the folders no job used for `PADDOCK_CI_ORPHAN_DAYS` (default 14). What an earlier
+/// What a sweep removes now from slot `n`. With [`Sweep::All`], every folder; for a slot above
+/// the kept slots, every folder; else, after a job, the daily ones of an earlier day, and always the folders no job used for `PADDOCK_CI_ORPHAN_DAYS` (default 14). What an earlier
 /// removal left, and folders of a retired layout, are due at once, whatever their age (amendment §1). The old unslotted layout's
 /// folders belong to slot 1.
-pub fn due(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, now: SystemTime) -> R<Due> {
-    due_with(ctx, kept, home, n, all, now, &|folder, days| old(folder, days, now))
+pub fn due(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, sweep: Sweep, now: SystemTime) -> R<Due> {
+    due_with(ctx, kept, home, n, sweep, now, &|folder, days| old(folder, days, now))
 }
 
 /// [`due`] with the look at a folder's age given (a test gives its own).
@@ -138,7 +154,7 @@ fn due_with(
     kept: &Kept,
     home: &Path,
     n: u32,
-    all: bool,
+    sweep: Sweep,
     now: SystemTime,
     old: &dyn Fn(&Path, u64) -> std::io::Result<bool>,
 ) -> R<Due> {
@@ -155,7 +171,10 @@ fn due_with(
             folders.push(r.clone());
         }
     }
-    let daily = daily(kept, home, n, true, now);
+    let daily = match sweep {
+        Sweep::JobEnded => daily(kept, home, n, true, now),
+        Sweep::JobBegins | Sweep::All => Due::default(),
+    };
     unread.extend(daily.unread);
     let mut out = Vec::new();
     let going = going(home, n);
@@ -169,7 +188,7 @@ fn due_with(
     for f in folders {
         let why = if retired.contains(&f) {
             "retired layout: no current layout names it".to_string()
-        } else if all {
+        } else if sweep == Sweep::All {
             "too little disk is free".to_string()
         } else if n > keep {
             format!("slot s{n} is above the {keep} kept slots")
@@ -322,7 +341,7 @@ mod tests {
             (before(2), true, true),
             (before(3 * 86_400), true, true),
             // A clock that was wrong.
-            (Some(now + Duration::from_secs(86_400)), false, true),
+            (Some(now + Duration::from_secs(86_400)), false, false),
             (None, false, false),
         ] {
             let d = tempfile::tempdir().unwrap();
@@ -333,13 +352,18 @@ mod tests {
                     paddock_env::file_time::set_modified(&d.path().join(name).join(cachedir::FILE_NAME), time).unwrap();
                 }
             }
-            let of_one = vec![("target-run-test-s1".to_string(), "it is made anew every day".to_string())];
-            let due = |delete: &str| due(&ctx(&[]), &table(delete), d.path(), 1, false, now).unwrap();
-            let on = due("on");
+            let of_one = vec![("target-run-test-s1".to_string(), "it was made before today".to_string())];
+            let due = |delete: &str, sweep| due(&ctx(&[]), &table(delete), d.path(), 1, sweep, now).unwrap();
+            let on = due("on", Sweep::JobEnded);
             assert_eq!(names(&on.folders, d.path()), if goes { of_one.clone() } else { vec![] }, "{tag:?}");
             assert_eq!(on.unread.len(), usize::from(!known), "{tag:?}: {on:?}");
-            assert!(due("off").folders.is_empty(), "{tag:?}: off deletes nothing");
+            assert!(due("off", Sweep::JobEnded).folders.is_empty(), "{tag:?}: off deletes nothing");
+            assert!(
+                due("on", Sweep::JobBegins).folders.is_empty(),
+                "{tag:?}: nothing long while a slot is held"
+            );
             let would = daily(&table("off"), d.path(), 1, false, now);
+            assert_eq!(would.unread.len(), usize::from(!known), "{tag:?}: {would:?}");
             assert_eq!(names(&would.folders, d.path()), if goes { of_one } else { vec![] }, "{tag:?}");
         }
     }
@@ -349,7 +373,7 @@ mod tests {
     fn the_rest_of_a_removal_that_stopped_is_due_in_its_own_slot() {
         let d = tempfile::tempdir().unwrap();
         make(d.path(), &[".going/s2/1-1/inside", "sccache-s2"]);
-        let due = |n| due(&ctx(&[]), &kept(), d.path(), n, false, SystemTime::now()).unwrap();
+        let due = |n| due(&ctx(&[]), &kept(), d.path(), n, Sweep::JobBegins, SystemTime::now()).unwrap();
         assert_eq!(
             names(&due(2).folders, d.path()),
             [(".going/s2/1-1".to_string(), "the rest of a removal that stopped".to_string())]
@@ -395,7 +419,7 @@ mod tests {
             ],
         );
         let c = ctx(&[]);
-        let due = due(&c, &kept(), d.path(), 1, false, SystemTime::now()).unwrap().folders;
+        let due = due(&c, &kept(), d.path(), 1, Sweep::JobBegins, SystemTime::now()).unwrap().folders;
         let n = names(&due, d.path());
         let mut got: Vec<&str> = n.iter().map(|(f, _)| f.as_str()).collect();
         got.sort_unstable();
@@ -414,17 +438,22 @@ mod tests {
         aged(&d.path().join("target-a-b-0123456789-s1"), 20);
         let c = ctx(&[("PADDOCK_CI_KEEP_SLOTS", "1")]);
         let now = SystemTime::now();
-        let one = names(&due(&c, &kept(), d.path(), 1, false, now).unwrap().folders, d.path());
+        let one = names(&due(&c, &kept(), d.path(), 1, Sweep::JobBegins, now).unwrap().folders, d.path());
         assert_eq!(
             one,
             [("target-a-b-0123456789-s1".to_string(), "no job used it for 14 days".to_string())]
         );
-        let two = names(&due(&c, &kept(), d.path(), 2, false, now).unwrap().folders, d.path());
+        let two = names(&due(&c, &kept(), d.path(), 2, Sweep::JobBegins, now).unwrap().folders, d.path());
         assert_eq!(two[0].1, "slot s2 is above the 1 kept slots");
-        let all = names(&due(&c, &kept(), d.path(), 2, true, now).unwrap().folders, d.path());
+        let all = names(&due(&c, &kept(), d.path(), 2, Sweep::All, now).unwrap().folders, d.path());
         assert_eq!(all[0].1, "too little disk is free");
         // A fresh folder of a kept slot is not due.
-        assert!(due(&ctx(&[]), &kept(), d.path(), 2, false, now).unwrap().folders.is_empty());
+        assert!(
+            due(&ctx(&[]), &kept(), d.path(), 2, Sweep::JobBegins, now)
+                .unwrap()
+                .folders
+                .is_empty()
+        );
     }
 
     #[test]
@@ -480,7 +509,7 @@ mod tests {
     fn what_a_sweep_cannot_look_at_stays_and_is_named() {
         let bad = Path::new("a\0b");
         assert!(old(bad, 14, SystemTime::now()).is_err());
-        let due = due(&ctx(&[]), &kept(), bad, 1, true, SystemTime::now()).unwrap();
+        let due = due(&ctx(&[]), &kept(), bad, 1, Sweep::All, SystemTime::now()).unwrap();
         assert!(due.folders.is_empty() && !due.unread.is_empty(), "{due:?}");
         assert!(
             due.unread.is_sorted() && due.unread.windows(2).all(|two| two[0] != two[1]),
@@ -493,7 +522,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         make(d.path(), &["target-a-0123456789-s1", "target-b-0123456789-s1"]);
         let shut = d.path().join("target-a-0123456789-s1");
-        let due = due_with(&ctx(&[]), &kept(), d.path(), 1, false, SystemTime::now(), &|f, _| {
+        let due = due_with(&ctx(&[]), &kept(), d.path(), 1, Sweep::JobBegins, SystemTime::now(), &|f, _| {
             if f == shut {
                 Err(std::io::Error::other("no time here"))
             } else {

@@ -552,8 +552,8 @@ fn a_job_empties_its_own_slot_when_the_idle_ones_were_not_enough() {
     }
 }
 
-/// The folder of the single test runs begins empty with the first job of a day: in the job's own slot and in an idle one, never in the slot of
-/// another job, and once a day. The new folder has a new tag, so it counts from today.
+/// The folder of the single test runs begins empty with the first job of a day: in the job's own slot before it builds, in an idle one at its
+/// end, never in the slot of another job, and once a day. The new folder has a new tag, so it counts from today.
 #[test]
 fn the_daily_folder_goes_once_a_day_and_never_under_another_job() {
     use paddock_env::cachedir::FILE_NAME;
@@ -585,18 +585,24 @@ fn the_daily_folder_goes_once_a_day_and_never_under_another_job() {
     let e = text(&acq.stderr);
     assert!(acq.status.success(), "{e}");
     assert_eq!(h.exported().get("PADDOCK_CI_SLOT").map(String::as_str), Some("s2"));
-    assert_eq!(there(), [true, false, false, true], "{e}");
-    for gone in ["target-run-test-s2", "target-run-test-s3"] {
-        assert!(e.contains(&format!("removed {gone} (it is made anew every day)")), "{e}");
-    }
-    // The job makes its folder; cargo finds the tag and leaves it. The second job of the day keeps it.
-    let path = h.run(&["path", "target", "run-test"], &[], true);
-    assert!(
-        path.status.success() && own.join(FILE_NAME).try_exists().unwrap(),
-        "{}",
-        text(&path.stderr)
+    assert_eq!(
+        there(),
+        [true, false, true, true],
+        "only the slot of the job that begins is emptied: {e}"
     );
-    assert!(h.run(&["release"], &[], true).status.success());
+    assert!(e.contains("removed target-run-test-s2 (it was made before today)"), "{e}");
+    // The job makes its folder anew, with a tag of now.
+    let began = std::time::SystemTime::now() - std::time::Duration::from_secs(2);
+    let path = h.run(&["path", "target", "run-test"], &[], true);
+    assert!(path.status.success(), "{}", text(&path.stderr));
+    let tag = own.join(FILE_NAME);
+    assert!(tag.metadata().unwrap().modified().unwrap() >= began);
+    // Midnight may come during the test.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    paddock_env::file_time::set_modified(&tag, later).unwrap();
+    let rel = h.run(&["release"], &[], true);
+    assert!(rel.status.success(), "{}", text(&rel.stderr));
+    assert_eq!(there(), [true, true, false, true], "{}", text(&rel.stderr));
     std::fs::write(&h.env_file, "").unwrap();
     let again = h.run(&["acquire"], &[], false);
     assert!(!text(&again.stderr).contains("removed"), "{}", text(&again.stderr));
@@ -626,6 +632,15 @@ fn a_daily_folder_that_is_switched_off_is_only_named() {
     assert!(acq.status.success() && folder.try_exists().unwrap(), "{e}");
     assert!(
         e.contains("target-run-test-s1 would go now") && e.contains("Nothing was deleted"),
+        "{e}"
+    );
+    assert!(h.run(&["release"], &[], true).status.success());
+    // Without a tag its day isn't known, and that is said too.
+    std::fs::remove_file(folder.join(paddock_env::cachedir::FILE_NAME)).unwrap();
+    std::fs::write(&h.env_file, "").unwrap();
+    let e = text(&h.run(&["acquire"], &[], false).stderr);
+    assert!(
+        e.contains("target-run-test-s1 does not go today: on which day it was made is not known") && !e.contains("would go now"),
         "{e}"
     );
     assert!(h.run(&["release"], &[], true).status.success());

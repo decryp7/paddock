@@ -2,7 +2,7 @@
 //! and the sweep of idle slots that runs under `dev ci slot idle-run`. Slots are held by `dev ci slot` (paddock-slots); this module
 //! runs it as the script did (`PADDOCK_DEV ci slot ...`), so the same fake can stand in for it in tests.
 
-use super::folders::{Due, daily, due, going, max_slots as folders_max_slots};
+use super::folders::{Due, Sweep, daily, due, going, max_slots as folders_max_slots};
 use super::home::{ci_home, is_linux, job_temp, native, slot_number, valid_slot};
 use super::table::Kept;
 use super::{Ctx, R, Sinks, Stop, tmpdir};
@@ -164,12 +164,18 @@ impl Held {
 /// Removes what `due` lists for the idle slot (`PADDOCK_CI_IDLE_SLOT`). Only under `dev ci slot idle-run`.
 pub fn sweep_slot(ctx: &Ctx, mode: Option<&str>, io: &mut Sinks<'_>) -> R<()> {
     let held = Held::by_idle_run(ctx)?;
-    empty(ctx, &ctx.kept()?, &ci_home(ctx)?, &held, mode == Some("all"), io)
+    let what = match mode {
+        None => Sweep::JobEnded,
+        Some("start") => Sweep::JobBegins,
+        Some("all") => Sweep::All,
+        Some(other) => return Err(Stop::die(format!("sweep-slot knows `start`, `all` or nothing, not '{other}'"))),
+    };
+    empty(ctx, &ctx.kept()?, &ci_home(ctx)?, &held, what, io)
 }
 
 /// Removes what `due` lists for the slot `held`, each folder whole or not at all.
-fn empty(ctx: &Ctx, kept: &Kept, home: &str, held: &Held, all: bool, io: &mut Sinks<'_>) -> R<()> {
-    delete(home, held, due(ctx, kept, Path::new(home), held.0, all, SystemTime::now())?, io);
+fn empty(ctx: &Ctx, kept: &Kept, home: &str, held: &Held, what: Sweep, io: &mut Sinks<'_>) -> R<()> {
+    delete(home, held, due(ctx, kept, Path::new(home), held.0, what, SystemTime::now())?, io);
     Ok(())
 }
 
@@ -192,11 +198,13 @@ fn delete(home: &str, held: &Held, due: Due, io: &mut Sinks<'_>) {
 /// How long the size of a daily folder is added up while it isn't deleted yet.
 const LOOK: Duration = Duration::from_secs(20);
 
-/// The daily folders of this job's own slot `(slot, token)`, before the job builds in them: the sweep of the idle slots passes this one over.
+/// The daily folders of this job's own slot `(slot, token)`, before the job builds in them; those of the idle slots go at the end of a job.
 /// With `delete=off` it only says what would go.
 fn begin_the_day(ctx: &Ctx, kept: &Kept, home: &str, (slot, token): (&str, &str), io: &mut Sinks<'_>) {
     let of_slot = |delete| daily(kept, Path::new(home), slot_number(slot), delete, SystemTime::now());
-    for (f, why) in of_slot(false).folders {
+    let (would, due) = (of_slot(false), of_slot(true));
+    say_unread(would.unread, io);
+    for (f, why) in would.folders {
         let size = crate::disk::measure::folder_size_on(&f, LOOK, 4);
         io.say(format!(
             "job-isolation: {} would go now ({why}): {}{}. Nothing was deleted (`delete=off` in kept-folders.txt)",
@@ -205,12 +213,11 @@ fn begin_the_day(ctx: &Ctx, kept: &Kept, home: &str, (slot, token): (&str, &str)
             gib(size.bytes)
         ));
     }
-    // What can't be told of it has been said by the sweep before.
-    if of_slot(true).folders.is_empty() {
-        return;
+    if due.folders.is_empty() {
+        return say_unread(due.unread, io);
     }
     match Held::by_this_job(ctx, home, slot, token) {
-        Ok(held) => delete(home, &held, of_slot(true), io),
+        Ok(held) => delete(home, &held, due, io),
         Err(why) => io.say(format!(
             "::warning::job-isolation: the daily folder of this job's own slot {slot} stays: that this job holds it is not known ({why})"
         )),
@@ -225,7 +232,7 @@ fn say_unread(unread: Vec<String>, io: &mut Sinks<'_>) {
 }
 
 /// Runs the sweep of one slot under its lock, and says when it failed.
-fn idle_sweep(ctx: &Ctx, home: &str, n: u32, all: bool, io: &mut Sinks<'_>) -> R<()> {
+fn idle_sweep(ctx: &Ctx, home: &str, n: u32, what: Sweep, io: &mut Sinks<'_>) -> R<()> {
     let exe = super::home::mixed(ctx.exe()?);
     let tables = super::home::mixed(&ctx.tables);
     let slot = format!("s{n}");
@@ -243,8 +250,10 @@ fn idle_sweep(ctx: &Ctx, home: &str, n: u32, all: bool, io: &mut Sinks<'_>) -> R
         "isolation",
         "sweep-slot",
     ];
-    if all {
-        args.push("all");
+    match what {
+        Sweep::JobBegins => args.push("start"),
+        Sweep::JobEnded => {}
+        Sweep::All => args.push("all"),
     }
     let called = dev_tool(ctx, &args, Capture::Discard, &[(PADDOCK_CI_TABLES.name, &tables)])?;
     if called.code != 0 {
@@ -257,16 +266,16 @@ fn idle_sweep(ctx: &Ctx, home: &str, n: u32, all: bool, io: &mut Sinks<'_>) -> R
 }
 
 /// Runs `sweep-slot` on every idle slot that has kept folders (the slot's lock held throughout); a slot that a job holds, this one's own too,
-/// is not idle and stays. With `all`, from the highest slot down, stopping once `floor` bytes are free again, or how much is free is not
+/// is not idle and stays. It goes from the highest slot down, stopping once `floor` bytes are free again, or how much is free is not
 /// known.
-fn sweep(ctx: &Ctx, kept: &Kept, home: &str, all: bool, floor: Option<u64>, io: &mut Sinks<'_>) -> R<()> {
+fn sweep(ctx: &Ctx, kept: &Kept, home: &str, what: Sweep, floor: Option<u64>, io: &mut Sinks<'_>) -> R<()> {
     let max = max_slots(ctx)?;
     let now = SystemTime::now();
     let native_home = native(home);
     let mut unread = Vec::new();
     // Whether slot `n` has something to sweep. What can't be told of the others is said once, at the end; the sweep of a slot says its own.
-    let mut has_due = |n: u32, all: bool| -> R<bool> {
-        let due = due(ctx, kept, Path::new(home), n, all, now)?;
+    let mut has_due = |n: u32, what: Sweep| -> R<bool> {
+        let due = due(ctx, kept, Path::new(home), n, what, now)?;
         if due.folders.is_empty() {
             unread.extend(due.unread);
         }
@@ -274,10 +283,10 @@ fn sweep(ctx: &Ctx, kept: &Kept, home: &str, all: bool, floor: Option<u64>, io: 
     };
     for n in (1..=max).rev() {
         // Nothing due: never take the slot's lock (an acquirer meeting it locked would move to a colder slot).
-        if !has_due(n, all)? {
+        if !has_due(n, what)? {
             continue;
         }
-        idle_sweep(ctx, &native_home, n, all, io)?;
+        idle_sweep(ctx, &native_home, n, what, io)?;
         match floor.map(|floor| free_bytes(ctx, home).map(|free| free >= floor)) {
             None | Some(Ok(false)) => {}
             Some(Ok(true)) => return Ok(()),
@@ -291,8 +300,8 @@ fn sweep(ctx: &Ctx, kept: &Kept, home: &str, all: bool, floor: Option<u64>, io: 
     }
     // Slots above the limit hold no folders the loop above did not see; a held slot's folders stay with its job.
     for n in max + 1..=max + 8 {
-        if has_due(n, true)? {
-            idle_sweep(ctx, &native_home, n, true, io)?;
+        if has_due(n, Sweep::All)? {
+            idle_sweep(ctx, &native_home, n, Sweep::All, io)?;
         }
     }
     unread.sort();
@@ -436,7 +445,7 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     io.say(format!(
         "job-isolation: slot {slot} (kept folders end in -{slot}); temp folders in {temp}"
     ));
-    sweep(ctx, &kept, &home, false, None, io)?;
+    sweep(ctx, &kept, &home, Sweep::JobBegins, None, io)?;
     begin_the_day(ctx, &kept, &home, (&slot, &token), io);
     let env = |k: &str| ctx.get(k).map(str::to_string);
     let common = CommonArgs::default();
@@ -487,7 +496,7 @@ fn make_room(ctx: &Ctx, kept: &Kept, home: &str, (slot, token): (&str, &str), fl
         gib(free),
         gib(floor)
     ));
-    sweep(ctx, kept, home, true, Some(floor), io)?;
+    sweep(ctx, kept, home, Sweep::All, Some(floor), io)?;
     let Some(Some(free)) = low(&format!("this job's own slot {slot} was not emptied for it"), io) else {
         return Ok(false);
     };
@@ -497,7 +506,7 @@ fn make_room(ctx: &Ctx, kept: &Kept, home: &str, (slot, token): (&str, &str), fl
                 "::warning::job-isolation: still only {} free; removing the kept folders of this job's own slot {slot}, so it builds from nothing",
                 gib(free)
             ));
-            empty(ctx, kept, home, &held, true, io)?;
+            empty(ctx, kept, home, &held, Sweep::All, io)?;
             Ok(true)
         }
         Err(why) => {
@@ -660,7 +669,7 @@ fn release_slot(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     io.say(format!("job-isolation: released {s}"));
     // The slot is free before the tables are read: a table that cannot be read must not keep a slot held.
     let kept = ctx.kept()?;
-    sweep(ctx, &kept, &home, false, None, io)?;
+    sweep(ctx, &kept, &home, Sweep::JobEnded, None, io)?;
     if ok { Ok(()) } else { Err(Stop::silent(1)) }
 }
 
@@ -824,7 +833,13 @@ mod tests {
             ("PADDOCK_DEV", &dev.program().display().to_string()),
             ("PADDOCK_CI_SLOTS", "1"),
         ]);
-        let kept = crate::ci_isolation::table::parse_kept("target target-{name}-{slot} slot\n").unwrap();
+        let table = "target target-{name}-{slot} slot\n# daily: target-run-test-{slot} delete=on\n";
+        let kept = crate::ci_isolation::table::parse_kept(table).unwrap();
+        let daily = d.path().join("target-run-test-s1");
+        std::fs::create_dir(&daily).unwrap();
+        paddock_env::cachedir::ensure(&daily).unwrap();
+        let yesterday = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        paddock_env::file_time::set_modified(&daily.join(paddock_env::cachedir::FILE_NAME), yesterday).unwrap();
         for (unreadable, why) in [(false, "its holder has ended"), (true, "cannot be read")] {
             if unreadable {
                 std::fs::remove_file(&owner).unwrap();
@@ -841,6 +856,19 @@ mod tests {
             let said = String::from_utf8(err).unwrap();
             assert!(!emptied && said.contains(why), "{said}");
             assert!(folder.try_exists().unwrap(), "{said}");
+
+            let mut err = Vec::new();
+            let mut io = super::Sinks {
+                out: &mut out,
+                err: &mut err,
+            };
+            super::begin_the_day(&c, &kept, &home, ("s1", "mine"), &mut io);
+            let said = String::from_utf8(err).unwrap();
+            assert!(
+                said.contains("the daily folder of this job's own slot s1 stays") && said.contains(why),
+                "{said}"
+            );
+            assert!(daily.try_exists().unwrap(), "{said}");
         }
     }
 

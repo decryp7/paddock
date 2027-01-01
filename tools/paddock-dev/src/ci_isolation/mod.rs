@@ -4,7 +4,7 @@
 //! ```text
 //! dev ci isolation acquire | release | status | slots | temp
 //! dev ci isolation path <kind> [<name>] [--source <dir>] | source-key <dir>
-//! dev ci isolation owns <folder> [<kind>] | port <name> | pattern <regex> | sweep-slot [all]
+//! dev ci isolation owns <folder> [<kind>] | port <name> | pattern <regex> | sweep-slot [start|all]
 //! dev ci isolation tmpdir setup | remove | sweep
 //! ```
 //!
@@ -204,7 +204,7 @@ impl Sinks<'_> {
     }
 }
 
-const USAGE: &str = "usage: dev ci isolation acquire|release|status|slots|path <kind> [<name>] [--source <dir>]|temp|owns <folder> [<kind>]|source-key <dir>|port <name>|pattern <regex>|sweep-slot [all]|tmpdir setup|remove|sweep";
+const USAGE: &str = "usage: dev ci isolation acquire|release|status|slots|path <kind> [<name>] [--source <dir>]|temp|owns <folder> [<kind>]|source-key <dir>|port <name>|pattern <regex>|sweep-slot [start|all]|tmpdir setup|remove|sweep";
 
 /// `conformance/ci` of the repository above the folder `cwd`.
 fn tables_above(cwd: &std::path::Path) -> PathBuf {
