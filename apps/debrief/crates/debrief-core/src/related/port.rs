@@ -42,7 +42,7 @@ fn lane_fields(fields: &Map<String, Value>) -> Map<String, Value> {
 impl From<EventView> for RelatedEvent {
     fn from(e: EventView) -> Self {
         RelatedEvent {
-            id: e.id.0,
+            id: e.id.get(),
             ts: e.ts,
             level: e.level,
             message: cut(&e.message, MAX_MESSAGE),

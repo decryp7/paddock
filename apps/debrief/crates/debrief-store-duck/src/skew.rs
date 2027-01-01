@@ -289,7 +289,7 @@ impl DuckStore {
     /// Timed events by id: (source, time as shown).
     fn timed(&self, id: u32) -> StoreResult<(u32, i64)> {
         let found = self.events(&EventsRequest {
-            ids: vec![EventId(u64::from(id))],
+            ids: vec![EventId::from(id)],
             group_by: Vec::new(),
         })?;
         let e = found.rows.first().ok_or_else(|| invalid(SkewError::UnknownRecord(id)))?;

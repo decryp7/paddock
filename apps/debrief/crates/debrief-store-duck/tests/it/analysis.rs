@@ -31,7 +31,7 @@ fn ids(p: &Pair) -> Ids {
     p.duck
         .scan(&Filter::default(), &mut |b| {
             for r in b.rows() {
-                duck.insert(r.id().0, format!("{}:{}", p.duck_paths[&r.source().0], r.line()));
+                duck.insert(r.id().get(), format!("{}:{}", p.duck_paths[&r.source().0], r.line()));
             }
             ControlFlow::Continue(())
         })
@@ -287,7 +287,7 @@ fn check_analyses(p: &Pair) {
                 .map(|i| ids.ws[&u64::from(*i)].clone())
                 .collect();
         let d = p.duck.correlate(&cr).unwrap();
-        let d: Vec<String> = d.result.result().iter().map(|i| ids.duck[&i.0].clone()).collect();
+        let d: Vec<String> = d.result.result().iter().map(|i| ids.duck[&i.get()].clone()).collect();
         assert_eq!(d, w, "correlate");
         assert!(!w.is_empty());
     }

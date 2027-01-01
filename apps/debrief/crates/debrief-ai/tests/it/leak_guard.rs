@@ -273,7 +273,7 @@ fn an_error_whose_words_are_all_in_the_logs_is_offered_with_its_words() {
                 ..Default::default()
             };
             let id = store.read(&debrief_core::ports::ReadQuery::first(query, 1)).unwrap().rows[0].id;
-            search_for_event(store, u32::try_from(id.0).unwrap()).unwrap()
+            search_for_event(store, u32::try_from(id.get()).unwrap()).unwrap()
         };
         let q = found("connection");
         assert!(!q.query.contains("connection"), "{q:?}");

@@ -178,7 +178,7 @@ fn the_console_answers_from_the_documented_views() {
     // The ids are the store's: the grid shows the same events (ties in time may come in another order).
     let views = store
         .events(&debrief_core::ports::EventsRequest {
-            ids: ids.iter().map(|i| debrief_core::batch::EventId(*i)).collect(),
+            ids: ids.iter().map(|i| debrief_core::batch::EventId::new(*i).unwrap()).collect(),
             group_by: vec![],
         })
         .unwrap()
@@ -471,7 +471,7 @@ fn open_in_events_takes_every_id_of_a_result() {
     assert!(r.event_ids);
     let ids = store.sql_ids(&SqlIdsRequest { result: r.result }).unwrap();
     assert!(ids.is_complete());
-    let ids: Vec<u64> = ids.into_result().into_iter().map(|id| id.0).collect();
+    let ids: Vec<u64> = ids.into_result().into_iter().map(|id| id.get()).collect();
     assert_eq!(Total::Exact { n: 2 * ids.len() as u64 }, r.found(), "repeats are left out");
     // `@id in (...)` filters the grid to exactly those events, through SQL and through the scan.
     let ql = format!("@id in ({})", ids.iter().map(u64::to_string).collect::<Vec<_>>().join(", "));
@@ -485,7 +485,7 @@ fn open_in_events_takes_every_id_of_a_result() {
         ))
         .unwrap();
     assert_eq!(page.counted(), Ok(ids.len()));
-    let mut shown: Vec<u64> = page.rows.iter().map(|e| e.id.0).collect();
+    let mut shown: Vec<u64> = page.rows.iter().map(|e| e.id.get()).collect();
     shown.sort_unstable();
     let mut wanted = ids.clone();
     wanted.sort_unstable();
@@ -500,7 +500,7 @@ fn open_in_events_takes_every_id_of_a_result() {
             5,
         ))
         .unwrap();
-    assert_eq!(one.rows.iter().map(|e| e.id.0).collect::<Vec<_>>(), vec![ids[0]]);
+    assert_eq!(one.rows.iter().map(|e| e.id.get()).collect::<Vec<_>>(), vec![ids[0]]);
     assert!(store.check_query("@id > 3").unwrap().is_none());
     assert!(total > 0);
     // Only ten thousand rows were kept, so not all events of the answer are known.

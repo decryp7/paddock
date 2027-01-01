@@ -5,7 +5,7 @@
 
 use crate::read::{count, minutes, Ctx};
 use crate::sql::{expr_sql, group_key_expr, lit, number_expr, order_by, row_columns, rows_sql, text_expr, Columns, SqlFilter, FROM};
-use crate::{engine, lock, DuckStore, Inner};
+use crate::{engine, event_id, lock, DuckStore, Inner};
 use debrief_core::analysis::moment::{findings, moment_queries, trace_summaries, MetricCollector, MomentBuilder, OverviewInputs};
 use debrief_core::analysis::{self, Anomaly, AnomalyConfig, CompareConfig, Comparison, FieldStats, LastWords, RequestSpan};
 use debrief_core::api::{
@@ -923,8 +923,9 @@ impl Inner {
             ))
             .map_err(engine)?;
         let ids = stmt
-            .query_map([], |r| r.get::<_, u64>(0).map(EventId))
+            .query_map([], |r| r.get::<_, u64>(0))
             .map_err(engine)?
+            .map(event_id)
             .collect::<Result<Vec<_>, _>>()
             .map_err(engine)?;
         let ids = Bounded::counted(ids, matched, &CORRELATED, FieldPath::lit("ids"));

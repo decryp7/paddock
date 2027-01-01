@@ -78,7 +78,7 @@ fn suggestions_are_bounded_and_need_notes() {
 #[test]
 fn the_incident_narrative_cites_report_events_as_verified() {
     let id = first_id("level >= error");
-    let other = EventId(id.get() + 1_000_000);
+    let other = EventId::new(id.get() + 1_000_000).unwrap();
     let text = format!("Payments failed (event {id}). A guess about event {other}.");
     let a = assistant(&[&text]);
     let n = a.incident_narrative(store(), "## Summary\nEvents: many\n", &[id]).unwrap();

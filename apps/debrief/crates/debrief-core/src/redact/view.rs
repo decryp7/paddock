@@ -319,7 +319,7 @@ mod tests {
 
     fn event(message: &str) -> EventView {
         EventView {
-            id: EventId(1),
+            id: EventId::from(1),
             ts: None,
             ts_state: TsState::Parsed,
             level: Level::Information,
@@ -429,7 +429,7 @@ mod tests {
         assert_eq!(rows[0], vec![json!("<email>"), json!("10.0.0.1"), json!(4)]);
         assert_eq!(rows[1][0], json!(["<email>"]));
         let mut ids = QlResult::Events {
-            ids: vec![crate::batch::EventId(1)],
+            ids: vec![crate::batch::EventId::from(1)],
             fields: None,
         };
         r.view_ql(&mut ids);

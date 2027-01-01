@@ -185,7 +185,7 @@ fn a_reader_goes_through_all_pages_and_gets_each_event_once() {
 #[test]
 fn a_page_at_a_lost_event_and_a_page_that_is_too_big_are_refused_by_both_stores() {
     let (_dir, duck, ws) = stores("pages-refused");
-    let gone = debrief_core::batch::EventId(1 << 40);
+    let gone = debrief_core::batch::EventId::new(1 << 40).unwrap();
     for store in [&duck as &dyn ScreenStore, &ws] {
         let mut ask = ReadQuery::first(Filter::default(), 1);
         ask.page.anchor = PageAnchor::Event(gone);

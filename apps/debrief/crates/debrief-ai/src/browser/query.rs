@@ -76,7 +76,7 @@ pub fn event_query(e: &EventText, guard: &dyn Fn(&str) -> LeakReport) -> Result<
 /// The text parts of event `id` in the loaded logs (`None` when there is no such event).
 pub fn event_text_of(store: &dyn Store, id: u32) -> Option<EventText> {
     let req = debrief_core::ports::EventsRequest {
-        ids: vec![debrief_core::batch::EventId(u64::from(id))],
+        ids: vec![debrief_core::batch::EventId::from(id)],
         group_by: Vec::new(),
     };
     let row = store.events(&req).ok()?.rows.into_iter().next()?;

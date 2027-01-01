@@ -633,7 +633,7 @@ fn correlate_orders_by_time() {
         with(rec(4, None, Level::Information), "CorrelationId", json!("abc")),
         rec(5, Some(T0), Level::Information),
     ];
-    assert_eq!(correlate(recs.iter(), "CorrelationId", "abc"), [1, 3, 4].map(EventId));
+    assert_eq!(correlate(recs.iter(), "CorrelationId", "abc"), [1, 3, 4].map(EventId::from));
     assert!(correlate(recs.iter(), "CorrelationId", "nope").is_empty());
     assert!(correlate(recs.iter(), "Missing", "abc").is_empty());
 }
@@ -648,7 +648,7 @@ fn correlate_orders_events_at_the_same_time_by_source_and_line_not_by_id() {
         r
     };
     let recs = [at(1, 1, 5), at(2, 0, 9), at(3, 1, 2), at(4, 0, 3)];
-    assert_eq!(correlate(recs.iter(), "MachineName", "WEB02"), [4, 2, 3, 1].map(EventId));
+    assert_eq!(correlate(recs.iter(), "MachineName", "WEB02"), [4, 2, 3, 1].map(EventId::from));
 }
 
 #[test]
@@ -720,7 +720,7 @@ fn plain_span(id: &str, parent: Option<&str>, start: i64) -> debrief_core::analy
         duration_ms: 1.0,
         events: 1,
         errors: 0,
-        first_id: EventId(0),
+        first_id: EventId::from(0),
     }
 }
 
@@ -914,7 +914,7 @@ fn waterfall_of_a_long_chain_is_linear() {
 #[test]
 fn an_analysis_names_events_beyond_u32_with_their_own_ids() {
     // The store numbers events far beyond u32; a number that is cut to u32 would open another event.
-    let big = [EventId(4_294_967_296), EventId((1 << 53) - 1)];
+    let big = [4_294_967_296, (1 << 53) - 1].map(|n| EventId::new(n).unwrap());
     let rows: Vec<OwnedRow> = big
         .iter()
         .map(|&id| {

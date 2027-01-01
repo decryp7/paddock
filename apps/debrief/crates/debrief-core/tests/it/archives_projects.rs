@@ -174,7 +174,7 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
     assert_eq!((req.before, req.after), (10, 10));
     assert!(ws
         .source_context(&ContextRequest {
-            record_id: EventId(9_999),
+            record_id: EventId::from(9_999),
             before: 1,
             after: 1
         })

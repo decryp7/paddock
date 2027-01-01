@@ -510,7 +510,7 @@ mod tests {
         assert_eq!((m.total, m.levels[&Level::Error], m.levels[&Level::Warning]), (4, 1, 1));
         let inst = &m.instances.result()[0];
         assert_eq!((inst.key.as_str(), inst.events, inst.warnings, inst.errors), ("WEB01", 4, 1, 2));
-        assert_eq!(inst.first_error, Some(EventId(3)), "the first error, not the first fatal");
+        assert_eq!(inst.first_error, Some(EventId::from(3)), "the first error, not the first fatal");
         assert_eq!((m.users.result()[0].value.as_str(), m.users.result()[0].count), ("ann", 2));
         assert_eq!(m.activity.result().len(), 2, "events with a user are activity");
         // Average 20 against 10 in the window before: +100%.

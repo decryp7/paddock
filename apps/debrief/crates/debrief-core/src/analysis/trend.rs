@@ -281,7 +281,7 @@ mod tests {
         assert_eq!((a.kind, a.instance.as_deref()), (AnomalyKind::MemoryGrowth, Some("WEB01")));
         assert!(a.message.contains("WorkingSetMb on WEB01 grew"), "{}", a.message);
         assert!(
-            a.sample_ids.contains(&EventId(19)),
+            a.sample_ids.contains(&EventId::from(19)),
             "the last point is always a sample: {:?}",
             a.sample_ids
         );
@@ -298,9 +298,14 @@ mod tests {
 
     #[test]
     fn fit_needs_variance() {
-        assert!(fit(&[(0, 1.0, EventId(0)), (60_000, 1.0, EventId(1))]).is_none());
-        assert!(fit(&[(0, 1.0, EventId(0)), (0, 2.0, EventId(1))]).is_none());
-        let f = fit(&[(0, 1.0, EventId(0)), (60_000, 3.0, EventId(1)), (120_000, 5.0, EventId(2))]).unwrap();
+        assert!(fit(&[(0, 1.0, EventId::from(0)), (60_000, 1.0, EventId::from(1))]).is_none());
+        assert!(fit(&[(0, 1.0, EventId::from(0)), (0, 2.0, EventId::from(1))]).is_none());
+        let f = fit(&[
+            (0, 1.0, EventId::from(0)),
+            (60_000, 3.0, EventId::from(1)),
+            (120_000, 5.0, EventId::from(2)),
+        ])
+        .unwrap();
         assert!((f.slope_per_min - 2.0).abs() < 1e-9 && (f.r2 - 1.0).abs() < 1e-9 && (f.intercept - 1.0).abs() < 1e-9);
     }
 }

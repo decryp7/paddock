@@ -136,21 +136,21 @@ fn unknown_tools_and_helpers() {
         &mut ids,
     );
     ids.sort();
-    assert_eq!(ids, [3, 4, 5, 7, 9].map(EventId));
+    assert_eq!(ids, [3, 4, 5, 7, 9].map(EventId::from));
     let mut e = Evidence::default();
     e.merge(&Evidence {
-        record_ids: [1, 2].map(EventId).to_vec(),
+        record_ids: [1, 2].map(EventId::from).to_vec(),
         queries: vec!["q".into()],
         sql: vec![],
     });
     e.merge(&Evidence {
-        record_ids: [2, 3].map(EventId).to_vec(),
+        record_ids: [2, 3].map(EventId::from).to_vec(),
         queries: vec!["q".into(), "r".into()],
         sql: vec![],
     });
     assert_eq!(
         (e.record_ids, e.queries),
-        ([1, 2, 3].map(EventId).to_vec(), vec!["q".to_string(), "r".to_string()])
+        ([1, 2, 3].map(EventId::from).to_vec(), vec!["q".to_string(), "r".to_string()])
     );
     assert_eq!(
         Proposal::Query(QueryProposal {
@@ -185,11 +185,11 @@ fn citations_are_rechecked_by_content_after_the_store_changed() {
     let access = Swappable(std::sync::Mutex::new(workspace("serilog-text")));
     let mut t = EngineTools::new(&access as &dyn debrief_ai::StoreAccess, ToolLimits::for_context(8192));
     let o = t.call("get_events", &json!({"ids": [0, 1]}));
-    assert_eq!(o.evidence.record_ids, [0, 1].map(EventId));
+    assert_eq!(o.evidence.record_ids, [0, 1].map(EventId::from));
     let cite = |ids: &[u64]| -> Vec<Citation> {
         ids.iter()
             .map(|id| Citation::Record {
-                id: EventId(*id),
+                id: EventId::new(*id).unwrap(),
                 verified: true,
             })
             .collect()

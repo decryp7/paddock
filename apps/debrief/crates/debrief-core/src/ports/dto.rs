@@ -211,7 +211,7 @@ impl EventView {
     /// until records carry `EventId`s.
     pub fn to_record(&self) -> crate::model::Record {
         crate::model::Record {
-            id: u32::try_from(self.id.0).unwrap_or(u32::MAX),
+            id: u32::try_from(self.id.get()).unwrap_or(u32::MAX),
             ts: self.ts,
             level: self.level,
             message: self.message.clone(),
@@ -368,7 +368,7 @@ pub(super) mod tests {
     /// An event of a text file.
     pub(crate) fn view() -> EventView {
         EventView {
-            id: EventId(1),
+            id: EventId::from(1),
             ts: None,
             ts_state: TsState::Untimed,
             level: Level::Information,

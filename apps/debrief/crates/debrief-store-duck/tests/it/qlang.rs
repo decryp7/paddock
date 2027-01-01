@@ -40,7 +40,7 @@ fn keys(p: &Pair) -> (HashMap<u32, String>, HashMap<u64, String>) {
     p.duck
         .scan(&Filter::default(), &mut |b| {
             for r in b.rows() {
-                duck.insert(r.id().0, format!("{}:{}", p.duck_paths[&r.source().0], r.line()));
+                duck.insert(r.id().get(), format!("{}:{}", p.duck_paths[&r.source().0], r.line()));
             }
             ControlFlow::Continue(())
         })

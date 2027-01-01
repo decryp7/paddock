@@ -53,7 +53,7 @@ fn events_blocks_are_looked_up_in_the_store_and_gone_ids_are_counted() {
     // Each line is the stored event.
     let first = store
         .events(&EventsRequest {
-            ids: vec![debrief_core::batch::EventId(u64::from(events[0].id))],
+            ids: vec![events[0].id],
             group_by: vec![],
         })
         .unwrap();

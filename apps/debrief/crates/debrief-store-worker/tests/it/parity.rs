@@ -89,7 +89,7 @@ fn ask<S: Query + Analysis + Profiles + Diagnostics + Search + Positions + Scree
             text(s.chart(&req(json!({"query": all, "def": {"id": "c", "title": "c", "y": "count()", "bucket": "auto", "kind": "line"}, "buckets": 30}))).map(j)),
         ),
         ("fieldStats".into(), text(s.field_stats(&req(json!({"query": all, "field": "@level", "buckets": 10}))).map(j))),
-        ("context".into(), text(s.source_context(&req(json!({"recordId": first.0, "before": 2, "after": 2}))).map(j))),
+        ("context".into(), text(s.source_context(&req(json!({"recordId": first.get(), "before": 2, "after": 2}))).map(j))),
         ("ql".into(), text(s.run_query(&req(json!({"query": {"ql": "stats count() by @level"}}))).map(j))),
         ("check".into(), text(s.check_query("where nope ===").map(j))),
         ("complete".into(), text(s.complete_query(&req(json!({"text": "where Mach", "cursor": 10}))).map(j))),

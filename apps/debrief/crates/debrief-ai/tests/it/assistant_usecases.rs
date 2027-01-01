@@ -453,7 +453,7 @@ fn explain_event_prefetches_facts_and_verifies_citations() {
     assert!(!req.tools.is_empty());
     assert!(n.citations.contains(&Citation::Record { id, verified: true }));
     assert!(n.citations.contains(&Citation::Record {
-        id: EventId(987_654),
+        id: EventId::from(987_654),
         verified: false
     }));
     assert!(n
@@ -463,7 +463,7 @@ fn explain_event_prefetches_facts_and_verifies_citations() {
     assert!(n.evidence.record_ids.contains(&id));
     assert!(n.usage.output_tokens > 0);
     assert!(matches!(
-        assistant(&[]).explain_event(store(), EventId(4_000_000)),
+        assistant(&[]).explain_event(store(), EventId::from(4_000_000)),
         Err(AiError::NotFound(_))
     ));
 }

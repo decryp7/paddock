@@ -204,7 +204,7 @@ fn projects_open_without_their_files_and_degrade_source_context() {
     assert_eq!(line.text, live.lines.result().iter().find(|l| l.line == event.line).unwrap().text);
     assert!(matches!(
         opened.source_context(&ContextRequest {
-            record_id: EventId(u64::from(u32::MAX)),
+            record_id: EventId::from(u32::MAX),
             before: 1,
             after: 1
         }),

@@ -140,7 +140,7 @@ pub fn summary_reply(s: WorkspaceSummary) -> SummaryReply {
 /// A grid row of the workspace as the store's event view.
 pub fn event_view(r: &RecordView<'_>) -> EventView {
     EventView {
-        id: EventId(u64::from(r.id)),
+        id: EventId::from(r.id),
         ts: r.ts,
         ts_state: if r.ts.is_some() { TsState::Parsed } else { TsState::Untimed },
         level: r.level,
@@ -227,7 +227,10 @@ impl Query for WorkspaceStore {
         });
         let cq = cq.map_err(invalid)?;
         Ok(EventsReply::of(&req.ids, |id| {
-            let r = ws.records.get(usize::try_from(id.0).ok()?).filter(|r| u64::from(r.id) == id.0)?;
+            let r = ws
+                .records
+                .get(usize::try_from(id.get()).ok()?)
+                .filter(|r| u64::from(r.id) == id.get())?;
             let source_name = ws.source_name(r.source);
             Some(EventView {
                 id,
@@ -481,7 +484,7 @@ impl Search for WorkspaceStore {
             if words.matches(&texts) {
                 total += 1;
                 if ids.len() < limit {
-                    ids.push(EventId(u64::from(r.id)));
+                    ids.push(EventId::from(r.id));
                 }
             }
         }
@@ -641,11 +644,11 @@ mod tests {
         assert_eq!(page.rows.len(), 5);
         let again = store
             .events(&EventsRequest {
-                ids: vec![page.rows[2].id, EventId(u64::MAX)],
+                ids: vec![page.rows[2].id, EventId::from(u32::MAX)],
                 group_by: vec![],
             })
             .unwrap();
-        assert_eq!((again.rows.len(), again.missing), (1, vec![EventId(u64::MAX)]));
+        assert_eq!((again.rows.len(), again.missing), (1, vec![EventId::from(u32::MAX)]));
         assert_eq!(again.rows[0].message, page.rows[2].message);
         let patterns = store.patterns(&QueryRequest { query: Filter::default() }).unwrap().result;
         assert!(patterns.is_complete() && !patterns.result().is_empty());

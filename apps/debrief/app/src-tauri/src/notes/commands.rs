@@ -58,12 +58,15 @@ fn listed_paths(win: &WindowState) -> HashSet<String> {
 
 /// Which of `notes` resolve now. Blocking (asks the store).
 fn resolve(win: &WindowState, notes: &[Note]) -> Vec<NoteItem> {
-    let ids: Vec<EventId> = notes.iter().filter_map(|n| n.anchor.event_id()).map(EventId).collect();
+    let ids: Vec<EventId> = notes
+        .iter()
+        .filter_map(|n| n.anchor.event_id().and_then(|id| EventId::new(id).ok()))
+        .collect();
     let store = win.engine.opened();
     let found: HashSet<u64> = match (&store, ids.is_empty()) {
         (Some(s), false) => s
             .events(&EventsRequest { ids, group_by: Vec::new() })
-            .map(|found| found.rows.into_iter().map(|e| e.id.0).collect())
+            .map(|found| found.rows.into_iter().map(|e| e.id.get()).collect())
             .unwrap_or_default(),
         _ => HashSet::new(),
     };
@@ -96,7 +99,7 @@ fn fill(win: &WindowState, anchor: &Anchor) -> CmdResult<Anchor> {
             let store = win.engine.store()?;
             let mut ev = store
                 .events(&EventsRequest {
-                    ids: vec![EventId(*event_id)],
+                    ids: vec![EventId::new(*event_id).map_err(|e| CmdError::invalid(e.to_string()))?],
                     group_by: Vec::new(),
                 })?
                 .rows

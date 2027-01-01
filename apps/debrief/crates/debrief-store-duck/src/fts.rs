@@ -341,7 +341,7 @@ impl Fts {
         for (_ts, addr) in hits {
             let col = searcher.segment_reader(addr.segment_ord).fast_fields().u64("id")?;
             if let Some(id) = col.first(addr.doc_id) {
-                ids.push(EventId(id));
+                ids.push(EventId::new(id)?);
             }
         }
         Ok((count as u64, ids))
@@ -1284,7 +1284,7 @@ mod tests {
             let mut stmt = conn.prepare("SELECT id FROM events WHERE source = ? ORDER BY id").unwrap();
             stmt.query_map(params![source], |r| r.get::<_, u64>(0))
                 .unwrap()
-                .map(|r| EventId(r.unwrap()))
+                .map(|r| EventId::new(r.unwrap()).unwrap())
                 .collect()
         }
     }

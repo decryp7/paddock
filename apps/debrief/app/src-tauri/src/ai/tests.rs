@@ -159,10 +159,10 @@ fn proposal_samples_come_from_the_ui_or_the_selected_event() {
     assert_eq!((s.as_str(), f.as_str()), ("a\nb", "x.log"));
     assert_eq!(sample_of(store, None, Some("a".into()), None).unwrap().1, "sample.log");
     assert!(sample_of(store, None, Some("a".repeat(70_000)), None).is_err());
-    let (s, f) = sample_of(store, Some(EventId(0)), None, None).unwrap();
+    let (s, f) = sample_of(store, Some(EventId::from(0)), None, None).unwrap();
     assert!(!s.is_empty() && !f.is_empty(), "{f}");
     assert_eq!(
-        sample_of(store, Some(EventId(u64::from(u32::MAX))), None, None).unwrap_err().code,
+        sample_of(store, Some(EventId::from(u32::MAX)), None, None).unwrap_err().code,
         super::error::AiErrorCode::NotFound
     );
     assert_eq!(

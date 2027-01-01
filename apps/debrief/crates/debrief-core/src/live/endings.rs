@@ -227,7 +227,7 @@ mod tests {
     fn words(who: &str, event: u64, at: i64, level: Level) -> LastWords {
         LastWords {
             instance: who.into(),
-            event: EventId(event),
+            event: EventId::new(event).unwrap(),
             source: SourceId(0),
             at,
             level,

@@ -668,7 +668,7 @@ fn check_id_lists(p: &Pair) {
         .unwrap()
         .rows
         .iter()
-        .map(|r| r.id.0)
+        .map(|r| r.id.get())
         .collect();
     assert_eq!((ws_ids.len(), duck_ids.len()), (6, 6));
     for (ws_ql, duck_ql, n) in [

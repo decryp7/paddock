@@ -245,7 +245,7 @@ mod tests {
             };
             b.push(&ev, fields.iter().map(|(k, v)| (*k, FieldValue::Text(v)))).unwrap();
         }
-        b.finish().assign_ids(EventId(0)).unwrap()
+        b.finish().assign_ids(EventId::from(0)).unwrap()
     }
 
     #[test]

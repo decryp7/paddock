@@ -56,7 +56,7 @@ fn workspace_answers_context_progress_and_tail_options_through_the_trait() {
 
     let ctx = store
         .source_context(&ContextRequest {
-            record_id: EventId(2),
+            record_id: EventId::from(2),
             before: 1,
             after: 1,
         })

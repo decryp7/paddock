@@ -455,7 +455,7 @@ pub fn to_record(row: &BatchRow<'_>) -> Record {
         fields.insert(name.to_string(), json_value(value));
     }
     Record {
-        id: u32::try_from(row.id().0).unwrap_or(u32::MAX),
+        id: u32::try_from(row.id().get()).unwrap_or(u32::MAX),
         ts: row.ts(),
         level: level_of(row.level().get()),
         message: row.message().to_string(),
@@ -523,7 +523,7 @@ mod tests {
             })
         });
         b.push(&ev, fields).unwrap();
-        b.finish().assign_ids(EventId(9)).unwrap()
+        b.finish().assign_ids(EventId::from(9)).unwrap()
     }
 
     #[test]

@@ -5,7 +5,7 @@
 
 use crate::schema::{canonical_columns, parquet_from, READY};
 use crate::segments::SEGMENTS_DIR;
-use crate::{engine, lock, DuckStore};
+use crate::{engine, event_id, lock, DuckStore};
 use debrief_core::batch::{EventBatch, EventId, BATCH_ROWS};
 use debrief_core::ports::{Positions, StoreError, StoreResult, MAX_PAGE_ROWS};
 use duckdb::arrow::array::{RecordBatch, StructArray};
@@ -192,13 +192,13 @@ impl DuckStore {
         let rows = stmt
             .query_map(params![from, from.saturating_add(len)], |r| r.get::<_, u64>(0))
             .map_err(engine)?;
-        rows.map(|r| r.map(EventId).map_err(engine)).collect()
+        rows.map(event_id).collect()
     }
 
     /// The place of an event, if it has one.
     pub fn position_of(&self, id: EventId) -> StoreResult<Option<u64>> {
         let conn = self.inner.conn()?;
-        match conn.query_row("SELECT pos FROM ord WHERE id = ?", params![id.0], |r| r.get::<_, u64>(0)) {
+        match conn.query_row("SELECT pos FROM ord WHERE id = ?", params![id.get()], |r| r.get::<_, u64>(0)) {
             Ok(p) => Ok(Some(p)),
             Err(duckdb::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(engine(e)),
@@ -223,7 +223,7 @@ impl Positions for DuckStore {
 impl DuckStore {
     /// The sorted ids (at most [`MAX_PAGE_ROWS`]) and the segment files that hold them; `None` for none.
     fn files_for(&self, conn: &Connection, ids: &[EventId]) -> StoreResult<Option<(Vec<String>, Vec<u64>)>> {
-        let mut ids: Vec<u64> = ids.iter().map(|i| i.0).take(MAX_PAGE_ROWS).collect();
+        let mut ids: Vec<u64> = ids.iter().map(|i| i.get()).take(MAX_PAGE_ROWS).collect();
         ids.sort_unstable();
         ids.dedup();
         if ids.is_empty() {
@@ -262,9 +262,13 @@ impl DuckStore {
         );
         let mut stmt = conn.prepare(&sql).map_err(engine)?;
         let rows = stmt
-            .query_map([], |r| Ok((EventId(r.get::<_, u64>(0)?), r.get::<_, String>(1)?)))
+            .query_map([], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))
             .map_err(engine)?;
-        rows.map(|r| r.map_err(engine)).collect()
+        rows.map(|r| {
+            let (id, text) = r.map_err(engine)?;
+            Ok((event_id(Ok(id))?, text))
+        })
+        .collect()
     }
 
     /// The visible events with these ids, in id order, as batches (the second phase of a page: positions

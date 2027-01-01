@@ -299,7 +299,7 @@ mod tests {
         }
         fn write(&self, batch: PendingBatch) -> Result<()> {
             let first = self.next_id.fetch_add(batch.len() as u64, Ordering::SeqCst);
-            batch.assign_ids(EventId(first))?;
+            batch.assign_ids(EventId::new(first)?)?;
             Ok(())
         }
         fn finish_source(&self, _: &SourceReport) -> Result<()> {

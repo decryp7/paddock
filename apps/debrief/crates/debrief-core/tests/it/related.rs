@@ -78,7 +78,7 @@ impl Query for Port {
             p.rows
                 .into_iter()
                 .map(|r| EventView {
-                    id: EventId(u64::from(r.id)),
+                    id: EventId::from(r.id),
                     ts: r.ts,
                     ts_state: TsState::Parsed,
                     level: r.level,

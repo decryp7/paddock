@@ -414,7 +414,7 @@ fn hit(e: &EventView, words: &[String]) -> FindHit {
         }
     }
     FindHit {
-        id: e.id.0,
+        id: e.id.get(),
         ts: e.ts,
         level: e.level,
         source: e.source_name.clone(),
@@ -577,7 +577,7 @@ pub fn resolve_names(
     values.truncate(limit.clamp(1, MAX_VALUES));
     for v in values.iter_mut().take(EVIDENCE_MATCHES) {
         let found = store.read(&ReadQuery::first(value_filter(v), EVIDENCE_EVENTS).rows_only())?;
-        v.evidence = found.rows.iter().map(|e| e.id.0).collect();
+        v.evidence = found.rows.iter().map(|e| e.id.get()).collect();
     }
     Ok(Resolved {
         values,

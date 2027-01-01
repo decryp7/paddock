@@ -29,7 +29,7 @@ fn positions_follow_time_order_and_rows_come_by_id() {
     let ids = store.ids_at(1000, 300).unwrap();
     assert_eq!(ids, page.rows.iter().map(|r| r.id).collect::<Vec<_>>());
     assert_eq!(store.position_of(ids[7]).unwrap(), Some(1007));
-    assert_eq!(store.position_of(EventId(u64::MAX)).unwrap(), None);
+    assert_eq!(store.position_of(EventId::new(EventId::LIMIT - 1).unwrap()).unwrap(), None);
     let rows: Vec<EventId> = store
         .rows(&ids)
         .unwrap()

@@ -175,6 +175,7 @@ impl EventBatch {
             extra_values,
         };
         for row in 0..rows {
+            EventId::new(cols.id.value(row))?;
             if LevelCode::new(cols.level.value(row)).is_none() {
                 return Err(BatchError::Row {
                     row,

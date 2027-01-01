@@ -43,7 +43,7 @@ fn first_of(req: &PageQuery) -> Option<String> {
 
 /// The events that stand before (`<`) or after (`>`) this key.
 fn key_sql(key: &PageKey, side: &str) -> String {
-    let (ts, source, line, id) = (key.ts.unwrap_or(i64::MAX), key.source.0, key.ordinal, key.id.0);
+    let (ts, source, line, id) = (key.ts.unwrap_or(i64::MAX), key.source.0, key.ordinal, key.id.get());
     format!(
         "({TIME_KEY} {side} {ts} OR ({TIME_KEY} = {ts} AND (e.source {side} {source} OR (e.source = {source} AND (e.line {side} {line} \
          OR (e.line = {line} AND e.id {side} {id}))))))"
@@ -58,7 +58,9 @@ fn sought_sql(sought: Earlier) -> (String, String) {
             let ts = key.ts.unwrap_or(i64::MAX);
             let own = format!(
                 "e.id = {} AND {TIME_KEY} = {ts} AND e.source = {} AND e.line = {}",
-                key.id.0, key.source.0, key.ordinal
+                key.id.get(),
+                key.source.0,
+                key.ordinal
             );
             (key_sql(&key, "<"), own)
         }
@@ -91,7 +93,7 @@ impl Inner {
 
     /// The key of an event, whether a filter shows it or not.
     fn key_of(&self, conn: &Connection, id: EventId) -> StoreResult<Option<PageKey>> {
-        let found = conn.query_row("SELECT ts, source, line FROM events WHERE id = ?", params![id.0], |r| {
+        let found = conn.query_row("SELECT ts, source, line FROM events WHERE id = ?", params![id.get()], |r| {
             Ok(PageKey {
                 ts: r.get(0)?,
                 source: SourceId(r.get(1)?),
@@ -241,7 +243,7 @@ impl Inner {
         let (earlier, own) = match sought {
             None => (0, false),
             Some(Earlier::ThanKey(key)) if self.key_of(conn, key.id)? == Some(key) => {
-                let at = conn.query_row("SELECT pos FROM ord WHERE id = ?", params![key.id.0], |r| r.get(0));
+                let at = conn.query_row("SELECT pos FROM ord WHERE id = ?", params![key.id.get()], |r| r.get(0));
                 match at {
                     Ok(pos) => (pos, true),
                     Err(duckdb::Error::QueryReturnedNoRows) => return Err(StoreError::PlaceNotKnown),
@@ -285,7 +287,7 @@ impl Inner {
             ..Filter::default()
         };
         let (_, cq) = self.compile(&ctx, &q)?;
-        let ids: Vec<u64> = req.ids.iter().map(|i| i.0).collect();
+        let ids: Vec<u64> = req.ids.iter().map(|i| i.get()).collect();
         let found = self.views(&conn, &ctx, &ids, &cq)?;
         Ok(EventsReply::of(&req.ids, |id| found.get(&id).cloned()))
     }
@@ -293,7 +295,7 @@ impl Inner {
     /// The grid rows of `ids` (at most a page), in that order.
     fn rows_by_id(&self, conn: &Connection, ctx: &Ctx, ids: &[u64], cq: &CompiledQuery) -> StoreResult<Vec<EventView>> {
         let mut found = self.views(conn, ctx, ids, cq)?;
-        Ok(ids.iter().filter_map(|id| found.remove(&EventId(*id))).collect())
+        Ok(ids.iter().filter_map(|id| found.remove(&EventId::new(*id).ok()?)).collect())
     }
 
     /// The grid rows of those of `ids` that exist.

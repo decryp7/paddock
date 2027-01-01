@@ -123,7 +123,9 @@ fn values(rows: impl IntoIterator<Item = String>, columns: &str) -> Option<Strin
 
 /// Comma-separated ids (as `string_agg` gives them) parsed.
 fn ids(text: &str) -> Vec<EventId> {
-    text.split(',').filter_map(|s| s.trim().parse::<u64>().ok()).map(EventId).collect()
+    text.split(',')
+        .filter_map(|s| s.trim().parse().ok().and_then(|n| EventId::new(n).ok()))
+        .collect()
 }
 
 fn column<T: 'static>(rb: &RecordBatch, i: usize) -> StoreResult<&T> {
@@ -399,7 +401,7 @@ impl AnomalyInputs for SqlInputs<'_> {
             for row in 0..rb.num_rows() {
                 let line = Line {
                     ts: ts.value(row),
-                    id: EventId(id.value(row)),
+                    id: EventId::new(id.value(row)).map_err(engine)?,
                     source: SourceId(source.value(row)),
                     level: Level::ALL[usize::from(level.value(row)).min(5)],
                     trigger: (!message.is_null(row)).then(|| message.value(row)),
@@ -617,7 +619,8 @@ impl AnomalyInputs for SqlInputs<'_> {
                     if let Some((_, series)) = &mut current {
                         for (s, v) in series.iter_mut().zip(&vs) {
                             if !v.is_null(row) {
-                                s.points.push((ts.value(row), v.value(row), EventId(id.value(row))));
+                                s.points
+                                    .push((ts.value(row), v.value(row), EventId::new(id.value(row)).map_err(engine)?));
                             }
                         }
                     }
@@ -682,7 +685,8 @@ impl AnomalyInputs for SqlInputs<'_> {
                     current = Some((key, series));
                 }
                 if let Some((_, s)) = &mut current {
-                    s.points.push((ts.value(row), v.value(row), EventId(id.value(row))));
+                    s.points
+                        .push((ts.value(row), v.value(row), EventId::new(id.value(row)).map_err(engine)?));
                 }
             }
             Ok(())
@@ -702,7 +706,7 @@ mod tests {
     fn helpers_build_values_and_parse_id_lists() {
         assert_eq!(values(Vec::<String>::new(), "a"), None);
         assert_eq!(values(["1, 2".to_string()], "a, b").as_deref(), Some("(VALUES (1, 2)) AS v(a, b)"));
-        assert_eq!(ids("3,4, x,99999999999"), [3, 4, 99_999_999_999].map(EventId));
+        assert_eq!(ids("3,4, x,99999999999"), [3, 4, 99_999_999_999].map(|n| EventId::new(n).unwrap()));
         assert!(ids("").is_empty());
     }
 

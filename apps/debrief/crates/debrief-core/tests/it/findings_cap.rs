@@ -15,7 +15,7 @@ fn anomaly(kind: AnomalyKind, i: i64, score: f64) -> Anomaly {
         span: TimeSpan::holding(i * 1000, i * 1000 + 500),
         score,
         message: format!("anomaly {i}"),
-        sample_ids: vec![EventId(i as u64)],
+        sample_ids: vec![EventId::new(i as u64).unwrap()],
     }
 }
 

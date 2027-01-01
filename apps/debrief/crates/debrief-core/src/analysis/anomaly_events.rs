@@ -420,7 +420,7 @@ mod tests {
             },
             1_234,
         );
-        assert_eq!((slim.id(), slim.ts(), slim.level()), (EventId(7), Some(1_234), Level::Error));
+        assert_eq!((slim.id(), slim.ts(), slim.level()), (EventId::from(7), Some(1_234), Level::Error));
         assert_eq!(slim.message(), "request failed", "errors keep their message");
         assert_eq!(slim.exception(), Some(""), "only whether there is an exception is kept");
         // What no detector reads is gone, not guessed.
@@ -493,7 +493,7 @@ mod tests {
             bucket: 10,
             buckets: 3,
         };
-        let ids = |ids: &[u64]| ids.iter().copied().map(EventId).collect::<Vec<_>>();
+        let ids = |ids: &[u32]| ids.iter().copied().map(EventId::from).collect::<Vec<_>>();
         let first = inputs.bucket_ids(&layout, &[(0, 0), (1, 2)], 3).unwrap();
         assert_eq!(first, vec![ids(&[0, 1]), ids(&[2, 3, 4])]);
         // The same layout and size again is answered from the cache, whatever buckets are asked for.
