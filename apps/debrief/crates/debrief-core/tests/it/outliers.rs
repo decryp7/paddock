@@ -280,7 +280,7 @@ fn every_field_with_too_many_values_is_named() {
 
 #[test]
 fn the_window_is_a_filter_the_subset_narrows_and_the_candidate_fields_are_capped() {
-    // 70 fields with two values each, errors on every fifth event.
+    // 70 fields with two values each, and the source, errors on every fifth event.
     let mut text = String::new();
     for i in 0..60 {
         let fields: Vec<String> = (0..70)
@@ -300,7 +300,7 @@ fn the_window_is_a_filter_the_subset_narrows_and_the_candidate_fields_are_capped
     assert_eq!((report.subset_total, report.rest_total), (12, 48));
     assert_eq!(report.fields_checked, debrief_core::analysis::outliers::MAX_FIELDS);
     let cuts = said(&report);
-    assert!(cuts.contains(&("fields".into(), 60, Total::Exact { n: 70 })), "{cuts:?}");
+    assert!(cuts.contains(&("fields".into(), 60, Total::Exact { n: 71 })), "{cuts:?}");
     assert!(!report.outliers.result().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
