@@ -425,7 +425,7 @@ pub(crate) mod started {
         // The form that the updater reads: the whole file of minisign in base64. (On macOS `base64` ends with a line break.)
         assert_eq!(
             job.read("work/packages/Dyno_1.2.3_amd64.deb.sig").trim_end(),
-            "c2lnbmF0dXJlIG9mIFBhZGRvY2sgRHlub18xLjIuM19hbWQ2NC5kZWIK"
+            "c2lnbmF0dXJlIG9mIER5bm9fMS4yLjNfYW1kNjQuZGViCg=="
         );
         // Nobody else can read the key, and no program finds it or the password in its environment, or in the log.
         assert!(job.read("rights").lines().all(|l| l == "-rw-------"), "{}", job.read("rights"));
