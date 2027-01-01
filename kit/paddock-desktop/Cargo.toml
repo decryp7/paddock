@@ -14,7 +14,7 @@ doctest = false
 test-reads = ["kit/sample/src/**"]
 
 [features]
-test-support = ["dep:paddock-testkit", "paddock-health/test-support", "paddock-jobs/test-support", "paddock-kit/test-support"]
+test-support = ["dep:paddock-testkit", "paddock-health/test-support", "paddock-jobs/test-support", "paddock-kit/test-support", "paddock-log/test-support"]
 leak-detection = ["test-support", "paddock-kit/leak-detection"]
 
 [dependencies]

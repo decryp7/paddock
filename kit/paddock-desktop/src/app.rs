@@ -185,6 +185,12 @@ impl Program {
         self.life.mode()
     }
 
+    /// The folder for this run's own state. Ask for it in `start`: the person may choose safe mode after a fault, and that has a folder of its
+    /// own.
+    pub fn state_folder(&self) -> &Path {
+        self.life.dir()
+    }
+
     /// How the last run ended, as far as it can be known.
     pub fn previous_run(&self) -> PreviousRun {
         self.life.previous_run()
@@ -297,6 +303,7 @@ impl Program {
         }
         let first = self.first.take();
         let first_asked = self.open.not_opened.clone();
+        let log = self.log.clone();
         cx.set_global(self);
         let (told, mut held) = first.map(|First { told, held }| (told, held)).unzip();
         cx.on_app_quit(move |cx| {
@@ -312,6 +319,9 @@ impl Program {
         let started = start(cx);
         if let Ok(showing) = &started {
             not_opened::tell(&first_asked, cx);
+            if let Some(log) = log {
+                crate::logging::watch(log, cx);
+            }
             crash::close_after(showing.clone(), cx);
         }
         let failure = started.as_ref().err().map(|e| SharedString::from(format!("{e:#}")));
