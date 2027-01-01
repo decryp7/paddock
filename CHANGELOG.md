@@ -14,6 +14,11 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-run`: `cargo deny check` compiles nothing and no longer waits. `cargo install` compiles and waits.
 - `dev check dropped-errors` waits for room itself before its Clippy, so it does so beside another step of CI (`ci step --beside`), on the Mac and when it is called by hand.
 
+### The build folder of single test runs is emptied once a day (roadmap 1971)
+
+- `conformance/ci/kept-folders.txt`: `target-run-test-<slot>` goes whole with the first job after the day on which it was made, on the Mac and the Windows PC (decision of 1 January
+  2027). It holds only build output that is made again. A folder whose slot another job holds stays, and no other build folder goes this way.
+
 ### One file that was packed as `.xz` (roadmap 2033)
 
 - `paddock-archive`: `expand_xz(archive, dest, limits, control)` unpacks it beside `dest` and moves it there when it is complete, so an old file stays until then.
