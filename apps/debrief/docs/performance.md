@@ -698,6 +698,26 @@ some fields; "n/s" means the source does not state them.
 
 ## Results history: build and link times (newest first)
 
+### 2027-01-01, a second build of the app without a change (branch `feat/debrief-first`, roadmap 1115)
+
+- **Cause:** `app/src-tauri/build.rs` named `../../.git/HEAD`, a file that is missing since the monorepo, so Cargo ran the script and compiled
+  the app again at every build. It also put the short commit into the compile key. The script is gone; a release gives its commit in
+  `PADDOCK_BUILD_COMMIT`, as for Dyno, and every other build says "development build".
+- **Commit:** 67100f79fd with the old script; the same with the repair. "After a commit" is 7eb8fa441f, which changes no file of Debrief.
+- **Machine:** Mac mini M4 Pro, 14 cores, 64 GB; rustc 1.100.0
+- **Load:** 1-minute load 11 to 31, from other work on the Mac; each number is one build or two, so read them as sizes
+- **Build:** debug (`dev`), incremental, one build folder, the dependencies built before
+- **Command:** in `apps/debrief`: `../../dev run -- cargo build --config "build.target-dir='<folder>'" --locked -p debrief-app`, several times in a row
+- **Numbers** (Cargo's own "Finished" time):
+
+  | Measure | Old script | Repair | Budget | Verdict |
+  |---|---|---|---|---|
+  | Build again, nothing changed | 1.87 s, 1.83 s; 1 package compiled | 0.19 s, 0.17 s; none compiled | none | adopt |
+  | Build after a commit that changes nothing of Debrief | 2.04 s; 1 package compiled | 0.17 s; none compiled (after the commit of the repair itself) | none | adopt |
+
+- **Memory measure:** not measured (build time only)
+- **Not measured:** the gain in CI, where nothing is incremental and the shared cache can answer for the app's package now.
+
 ### 2026-10-29, incremental rebuild and link time (docs/link-time)
 
 - **Commit:** cae1649f9 (origin/main) plus local, uncommitted experiment edits (crate type, a dev `dylib` crate); research
