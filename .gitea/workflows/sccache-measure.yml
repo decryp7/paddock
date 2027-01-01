@@ -20,4 +20,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Measure
-        run: bash .measure/sccache.sh
+        run: nice -n 19 bash .measure/sccache.sh # behind everything else on this machine; the hits don't depend on the time
