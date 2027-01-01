@@ -243,7 +243,7 @@ fn made(root: &Path, patterns: &[String], until: Instant) -> Vec<Made> {
         files.extend(found.into_iter().map(|file| (asked.clone(), file)));
     }
     let sum = |file: &Path| -> Sum {
-        let sha = crate::release_isolation::crates::sha256_file(file).map_err(|e| e.to_string())?;
+        let sha = crate::ci_setup_rust::sha256_file(file).map_err(|e| e.to_string())?;
         Ok((file.metadata().map_err(|e| e.to_string())?.len(), sha))
     };
     out.extend(measured(files, sum, until));

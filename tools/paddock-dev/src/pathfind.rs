@@ -2,10 +2,6 @@
 //! extensions, never through the parent's `PATH`. The platform is a parameter so that every OS tests both behaviours.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-/// This file's own text, for source audits of its users (rule 79: read through the owner's export).
-#[cfg(test)]
-pub(crate) const SOURCE: &str = include_str!("pathfind.rs");
-
 use paddock_env::{There, there};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

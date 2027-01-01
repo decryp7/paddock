@@ -490,7 +490,6 @@ mod tests {
             "tools/paddock-dev/src/env_health/tests.rs",
             "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
             "tools/paddock-dev/tests/it/ci_isolation.rs",
-            "tools/paddock-dev/src/release_isolation/setup.rs",
             "tools/paddock-dev/src/ci_host/cleanup.rs",
             "tools/paddock-dev/src/ci_host/phase.rs",
             "tools/paddock-dev/src/land/slot/tests.rs",

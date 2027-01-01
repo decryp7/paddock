@@ -11,7 +11,7 @@
 pub mod raise;
 
 use crate::fan_out::held;
-use crate::release_isolation::pathfind::{extensions, find_program};
+use crate::pathfind::{extensions, find_program};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{Limits, command, run_bounded};
 use serde_json::{Value, json};

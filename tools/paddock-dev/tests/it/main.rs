@@ -141,7 +141,6 @@ mod ported;
 mod pre_push;
 mod process_env;
 mod recorded;
-mod release_isolation;
 mod removed_names;
 mod repo_graph_net;
 mod report_only_ends;

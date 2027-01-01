@@ -33,6 +33,15 @@ server and the apps are one person's. If others may push branches one day, this 
 It departs from two rules of the engineering playbook. ER-8 says that a tag runs every check fresh: the checks still run fresh, what they run is compiled from the cache. ER-51 says that a shared
 cache never replaces a trusted entry with an untrusted one: here nobody checks who wrote an entry.
 
+## The check that goes
+
+Decision of 1 January 2027: `./dev ci release-isolation setup|record|verify` (§5, work packages WP-1a and WP-2; [amendment of 2026-11-10](0085-2026-11-10-rust-tool.md)) is taken out. No workflow ever
+called it, and it would have refused the compile cache. What it was to prove is held in this way:
+
+- new, empty folders for the build and for `./dev`: `./dev ci build-folder` and `dev` make them and refuse one that holds something (rule 78, each with its test);
+- the kept crates of a Linux lane: compared with `Cargo.lock` before a build reads them (`ci_host/registry_cache.rs`);
+- nothing checks any more that no cargo, git or npm settings come from outside the tag. Nothing did before either, because the check never ran.
+
 ## What it saves, and what it doesn't yet
 
 The release's job on Linux took 52 minutes on 1 January 2027, its tests 4 of them (roadmap 2064); the rest is mostly compiling. Not measured yet with the cache: the first rehearsal
