@@ -404,10 +404,7 @@ impl PluginsDir {
         let m = &pkg.manifest;
         let dir = self.plugin_dir(m.id.as_str())?;
         let folder = format!("v-{}-{}", m.version, &digest[..8.min(digest.len())]);
-        let staging = dir.join(format!(".staging-{}", self.clock.wall_ms()));
-        if let There::NotKnown(why) = there(std::fs::remove_dir_all(&staging)) {
-            return Err(io(why));
-        }
+        let staging = paddock_env::new_folder(&dir, ".staging-").map_err(io)?;
         std::fs::create_dir_all(staging.join("bin")).map_err(io)?;
         std::fs::create_dir_all(dir.join("data")).map_err(io)?;
         let program = m.binary_file(host_target());

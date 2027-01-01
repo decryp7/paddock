@@ -159,7 +159,13 @@ fn install(step: &mut Step<'_>, pin: &Pin, asset: &Asset, dest: &Path, tools: &P
     let archive = format!("cargo-nextest-{}-{}", pin.version, asset.archive);
     let url = format!("{}/cargo-nextest-{}/{archive}", pin.base_url, pin.version);
     // A work folder of this job inside the shared tools folder (never the user's temp folder, ER-14).
-    let work = tools.join(format!(".download-{}", std::process::id()));
+    let work = match paddock_env::new_folder(tools, ".download-") {
+        Ok(work) => work,
+        Err(e) => {
+            let cause = format!("cannot make a folder in {}: {e}", tools.display());
+            return Err(fail_plain(step, &cause, "check the CI home's permissions and free space."));
+        }
+    };
     let home_dir = step.var("HOME").or_else(|| step.var("USERPROFILE")).map(PathBuf::from);
     let result = install_in(step, pin, asset, dest, &work, &archive, &url);
     if let Err(e) = safe_remove::remove_under(tools, &work, home_dir.as_deref()) {

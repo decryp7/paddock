@@ -61,6 +61,19 @@ a commit needs neither Node nor code that compiles; without it `./dev` of the wo
 is pushed, so run it from a checkout of `origin/main`, without `--local`. Nothing runs it by itself. Until it has run, the older hook starts the worktree's own
 tool. That tool refuses a red proof only when its branch already holds this change (roadmap 1810); an older branch is still checked by its own tool.
 
+## Tab completion in your own shell
+
+`./dev completion zsh` prints what zsh needs to complete `./dev`: commands, options, the numbers of the roadmap with their titles, branches
+and the newest CI runs (those need `GITEA_TOKEN`). It changes no file of yours. Try it in one terminal, from the repository:
+
+```sh
+eval "$(./dev completion zsh)"
+```
+
+To keep it, write it into a file of your own and read that file in your `.zshrc`, behind the line with `compinit`. Tab asks the copy of the
+tool that `./dev hooks install` put into the repository, so it never starts a build; after new commands have landed, run that again.
+To take it back, close the terminal, or delete your file and its line in `.zshrc`.
+
 ## Where things live
 
 Code, scripts and docs never name a disk (rule 40): a disk gets renamed or replaced, and a hard-coded path then goes

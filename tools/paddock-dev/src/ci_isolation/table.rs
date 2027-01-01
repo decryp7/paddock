@@ -55,9 +55,39 @@ impl Layout {
     }
 }
 
+/// A kept folder that goes whole with the first job after the day on which it was made: a `# daily: <layout> delete=on|off` line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Daily {
+    /// The one folder of a slot: a path under the CI home with `{slot}` and no other placeholder.
+    pub layout: String,
+    /// Off: the job only says what would go.
+    pub delete: bool,
+}
+
+impl Daily {
+    fn parse(text: &str) -> Result<Daily, String> {
+        let (layout, delete) = match *text.split_whitespace().collect::<Vec<_>>() {
+            [layout, "delete=on"] => (layout, true),
+            [layout, "delete=off"] => (layout, false),
+            _ => return Err(format!("'{}' is not `<folder> delete=on|off`", text.trim())),
+        };
+        if !layout.contains("{slot}") || layout.replace("{slot}", "").contains(['{', '*', '?']) {
+            return Err(format!(
+                "'{layout}' must name one folder of each slot: with {{slot}}, and nothing else left open"
+            ));
+        }
+        Ok(Daily {
+            layout: layout.to_string(),
+            delete,
+        })
+    }
+}
+
 /// The parsed `kept-folders.txt`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Kept {
+    /// The folders that go every day.
+    pub daily: Vec<Daily>,
     /// The current layouts, in file order.
     pub layouts: Vec<Layout>,
     /// Retired layouts: `# retired: <layout> <date>` comment lines. Folders that match one and no current layout are removed once.
@@ -115,13 +145,16 @@ pub fn parse_kept(text: &str) -> Result<Kept, String> {
         let fields: Vec<&str> = line.split_whitespace().collect();
         let Some(first) = fields.first() else { continue };
         if first.starts_with('#') {
-            // `# retired: <layout> <date>`
-            if let Some(rest) = line.trim_start().strip_prefix('#')
-                && let Some(rest) = rest.trim_start().strip_prefix("retired:")
+            let rule = line.trim_start().strip_prefix('#').unwrap_or_default().trim_start();
+            if let Some(rest) = rule.strip_prefix("retired:")
                 && let Some(layout) = rest.split_whitespace().next()
             {
                 check(layout)?;
                 kept.retired.push(layout.to_string());
+            }
+            if let Some(rest) = rule.strip_prefix("daily:") {
+                let daily = Daily::parse(rest).map_err(|why| format!("kept-folders.txt line {number}: {why}. Fix the line."))?;
+                kept.daily.push(daily);
             }
             continue;
         }
@@ -140,6 +173,17 @@ pub fn parse_kept(text: &str) -> Result<Kept, String> {
                 unused,
             });
         }
+    }
+    // A name that no layout makes would never be found, and nobody would notice.
+    if let Some(daily) = kept
+        .daily
+        .iter()
+        .find(|daily| !kept.matches_current(&daily.layout.replace("{slot}", "s1"), 1))
+    {
+        return Err(format!(
+            "kept-folders.txt: no `slot` line makes a folder like the daily one '{}'. Fix its name.",
+            daily.layout
+        ));
     }
     Ok(kept)
 }
@@ -317,6 +361,32 @@ mod tests {
         let e = parse_kept("# retired: target-{name}-{os}-{slot} 2026-11-10\n").unwrap_err();
         assert!(e.contains("line 1") && e.contains("{os}"), "{e}");
         assert!(parse_kept("a {name} slot\n").is_ok());
+    }
+
+    #[test]
+    fn a_daily_folder_is_read_strictly_and_has_to_be_one_that_a_line_makes() {
+        let read = |line: &str| parse_kept(&format!("# daily: {line}\r\ntarget target-{{name}}-{{slot}} slot\r\n")).map(|k| k.daily);
+        let daily = |delete| {
+            Ok(vec![Daily {
+                layout: "target-run-test-{slot}".into(),
+                delete,
+            }])
+        };
+        assert_eq!(read("target-run-test-{slot} delete=on"), daily(true));
+        assert_eq!(read("target-run-test-{slot} delete=off"), daily(false));
+        for wrong in [
+            "",
+            "target-run-test-{slot}",
+            "target-run-test-{slot} delete=yes",
+            "target-run-test-{slot} delete=on today",
+            "target-run-test delete=on",
+            "target-{name}-{slot} delete=on",
+            "target-*-{slot} delete=on",
+            "tarket-run-test-{slot} delete=on",
+        ] {
+            let e = read(wrong).unwrap_err();
+            assert!(e.contains("kept-folders.txt") && e.contains("Fix"), "{wrong}: {e}");
+        }
     }
 
     /// What decides about a delete is read strictly: a word that is none of the known ones is refused, never taken for "off" or "on".

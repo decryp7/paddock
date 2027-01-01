@@ -207,8 +207,8 @@ pub trait Machine {
     fn copy(&self, from: &Path, to: &Path) -> Result<(), String>;
     /// Reads a text file.
     fn read(&self, path: &Path) -> Result<String, String>;
-    /// Makes a folder.
-    fn make_dir(&self, dir: &Path) -> Result<(), String>;
+    /// Makes a folder in `parent` that nobody else has.
+    fn new_folder(&self, parent: &Path) -> Result<PathBuf, String>;
 }
 
 /// Tries `remove` until the folder is `gone`, with pauses that together last as long as anything of ours is waited for: whoever holds the folder
@@ -388,9 +388,9 @@ fn swept(machine: &dyn Machine, out: &mut dyn Write) -> Result<Swept, Report> {
     Err(Report::new(json!({"outcome": outcome}), failure_text(&s)).with_exit(exit))
 }
 
-/// The variables of a prepared run: the programs, the fake installer and the three signatures, as files under `out`.
-fn prepare_inputs(machine: &dyn Machine, root: &Path, out: &Path) -> Result<BTreeMap<String, String>, String> {
-    machine.make_dir(out)?;
+/// The variables of a prepared run: the programs, the fake installer and the three signatures, as files in a new folder below `temp`.
+fn prepare_inputs(machine: &dyn Machine, root: &Path, temp: &Path) -> Result<BTreeMap<String, String>, String> {
+    let out = &machine.new_folder(temp)?;
     let built = |text: &str, name: &str, kind: &str| {
         artifact_from(text, name, kind)
             .map(PathBuf::from)
@@ -468,7 +468,7 @@ pub fn prepare(
     env: &HashMap<String, String>,
     os: &str,
     root: &Path,
-    out_dir: &Path,
+    temp: &Path,
     write_env: &mut dyn FnMut(&str) -> Result<(), String>,
     out: &mut dyn Write,
 ) -> Report {
@@ -478,7 +478,7 @@ pub fn prepare(
     if let Err(why) = swept(machine, out) {
         return why;
     }
-    match prepare_inputs(machine, root, out_dir).and_then(|vars| {
+    match prepare_inputs(machine, root, temp).and_then(|vars| {
         write_env(&env_lines(&vars))?;
         Ok(vars)
     }) {
@@ -669,8 +669,8 @@ impl Machine for Real {
         std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    fn make_dir(&self, dir: &Path) -> Result<(), String> {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
+    fn new_folder(&self, parent: &Path) -> Result<PathBuf, String> {
+        paddock_env::new_folder(parent, "paddock-setup-tests-").map_err(|e| format!("a folder in {}: {e}", parent.display()))
     }
 }
 
@@ -697,7 +697,6 @@ pub fn command(a: &SetupWindowsTestsArgs) -> Result<Report, CliError> {
         Step::Clean => clean(&real, &env, os, &mut stdout),
         Step::Prepare => {
             let temp = env.get("RUNNER_TEMP").or_else(|| env.get("TEMP")).cloned().unwrap_or_default();
-            let out_dir = PathBuf::from(temp).join(format!("paddock-setup-tests-{}", std::process::id()));
             let github_env = env.get("GITHUB_ENV").cloned();
             let mut write_env = |lines: &str| -> Result<(), String> {
                 let file = github_env.as_deref().ok_or("GITHUB_ENV is not set: this step runs in a job")?;
@@ -708,7 +707,7 @@ pub fn command(a: &SetupWindowsTestsArgs) -> Result<Report, CliError> {
                     .map_err(|e| format!("{file}: {e}"))?;
                 f.write_all(lines.as_bytes()).map_err(|e| format!("{file}: {e}"))
             };
-            prepare(&real, &env, os, &root, &out_dir, &mut write_env, &mut stdout)
+            prepare(&real, &env, os, &root, Path::new(&temp), &mut write_env, &mut stdout)
         }
     })
 }
@@ -872,8 +871,9 @@ mod tests {
                 .cloned()
                 .unwrap_or_else(|| format!("KEY-{}", path.file_name().unwrap().to_string_lossy())))
         }
-        fn make_dir(&self, _dir: &Path) -> Result<(), String> {
-            Ok(())
+        fn new_folder(&self, parent: &Path) -> Result<PathBuf, String> {
+            self.log(format!("new folder in {}", parent.display()));
+            Ok(parent.to_path_buf())
         }
     }
 
@@ -903,7 +903,21 @@ mod tests {
             assert_eq!(r.exit, Exit::NotMeasured, "{os} {env:?}");
             assert!(r.text.starts_with("::error::not measured:"), "{}", r.text);
             assert!(out.is_empty());
-            assert!(m.calls.borrow().is_empty(), "no sweep step ran: {:?}", m.calls.borrow());
+            let prepared = prepare(
+                &m,
+                &env,
+                os,
+                Path::new("R"),
+                Path::new("O"),
+                &mut |_| unreachable!(),
+                &mut Vec::new(),
+            );
+            assert_eq!(prepared.exit, Exit::NotMeasured, "{os} {env:?}");
+            assert!(
+                m.calls.borrow().is_empty(),
+                "no step ran, no folder was made: {:?}",
+                m.calls.borrow()
+            );
             assert_eq!(m.folders.borrow().len(), 2);
         }
     }
@@ -1122,8 +1136,8 @@ mod tests {
             fn read(&self, p: &Path) -> Result<String, String> {
                 self.0.read(p)
             }
-            fn make_dir(&self, d: &Path) -> Result<(), String> {
-                self.0.make_dir(d)
+            fn new_folder(&self, d: &Path) -> Result<PathBuf, String> {
+                self.0.new_folder(d)
             }
         }
         let m = Broken(Fake::new());

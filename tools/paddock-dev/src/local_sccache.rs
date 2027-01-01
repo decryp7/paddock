@@ -1351,22 +1351,13 @@ pub fn install_from(bin: &Path, base: &str, target: &str, ext: &str, sha256: &st
             "the pinned release for this OS is a .{ext}, which the local install does not unpack yet"
         ));
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let work = bin
-        .parent()
-        .ok_or("the install path has no folder")?
-        .join(format!(".dl-{}-{nanos:x}", std::process::id()));
+    let beside = bin.parent().ok_or("the install path has no folder")?;
+    let work = paddock_env::new_folder(beside, ".dl-").map_err(|e| format!("cannot make a folder in {}: {e}", beside.display()))?;
     // The owner record lets `safe_remove` prove the folder is ours, so the removal at the end is allowed (and never silently refused).
-    std::fs::create_dir_all(&work)
-        .map_err(|e| format!("cannot make {}: {e}", work.display()))
-        .and_then(|()| {
-            crate::disk::record::write(
-                &work,
-                &crate::disk::record::Record::new(crate::disk::record::Kind::Build, "dev:sccache-install"),
-            )
-        })?;
+    crate::disk::record::write(
+        &work,
+        &crate::disk::record::Record::new(crate::disk::record::Kind::Build, "dev:sccache-install"),
+    )?;
     let parent = work.parent().map(Path::to_path_buf).unwrap_or_default();
     let done = (|| {
         let name = format!("sccache-v{SCCACHE_VERSION}-{target}");

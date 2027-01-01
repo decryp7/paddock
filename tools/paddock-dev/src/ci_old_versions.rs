@@ -44,8 +44,9 @@ pub struct OldVersionsArgs {
 /// What the command needs from git: one place to run it, so a test can use a real local repository.
 type Env = HashMap<String, String>;
 
-/// What the checks read beyond this module's own points: the ids for the checkout at the path and its merge base.
-pub type MoreIds<'a> = &'a dyn Fn(&std::path::Path, &str) -> Result<BTreeSet<String>, String>;
+/// What the checks read beyond this module's own points: the ids for the checkout at the path and its merge base. What takes long is told in
+/// the log it is given.
+pub type MoreIds<'a> = &'a dyn Fn(&std::path::Path, &str, &mut dyn Write) -> Result<BTreeSet<String>, String>;
 
 /// `dev ci old-versions` in the current folder.
 pub fn run(a: &OldVersionsArgs, more: MoreIds<'_>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
@@ -173,7 +174,7 @@ fn needed(env: &Env, base: &str, more: MoreIds<'_>, log: &mut dyn Write) -> Resu
         ids.extend(raw_ids(&register, true));
     }
     // 5. what an undo is judged by
-    ids.extend(more(std::path::Path::new("."), &mb).map_err(|why| {
+    ids.extend(more(std::path::Path::new("."), &mb, log).map_err(|why| {
         (
             format!("old-versions: cannot list the commits this branch may undo: {why}."),
             "read git's message above and rerun the job once.".to_string(),

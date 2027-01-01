@@ -272,8 +272,8 @@ impl Cache {
     /// Stores the folders of `tree` as the entry `name`: clones them into a staging folder, writes `entry.json` last and renames the
     /// staging folder into place.
     fn store(&self, name: &str, roots: &[String], markers: Markers<'_>, tree: &Path) -> Result<(), String> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let staging = self.root.join(format!(".staging-{name}-{}-{nanos:x}", std::process::id()));
+        let staging = paddock_env::new_folder(&self.root, &format!(".staging-{name}-"))
+            .map_err(|e| format!("cannot make a folder in {}: {e}", self.root.display()))?;
         let payload = staging.join("payload");
         let made = (|| {
             for rel in roots {
