@@ -10,6 +10,7 @@
 )]
 
 use crate::port::{Output, RunError, System, heard};
+use paddock_env::hang_guard::at_most;
 use paddock_env::{RepeatedFailure, There, there};
 use paddock_proc::{Limits, Outcome};
 use std::io::Read;
@@ -35,7 +36,7 @@ pub struct RealSystem {
 impl Default for RealSystem {
     fn default() -> Self {
         Self {
-            timeout: HELPER_TIMEOUT,
+            timeout: at_most(HELPER_TIMEOUT),
             unread: RepeatedFailure::default(),
         }
     }

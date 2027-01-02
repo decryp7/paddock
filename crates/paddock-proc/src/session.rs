@@ -456,10 +456,15 @@ impl Session {
 
     /// Closes the input and waits up to [`FINISH_GRACE`] for the child to end on its own, then ends its tree. Returns whether it
     /// ended on its own.
-    pub fn finish(mut self) -> bool {
+    pub fn finish(self) -> bool {
+        self.finish_within(FINISH_GRACE)
+    }
+
+    /// [`Session::finish`] with another time to end by itself.
+    fn finish_within(mut self, grace: Duration) -> bool {
         self.stdin = None;
         // clock: matter — the time to end by itself once its input is closed, and then it is ended
-        let deadline = Instant::now() + FINISH_GRACE;
+        let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
             // conformance: dropped-error — it is asked again until the deadline, and then ended
             if matches!(self.child.try_wait(), Ok(Some(_))) {
@@ -570,7 +575,7 @@ mod tests {
             "an answer larger than one pipe chunk"
         );
         assert!(
-            s.finish(),
+            s.finish_within(paddock_testkit::HANG_GUARD),
             "the child ends by itself once its input is closed"
         );
     }

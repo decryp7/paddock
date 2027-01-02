@@ -2,6 +2,7 @@
 
 use super::{GUARDIAN_ENV, LOG_ENV};
 use crate::ProcessId;
+use paddock_env::hang_guard::at_most;
 use paddock_env::{There, there};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -292,16 +293,9 @@ fn start(args: &[OsString], me: ProcessId) -> std::io::Result<Running> {
     let mut child = cmd.spawn()?;
     // Our copy of the ready pipe's write end goes with the command, so a guardian that ends gives end of file.
     drop(cmd);
-    // A test that holds the guardian at its gate waits as long as the kit's hang guard, so a loaded machine cannot end the wait
-    // first and make the test pass for the wrong reason (review round 2, P2-F).
-    #[cfg(test)]
-    let bound = if std::env::var_os(GATE_ENV).is_some() {
-        paddock_testkit::wait::HANG_GUARD
-    } else {
-        SERVING_BOUND
-    };
-    #[cfg(not(test))]
-    let bound = SERVING_BOUND;
+    // In a test a late answer is an answer: a loaded machine cannot end the wait first and make the test pass or fail for the wrong reason
+    // (review round 2, P2-F).
+    let bound = at_most(SERVING_BOUND);
     match serving(ready, bound) {
         Serving::Yes => log::info!(
             "Started the orphan guardian (pid {}) for this process's supervised children; it serves after {} ms; its log is {}",
