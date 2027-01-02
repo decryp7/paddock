@@ -646,7 +646,7 @@ fn cli_prints_plan_and_bundle() {
     let run = |args: &[&str]| -> (Result<(), (i32, String)>, String) {
         let mut buf = Vec::new();
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        let r = debrief_collect::cli::run(&args, &mut buf, || Ok(out.path().join("notes")));
+        let r = debrief_collect::cli::run(&args, &mut buf, || Ok(paddock_testkit::part_notes(out.path().join("notes"))));
         (r, String::from_utf8(buf).unwrap())
     };
     let (r, o) = run(&["--print-default-plan"]);
@@ -755,4 +755,43 @@ fn binary_runs_end_to_end() {
     let bad = TestCommand::new(exe).arg("--nope").output().unwrap();
     assert_eq!(bad.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("debrief-collect:"));
+}
+
+/// The program with its own notes: it makes their folder, and leaves none when its bundle is in place.
+#[cfg(debug_assertions)] // a release build takes no other folder than the account's
+#[test]
+fn the_program_keeps_its_notes_in_its_own_folder() {
+    let d = logs_dir();
+    let plan = d.path().join("plan.json");
+    fs::write(&plan, plan_for(d.path(), "").tap_json()).unwrap();
+    // A name that nobody has: the program makes the folder, because its guard lets it clean up only what it made itself.
+    let home = d.path().with_extension("home");
+    let run = TestCommand::new(env!("CARGO_BIN_EXE_debrief-collect"))
+        .env("DEBRIEF_COLLECT_HOME", &home)
+        .arg("--plan")
+        .arg(&plan)
+        .arg("--out")
+        .arg(home.join("bundles"))
+        .output()
+        .unwrap();
+    let (said, complained) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success(), "{:?}: {complained}", run.status);
+    assert!(Path::new(said.trim()).is_file(), "{said}");
+    let notes: Vec<_> = walk(&home)
+        .into_iter()
+        .filter(|p| p.iter().any(|part| part == "unfinished"))
+        .collect();
+    assert_eq!(notes.len(), 1, "the folder and no note: {notes:?}");
+    paddock_env::remove_tree(&home).unwrap();
+}
+
+/// Everything below `dir`.
+#[cfg(debug_assertions)]
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let here = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+    here.flat_map(|p| {
+        let below = if p.is_dir() { walk(&p) } else { Vec::new() };
+        std::iter::once(p).chain(below)
+    })
+    .collect()
 }
