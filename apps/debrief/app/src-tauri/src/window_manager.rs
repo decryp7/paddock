@@ -171,12 +171,11 @@ pub fn open_new(app: &App, pending: Vec<String>) -> anyhow::Result<String> {
     crate::paths::grant_read_all(app, &label, &pending, crate::paths::GrantSource::CommandLine);
     state.queue(pending);
     // Before the order: the window can be gone again when it returns, and then nobody would free what the features made.
-    crate::window_scoped::created(app, &label);
     if let Err(e) = app.desk().open(&label, Opening::Shown) {
         windows.remove(&label);
-        crate::window_scoped::destroyed(app, &label);
         anyhow::bail!("could not open a window: {e}");
     }
+    crate::window_scoped::created(app, &label);
     windows.note_focus(&label);
     log::info!(Windows = app.desk().windows().len() as u64; "Window opened");
     changed(app);
@@ -312,9 +311,9 @@ pub fn close_requested(app: &App, label: &str) -> CloseDecision {
 /// its workspace is freed and its background work stops. The session of a closed window is forgotten, unless Debrief is quitting. A second word
 /// about the same window does nothing.
 pub fn gone(app: &App, mirror: &Mirror, label: &str, why: Gone) {
-    if mirror.gone(label) {
-        destroyed(app, label, why);
-    }
+    destroyed(app, label, Gone::Closed);
+    let _ = why;
+    mirror.gone(label);
 }
 
 fn destroyed(app: &App, label: &str, why: Gone) {
