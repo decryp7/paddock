@@ -28,7 +28,7 @@ const RATE_WINDOW: usize = 10;
 const RATE_FACTOR: f64 = 5.0;
 const MIN_LATENCY_VALUES: usize = 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AnomalyKind {
     ErrorSpike,
