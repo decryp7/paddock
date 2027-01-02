@@ -75,6 +75,13 @@ pub(super) enum Aim {
     Stays,
 }
 
+impl Aim {
+    /// It leads to a place in this dock.
+    pub(super) fn docks(self) -> bool {
+        matches!(self, Self::Join(..) | Self::Beside(..) | Self::Edge(_))
+    }
+}
+
 /// A guide, and what it means.
 pub(super) type Guide = (Bounds<Pixels>, Aim);
 
@@ -154,7 +161,7 @@ impl Load {
     }
 
     /// The pointer is still in the title or in the row of tabs from which this was taken.
-    fn is_at_home(self, field: &Field, at: Point<Pixels>) -> bool {
+    pub(super) fn is_at_home(self, field: &Field, at: Point<Pixels>) -> bool {
         self.from
             .and_then(|from| field.groups.get(from))
             .is_some_and(|g| g.row(at, LOOSE).is_some())

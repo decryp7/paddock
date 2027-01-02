@@ -7,8 +7,10 @@ mod carry;
 mod close;
 mod commands;
 mod desk;
+mod desktop;
 mod divider;
 mod drafts;
+mod flight;
 mod guides;
 mod hidden;
 mod panel;
@@ -22,6 +24,8 @@ mod window;
 
 pub(crate) use close::Agreed;
 pub use commands::commands;
+#[cfg(feature = "test-support")]
+pub use desktop::{Desktop, OnDesktop, pretend_desktop};
 pub use drafts::Typed;
 pub use panel::{Before, Content, Kind, start};
 pub use sizes::Sizes;
@@ -29,6 +33,7 @@ pub use tree::Area;
 
 use crate::{layout, windows};
 use drafts::{Drafts, Way};
+use flight::Flight;
 use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::text::t;
@@ -143,8 +148,10 @@ pub struct Dock {
     hidden: Vec<Hidden>,
     /// The windows with panels that the person pulled out.
     pulled: Vec<Pulled>,
-    /// How many of them there were.
+    /// How many of them, and of drags, there were.
     numbers: u64,
+    /// Panels that the person drags in a window of their own.
+    flight: Option<Flight>,
     /// Where the closed panels were and how they looked, the one that closed last at the end.
     closed: Vec<Closed>,
     /// What the person typed in them.
@@ -268,6 +275,7 @@ impl Dock {
             hidden: Vec::new(),
             pulled: Vec::new(),
             numbers: 0,
+            flight: None,
             closed: Vec::new(),
             drafts: Drafts::default(),
             is_kept: false,
@@ -551,8 +559,11 @@ impl Dock {
         Some((part.hidden.then_some(Away::Hidden), anchor))
     }
 
-    /// The arrangement and what is in the panels, for [`Dock::new`].
+    /// The arrangement and what is in the panels, for [`Dock::new`]. While panels are dragged it is the one from before.
     pub fn save(&self, cx: &App) -> Value {
+        if let Some(flight) = &self.flight {
+            return flight.before();
+        }
         let hidden = self.hidden.iter().map(|one| SavedHidden {
             panel: one.panel.read(cx).save(cx),
             anchor: one.anchor.clone(),

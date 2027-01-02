@@ -1,11 +1,16 @@
 //! Dragging a tab, or a title with all its panels. What the place of the pointer means is decided in [`super::guides`]; here the dock is read
-//! for that, the guides are drawn, and the panels go where they are let go. Until then nothing has moved, so Esc has nothing to put back.
+//! for that, the guides are drawn, and the panels go where they are let go.
+//!
+//! On macOS and Windows panels that leave their row get a window at once, which follows the pointer (`flight`). On Linux, and when as many windows
+//! are open as may be, a label follows it inside this window. Nothing has moved then, so Esc has nothing to put back.
 
-use super::guides::{Aim, Edge, Field, Group, Load, share, slice};
+use super::desktop::desktop;
+use super::flight::{IN_TITLE, Takes};
+use super::guides::{Aim, Edge, Field, Group, Guide, Load, share, slice};
 use super::panel::DockPanel;
 use super::sizes::FLOOR;
 use super::tiles::Tiles;
-use super::tree::{self, Area, Side};
+use super::tree::{self, Anchor, Area, Side};
 use super::{Away, Changed, later};
 use crate::{drag, screens};
 use gpui::component::ActiveTheme;
@@ -28,8 +33,6 @@ const NEW_PART: f32 = 2.0 * FLOOR;
 const BESIDE: f32 = 16.0;
 /// The widest label.
 const LABEL: f32 = 200.0;
-/// Where the pointer is in the title bar of a window that opens below it.
-const IN_TITLE: (f32, f32) = (80.0, 14.0);
 
 /// Where the groups, their rows and the texts of their tabs stood when the dock was drawn last.
 #[derive(Default)]
@@ -58,12 +61,33 @@ pub(super) struct Carry {
     at: Point<Pixels>,
     /// The person holds the key with which nothing docks.
     pub(super) only_floats: bool,
+    /// The button went down on the title bar of a window that was pulled out.
+    by_title_bar: bool,
+    /// The panels have a window that follows the pointer.
+    flies: bool,
     /// It is dragged, and no click any more. It hears Esc, wherever the keyboard is.
     loose: Option<Subscription>,
 }
 
+/// Panels that could dock here.
+pub(super) struct Cargo {
+    pub(super) panels: Vec<Entity<DockPanel>>,
+    /// The one that is seen.
+    pub(super) front: Entity<DockPanel>,
+    /// The group here from which they come. `None`: they come from another window.
+    pub(super) from: Option<NodeId>,
+}
+
+/// What the person sees of the place where the panels would go.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Sight {
+    shade: Option<Bounds<Pixels>>,
+    guides: Vec<Guide>,
+    pub(super) aim: Aim,
+}
+
 /// The dock as the rule wants it, and the numbers of its groups.
-struct Look {
+pub(super) struct Look {
     field: Field,
     nodes: Vec<NodeId>,
     load: Load,
@@ -162,9 +186,9 @@ impl Tiles {
     }
 
     /// `may_float`: another panel may have a window of its own.
-    fn look(&self, carry: &Carry, may_float: bool, cx: &App) -> Option<Look> {
-        let carried: Vec<_> = carry.ids.iter().filter_map(|id| self.panel(id, cx)).collect();
-        let front = self.panel(&carry.front, cx)?.read(cx).kind.sizes;
+    fn look(&self, cargo: &Cargo, may_float: bool, cx: &App) -> Look {
+        let carried = &cargo.panels;
+        let front = cargo.front.read(cx).kind.sizes;
         let wanted = front.wanted;
         let least = carried.iter().map(|p| p.read(cx).kind.sizes.least);
         let least = least.fold((FLOOR, FLOOR), |all, one| (all.0.max(one.0), all.1.max(one.1)));
@@ -178,8 +202,8 @@ impl Tiles {
             };
             let ids: Vec<_> = panels.iter().map(|p| p.read(cx).id.clone()).collect();
             let Some(mut group) = self.seen(node, area, &ids) else { continue };
-            if node == carry.from {
-                is_whole = ids.iter().all(|id| carry.ids.contains(id));
+            if Some(node) == cargo.from {
+                is_whole = panels.iter().all(|panel| carried.contains(panel));
             }
             let needs = self.least_of_node(node, cx);
             let (wide, high) = (group.at.size.width.into(), group.at.size.height.into());
@@ -231,19 +255,87 @@ impl Tiles {
         let edges = sides.iter().copied().map(edge).collect();
         let load = Load {
             is_document: carried.iter().any(|p| p.read(cx).kind.is_document),
-            from: nodes.iter().position(|n| *n == carry.from),
+            from: nodes.iter().position(|n| Some(*n) == cargo.from),
             is_whole,
             may_float,
         };
-        Some(Look {
+        Look {
             field: Field { groups, edges },
             nodes,
             load,
+        }
+    }
+
+    /// What is carried here. `None`: the panel that is seen closed meanwhile.
+    fn cargo(&self, carry: &Carry, cx: &App) -> Option<Cargo> {
+        Some(Cargo {
+            panels: carry.ids.iter().filter_map(|id| self.panel(id, cx)).collect(),
+            front: self.panel(&carry.front, cx)?,
+            from: Some(carry.from),
         })
     }
 
+    /// What letting go at this place would do, and how it is shown. `None`: one group fills the window and covers all places.
+    pub(super) fn sight(&self, cargo: &Cargo, at: Point<Pixels>, only_floats: bool, may_float: bool, cx: &App) -> Option<(Sight, Look)> {
+        if self.area.read(cx).is_zoomed() {
+            return None;
+        }
+        let look = self.look(cargo, may_float, cx);
+        let aim = look.load.aim(&look.field, at, only_floats);
+        let guides = if only_floats {
+            Vec::new()
+        } else {
+            look.load.guides(&look.field, at)
+        };
+        let shade = look.field.shade(aim);
+        Some((Sight { shade, guides, aim }, look))
+    }
+
+    /// Takes panels from another window, where `aim` leads. With a join all become tabs of that group. Else only `front`
+    /// goes there, and the others stand with it and beside it as they did before, as [`Tiles::anchor`] said there.
+    pub(super) fn takes_in(
+        &mut self,
+        panels: &[(Entity<DockPanel>, Anchor)],
+        front: &Entity<DockPanel>,
+        aim: Aim,
+        look: &Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_along = |panel: &Entity<DockPanel>| matches!(aim, Aim::Join(..)) || panel == front;
+        let (along, others): (Vec<_>, Vec<_>) = panels.iter().partition(|(panel, _)| is_along(panel));
+        let seen = self.fronts(cx);
+        for (panel, _) in &along {
+            self.adopt(panel, window, cx);
+            // First anywhere: only a panel that the dock holds can move.
+            let middle = Area::Center.placement();
+            self.area.update(cx, |area, cx| {
+                area.add_panel_view(panel_handle(panel.clone()), middle, None, window, cx)
+            });
+        }
+        let ids: Vec<_> = along.iter().map(|(panel, _)| panel.read(cx).id.clone()).collect();
+        self.move_to(aim, &ids, front, look, window, cx);
+        for (panel, near) in others {
+            self.put(panel, near, window, cx);
+        }
+        self.shows_again(&seen, front, window, cx);
+        self.select(front, window, cx);
+    }
+
     /// Puts what was carried where `aim` leads, in the dock as it was seen then.
-    fn move_to(&mut self, aim: Aim, carry: &Carry, field: &Field, nodes: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
+    fn move_to(
+        &mut self,
+        aim: Aim,
+        ids: &[SharedString],
+        front: &Entity<DockPanel>,
+        look: &Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (field, nodes) = (&look.field, &look.nodes);
+        let Some(first) = ids.first().and_then(|id| self.panel(id, cx)) else {
+            return;
+        };
         let into = |node, ix| InsertTarget::Tabs { node, ix, activate: true };
         let beside = |node, side: Side, gives| InsertTarget::Split {
             node,
@@ -268,11 +360,10 @@ impl Tiles {
                 let area = self.area.read(cx);
                 let is_folded = side != Side::Top && !area.is_dock_open(part);
                 let Some(root) = area.layout(part).map(|tree| tree.root().id()) else {
-                    let Some(panel) = self.panel(&carry.ids[0], cx) else { return };
                     self.area.update(cx, |area, cx| {
-                        area.add_panel_view(panel_handle(panel), part, Some(gives), window, cx)
+                        area.add_panel_view(panel_handle(first), part, Some(gives), window, cx)
                     });
-                    return self.gather(carry, None, window, cx);
+                    return self.gather(ids, front, None, window, cx);
                 };
                 if is_folded {
                     self.area.update(cx, |area, cx| area.toggle_dock(part, window, cx));
@@ -282,20 +373,18 @@ impl Tiles {
                 (beside(root, side, gives.into()), None)
             }
         };
-        if let Some(first) = self.panel(&carry.ids[0], cx) {
-            self.area.update(cx, |area, cx| area.move_panel(id_of(&first), target, window, cx));
-            if let Some((of, sizes)) = takes
-                && let Some(new) = group_of(self.area.read(cx), &first)
-            {
-                self.gives_room(new, of, sizes, window, cx);
-            }
+        self.area.update(cx, |area, cx| area.move_panel(id_of(&first), target, window, cx));
+        if let Some((of, sizes)) = takes
+            && let Some(new) = group_of(self.area.read(cx), &first)
+        {
+            self.gives_room(new, of, sizes, window, cx);
         }
-        self.gather(carry, ix, window, cx);
+        self.gather(ids, front, ix, window, cx);
     }
 
     /// The first panel is where it should be. The others come behind it, and the one that was seen is seen there too.
-    fn gather(&mut self, carry: &Carry, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let panels: Vec<_> = carry.ids.iter().filter_map(|id| self.panel(id, cx)).collect();
+    fn gather(&mut self, ids: &[SharedString], front: &Entity<DockPanel>, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let panels: Vec<_> = ids.iter().filter_map(|id| self.panel(id, cx)).collect();
         for (n, panel) in panels.iter().enumerate().skip(1) {
             self.area.update(cx, |area, cx| {
                 let node = group_of(area, &panels[0]);
@@ -305,9 +394,7 @@ impl Tiles {
                 area.move_panel(id_of(panel), InsertTarget::Tabs { node, ix, activate }, window, cx);
             });
         }
-        if let Some(front) = self.panel(&carry.front, cx) {
-            self.select(&front, window, cx);
-        }
+        self.select(front, window, cx);
         cx.emit(Changed);
     }
 
@@ -356,15 +443,99 @@ impl Tiles {
             start: event.position,
             at: event.position,
             only_floats: false,
+            by_title_bar: false,
+            flies: false,
             loose: None,
         });
         cx.notify();
+    }
+
+    /// The button went down on the title bar of this window, which was pulled out. All of it follows the pointer.
+    pub(super) fn press_title(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.carry = None;
+        let docked = self.docked(cx);
+        let Some(front) = self.last_used(cx).or_else(|| docked.first().cloned()) else {
+            return;
+        };
+        let (ids, front_id): (Vec<_>, _) = (docked.iter().map(|p| p.read(cx).id.clone()).collect(), front.read(cx).id.clone());
+        if event.click_count == 2 {
+            if event.modifiers.secondary(cx) {
+                later(&self.dock, cx, move |dock, window, cx| dock.dock_all(&ids, &front_id, window, cx));
+            } else if cfg!(target_os = "macos") {
+                window.titlebar_double_click();
+            } else {
+                window.zoom_window();
+            }
+            return;
+        }
+        let Some(from) = group_of(self.area.read(cx), &front) else { return };
+        self.carry = Some(Carry {
+            ids,
+            front: front_id,
+            from,
+            start: event.position,
+            at: event.position,
+            only_floats: false,
+            by_title_bar: true,
+            flies: false,
+            loose: None,
+        });
+        cx.notify();
+    }
+
+    /// The person holds the key with which nothing docks, or no longer. The guides go and come with it, also while the pointer stands still.
+    pub(super) fn key_changed(&mut self, only_floats: bool, cx: &mut Context<Self>) {
+        let Some(carry) = &mut self.carry else { return };
+        carry.only_floats = only_floats;
+        if carry.flies {
+            self.flies_on(cx);
+        }
+        cx.notify();
+    }
+
+    fn flies_on(&self, cx: &mut Context<Self>) {
+        let only_floats = self.carry.as_ref().is_some_and(|carry| carry.only_floats);
+        // Without a dock nothing flies.
+        gpui::if_there(self.dock.update(cx, |dock, cx| dock.follow(only_floats, cx)));
+    }
+
+    /// What is dragged gets its window as soon as the pointer has left the row from which it comes, where the system says where that is.
+    fn comes_loose(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(carry) = self.carry.as_ref().filter(|carry| carry.loose.is_some()) else {
+            return;
+        };
+        let system = desktop(cx);
+        if system.pointer().is_none() || system.window(window).is_none() {
+            return;
+        }
+        let is_all = !self.is_main && carry.ids.len() == self.docked(cx).len();
+        let Some(cargo) = self.cargo(carry, cx).filter(|_| is_all || self.may_float(cx)) else {
+            return;
+        };
+        let look = self.look(&cargo, true, cx);
+        if !carry.by_title_bar && look.load.is_at_home(&look.field, carry.at) {
+            return;
+        }
+        let takes = Takes {
+            ids: carry.ids.clone(),
+            front: carry.front.clone(),
+            from: cx.entity(),
+            start: carry.start,
+            at: (!is_all).then(|| place_at(carry.at, &look, window, cx)),
+        };
+        if let Some(carry) = &mut self.carry {
+            carry.flies = true;
+        }
+        later(&self.dock, cx, move |dock, window, cx| dock.take_off(takes, window, cx));
     }
 
     fn carry_to(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(carry) = &mut self.carry else { return };
         carry.at = at;
         carry.only_floats = window.modifiers().secondary(cx);
+        if carry.flies {
+            return self.flies_on(cx);
+        }
         let way = at - carry.start;
         if carry.loose.is_none() && f32::from(way.x).hypot(way.y.into()) >= CLEAR {
             let tiles = cx.weak_entity();
@@ -376,11 +547,19 @@ impl Tiles {
                 }
             }));
         }
+        self.comes_loose(window, cx);
         cx.notify();
     }
 
     /// The end of a drag that moves nothing: Esc, a button that went up where nobody heard it, or a click.
     fn drop_nothing(&mut self, cx: &mut Context<Self>) {
+        if self.carry.as_ref().is_some_and(|carry| carry.flies) {
+            later(&self.dock, cx, |dock, window, cx| dock.land(false, window, cx));
+        }
+        self.holds_nothing(cx);
+    }
+
+    pub(super) fn holds_nothing(&mut self, cx: &mut Context<Self>) {
         self.carry = None;
         cx.notify();
     }
@@ -390,6 +569,12 @@ impl Tiles {
         let Some(mut carry) = self.carry.take().filter(|c| c.loose.is_some()) else {
             return;
         };
+        if carry.flies {
+            return later(&self.dock, cx, |dock, window, cx| dock.land(true, window, cx));
+        }
+        if carry.by_title_bar {
+            return;
+        }
         // Meanwhile the program can have closed a panel, or given it a window.
         let docked = self.docked(cx);
         let is_docked = |id: &SharedString| docked.iter().any(|p| p.read(cx).id == *id);
@@ -397,43 +582,24 @@ impl Tiles {
             return log::info!("nothing is docked: the panels changed while they were dragged");
         }
         (carry.at, carry.only_floats) = (window.mouse_position(), window.modifiers().secondary(cx));
-        let Some(Look { field, nodes, load }) = self.look(&carry, self.may_float(cx), cx) else {
+        let Some(cargo) = self.cargo(&carry, cx) else { return };
+        let Some((sight, look)) = self.sight(&cargo, carry.at, carry.only_floats, self.may_float(cx), cx) else {
             return;
         };
-        match load.aim(&field, carry.at, carry.only_floats) {
+        match sight.aim {
             Aim::Stays => {}
-            Aim::Floats => self.float(&carry, &field, load.from, window, cx),
-            aim => self.move_to(aim, &carry, &field, &nodes, window, cx),
+            Aim::Floats => {
+                let place = place_at(carry.at, &look, window, cx);
+                later(&self.dock, cx, move |dock, window, cx| {
+                    dock.pull(&carry.ids, &carry.front, place, window, cx)
+                });
+            }
+            aim => self.move_to(aim, &carry.ids, &cargo.front, &look, window, cx),
         }
     }
 
     fn may_float(&self, cx: &App) -> bool {
         self.dock.upgrade().is_some_and(|dock| !dock.read(cx).is_full())
-    }
-
-    /// Gives the panels a window of their own, with the title bar below the pointer. On another display it opens at the edge of the dock's: GPUI
-    /// doesn't say how the displays lie beside each other.
-    fn float(&self, carry: &Carry, field: &Field, from: Option<usize>, window: &Window, cx: &mut Context<Self>) {
-        let size = from.map(|from| field.groups[from].at.size);
-        let at = window.bounds().origin + carry.at - point(px(IN_TITLE.0), px(IN_TITLE.1));
-        let bounds = size.and_then(|size| {
-            SavedBounds {
-                x: f32::from(at.x).into(),
-                y: f32::from(at.y).into(),
-                width: f32::from(size.width).into(),
-                height: f32::from(size.height).into(),
-                scale: 1.0,
-                maximized: false,
-                fullscreen: false,
-            }
-            .sanitized()
-        });
-        let place = Away::PoppedOut {
-            bounds,
-            display: screens::uuid(window, cx),
-        };
-        let (dock, ids, front) = (self.dock.clone(), carry.ids.clone(), carry.front.clone());
-        later(&dock, cx, move |dock, window, cx| dock.pull(&ids, &front, place, window, cx));
     }
 
     /// The layer with the guides, while something is dragged. Before that it only hears the pointer, so that a click stays one.
@@ -446,31 +612,17 @@ impl Tiles {
         if carry.loose.is_none() {
             return Some(layer);
         }
-        let Some(look) = self.look(carry, self.may_float(cx), cx) else {
+        let layer = layer.occlude().cursor_grabbing();
+        if carry.flies || carry.by_title_bar {
             return Some(layer);
-        };
+        }
+        let sight = self.cargo(carry, cx).and_then(|cargo| {
+            let may_float = self.may_float(cx);
+            self.sight(&cargo, carry.at, carry.only_floats, may_float, cx)
+        });
+        let Some((sight, _)) = sight else { return Some(layer) };
         let theme = Theme::get(cx);
         let zero = self.area.read(cx).bounds().origin;
-        let put = |at: Bounds<Pixels>| {
-            let to = at.origin - zero;
-            div().absolute().left(to.x).top(to.y).w(at.size.width).h(at.size.height)
-        };
-        let aim = look.load.aim(&look.field, carry.at, carry.only_floats);
-        let shade = look.field.shade(aim).map(|at| {
-            put(at)
-                .debug_selector(|| "shade".into())
-                .bg(cx.theme().tokens.drop_target)
-                .border_1()
-                .border_color(theme.accent.control)
-        });
-        let guides = if carry.only_floats {
-            Vec::new()
-        } else {
-            look.load.guides(&look.field, carry.at)
-        };
-        let guides = guides
-            .into_iter()
-            .map(|(at, leads)| put(at).child(picture(leads, leads == aim, cx)));
         let to = carry.at - zero + point(px(BESIDE), px(BESIDE));
         let label = self.panel(&carry.front, cx).map(|panel| {
             div()
@@ -487,7 +639,51 @@ impl Tiles {
                 .debug_selector(|| "dragged".into())
                 .child(div().truncate().child(panel.read(cx).name(cx)))
         });
-        Some(layer.occlude().cursor_grabbing().children(shade).children(guides).children(label))
+        Some(layer.children(sight.draw(zero, cx)).children(label))
+    }
+}
+
+/// A window of the size of the group from which the panels come, with its title bar below the pointer. On another display it opens at the edge of
+/// the dock's: GPUI doesn't say how the displays lie beside each other.
+fn place_at(pointer: Point<Pixels>, look: &Look, window: &Window, cx: &App) -> Away {
+    let size = look.load.from.map(|from| look.field.groups[from].at.size);
+    let at = window.bounds().origin + pointer;
+    let bounds = size.and_then(|size| {
+        SavedBounds {
+            x: f64::from(f32::from(at.x)) - IN_TITLE.x,
+            y: f64::from(f32::from(at.y)) - IN_TITLE.y,
+            width: f32::from(size.width).into(),
+            height: f32::from(size.height).into(),
+            scale: 1.0,
+            maximized: false,
+            fullscreen: false,
+        }
+        .sanitized()
+    });
+    Away::PoppedOut {
+        bounds,
+        display: screens::uuid(window, cx),
+    }
+}
+
+impl Sight {
+    /// The shade on the place that the panels will take, and the guides. `zero`: the corner of what they are drawn in.
+    pub(super) fn draw(&self, zero: Point<Pixels>, cx: &App) -> Vec<AnyElement> {
+        let put = |at: Bounds<Pixels>| {
+            let to = at.origin - zero;
+            div().absolute().left(to.x).top(to.y).w(at.size.width).h(at.size.height)
+        };
+        let shade = self.shade.map(|at| {
+            put(at)
+                .debug_selector(|| "shade".into())
+                .bg(cx.theme().tokens.drop_target)
+                .border_1()
+                .border_color(Theme::get(cx).accent.control)
+                .into_any_element()
+        });
+        let guides = self.guides.iter();
+        let guides = guides.map(|(at, leads)| put(*at).child(picture(*leads, *leads == self.aim, cx)).into_any_element());
+        shade.into_iter().chain(guides).collect()
     }
 }
 

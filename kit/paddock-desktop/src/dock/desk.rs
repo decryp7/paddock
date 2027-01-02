@@ -23,23 +23,24 @@ pub(super) fn options(options: WindowOptions) -> WindowOptions {
     }
 }
 
-/// The window has just opened with these [`options`].
+/// The window has just opened with these [`options`]. `shows`: the person sees it now. Else whoever opened it shows it.
 #[cfg(windows)]
 #[expect(
     unsafe_code,
     reason = "the window is alive, because GPUI has it borrowed, and belongs to this thread"
 )]
-pub(super) fn opened(main: AnyWindowHandle, window: &Window, cx: &mut App) {
+pub(super) fn opened(main: AnyWindowHandle, window: &Window, shows: bool, cx: &mut App) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_APPWINDOW};
     let Some(own) = crate::windows::hwnd(window) else { return };
     crate::dialogs::keep_above(main, window, cx);
     unsafe { SetWindowLongPtrW(own, GWL_EXSTYLE, GetWindowLongPtrW(own, GWL_EXSTYLE) & !(WS_EX_APPWINDOW as isize)) };
-    // This shows it.
-    window.activate_window();
+    if shows {
+        window.activate_window();
+    }
 }
 
 #[cfg(not(windows))]
-pub(super) fn opened(_: AnyWindowHandle, _: &Window, _: &mut App) {}
+pub(super) fn opened(_: AnyWindowHandle, _: &Window, _: bool, _: &mut App) {}
 
 /// What happened to the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

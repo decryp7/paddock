@@ -80,7 +80,7 @@ impl Tiles {
     }
 
     /// The panel belongs to this window from now on.
-    fn adopt(&self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn adopt(&self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
         DockPanel::belongs_to(panel, self.dock.clone(), cx.weak_entity(), window, cx);
     }
 
@@ -197,6 +197,7 @@ impl Tiles {
 
     /// Puts a panel that isn't here where it was, as far as that place is still there.
     pub(super) fn put(&self, panel: &Entity<DockPanel>, was: &Anchor, window: &mut Window, cx: &mut Context<Self>) {
+        let seen = self.fronts(cx);
         self.adopt(panel, window, cx);
         let docked = self.names(cx);
         let still = |names: &[String]| -> Vec<PanelId> { docked.iter().filter(|(_, n)| names.contains(n)).map(|(id, _)| *id).collect() };
@@ -228,6 +229,20 @@ impl Tiles {
                 area.set_split_sizes(node, was.sizes.iter().copied().map(px).collect(), window, cx);
             }
         });
+        self.shows_again(&seen, panel, window, cx);
+    }
+
+    /// The groups beside `new` show the same tabs as before it came. It was in the middle for a moment, and in front there.
+    pub(super) fn shows_again(&self, seen: &[Entity<DockPanel>], new: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
+        self.area.update(cx, |area, cx| {
+            let group = |panel: &Entity<DockPanel>, area: &DockArea| tree::smallest(area, &[panel.entity_id().into()]);
+            let own = group(new, area);
+            for panel in seen {
+                if group(panel, area) != own {
+                    area.select_panel(panel.entity_id().into(), window, cx);
+                }
+            }
+        });
     }
 }
 
@@ -248,10 +263,7 @@ impl Render for Tiles {
             .children(self.carrying(cx))
             // The guides come and go with the key, also while the pointer stands still.
             .on_modifiers_changed(cx.listener(|tiles, event: &ModifiersChangedEvent, _, cx| {
-                if let Some(carry) = &mut tiles.carry {
-                    carry.only_floats = event.modifiers.secondary(cx);
-                    cx.notify();
-                }
+                tiles.key_changed(event.modifiers.secondary(cx), cx);
             }))
     }
 }

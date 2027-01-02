@@ -13,8 +13,8 @@ use gpui::press::Clicks;
 use gpui::theme::Theme;
 use gpui::tip::tip;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowOptions, base, div, px,
+    AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, WindowOptions, base, div, px,
 };
 
 /// The options of a window that shows a [`Frame`]: the system draws no title bar of its own.
@@ -31,6 +31,7 @@ const SIDEBAR_BUTTON: Pixels = px(32.0);
 const CONTROLS: Pixels = if cfg!(windows) { px(3.0 * 34.0) } else { px(0.0) };
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type OnPress = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
 
 /// One place of the program in the activity bar, such as "Files".
 pub struct Activity {
@@ -100,6 +101,7 @@ pub struct Frame {
     controls: bool,
     menu: bool,
     title_end: Vec<AnyElement>,
+    title_press: Option<OnPress>,
     activities: Vec<Activity>,
     sidebar: Option<Entity<Sidebar>>,
     page: Option<SharedString>,
@@ -115,6 +117,7 @@ impl Frame {
             controls: true,
             menu: false,
             title_end: Vec::new(),
+            title_press: None,
             activities: Vec::new(),
             sidebar: None,
             page: None,
@@ -138,6 +141,12 @@ impl Frame {
     /// Something small at the end of the title bar.
     pub fn title_end(mut self, element: impl IntoElement) -> Self {
         self.title_end.push(element.into_any_element());
+        self
+    }
+
+    /// Who hears the button that goes down on the title bar. The system doesn't move the window then.
+    pub(crate) fn title_press(mut self, press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.title_press = Some(Box::new(press));
         self
     }
 
@@ -247,6 +256,11 @@ impl RenderOnce for Frame {
                     .flex()
                     .items_center()
                     .relative()
+                    // Below all that stands in the bar, and above what the system takes for it.
+                    .children(self.title_press.map(|press| {
+                        let all = div().absolute().inset_0().debug_selector(|| "title-bar".into());
+                        all.occlude().on_mouse_down(MouseButton::Left, press)
+                    }))
                     .child(start)
                     .children(button)
                     .child(title)

@@ -1,5 +1,7 @@
 //! The windows with panels that the person pulled out of the dock: one panel, or several groups of them.
 
+use super::desktop::desktop;
+use super::flight::Taken;
 use super::panel::{DockPanel, Live};
 use super::rule::{self, SavedWindow};
 use super::tiles::Tiles;
@@ -10,6 +12,7 @@ use crate::{screens, windows};
 use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::component::dock::{BasePanel, DockAreaState};
+use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Subscription, Task, WeakEntity,
@@ -47,6 +50,23 @@ enum Inside {
 impl Pulled {
     pub(super) fn panels(&self) -> &[Entity<DockPanel>] {
         &self.panels
+    }
+
+    pub(super) fn number(&self) -> u64 {
+        self.number
+    }
+
+    /// `None`: it isn't open yet.
+    pub(super) fn tiles(&self) -> Option<&Entity<Tiles>> {
+        self.open().map(|(tiles, _)| tiles)
+    }
+
+    /// These panels stand in it now.
+    pub(super) fn get(&mut self, taken: Vec<Taken>, cx: &App) {
+        for (panel, was, _) in taken {
+            self.was.insert(panel.read(cx).id.to_string(), was);
+            self.panels.push(panel);
+        }
     }
 
     fn has(&self, id: &str, cx: &App) -> bool {
@@ -102,7 +122,7 @@ fn only_tools(panels: &[Entity<DockPanel>], cx: &App) -> bool {
 
 /// Does this with the panels of a window, in that window. `None`: it can't be reached. Then nothing is done, and its panels stay with it until
 /// the system has closed it, which puts them back into the dock.
-fn inside<T>(pulled: &Pulled, cx: &mut App, act: impl FnOnce(&mut Tiles, &mut Window, &mut Context<Tiles>) -> T) -> Option<T> {
+pub(super) fn inside<T>(pulled: &Pulled, cx: &mut App, act: impl FnOnce(&mut Tiles, &mut Window, &mut Context<Tiles>) -> T) -> Option<T> {
     let (tiles, window) = pulled.open()?;
     let tiles = tiles.clone();
     window
@@ -214,7 +234,8 @@ impl Dock {
         }
         self.numbers += 1;
         let number = self.numbers;
-        open(number, &at, only_tools(&panels, cx), window, cx);
+        let flies = self.flight.as_ref().is_some_and(|flight| flight.is(number));
+        open(number, &at, only_tools(&panels, cx), flies, window, cx);
         self.pulled.push(Pulled {
             number,
             at,
@@ -373,7 +394,8 @@ impl Dock {
 }
 
 /// Opens the window with this number at `at`. The dock fills it when it is there, and docks its panels when the system closes it.
-fn open(number: u64, at: &Away, with_main: bool, window: &Window, cx: &mut Context<Dock>) {
+/// One that `flies` is hidden until it is below the pointer, and doesn't take the keyboard.
+fn open(number: u64, at: &Away, with_main: bool, flies: bool, window: &Window, cx: &mut Context<Dock>) {
     let (bounds, display) = match at {
         Away::PoppedOut { bounds, display } => (*bounds, display.as_deref()),
         Away::Hidden | Away::Unknown => (None, None),
@@ -393,6 +415,11 @@ fn open(number: u64, at: &Away, with_main: bool, window: &Window, cx: &mut Conte
         ..window_options()
     };
     let options = if with_main { desk::options(options) } else { options };
+    let options = WindowOptions {
+        focus: options.focus && !flies,
+        show: options.show && !flies,
+        ..options
+    };
     let (dock, host) = (cx.entity().downgrade(), window.window_handle());
     // Later: the dock is being changed, and the new window asks it.
     cx.defer(move |cx| {
@@ -411,12 +438,14 @@ fn open(number: u64, at: &Away, with_main: bool, window: &Window, cx: &mut Conte
                 None => windows::close_window(handle, cx),
             }
             if with_main {
-                desk::opened(host, window, cx);
+                desk::opened(host, window, !flies, cx);
             }
             cx.new(|cx| PopOut::new(dock, number, tiles, window, cx))
         });
-        cx.spawn(async move |cx| {
-            if let Err(e) = opening.await {
+        cx.spawn(async move |cx| match opening.await {
+            Ok(opened) if flies => Dock::appears(home, number, opened.window, cx).await,
+            Ok(_) => {}
+            Err(e) => {
                 log::error!("panels got no window of their own and go back into the dock: {e}");
                 cx.update(|cx| in_host(&home, cx, |dock, window, cx| dock.empty(number, Place::Docked, window, cx)));
             }
@@ -492,11 +521,17 @@ fn empty(dock: &WeakEntity<Dock>, number: u64, to: Place, cx: &mut App) {
 }
 
 impl Render for PopOut {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The system moves one that fills the display, and makes it smaller first.
+        let is_held = !window.is_maximized() && !window.is_fullscreen() && desktop(cx).window(window).is_some();
+        let held = self.tiles.clone().filter(|_| is_held);
         let (dock, number) = (self.dock.clone(), self.number);
         let back = IconButton::new("dock-window", IconName::PanelLeft, t("dock-dock-all"));
         Frame::new(self.title.clone())
             .title_end(back.on_click(move |_, _, cx| empty(&dock, number, Place::Docked, cx)))
+            .when_some(held, |frame, tiles| {
+                frame.title_press(move |event, window, cx| tiles.update(cx, |tiles, cx| tiles.press_title(event, window, cx)))
+            })
             .children(self.tiles.clone())
     }
 }

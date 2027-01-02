@@ -19,6 +19,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+mod flight;
+
 /// Counts the clicks on it.
 struct Counter {
     clicks: u64,
