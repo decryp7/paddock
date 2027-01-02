@@ -17,7 +17,7 @@ use paddock_testkit_start::recorded::{look_pid_file, read_pid_file};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// How long a step rests that somebody else ends. On Windows its end comes at once, and the rest only has to outlast a disk that stands still
+/// How long a step rests that somebody else ends. On Windows its end comes at once, and the rest only has to outlast a machine that stands still
 /// (up to 54 s in run 15906). In a Linux container nobody ends the step of a killed launcher, so the test waits this long there.
 const REST: Duration = if cfg!(windows) {
     paddock_testkit::MAX_SLEEP

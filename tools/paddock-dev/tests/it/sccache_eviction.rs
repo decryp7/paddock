@@ -21,7 +21,7 @@ use std::time::Duration;
 const RLIB: &str = "paddock-dev/rustc-x/release/libfoldhash.rlib";
 
 /// How long sccache waits here for a server that starts, and how long a server stays that nobody asks: as long as a test waits for anything.
-/// sccache's own ten seconds for a start ended on a Windows disk that stood still (run 15906, job 104164).
+/// sccache's own ten seconds for a start were too short on a Windows machine that stood still (run 15906, job 104164).
 pub(crate) const PATIENCE: Duration = paddock_testkit::HANG_GUARD;
 
 /// A port for sccache's server, derived from this process and a counter (the server binds it itself; nothing here binds and drops a
@@ -370,7 +370,7 @@ fn the_real_client_tells_a_server_without_requests_from_no_server() {
 }
 
 /// A disk that stands still holds a server up before it answers its starter. Here it waits for a reader of its log, a pipe, and for longer
-/// than the ten seconds that sccache waits by itself.
+/// than the ten seconds that sccache waits by itself. Should this test be killed in that time, its server stays at the pipe.
 #[cfg(unix)]
 #[test]
 fn a_server_that_starts_slower_than_sccache_waits_by_itself_is_waited_for() {
@@ -386,9 +386,13 @@ fn a_server_that_starts_slower_than_sccache_waits_by_itself_is_waited_for() {
         std::io::copy(&mut std::fs::File::open(pipe).unwrap(), &mut std::io::sink())
     });
     let started = cache.start_first(&log).unwrap();
-    // A server whose starter gave up comes too: it is ended before anything is judged. The pipe's other end is its own.
-    paddock_testkit::wait_until("the slow server answers", || cache.asked() == Some(0));
-    cache.stop();
+    if started.success {
+        assert_eq!(cache.asked(), Some(0));
+        cache.stop();
+    }
+    // A server whose starter gave up can't report to it and ends by itself. Either way the pipe ends with the server, which is waited for
+    // before anything is judged.
+    paddock_testkit::wait_until("the log's reader has ended", || reader.is_finished());
     reader.join().unwrap().unwrap();
     assert!(started.success, "{started:?}");
 }
