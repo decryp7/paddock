@@ -156,6 +156,13 @@ calls = ["std::net::TcpListener::bind"]
 sites = 1
 
 [[out_of_scope]]
+path = "apps/debrief/crates/chromium-driver/src/pages.rs"
+reason = "A web server for the pages that tests open in a real browser. It is compiled for tests only (feature `test-support`) and speaks plain HTTP."
+owner = "debrief"
+calls = ["std::net::TcpListener::bind"]
+sites = 1
+
+[[out_of_scope]]
 path = "apps/debrief/crates/debrief-ai/src/engine/pitwall/fake.rs"
 reason = "A fake Pitwall server for tests."
 owner = "debrief"
