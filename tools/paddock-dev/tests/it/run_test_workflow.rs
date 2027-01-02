@@ -523,7 +523,7 @@ fn a_named_package_is_all_that_the_tests_build() {
     let starts: Vec<&str> = script.lines().filter(|l| l.contains(" cargo nextest ")).collect();
     assert_eq!(starts.len(), 2, "{starts:?}");
     for line in starts {
-        assert!(line.contains("\"${scope[@]}\"") && !line.contains("--workspace "), "{line}");
+        assert!(line.contains(SCOPE) && !line.contains("--workspace "), "{line}");
     }
     let said = script.find("::notice::run-test: $only").expect("the run says what was built");
     assert!(end < said && said < script.find("cargo nextest list").unwrap());
@@ -661,8 +661,9 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
                 .lines()
                 .filter(|l| l.contains("cargo nextest ") && !l.trim_start().starts_with('#'))
             {
-                // CI runs a named selection over the whole workspace (the crates leg's and app-gates' rerun paths), so run-test does too.
-                if !line.contains("--workspace ") {
+                // CI runs a named selection over the whole workspace (the crates leg's and app-gates' rerun paths), so run-test does too while
+                // nobody names a package (`a_named_package_is_all_that_the_tests_build` runs the choice itself).
+                if !line.contains(SCOPE) || !script.contains("scope=(--workspace)") {
                     out.push(format!(
                         "{file}: its nextest command does not cover the whole workspace (--workspace), as CI's selections do"
                     ));
@@ -688,6 +689,9 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
     }
     out
 }
+
+/// What both starts of nextest build, as the step chose it.
+const SCOPE: &str = "\"${scope[@]}\" ";
 
 fn read_real(file: &str) -> String {
     std::fs::read_to_string(repo_root().join(file)).unwrap().replace("\r\n", "\n")
@@ -720,7 +724,7 @@ fn list_problems(text: &str) -> Vec<&'static str> {
         }
     }
     for same in [
-        "--workspace ",
+        SCOPE,
         "${nextest_args[@]+\"${nextest_args[@]}\"}",
         "--profile ci",
         "--locked",
@@ -791,7 +795,7 @@ fn run_test_and_every_ci_test_leg_take_the_build_flags_from_the_workspace_contra
 #[test]
 fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
     // Positive controls (ER-33): each break of the real files is seen.
-    let cases: [(&str, &str, &str, &str); 4] = [
+    let cases: [(&str, &str, &str, &str); 5] = [
         // The defect of run 10955: run-test builds without the contract's flags.
         (
             ".gitea/workflows/run-test.yml",
@@ -819,6 +823,13 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
             "-u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN \"${PADDOCK_WORKSPACE",
             "-u BUILD_INPUTS_TOKEN \"${PADDOCK_WORKSPACE",
             "its tests see PADDOCK_DEV_TOKEN",
+        ),
+        // run-test builds one package although nobody named one.
+        (
+            ".gitea/workflows/run-test.yml",
+            "scope=(--workspace)",
+            "scope=(-p paddock-dev)",
+            "does not cover the whole workspace",
         ),
     ];
     for (file, from, to, want) in cases {

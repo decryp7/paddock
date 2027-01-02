@@ -75,7 +75,7 @@ fn a_named_package_is_sent_and_the_answer_says_that_only_it_was_built() {
     for part in [
         "paddock-proc paddock-env",
         "tools/paddock-dev",
-        "features can differ",
+        "Features can differ",
         "counts for no landing",
     ] {
         assert!(said.contains(part), "{said}");
