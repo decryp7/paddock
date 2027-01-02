@@ -1599,7 +1599,7 @@ mod tests {
     #[test]
     fn a_separate_instance_keeps_the_store_it_reopened_when_the_window_closes() {
         let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, std::process::id(), SESSION);
-        app.state::<Windows>().remove("w-2").unwrap();
+        app.state::<Windows>().remove("w-2", crate::desk::Gone::Closed).unwrap();
         assert!(store.try_exists().unwrap(), "a session of the main instance names it");
     }
 
@@ -1638,7 +1638,7 @@ mod tests {
     #[test]
     fn the_main_instance_lets_a_reopened_store_go_with_its_window() {
         let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Main, 4_294_967_294, SESSION);
-        app.state::<Windows>().remove("w-2").unwrap();
+        app.state::<Windows>().remove("w-2", crate::desk::Gone::Closed).unwrap();
         assert!(!store.try_exists().unwrap());
     }
 
@@ -1646,7 +1646,7 @@ mod tests {
     #[test]
     fn the_store_of_an_opened_project_stays_when_its_window_closes() {
         let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Main, 4_294_967_294, "copy.debriefproj");
-        app.state::<Windows>().remove("w-2").unwrap();
+        app.state::<Windows>().remove("w-2", crate::desk::Gone::Closed).unwrap();
         assert!(store.try_exists().unwrap());
     }
 
@@ -1865,7 +1865,7 @@ mod tests {
             ["/a/b.debriefproj"]
         );
         // A closed window's queue cannot be recreated.
-        app.state::<Windows>().remove("w-9");
+        app.state::<Windows>().remove("w-9", crate::desk::Gone::Closed);
         queue_open(app.handle(), "w-9", vec!["/x".into()]);
         assert!(app.state::<Windows>().get("w-9").is_none());
     }
