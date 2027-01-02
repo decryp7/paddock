@@ -20,7 +20,7 @@
 name: run-test
 # A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51). It names the
 # system too: only the runs on Linux count against the limit there (roadmap 2163), and the list of runs doesn't show it otherwise.
-run-name: ${{ github.event.inputs.dispatch_id && format('{0} {1} [dispatch {2}]', github.workflow, github.event.inputs.os, github.event.inputs.dispatch_id) || '' }}
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
 on:
   workflow_dispatch:
@@ -412,7 +412,7 @@ jobs:
           only=; scope=(--workspace)
           if [ -n "$PACKAGE" ]; then
             read -ra names <<< "$PACKAGE"
-            scope=(); for name in "${names[@]}"; do scope+=(-p "$name"); done
+            for name in "${names[@]}"; do scope+=(-p "$name"); done
             only="only $PACKAGE of $WORKSPACE was built for it. Features can differ from a landing's build, so this run counts for no landing"
           fi
           # what is built: chosen

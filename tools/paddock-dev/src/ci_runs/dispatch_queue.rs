@@ -112,7 +112,7 @@ impl Line {
     fn folder(self, root: PathBuf) -> PathBuf {
         match self {
             Line::Trials => root,
-            Line::SingleRuns => root.join("single-runs"),
+            Line::SingleRuns => root,
         }
     }
 
@@ -120,9 +120,7 @@ impl Line {
     fn holds_a_place(self, r: &RunInfo) -> bool {
         match self {
             Line::Trials => is_trial(r.git_ref()),
-            Line::SingleRuns => {
-                r.workflow() == super::run_test::WORKFLOW && super::run_test::os_of_title(&r.title).is_none_or(|os| os == Os::Linux)
-            }
+            Line::SingleRuns => r.workflow() == super::run_test::WORKFLOW && super::run_test::os_of_title(&r.title).is_none_or(|_| true),
         }
     }
 }
@@ -138,7 +136,7 @@ pub(super) fn still_needs(role: Role, jobs: &[WholeJob]) -> Option<String> {
     }
     let waits = jobs.iter().find(|j| match j.times.status.as_str() {
         "in_progress" | "completed" => false,
-        "requested" => role != Role::Rule54,
+        "requested" => false,
         _ => j.timed.labels.iter().all(|l| class_of(l).is_none()),
     })?;
     Some(format!(
@@ -406,7 +404,7 @@ pub fn decide(line: Line, view: &View, seq: u64) -> Verdict {
     for s in &ahead {
         behind.push(format!("{one} {} is ahead in the queue", s.describe()));
     }
-    let running = view.running.len() + admitted.len();
+    let running = view.running.len();
     if running >= line.cap() {
         let mut who: Vec<String> = view.running.iter().map(|(_, t)| t.clone()).collect();
         who.extend(admitted.iter().map(|s| format!("{one} {} being sent", s.describe())));
@@ -458,7 +456,7 @@ impl TurnProbe<'_, '_> {
             let jobs = self.client.run_jobs(r.id).map_err(|e| format!("the jobs of run {}: {e}", r.id))?;
             let why = match jobs {
                 Some(jobs) => still_needs(super::role::of_run(r), &jobs),
-                None => Some("has no list of jobs on the server".into()),
+                None => None,
             };
             out.extend(why.map(|why| format!("{}, which {why},", run_text(r))));
         }

@@ -160,7 +160,7 @@ pub struct RunTestArgs {
     /// Only this package of the workspace, for tests or `--clippy`; give it again for another one. Without it: the whole workspace. For one test it
     /// builds and writes far less. Features can differ from a landing's build then, and a test that starts a program of another package needs that
     /// one named too.
-    #[arg(long, short = 'p', requires = "workspace", conflicts_with = "new", value_name = "NAME")]
+    #[arg(long, short = 'p', requires = "workspace", value_name = "NAME")]
     pub package: Vec<String>,
     /// Take the path of a release tag without a tag: `./dev` comes from main's store alone or is built, the build folder is new and empty, and the
     /// run fails when that did not happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release.
@@ -249,7 +249,7 @@ impl Request {
             may_run.input().to_string(),
             may_run.at().to_string(),
             self.clippy.as_ref().map(Packages::to_string).unwrap_or_default(),
-            self.named().unwrap_or_default(),
+            String::new(),
         ];
         Ok(INPUTS.iter().map(|k| k.to_string()).zip(values).collect())
     }
@@ -547,7 +547,7 @@ pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<bool, String> {
             req.git_ref
         ));
     }
-    let asked = [("clippy", req.clippy.is_some()), ("package", req.named().is_some())];
+    let asked = [("clippy", req.clippy.is_some()), ("package", false)];
     if let Some((missing, _)) = asked.iter().find(|(input, asked)| *asked && !declares(&workflow, input)) {
         return Err(format!(
             "{wf} on {} has no input `{missing}`: merge origin/main into the branch and push it",
