@@ -100,15 +100,9 @@ impl Store {
         self.all.set(section, values).map_err(|e| e.to_string())
     }
 
-    /// Whether Debrief runs here for the first time: its settings are kept in a file, and there is none yet.
-    pub fn is_first_run(&self) -> bool {
-        self.all.path().is_some_and(|path| match path.try_exists() {
-            Ok(there) => !there,
-            Err(e) => {
-                log::warn!("Whether Debrief ran here before is not known: {e}");
-                false
-            }
-        })
+    /// Whether nobody has chosen or stored anything in `section` yet, and what is stored is kept. In safe mode nothing is.
+    pub fn is_first(&self, section: &str) -> bool {
+        self.all.path().is_some() && !self.all.is_stored(section)
     }
 
     #[cfg(test)]
