@@ -656,7 +656,7 @@ fn stop_is_bounded_even_when_the_event_log_hangs() {
     let log = FakeLog::with(&[("System", 1)]);
     let sink = Arc::new(MemSink::default());
     let mut lim = limits();
-    // conformance: expiry-under-test — the reader is held until the stop has run out of this
+    // clock: expires — the reader is held until the stop has run out of this
     lim.stop_timeout = Duration::from_millis(100);
     let f = Follower::start(
         Arc::new(log.clone()),

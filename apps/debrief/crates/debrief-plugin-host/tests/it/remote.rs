@@ -289,14 +289,14 @@ fn a_plugin_that_stands_still_or_only_computes_is_given_up() {
         });
         // The quick look at the file before it may take its time.
         let running = Running::start(hurried(&b), file(dir.path(), "a.log", "hang"));
-        // conformance: expiry-under-test — the import that stands still runs out of it
+        // clock: expires — the import that stands still runs out of it
         sooner.set(Some(Duration::from_secs(1)));
         plugin_of(&running.ends())
     };
     let spins = || {
         let b = builtins_with(Patience {
             stall: Duration::MAX,
-            // conformance: expiry-under-test — the import that only computes runs out of it; a pause of the computer uses no processor time
+            // clock: expires — the import that only computes runs out of it; a pause of the computer uses no processor time
             spin: Duration::from_secs(1),
             ..Patience::default()
         });
@@ -362,7 +362,7 @@ fn standing(r: &PluginRegistry) -> (u32, PluginStatus) {
 
 #[test]
 fn a_tool_that_stands_still_or_only_computes_is_given_up() {
-    // conformance: expiry-under-test — the one call that is made runs out of it
+    // clock: expires — the one call that is made runs out of it
     let (soon, never) = (Duration::from_secs(1), Duration::MAX);
     for (op, stall, spin, why) in [
         ("hang", soon, never, "it stood still for "),

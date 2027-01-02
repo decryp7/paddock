@@ -436,7 +436,7 @@ mod tests {
         )
         .unwrap();
         let s = t.service::<dyn Greeter>("slow", &VersionReq::STAR, &ok).unwrap();
-        // conformance: expiry-under-test — the call is held until it has run out of this
+        // clock: expires — the call is held until it has run out of this
         let e = s
             .call_detached_within(Duration::from_millis(20), |g| g.greet())
             .unwrap_err()

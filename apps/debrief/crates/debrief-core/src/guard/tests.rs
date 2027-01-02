@@ -351,7 +351,7 @@ fn detached_calls_finish_time_out_or_report_panics() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("(boom) crashed: detached exploded"), "{e}");
-    // conformance: expiry-under-test — the call is held until it has run out of this
+    // clock: expires — the call is held until it has run out of this
     within(Duration::from_millis(80));
     let (let_go, held) = std::sync::mpsc::channel::<()>();
     let e = g

@@ -651,7 +651,7 @@ fn the_watchdog_abandons_a_sleeping_import_and_fails_fast_afterwards() {
     }))
     .unwrap();
     r.set_budgets(Budgets {
-        // conformance: expiry-under-test — the import is held until it has run out of this
+        // clock: expires — the import is held until it has run out of this
         import: Some(Duration::from_millis(100)),
         ..Budgets::unlimited()
     });
@@ -695,7 +695,7 @@ fn the_watchdog_marks_a_sleeping_service_hung_on_the_calling_thread() {
     }))
     .unwrap();
     r.set_budgets(Budgets {
-        // conformance: expiry-under-test — both calls are held until they have run out of this
+        // clock: expires — both calls are held until they have run out of this
         service: Some(Duration::from_millis(50)),
         ..Budgets::default()
     });
