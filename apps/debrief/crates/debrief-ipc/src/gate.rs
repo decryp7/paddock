@@ -265,7 +265,7 @@ fn end_all(under_way: &dyn Fn() -> Option<String>) -> Result<bool, NotEnded> {
     }
     // Asked last, and while nobody can call them: what the last call began is there before its answer.
     let under_way = under_way();
-    if works || under_way.is_some() {
+    if works {
         aside.into_iter().for_each(Aside::put_back);
         return under_way.map_or(Ok(false), |what| Err(NotEnded::UnderWay(what)));
     }
