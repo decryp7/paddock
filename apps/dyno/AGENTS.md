@@ -6,7 +6,7 @@ Dyno watches your PC and, when you ask, manages its power and nothing else ([ADR
 the family's kit in `kit/`, the link to the agent, tray, start at login, quit, commands). It has no web page inside.
 See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=cc1d62cc -->
+<!-- paddock:block rules rev=bc3cf06f -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -235,7 +235,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 ### CI economy (user, 2026-10-29)
 50. **CI runs only what a change needs, once.**
     (a) At most one CI run per branch head. Before dispatching, cancel any queued run on the same branch with an older head.
-    The branch's one run is the trial run: `./dev ci dispatch ci.yml --trial <branch> --max 2h` merges the branch head onto origin/main
+    The branch's one run is the landing's own full run (`./dev land`; decision 2100 of 2 January 2027). Only a risky change gets a trial
+    before it, such as those of rules 104 and 135: `./dev ci dispatch ci.yml --trial <branch> --max 2h` merges the branch head onto origin/main
     in its own clone, reports a conflict with its files instead of dispatching, and dispatches
     with `base` = the target's sha, so the one run sees the combined tree (ADR 0098 WP-4).
     (b) Do not dispatch while review fixes are pending. Dispatch once after the last fix, and do not re-dispatch just to

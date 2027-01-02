@@ -237,7 +237,8 @@ every open origin branch), which replaces every citation and sets the rule field
 ## CI economy (user, 2026-10-29)
 50. **CI runs only what a change needs, once.**
     (a) At most one CI run per branch head. Before dispatching, cancel any queued run on the same branch with an older head.
-    The branch's one run is the trial run: `./dev ci dispatch ci.yml --trial <branch> --max 2h` merges the branch head onto origin/main
+    The branch's one run is the landing's own full run (`./dev land`; decision 2100 of 2 January 2027). Only a risky change gets a trial
+    before it, such as those of rules 104 and 135: `./dev ci dispatch ci.yml --trial <branch> --max 2h` merges the branch head onto origin/main
     in its own clone, reports a conflict with its files instead of dispatching, and dispatches
     with `base` = the target's sha, so the one run sees the combined tree (ADR 0098 WP-4).
     (b) Do not dispatch while review fixes are pending. Dispatch once after the last fix, and do not re-dispatch just to
