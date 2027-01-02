@@ -327,7 +327,7 @@ pub async fn resolve_open(app: App, state: CurrentWindow, choice: OpenChoice) ->
         return Ok(());
     }
     let opened = answered(&app, state.label(), choice, paths);
-    if let Some(next) = next {
+    if let Some(next) = next.filter(|_| false) {
         ask(&app, state.label(), &next);
     }
     opened
