@@ -173,7 +173,7 @@ pub fn open_new(app: &App, pending: Vec<String>) -> anyhow::Result<String> {
     // Before the order: the window can be gone again when it returns, and then nobody would free what the features made.
     crate::window_scoped::created(app, &label);
     if let Err(e) = app.desk().open(&label, Opening::Shown) {
-        windows.remove(&label);
+        windows.remove(&label, Gone::NotMade);
         crate::window_scoped::destroyed(app, &label);
         anyhow::bail!("could not open a window: {e}");
     }
@@ -330,7 +330,7 @@ fn destroyed(app: &App, label: &str, why: Gone) {
                 // Off the main thread and bounded (see `lifecycle::teardown_step`): dropping the state stops its live
                 // tail, deactivates its plugins and frees the workspace; the registries notify the tray and windows.
                 use crate::lifecycle::{teardown_step, TEARDOWN_STEP_LIMIT};
-                let state = windows.remove(label);
+                let state = windows.remove(label, why);
                 teardown_step("window state", TEARDOWN_STEP_LIMIT, move || drop(state));
             }
             // See `window_scoped`.
@@ -533,6 +533,30 @@ mod tests {
             lists.first().unwrap().contains("w-2") && !lists.last().unwrap().contains("w-2"),
             "{lists:?}"
         );
+    }
+
+    /// The session names the store; without it the notes and the pasted texts would be lost.
+    #[test]
+    fn a_window_that_could_not_be_made_leaves_the_store_of_its_session_and_a_closed_one_takes_it_along() {
+        paddock_testkit::only_on_ci!("removes a store");
+        for (why, stays) in [(Gone::NotMade, true), (Gone::Closed, false)] {
+            let d = crate::test_support::TempDir::new("window-not-made-store");
+            let life = crate::lifecycle::Lifecycle::begin(Some(d.0.clone()), false);
+            let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life.into());
+            open_new(&app, Vec::new()).unwrap();
+            let state = app.state::<Windows>().get("w-2").unwrap();
+            let store = state.engine.store().unwrap().store_dir();
+            drop(state);
+            let project = debrief_core::project::ProjectFile {
+                version: 1,
+                store: Some(store.to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            crate::lifecycle::SessionStore::new(d.0.clone()).save("w-2", &project).unwrap();
+            assert!(store.try_exists().unwrap());
+            app.screen().gone(&app, "w-2", why);
+            assert_eq!(store.try_exists().unwrap(), stays, "{why:?}");
+        }
     }
 
     /// The window can be gone before the one that opened it goes on.
