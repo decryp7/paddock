@@ -120,6 +120,14 @@ impl System for RealSystem {
             .map_err(|e| e.to_string())
     }
 
+    fn process(&mut self, pid: u32) -> Option<paddock_proc::ProcessId> {
+        paddock_proc::ProcessId::of(pid)
+    }
+
+    fn presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
+        process.presence()
+    }
+
     fn read(&mut self, path: &Path) -> std::io::Result<String> {
         let mut text = String::new();
         std::fs::File::open(path)?

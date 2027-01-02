@@ -810,6 +810,13 @@ impl Backend for SimBackend {
             paddock_proc::StartTime::from_micros(started),
         )))
     }
+    fn process_presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
+        if self.job_process() == Ok(Some(process)) {
+            paddock_proc::Presence::Running
+        } else {
+            paddock_proc::Presence::Gone
+        }
+    }
     fn pause(&mut self, how_long: Duration) {
         advance(
             &mut lk(&self.s).w,

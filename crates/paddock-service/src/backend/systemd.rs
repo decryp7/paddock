@@ -481,6 +481,10 @@ impl Backend for Systemd {
         )
     }
 
+    fn process_presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
+        self.sys.presence(process)
+    }
+
     fn pause(&mut self, how_long: Duration) {
         self.sys.pause(how_long);
     }

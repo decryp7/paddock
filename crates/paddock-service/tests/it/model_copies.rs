@@ -55,6 +55,9 @@ impl System for Launchd {
         // The fake machine's pids are not the host's: no process is looked up on the machine the test runs on (ER-14).
         None
     }
+    fn presence(&mut self, _process: paddock_proc::ProcessId) -> paddock_proc::Presence {
+        paddock_proc::Presence::Gone
+    }
     fn spawn(&mut self, _p: &Path, _a: &[String]) -> Result<(), String> {
         Ok(())
     }
@@ -212,6 +215,12 @@ fn a_registration_whose_program_is_gone_is_taken_over_even_by_an_older_copy() {
         }
         fn spawn(&mut self, p: &Path, a: &[String]) -> Result<(), String> {
             self.0.spawn(p, a)
+        }
+        fn process(&mut self, pid: u32) -> Option<paddock_proc::ProcessId> {
+            self.0.process(pid)
+        }
+        fn presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
+            self.0.presence(process)
         }
         fn read(&mut self, p: &Path) -> std::io::Result<String> {
             self.0.read(p)

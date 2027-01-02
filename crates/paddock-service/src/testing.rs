@@ -78,7 +78,8 @@ struct Inner {
     files: BTreeMap<PathBuf, String>,
     programs: BTreeSet<PathBuf>,
     unreadable: BTreeSet<PathBuf>,
-    processes: std::collections::BTreeMap<u32, paddock_proc::ProcessId>,
+    /// By pid: the process, and what a look at it says.
+    processes: BTreeMap<u32, (paddock_proc::ProcessId, paddock_proc::Presence)>,
     calls: Vec<Call>,
     now: Duration,
     rules: Vec<(String, Responder)>,
@@ -321,20 +322,20 @@ impl FakeSystem {
 
     /// The machine knows the process `pid`, and it ends before anybody waits for it.
     pub fn put_process_that_ends(&self, pid: u32) -> &Self {
-        // No real process started at this time.
-        self.put_process(paddock_proc::ProcessId::new(
-            pid,
-            paddock_proc::StartTime::from_micros(1),
-        ))
-    }
-
-    /// Makes `path` an existing, non-empty program.
-    /// A process the fake machine runs (what `System::process` finds by its pid).
-    pub fn put_process(&self, id: paddock_proc::ProcessId) -> &Self {
-        self.lock().processes.insert(id.pid(), id);
+        let id = paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_micros(1));
+        let ended = (id, paddock_proc::Presence::Gone);
+        self.lock().processes.insert(pid, ended);
         self
     }
 
+    /// A process the fake machine runs (what `System::process` finds by its pid, and `System::presence` by its identity).
+    pub fn put_process(&self, id: paddock_proc::ProcessId) -> &Self {
+        let runs = (id, paddock_proc::Presence::Running);
+        self.lock().processes.insert(id.pid(), runs);
+        self
+    }
+
+    /// Makes `path` an existing, non-empty program.
     pub fn put_program(&self, path: impl Into<PathBuf>) -> &Self {
         self.lock().programs.insert(path.into());
         self
@@ -422,7 +423,15 @@ impl FakeSystem {
 
 impl System for FakeSystem {
     fn process(&mut self, pid: u32) -> Option<paddock_proc::ProcessId> {
-        self.lock().processes.get(&pid).copied()
+        self.lock().processes.get(&pid).map(|(id, _)| *id)
+    }
+
+    /// From its own table only, which it can always read: who doesn't stand there is gone.
+    fn presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
+        match self.lock().processes.get(&process.pid()) {
+            Some((id, look)) if *id == process => *look,
+            _ => paddock_proc::Presence::Gone,
+        }
     }
 
     fn run(&mut self, program: &str, args: &[&str]) -> Result<Output, RunError> {

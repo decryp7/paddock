@@ -523,9 +523,7 @@ pub trait Backend: Send {
     }
     /// Whether `process` still runs (by identity, never by pid alone: rule 53). `Unknown` when the process table or the
     /// holder's start time cannot be read: a stop must not go on as if the process were gone.
-    fn process_presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
-        process.presence()
-    }
+    fn process_presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence;
     /// Waits (through the port: the fake only advances its clock).
     fn pause(&mut self, how_long: Duration);
     /// Replaces the registration in one step when the mechanism can only do it that way (one elevation prompt instead
