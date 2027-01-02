@@ -6,7 +6,6 @@ import { parseJobs, parseSteps } from './util/workflows.mjs';
 export const DEFAULT_CONFIG = {
   app: null,
   appName: null,
-  docBlocks: null,
   baselineSkip: [],
   screenshotDirs: ['docs/screenshots'],
   i18n: null,

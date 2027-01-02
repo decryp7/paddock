@@ -27,7 +27,7 @@ export function parseWaivers(text) {
 /**
  * A C23 waiver for a commit is `path = "commit <sha>"`: exactly 10 hex digits (what the conformance run prints) or the full 40,
  * in any case; the full sha is cut to 10 so the conformance run and `commit-lint` match the same way. Globs and other forms
- * waive nothing (a problem is reported). Other C23 waivers (doc block paths) keep their patterns. True to keep the waiver.
+ * waive nothing (a problem is reported). Other C23 waivers keep their patterns. True to keep the waiver.
  */
 function commitWaiverFixed(w, problems) {
   if (w.check !== 'C23' || !/^commit\b/i.test(w.path ?? '')) return true;

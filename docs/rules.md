@@ -1,8 +1,8 @@
 # Paddock rules
 
 Binding rules for every Paddock app and for everyone (people and agents) working on them. Each rule comes from a user
-decision or a lesson; the reasons are in [lessons.md](lessons.md). Each app's `AGENTS.md` carries these rules; when a rule
-changes here, every app's copy is updated in the same change.
+decision or a lesson; the reasons are in [lessons.md](lessons.md). They stand only here: the root
+`AGENTS.md` and each app's link them (roadmap 1030).
 
 The rules marked ER-n come from the generic engineering-playbook repository, which keeps only the generic rule and a short reason.
 The Paddock incidents, run ids and ADR numbers behind each ER rule are in

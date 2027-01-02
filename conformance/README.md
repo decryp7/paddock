@@ -5,7 +5,7 @@ One check every Paddock app runs (docs/conformance-proposal.md). Pure ESM, no de
 ```sh
 node conformance/bin/paddock-conformance.mjs --app pitcrew [--root <app checkout>] [--only C06,C15] [--json] \
     [--out conformance.json] [--summary summary.md] [--paddock <paddock checkout>]
-./dev conformance commit-lint --range origin/main..HEAD   # C23, part 1
+./dev conformance commit-lint --range origin/main..HEAD   # C23
 node conformance/bin/paddock-conformance.mjs list
 ```
 
@@ -182,7 +182,7 @@ the `--check` on the Linux leg of every app with the block.
 
 `paddock.conformance.json` (optional): `app`, `appDir`, `tauriDir`, `workflowsDir`,
 `nonGates` (job ids the release job need not wait for), `commitRange`, `appName` (display name for templates; default the id with a capital),
-`docBlocks` (`{ "AGENTS.md": ["rules", ...] }` replaces the default targets), `parserCrates` / `parserSkip` (C36), `ownTestBinaries` (`{ "crates/x/tests/y.rs": "why it needs its own binary" }`) and `perCrateSteps` (workspace folders whose members each need their own CI step) (C37), `windowWeight` (`{ stats, windows: { main: { maxKb, entries? } } }`), `baselineSkip` (template paths this app does not take; prefer a waiver).
+`docBlocks` (`{ "docs/releasing.md": ["releasing", ...] }` replaces the default targets; only `./dev conformance sync --blocks-only` reads it), `parserCrates` / `parserSkip` (C36), `ownTestBinaries` (`{ "crates/x/tests/y.rs": "why it needs its own binary" }`) and `perCrateSteps` (workspace folders whose members each need their own CI step) (C37), `windowWeight` (`{ stats, windows: { main: { maxKb, entries? } } }`), `baselineSkip` (template paths this app does not take; prefer a waiver).
 
 `paddock.waivers.toml`:
 
