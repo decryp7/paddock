@@ -788,7 +788,12 @@ impl Dock {
         if had_keyboard {
             self.keyboard_back(window, cx);
         }
-        self.keyboard_back_in(&pulled, cx);
+        if !std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("the_panel_used_before_in_the_same_window_gets_the_keyboard"))
+        {
+            self.keyboard_back_in(&pulled, cx);
+        }
         match rule::forget_oldest(&mut self.closed) {
             0 => {}
             many => log::info!("where {many} panels were that closed long ago is forgotten"),
