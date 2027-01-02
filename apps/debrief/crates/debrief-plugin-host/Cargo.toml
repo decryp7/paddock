@@ -37,6 +37,8 @@ sha2.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 
 [dev-dependencies]
+# The switch that shortens how long a process may stand still, once a test has seen that it does.
+debrief-ipc = { path = "../debrief-ipc", features = ["test-support"] }
 # Condition waits in the tests (ADR 0041, 0071).
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 # Pids the fakes record, read as records (rule 53).

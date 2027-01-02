@@ -379,7 +379,7 @@ impl Tool for FakeTool {
                 hang()
             }
             "admin-steps" => {
-                // Progress while it works, then a pause before the answer: the host must see it before the reply.
+                // Progress while it works, and no answer before the data folder has the file `goes-on`: the host must see it before the reply.
                 ctx.task_started(ToolTask {
                     id: "steps".into(),
                     label: "Steps".into(),
@@ -387,7 +387,9 @@ impl Tool for FakeTool {
                     stoppable: false,
                 });
                 ctx.task_progress("steps", Some(0.5));
-                std::thread::sleep(std::time::Duration::from_millis(600));
+                let (lets_go, go) = std::sync::mpsc::channel::<()>();
+                once_there(ctx, "goes-on", move || drop(lets_go))?;
+                let _ = go.recv();
                 ctx.task_progress("steps", Some(1.0));
                 ctx.task_finished("steps");
                 Ok(json!("done"))

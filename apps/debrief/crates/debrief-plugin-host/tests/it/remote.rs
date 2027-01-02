@@ -9,6 +9,7 @@ use debrief_core::plugin::tools::{NoTasks, PathAccess, PathKind, PathPolicy, Tas
 use debrief_core::plugin::PluginStatus;
 use debrief_core::workspace::{ImportProgress, NOT_IMPORTED};
 use debrief_core::{PluginRegistry, Profile, Workspace};
+use debrief_ipc::waiting::Sooner;
 use debrief_ipc::IpcError;
 use debrief_plugin_api::protocol::PluginRequest;
 use debrief_plugin_host::{Builtins, Patience};
@@ -17,7 +18,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const ID: &str = "test.fake";
 
@@ -259,9 +260,8 @@ fn builtins_with(patience: Patience) -> Builtins {
     b
 }
 
-/// Opens a file of which the importer does `what`, with the time budgets of calls in this process: a thousandth of a second each.
-fn after_import(b: &Builtins, what: &str, times: usize) -> debrief_core::plugin::PluginInfo {
-    let dir = tempfile::tempdir().unwrap();
+/// A workspace in which the calls in this process have a thousandth of a second each: that budget is none of a plugin's process.
+fn hurried(b: &Builtins) -> Workspace {
     let r = registry(b);
     let short = Some(Duration::from_millis(1));
     r.set_budgets(Budgets {
@@ -269,28 +269,45 @@ fn after_import(b: &Builtins, what: &str, times: usize) -> debrief_core::plugin:
         import: short,
         ..Budgets::default()
     });
-    let mut ws = Workspace::with_registry(Profile::default_profile(), r).unwrap();
-    for i in 0..times {
-        let _ = ws.open(&[file(dir.path(), &format!("{what}-{i}.log"), what)]);
-    }
+    Workspace::with_registry(Profile::default_profile(), r).unwrap()
+}
+
+fn plugin_of(ws: &Workspace) -> debrief_core::plugin::PluginInfo {
     ws.summary().plugins.into_iter().find(|p| p.id == ID).unwrap()
 }
 
 #[test]
 fn a_plugin_that_stands_still_or_only_computes_is_given_up() {
-    let (soon, never) = (Duration::from_secs(1), Duration::MAX);
-    for (what, patience, why) in [
-        ("hang", (soon, never), "it stood still for "),
-        ("spin", (never, soon), "of processor time without getting any further"),
-    ] {
-        let (stall, spin) = patience;
-        let patience = Patience {
-            stall,
-            spin,
+    let dir = tempfile::tempdir().unwrap();
+    let hangs = || {
+        let sooner = Sooner::new();
+        let b = builtins_with(Patience {
+            spin: Duration::MAX,
+            tell: Duration::ZERO,
+            sooner: Some(sooner),
             ..Patience::default()
-        };
-        let b = builtins_with(patience);
-        let info = after_import(&b, what, 1);
+        });
+        // The quick look at the file before it may take its time.
+        let running = Running::start(hurried(&b), file(dir.path(), "a.log", "hang"));
+        // conformance: expiry-under-test — the import that stands still runs out of it
+        sooner.set(Some(Duration::from_secs(1)));
+        plugin_of(&running.ends())
+    };
+    let spins = || {
+        let b = builtins_with(Patience {
+            stall: Duration::MAX,
+            // conformance: expiry-under-test — the import that only computes runs out of it; a pause of the computer uses no processor time
+            spin: Duration::from_secs(1),
+            ..Patience::default()
+        });
+        let mut ws = hurried(&b);
+        let _ = ws.open(&[file(dir.path(), "b.log", "spin")]);
+        plugin_of(&ws)
+    };
+    for (what, info, why) in [
+        ("hang", hangs(), "it stood still for "),
+        ("spin", spins(), "of processor time without getting any further"),
+    ] {
         assert_eq!(info.failures, 1, "{what}: {info:?}");
         let error = info.last_error.unwrap_or_default();
         assert!(
@@ -345,6 +362,7 @@ fn standing(r: &PluginRegistry) -> (u32, PluginStatus) {
 
 #[test]
 fn a_tool_that_stands_still_or_only_computes_is_given_up() {
+    // conformance: expiry-under-test — the one call that is made runs out of it
     let (soon, never) = (Duration::from_secs(1), Duration::MAX);
     for (op, stall, spin, why) in [
         ("hang", soon, never, "it stood still for "),
@@ -810,9 +828,11 @@ impl Running {
 
     fn cancel(self) -> Workspace {
         self.progress.cancel();
-        self.ended
-            .recv_timeout(paddock_testkit::HANG_GUARD)
-            .expect("the import ends after its Cancel")
+        self.ends()
+    }
+
+    fn ends(self) -> Workspace {
+        paddock_testkit::recv("the import ends", &self.ended)
     }
 }
 
@@ -902,7 +922,12 @@ fn a_cancel_leaves_the_plugin_to_the_import_of_somebody_else() {
 /// A call that takes longer than any budget is no failure while the plugin works, and it is not held against it later.
 #[test]
 fn a_plugin_that_answers_late_stays_on() {
-    let info = after_import(&builtins(), "late", 4);
+    let b = builtins();
+    let (mut ws, dir) = (hurried(&b), tempfile::tempdir().unwrap());
+    for i in 0..4 {
+        let _ = ws.open(&[file(dir.path(), &format!("{i}.log"), "late")]);
+    }
+    let info = plugin_of(&ws);
     assert_eq!((info.failures, info.status), (0, PluginStatus::Active), "{:?}", info.last_error);
 }
 
@@ -1001,22 +1026,18 @@ fn the_normal_process_runs_only_declared_elevated_operations_through_the_host() 
     process.shutdown();
 }
 
-/// Task reports with the time they arrived.
 #[derive(Default)]
-struct Reports(Mutex<Vec<(String, Instant)>>);
+struct Reports(Mutex<Vec<String>>);
 
 impl TaskSink for Reports {
     fn started(&self, tool: &str, task: &ToolTask) {
-        self.0.lock().unwrap().push((format!("started {tool} {}", task.id), Instant::now()));
+        self.0.lock().unwrap().push(format!("started {tool} {}", task.id));
     }
     fn progress(&self, tool: &str, task: &str, fraction: Option<f32>) {
-        self.0
-            .lock()
-            .unwrap()
-            .push((format!("progress {tool} {task} {fraction:?}"), Instant::now()));
+        self.0.lock().unwrap().push(format!("progress {tool} {task} {fraction:?}"));
     }
     fn finished(&self, tool: &str, task: &str) {
-        self.0.lock().unwrap().push((format!("finished {tool} {task}"), Instant::now()));
+        self.0.lock().unwrap().push(format!("finished {tool} {task}"));
     }
 }
 
@@ -1036,32 +1057,25 @@ fn an_elevated_operation_reports_progress_while_it_runs_not_with_its_answer() {
     r.install_shared(Arc::new(debrief_plugin_host::RemotePlugin::new(process.clone())))
         .unwrap();
     r.resolve();
-    let reports = Arc::new(Reports::default());
-    let ctx = ToolCtx::new(None, reports.clone());
-    for op in [json!({"op": "admin-steps"}), json!(null)] {
-        // Through the normal process (`ToolCtx::elevated`), and called directly in the elevated process.
-        reports.0.lock().unwrap().clear();
-        let out = if op.is_null() {
-            r.tools().invoke("fake.tool", "admin-steps", json!({}), &ctx).unwrap()
-        } else {
-            r.tools().invoke("fake.tool", "via-admin", op, &ctx).unwrap()
-        };
-        let answered = Instant::now();
-        assert_eq!(out, json!("done"));
-        let got = reports.0.lock().unwrap().clone();
-        let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "started fake.tool steps",
-                "progress fake.tool steps Some(0.5)",
-                "progress fake.tool steps Some(1.0)",
-                "finished fake.tool steps"
-            ]
-        );
-        // The first progress arrived while the operation was still working (it pauses 600 ms before answering).
-        let early = answered.duration_since(got[1].1);
-        assert!(early >= Duration::from_millis(400), "progress arrived {early:?} before the answer");
+    let r = &r;
+    // Through the normal process (`ToolCtx::elevated`), and called directly in the elevated process.
+    for (op, args) in [("via-admin", json!({"op": "admin-steps"})), ("admin-steps", json!({}))] {
+        let reports = Arc::new(Reports::default());
+        let data = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new(Some(data.path().to_path_buf()), reports.clone());
+        let arrived = || reports.0.lock().unwrap().clone();
+        let out = std::thread::scope(|s| {
+            let call = s.spawn(move || r.tools().invoke("fake.tool", op, args, &ctx));
+            // The operation goes on only with that file, so what is here by now came before its answer.
+            paddock_testkit::wait_until("the first progress", || arrived().len() >= 2 || call.is_finished());
+            let early = arrived();
+            std::fs::write(data.path().join("goes-on"), "").unwrap();
+            assert_eq!(early, ["started fake.tool steps", "progress fake.tool steps Some(0.5)"], "{op}");
+            call.join().unwrap()
+        });
+        assert_eq!(out, Ok(json!("done")), "{op}");
+        let rest = ["progress fake.tool steps Some(1.0)", "finished fake.tool steps"];
+        assert_eq!(arrived()[2..], rest, "{op}");
     }
     process.shutdown();
 }
