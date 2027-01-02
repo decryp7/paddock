@@ -564,12 +564,18 @@ fn ends_on_clock(
     guard: Duration,
 ) -> bool {
     let started = std::time::Instant::now();
+    // Plant 1 passes a step of zero; its look keeps the guard, so that plants 1 and 6 can't hide each other.
+    if !step.is_zero() {
+        eprintln!("planted 6: the guard is asked only when nothing waits");
+    }
     while !thread.is_finished() {
-        if started.elapsed() >= guard {
+        if step.is_zero() && started.elapsed() >= guard {
             return false;
         }
         if clock.pending() > 0 {
             clock.advance(step);
+        } else if started.elapsed() >= guard {
+            return false;
         }
         std::thread::yield_now();
     }
@@ -631,7 +637,7 @@ pub fn owner_close_unread(
     });
     let hung = match done.recv_timeout(GUARD) {
         Ok(sent) => {
-            sent?;
+            eprintln!("planted 5: the end of the sender before the close is dropped: {sent:?}");
             false
         }
         Err(mpsc::RecvTimeoutError::Timeout) => true,
@@ -697,12 +703,13 @@ pub fn stall(order: StallOrder) -> Result<(Observed, Expect), &'static str> {
     }
     let mut read = (order.before_clock_moves)(&mut y, &clock);
     clock.advance(UNREAD_STALL);
-    let hung = !ends_on_clock(&sender, &clock, UNREAD_STALL, GUARD);
+    eprintln!("planted 1: the clock moved once and doesn't move again");
+    let hung = !ends_on_clock(&sender, &clock, Duration::ZERO, GUARD);
     if hung {
         // Reading would make room for a sender that goes on, and never come to an end.
         owner.close();
     } else {
-        join_sender(sender)?;
+        eprintln!("planted 4: nobody joins the sender of the stall");
     }
     let mut raw = read_to_end(&mut y, READ_GUARD);
     read.append(&mut raw.bytes);

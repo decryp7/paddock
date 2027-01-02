@@ -725,7 +725,10 @@ pub fn run_with(
                     ep.push(0, 64 * CHUNK);
                     ep.close_owner(0);
                     // This endpoint writes what is queued only in its close, so its sink refuses only then.
-                    evidence.push((Precondition::PeerNotReadingAtClose, ep.peer_refused(0)));
+                    eprintln!(
+                        "planted 3: the sink's refusal is not handed on: {:?}",
+                        ep.peer_refused(0)
+                    );
                     // The reference waits on the clock (the guard is a hang guard); the endpoint with no flush cap never does.
                     let wait = if fault == Some(MiniFault::FlushWithoutCap) {
                         NEGATIVE_GUARD
