@@ -637,7 +637,7 @@ impl Drop for SegmentSink {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use debrief_core::batch::{EventBatchBuilder, EventTime, LevelCode, NewEvent};
 
@@ -650,7 +650,11 @@ mod tests {
     }
 
     fn batch(source: SourceId, n: usize) -> PendingBatch {
-        let mut b = EventBatchBuilder::new(Arc::new(EventSchema::plain()));
+        batch_of(&Arc::new(EventSchema::plain()), source, n)
+    }
+
+    pub(crate) fn batch_of(schema: &Arc<EventSchema>, source: SourceId, n: usize) -> PendingBatch {
+        let mut b = EventBatchBuilder::new(schema.clone());
         for i in 0..n {
             let ev = NewEvent {
                 time: EventTime::Parsed(i as i64),
@@ -670,7 +674,7 @@ mod tests {
         b.finish()
     }
 
-    fn report(id: SourceId, events: usize) -> SourceReport {
+    pub(crate) fn report(id: SourceId, events: usize) -> SourceReport {
         SourceReport {
             encoding: None,
             id,

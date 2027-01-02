@@ -1233,7 +1233,7 @@ impl DuckStore {
         self.inner.segments_tallied.load(Ordering::Relaxed)
     }
 
-    /// How many events were read to find the rows of pages.
+    /// How many events were read to find the rows of pages: of a search, those that it found.
     pub fn events_looked_at(&self) -> u64 {
         self.inner.events_looked_at.load(Ordering::Relaxed)
     }

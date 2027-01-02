@@ -3,6 +3,7 @@
 use crate::common;
 
 use common::{test_options, TempDir};
+use debrief_core::model::Level;
 use debrief_core::ports::page::{Anchored, Count, PageAnchor, ScreenPages, ScrollModel};
 use debrief_core::ports::{EventView, Filter, Ingest, PageKey, PageQuery, Query, ReadQuery, ScreenStore, StoreError, Total, MAX_PAGE_ROWS};
 use debrief_core::workspace::WorkspaceStore;
@@ -353,6 +354,31 @@ fn events_without_a_time_stand_at_the_end_on_every_way_to_a_page() {
         [false, false, false, false, true, true]
     );
     until_counted(&store, &needle());
+    // They are counted with the others, and not looked for again for each page (finding 2637).
+    let so_far = store.events_looked_at();
+    let first = store.page(&screen(PageAnchor::Start, 0, 1)).unwrap();
+    assert_eq!(first.scroll, ScrollModel::Position { total: 6 });
+    assert_eq!(store.events_looked_at() - so_far, 2);
+    // The counts of the store itself know their level (that of information).
+    let mut totals = Vec::new();
+    for levels in [vec![], vec![Level::Information], vec![Level::Error]] {
+        let query = Filter {
+            levels: levels.clone(),
+            ..Filter::default()
+        };
+        let mut read = ReadQuery::first(query, 100);
+        read.count = Count::All;
+        let Total::Exact { n } = store.read(&read).unwrap().matches else {
+            panic!()
+        };
+        assert_eq!(
+            store.page(&read.page).unwrap().scroll,
+            ScrollModel::Position { total: n },
+            "{levels:?}"
+        );
+        totals.push(n);
+    }
+    assert_eq!(totals, [8, 8, 0]);
     let mut asked = vec![PageAnchor::Start, PageAnchor::End];
     asked.extend(all.iter().flat_map(|row| [PageAnchor::Key(row.key()), PageAnchor::Event(row.id)]));
     for anchor in asked {

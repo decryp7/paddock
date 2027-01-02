@@ -66,6 +66,23 @@ const ALL_KINDS: [ProblemKind; 11] = [
 ];
 
 impl ProblemKind {
+    /// Something that stands in the file is missing from the events, or stands there changed.
+    pub fn loses_text(self) -> bool {
+        match self {
+            ProblemKind::LineTooLong
+            | ProblemKind::EventTooLarge
+            | ProblemKind::LineNotParsed
+            | ProblemKind::Encoding
+            | ProblemKind::UnknownFormat
+            | ProblemKind::TruncatedArchive => true,
+            ProblemKind::TimestampUnparsed
+            | ProblemKind::FieldInvalid
+            | ProblemKind::EventSplit
+            | ProblemKind::UnmatchedLine
+            | ProblemKind::RouteLimit => false,
+        }
+    }
+
     /// Stable id, as stored in the `diagnostics` table.
     pub fn id(self) -> &'static str {
         match self {

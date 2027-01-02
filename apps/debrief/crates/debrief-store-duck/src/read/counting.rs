@@ -6,7 +6,7 @@ use crate::counts::{Counts, Instances, Limits, Writer, STEPS};
 use crate::schema::parquet_from;
 use crate::segments::SEGMENTS_DIR;
 use crate::sql::{group_key_expr, ident, lit, rows_sql, text_expr, Fields, SqlFilter};
-use crate::tallies::{Found, Marked, Tally};
+use crate::tallies::{Found, Marked, Seen, Tally};
 use crate::{engine, event_id, lock, promote, Inner};
 use debrief_core::batch::{EventSchema, SourceId};
 use debrief_core::model::Level;
@@ -75,9 +75,11 @@ pub(super) struct Answering {
     pub part: Option<Part>,
 }
 
-/// A listed segment.
+/// A listed segment with events of logs that are seen.
 pub(super) struct Segment {
     pub file: String,
+    seen: Seen,
+    /// Events of those logs.
     rows: u64,
     times: Option<(i64, i64)>,
     pub counted: Instances,
@@ -190,7 +192,7 @@ impl Inner {
         let of_matches: Vec<&Segment> = if filtered { segments.iter().collect() } else { Vec::new() };
         let all = |segments: &[&Segment]| segments.iter().map(|s| s.rows).sum::<u64>();
         let of = all(&of_lanes) + all(&of_matches);
-        let listed: HashSet<&str> = segments.iter().map(|s| s.file.as_str()).collect();
+        let listed: HashMap<&str, &Seen> = segments.iter().map(|s| (s.file.as_str(), &s.seen)).collect();
         let Some((lanes, mut looked)) = self.tallied(conn, ctx, &lanes, &of_lanes, &listed, until)? else {
             return Ok(None);
         };
@@ -224,7 +226,7 @@ impl Inner {
         ctx: &Ctx,
         question: &Filter,
         segments: &[&Segment],
-        listed: &HashSet<&str>,
+        listed: &HashMap<&str, &Seen>,
         until: Instant,
     ) -> StoreResult<Option<(Vec<Arc<Tally>>, u64)>> {
         if segments.is_empty() {
@@ -232,7 +234,7 @@ impl Inner {
         }
         // The kinds decide which bits of an event's marks a filter asks for.
         let name = serde_json::to_string(&(question, &ctx.marker_kinds)).map_err(engine)?;
-        let (epoch, mut have) = match lock(&self.tallies).find(&name, |file| listed.contains(file)) {
+        let (epoch, mut have) = match lock(&self.tallies).find(&name, listed) {
             Found::Some(epoch, have) => (epoch, have),
             Found::TooLarge => return Ok(None),
         };
@@ -257,7 +259,7 @@ impl Inner {
             if i > 0 && Instant::now() >= until {
                 break;
             }
-            let tally = match self.tally(conn, &asked, &segment.file) {
+            let tally = match self.tally(conn, &asked, segment) {
                 Ok(tally) => Arc::new(tally),
                 // Joined with others or removed meanwhile: the next answer finds the new list.
                 Err(e) if !is_listed(conn, &segment.file)? => {
@@ -282,17 +284,17 @@ impl Inner {
     }
 
     /// Reads one segment for a question.
-    fn tally(&self, conn: &Connection, asked: &Asked, file: &str) -> StoreResult<Tally> {
+    fn tally(&self, conn: &Connection, asked: &Asked, segment: &Segment) -> StoreResult<Tally> {
         let Asked { filter, cq, ctx, .. } = asked;
         let from = format!(
             "{} JOIN sources s ON s.id = e.source",
-            one_file(&self.segment_path(file), &ctx.fields)
+            one_file(&self.segment_path(&segment.file), &ctx.fields)
         );
         let fields = fields_of(cq);
         let mut counts = Counts::new(Instances::of(fields.iter().map(|f| f.as_str())), NO_LIMITS);
         let mut marks = Vec::new();
         let texts: Option<Vec<String>> = fields.iter().map(|f| text_expr(f, &ctx.fields)).collect();
-        let condition = format!("e.ts IS NOT NULL AND {}", filter.structural_sql());
+        let condition = filter.structural_sql();
         let (Some(texts), true) = (texts, filter.exact) else {
             let sql = format!("SELECT {} FROM {from} WHERE {condition}", rows_sql(&self.schema));
             for_each_batch(conn, &sql, &self.schema, &mut |batch| {
@@ -315,7 +317,7 @@ impl Inner {
                     if matched {
                         counts.add(source, row.ts(), level, &who);
                     }
-                    if markers != 0 {
+                    if markers != 0 && row.ts().is_some() {
                         marks.push(Marked {
                             writer: counts.writer(source, &who),
                             key: PageKey {
@@ -333,10 +335,7 @@ impl Inner {
                 }
                 ControlFlow::Continue(())
             })?;
-            return Ok(Tally {
-                counted: counts.finish(),
-                marks,
-            });
+            return Ok(Tally::of(segment.seen.clone(), counts.finish(), marks));
         };
         let who_sql: String = texts.iter().map(|t| format!(", {t}")).collect();
         let second = super::timeline::beginning(Step::SECOND);
@@ -349,11 +348,11 @@ impl Inner {
             .map_err(engine)?;
         let mut rows = stmt.query([]).map_err(engine)?;
         while let Some(r) = rows.next().map_err(engine)? {
-            let times = (r.get(3).map_err(engine)?, r.get(4).map_err(engine)?);
+            let first: Option<i64> = r.get(3).map_err(engine)?;
             let who = values(r, 5, &fields)?;
             counts.add_many(
                 r.get(0).map_err(engine)?,
-                Some(times),
+                first.zip(r.get(4).map_err(engine)?),
                 r.get(1).map_err(engine)?,
                 &present(who.iter().map(|(f, v)| (*f, v.as_deref()))),
                 r.get(2).map_err(engine)?,
@@ -362,7 +361,7 @@ impl Inner {
         let mut stmt = conn
             .prepare(&format!(
                 "SELECT e.source, e.level, e.ts, e.ordinal, e.id, e.markers, left(e.message, {MESSAGE_CHARS}), ({}){who_sql} FROM {from}
-                 WHERE {condition} AND e.markers <> 0",
+                 WHERE {condition} AND e.ts IS NOT NULL AND e.markers <> 0",
                 filter.content_sql()
             ))
             .map_err(engine)?;
@@ -384,10 +383,7 @@ impl Inner {
                 matched: r.get(7).map_err(engine)?,
             });
         }
-        Ok(Tally {
-            counted: counts.finish(),
-            marks,
-        })
+        Ok(Tally::of(segment.seen.clone(), counts.finish(), marks))
     }
 
     /// The segments' own counts, for a question about logs, instances and levels; of those segments that counted every field of the
@@ -470,16 +466,21 @@ pub(super) fn one_file(path: &str, fields: &Fields) -> String {
     }
 }
 
+/// The segments with events that are seen. A segment stands in the store while its logs are still read in; they have no row in
+/// `sources` yet, and nobody sees their events.
 pub(super) fn listed(conn: &Connection) -> StoreResult<Vec<Segment>> {
     let mut stmt = conn
         .prepare(
-            "SELECT g.file, g.rows, g.instances, min(w.first), max(w.last) FROM segments g LEFT JOIN writers w ON w.file = g.file
-             GROUP BY g.file, g.rows, g.instances",
+            "SELECT g.file, sum(w.n)::UBIGINT, g.instances, min(w.first), max(w.last),
+                    array_to_string(list(DISTINCT w.source ORDER BY w.source), ',')
+             FROM segments g JOIN writers w ON w.file = g.file JOIN sources s ON s.id = w.source AND s.ready
+             GROUP BY g.file, g.instances",
         )
         .map_err(engine)?;
     let segment = |r: &duckdb::Row| {
         Ok(Segment {
             file: r.get(0)?,
+            seen: Seen::of(r.get(5)?),
             rows: r.get(1)?,
             counted: Instances::decode(&r.get::<_, String>(2)?),
             times: r.get::<_, Option<i64>>(3)?.zip(r.get(4)?),
