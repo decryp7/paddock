@@ -39,15 +39,16 @@ use hidden::Edge;
 use paddock_panels::MAX_POPOUTS;
 use paddock_window::bounds::SavedBounds;
 use panel::{DockPanel, Live, is_known, kinds};
-use rule::{Closed, LeftOut, Saved, SavedAway};
+use rule::{Closed, LeftOut, Saved, SavedHidden};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::rc::Rc;
 use tiles::Tiles;
 use tree::Anchor;
+use window::Pulled;
 
 /// The version of [`Saved`]. An arrangement of another one isn't used.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// Of so many closed panels it is remembered where they were and how they looked.
 const MOST_CLOSED: usize = 64;
 /// That may take so many bytes together: a quarter of what the layout's file takes for one dock.
@@ -96,24 +97,11 @@ enum Away {
     Unknown,
 }
 
-impl Away {
-    fn place(&self) -> Place {
-        match self {
-            Self::Hidden => Place::Hidden,
-            Self::PoppedOut { .. } => Place::PoppedOut,
-            Self::Unknown => Place::Docked,
-        }
-    }
-}
-
-/// A panel outside the dock.
-struct Out {
+/// A tool behind its icon.
+struct Hidden {
     panel: Entity<DockPanel>,
-    place: Away,
     /// Where it was in the dock.
     anchor: Anchor,
-    /// Its own window, once it is open.
-    window: Option<AnyWindowHandle>,
 }
 
 /// The arrangement changed, or what is in a panel.
@@ -151,7 +139,11 @@ impl Dock {
 pub struct Dock {
     tiles: Entity<Tiles>,
     start: Vec<Start>,
-    out: Vec<Out>,
+    hidden: Vec<Hidden>,
+    /// The windows with panels that the person pulled out.
+    pulled: Vec<Pulled>,
+    /// How many of them there were.
+    numbers: u64,
     /// Where the closed panels were and how they looked, the one that closed last at the end.
     closed: Vec<Closed>,
     /// What the person typed in them.
@@ -173,19 +165,20 @@ impl EventEmitter<Changed> for Dock {}
 impl EventEmitter<Called> for Dock {}
 
 /// Moves the panel `id`, from a menu or a button of its own, wherever that stands.
-fn go(dock: &WeakEntity<Dock>, id: &SharedString, to: Place, window: &mut Window, cx: &mut App) {
-    let (dock, id) = (dock.clone(), id.clone());
-    window.defer(cx, move |window, cx| {
-        let Some(open) = dock.upgrade() else { return };
-        if open.read(cx).host == window.window_handle() {
-            open.update(cx, |dock, cx| dock.put(&id, to, window, cx));
-        } else {
-            in_host(&dock, cx, |dock, window, cx| dock.put(&id, to, window, cx));
-        }
-    });
+fn go(dock: &WeakEntity<Dock>, id: &SharedString, to: Place, cx: &mut App) {
+    let id = id.clone();
+    later(dock, cx, move |dock, window, cx| dock.put(&id, to, window, cx));
 }
 
-/// Does this with the dock in its own window, from anywhere but that window.
+/// Does this with the dock as soon as no window is in use. A window can't be changed from within one of its own steps, and a panel moves from one
+/// to another.
+fn later(dock: &WeakEntity<Dock>, cx: &mut App, act: impl FnOnce(&mut Dock, &mut Window, &mut Context<Dock>) + 'static) {
+    let dock = dock.clone();
+    cx.defer(move |cx| in_host(&dock, cx, act));
+}
+
+/// Does this with the dock in its own window, from anywhere but that window. GPUI's `update_in` takes the window that drew something of the dock
+/// last, and that can be one with panels that were pulled out.
 fn in_host(dock: &WeakEntity<Dock>, cx: &mut App, act: impl FnOnce(&mut Dock, &mut Window, &mut Context<Dock>)) {
     let Some(dock) = dock.upgrade() else { return };
     let host = dock.read(cx).host;
@@ -194,17 +187,13 @@ fn in_host(dock: &WeakEntity<Dock>, cx: &mut App, act: impl FnOnce(&mut Dock, &m
 }
 
 /// Closes the documents, also those in windows of their own, from a menu. `but`: all except this one.
-fn close_documents(dock: &WeakEntity<Dock>, but: Option<&SharedString>, window: &mut Window, cx: &mut App) {
-    let (dock, but) = (dock.clone(), but.cloned());
-    window.defer(cx, move |window, cx| {
-        let close = |dock: &mut Dock, cx: &mut Context<Dock>| {
-            let documents = dock.panels(cx).filter(|p| p.read(cx).kind.is_document);
-            let ids = documents.map(|p| p.read(cx).id.clone()).filter(|id| Some(id) != but.as_ref());
-            let ids: Vec<_> = ids.collect();
-            dock.close(&ids, window, cx);
-        };
-        // The menu stands in the dock. When that is gone, nothing is left to close.
-        gpui::if_there(dock.update(cx, close));
+fn close_documents(dock: &WeakEntity<Dock>, but: Option<&SharedString>, cx: &mut App) {
+    let but = but.cloned();
+    later(dock, cx, move |dock, window, cx| {
+        let documents = dock.panels(cx).filter(|p| p.read(cx).kind.is_document);
+        let ids = documents.map(|p| p.read(cx).id.clone()).filter(|id| Some(id) != but.as_ref());
+        let ids: Vec<_> = ids.collect();
+        dock.close(&ids, window, cx);
     });
 }
 
@@ -239,7 +228,7 @@ fn away_button(dock: &WeakEntity<Dock>, id: &SharedString, to: Place, icon: Icon
     };
     IconButton::new(SharedString::from(format!("{name}-{id}")), icon, label(to))
         .off(off)
-        .on_click(move |_, window, cx| go(&dock, &id, to, window, cx))
+        .on_click(move |_, _, cx| go(&dock, &id, to, cx))
 }
 
 impl Dock {
@@ -250,7 +239,7 @@ impl Dock {
 
     /// Also whether all that was saved is in use, or nothing was saved.
     fn build(start: Vec<Start>, saved: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> (Self, bool) {
-        let tiles = Tiles::build(window, cx);
+        let tiles = Tiles::build(true, window, cx);
         // For all its panels, also those with a window of their own.
         let weak = cx.weak_entity();
         let asking = windows::ask_before_close(window, windows::Whose::Dock, cx, move |agreed, _, cx| {
@@ -264,8 +253,8 @@ impl Dock {
         // The windows of its panels go with it.
         cx.on_release(move |dock, cx| {
             windows::asks_no_more(dock.host, asking, cx);
-            for window in dock.out.iter_mut().filter_map(|o| o.window.take()) {
-                windows::close_window(window, cx);
+            for pulled in std::mem::take(&mut dock.pulled) {
+                pulled.close(cx);
             }
         })
         .detach();
@@ -273,7 +262,9 @@ impl Dock {
             _changes: Self::hears_tiles(&tiles, cx),
             tiles,
             start,
-            out: Vec::new(),
+            hidden: Vec::new(),
+            pulled: Vec::new(),
+            numbers: 0,
             closed: Vec::new(),
             drafts: Drafts::default(),
             is_kept: false,
@@ -330,19 +321,24 @@ impl Dock {
     }
 
     fn fill(&mut self, saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<()> {
-        let tiles = Tiles::build(window, cx);
+        let tiles = Tiles::build(true, window, cx);
         tiles.update(cx, |tiles, cx| tiles.load(saved.dock, window, cx))?;
-        for mut out in std::mem::take(&mut self.out) {
-            self.close_window(&mut out, cx);
+        self.hidden.clear();
+        for pulled in std::mem::take(&mut self.pulled) {
+            pulled.close(cx);
         }
         self._changes = Self::hears_tiles(&tiles, cx);
         (self.tiles, self.flyout) = (tiles, None);
         (self.closed, self.drafts) = (saved.closed, saved.drafts);
-        for away in saved.away {
-            let Some(panel) = DockPanel::open_saved(&away.panel, window, cx) else {
-                continue;
-            };
-            self.put_at(panel, Some(away.place), away.anchor, window, cx);
+        for hidden in saved.hidden {
+            if let Some(panel) = DockPanel::open_saved(&hidden.panel, window, cx) {
+                self.put_at(panel, Some(Away::Hidden), hidden.anchor, None, window, cx);
+            }
+        }
+        for one in saved.windows {
+            let ids = rule::open_in(&one.dock);
+            let panels: Vec<_> = ids.iter().filter_map(|panel| DockPanel::open_saved(panel, window, cx)).collect();
+            self.open_window(panels, one.dock, one.at, one.was, window, cx);
         }
         Ok(())
     }
@@ -402,15 +398,27 @@ impl Dock {
         Ok(())
     }
 
-    /// Puts a panel that isn't open yet at a place outside the dock, or into it: with `None`, and when it can't have that place.
-    fn put_at(&mut self, panel: Entity<DockPanel>, place: Option<Away>, was: Anchor, window: &mut Window, cx: &mut Context<Self>) {
-        let place = place.filter(|p| p.place() != Place::Docked && self.may_go(&panel, p.place(), cx));
+    /// Puts a panel that isn't open yet at a place outside the dock, or into it: with `None`, and when it can't have that place. `near`: where it
+    /// stood in a window that was pulled out.
+    fn put_at(
+        &mut self,
+        panel: Entity<DockPanel>,
+        place: Option<Away>,
+        was: Anchor,
+        near: Option<&Anchor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match place {
-            Some(place) => self.put_out(panel, place, was, window, cx),
-            None => {
-                self.dock(&panel, &was, window, cx);
-            }
+            Some(Away::Hidden) if self.may_go(&panel, Place::Hidden, cx) => self.hide(panel, was, window, cx),
+            Some(at @ Away::PoppedOut { .. }) => self.pull_back(panel, at, was, near, window, cx),
+            _ => self.dock(&panel, &was, window, cx),
         }
+    }
+
+    fn hide(&mut self, panel: Entity<DockPanel>, anchor: Anchor, window: &mut Window, cx: &mut Context<Self>) {
+        DockPanel::belongs_to(&panel, cx.weak_entity(), WeakEntity::new_invalid(), window, cx);
+        self.hidden.push(Hidden { panel, anchor });
     }
 
     /// The arrangement of a first start. What is in the panels stays; one that isn't part of it closes, after a question when something in it is
@@ -439,21 +447,22 @@ impl Dock {
         // One can have gone another way since.
         let open: Vec<_> = self.panels(cx).collect();
         panels.retain(|p| open.contains(p));
-        // Over the panel that it is about, when it has a window of its own.
-        let own = match &panels[..] {
-            [one] => self.window(&one.read(cx).id, cx),
-            _ => None,
-        };
+        // Over the panels that it is about, when they have a window of their own.
+        let windows: Vec<_> = panels.iter().map(|one| self.window(&one.read(cx).id, cx)).collect();
+        let own = windows
+            .first()
+            .copied()
+            .flatten()
+            .filter(|own| windows.iter().all(|one| *one == Some(*own)));
         let room = self.has_place(cx).then(|| self.drafts.room());
         let Some(asked) = close::may_close(&panels, Way::Closes, room, own.unwrap_or(self.host), &agreed, cx) else {
             agreed.carry_out(cx);
             self.let_go(&panels, window, cx);
             return then(self, window, cx);
         };
-        cx.spawn_in(window, async move |dock, cx| {
+        cx.spawn(async move |dock, cx| {
             if asked.await {
-                // Without its window the dock is gone too, and its panels with it.
-                gpui::if_there(dock.update_in(cx, move |dock, window, cx| dock.close_all(panels, agreed, window, cx, then)));
+                cx.update(|cx| in_host(&dock, cx, |dock, window, cx| dock.close_all(panels, agreed, window, cx, then)));
             }
         })
         .detach();
@@ -461,20 +470,20 @@ impl Dock {
 
     /// Builds the first arrangement. A panel that isn't part of it stays too, and closed ones forget where they were, but not what was in them.
     fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (mut known, others): (Vec<_>, Vec<_>) = self.panels(cx).partition(|p| self.first_place(&p.read(cx).id).is_some());
+        let mut known: Vec<_> = self.panels(cx).filter(|p| self.first_place(&p.read(cx).id).is_some()).collect();
         let mut beside = Vec::new();
-        for panel in others {
-            let id = panel.read(cx).id.clone();
-            // One outside the dock just stays where it is.
-            if self.out(&id, cx).is_none() {
-                beside.extend(self.take(&id, window, cx));
-            }
-        }
-        for mut out in std::mem::take(&mut self.out) {
-            if known.contains(&out.panel) {
-                self.close_window(&mut out, cx);
-            } else {
-                self.out.push(out);
+        let places: Vec<_> = self
+            .panels(cx)
+            .map(|p| (p.read(cx).id.clone(), self.place(&p.read(cx).id, cx)))
+            .collect();
+        for (id, place) in places {
+            let is_known = known.iter().any(|p| p.read(cx).id == id);
+            match place {
+                // The dock gets them all anew.
+                Place::Docked if !is_known => beside.extend(self.take(&id, window, cx)),
+                // One outside the dock that isn't part of it just stays where it is.
+                Place::Hidden | Place::PoppedOut if is_known => drop(self.take(&id, window, cx)),
+                _ => {}
             }
         }
         self.flyout = None;
@@ -485,7 +494,7 @@ impl Dock {
             }
         }
         for closed in &mut self.closed {
-            (closed.away, closed.anchor) = (None, Anchor::default());
+            (closed.away, closed.anchor, closed.near) = (None, Anchor::default(), None);
         }
         let find = |id: &str, cx: &App| known.iter().find(|p| p.read(cx).id == id).cloned();
         let mut parts = Vec::new();
@@ -501,7 +510,7 @@ impl Dock {
         self.tiles.update(cx, |tiles, cx| tiles.arrange(&parts, window, cx));
         for panel in hidden {
             let (_, anchor) = self.first_place(&panel.read(cx).id).unwrap_or_default();
-            self.put_at(panel, Some(Away::Hidden), anchor, window, cx);
+            self.put_at(panel, Some(Away::Hidden), anchor, None, window, cx);
         }
         for (panel, was) in beside {
             self.dock(&panel, &was, window, cx);
@@ -531,15 +540,15 @@ impl Dock {
 
     /// The arrangement and what is in the panels, for [`Dock::new`].
     pub fn save(&self, cx: &App) -> Value {
-        let away = self.out.iter().map(|out| SavedAway {
-            place: out.place.clone(),
-            panel: out.panel.read(cx).save(cx),
-            anchor: out.anchor.clone(),
+        let hidden = self.hidden.iter().map(|one| SavedHidden {
+            panel: one.panel.read(cx).save(cx),
+            anchor: one.anchor.clone(),
         });
         let saved = Saved {
             version: VERSION,
             dock: self.tiles.read(cx).arranged(cx).into_state(),
-            away: away.collect(),
+            hidden: hidden.collect(),
+            windows: self.pulled.iter().map(|one| one.save(cx)).collect(),
             closed: self.closed.clone(),
             drafts: self.drafts.clone(),
         };
@@ -558,8 +567,7 @@ impl Dock {
     /// The panel in the dock that was used last gets the keyboard, because the one that had it is no longer seen. When none was used, nobody has
     /// it: what the person types or closes then is no hidden panel.
     fn keyboard_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_unseen = |out: &Out| out.place == Away::Hidden && has_keyboard(&out.panel, window, cx);
-        if self.out.iter().any(is_unseen) {
+        if self.hidden.iter().any(|one| has_keyboard(&one.panel, window, cx)) {
             window.blur(cx);
         }
         if let Some(before) = self.tiles.read(cx).last_used(cx) {
@@ -569,8 +577,7 @@ impl Dock {
 
     /// A panel that hides with the keyboard gives it back.
     fn keyboard_stays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let hidden = self.out.iter().filter(|out| out.place == Away::Hidden);
-        if hidden.into_iter().any(|out| has_keyboard(&out.panel, window, cx)) {
+        if self.hidden.iter().any(|one| has_keyboard(&one.panel, window, cx)) {
             self.keyboard_back(window, cx);
         }
     }
@@ -590,35 +597,37 @@ impl Dock {
     }
 
     fn panels(&self, cx: &App) -> impl Iterator<Item = Entity<DockPanel>> {
-        let out: Vec<_> = self.out.iter().map(|o| o.panel.clone()).collect();
-        out.into_iter().chain(self.docked(cx))
+        let hidden: Vec<_> = self.hidden.iter().map(|one| one.panel.clone()).collect();
+        let pulled: Vec<_> = self.pulled.iter().flat_map(|one| one.panels().iter().cloned()).collect();
+        hidden.into_iter().chain(pulled).chain(self.docked(cx))
     }
 
     fn panel(&self, id: &str, cx: &App) -> Option<Entity<DockPanel>> {
         self.panels(cx).find(|p| p.read(cx).id == id)
     }
 
-    fn out(&self, id: &str, cx: &App) -> Option<&Out> {
-        self.out.iter().find(|o| o.panel.read(cx).id == id)
+    fn hidden(&self, id: &str, cx: &App) -> Option<&Hidden> {
+        self.hidden.iter().find(|one| one.panel.read(cx).id == id)
     }
 
     /// Where the panel is.
     pub fn place(&self, id: &str, cx: &App) -> Place {
-        match self.out(id, cx) {
-            Some(out) => out.place.place(),
-            None if self.panel(id, cx).is_some() => Place::Docked,
+        match self.panel(id, cx) {
             None => Place::Closed,
+            Some(_) if self.hidden(id, cx).is_some() => Place::Hidden,
+            Some(_) if self.pulled(id, cx).is_some() => Place::PoppedOut,
+            Some(_) => Place::Docked,
         }
     }
 
-    /// The own window of a panel.
+    /// The window of a panel that isn't in the main one. Others can stand beside it there.
     pub fn window(&self, id: &str, cx: &App) -> Option<AnyWindowHandle> {
-        self.out(id, cx)?.window
+        self.pulled(id, cx)?.window()
     }
 
-    /// No other panel gets a window of its own now.
+    /// No other window opens for panels now.
     fn is_full(&self) -> bool {
-        self.out.iter().filter(|o| o.place.place() == Place::PoppedOut).count() >= MAX_POPOUTS
+        self.pulled.len() >= MAX_POPOUTS
     }
 
     /// Makes a closed panel again, with what was in it when it closed, and says where it was. `None`: the program doesn't have it.
@@ -640,11 +649,9 @@ impl Dock {
     /// doesn't have it.
     fn open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((panel, last)) = self.reopen(id, window, cx) else { return };
-        let (place, anchor) = last
-            .map(|c| (c.away, c.anchor))
-            .or_else(|| self.first_place(id))
-            .unwrap_or_default();
-        self.put_at(panel, place, anchor, window, cx);
+        let first = || self.first_place(id).map(|(away, anchor)| (away, anchor, None));
+        let (place, anchor, near) = last.map(|c| (c.away, c.anchor, c.near)).or_else(first).unwrap_or_default();
+        self.put_at(panel, place, anchor, near.as_ref(), window, cx);
         cx.emit(Changed);
     }
 
@@ -667,9 +674,8 @@ impl Dock {
                 self.focus(id, window, cx);
             }
             Place::PoppedOut => {
-                if let Some(window) = self.window(id, cx) {
-                    // One that closes just now docks its panel.
-                    gpui::if_there(window.update(cx, |_, window, _| window.activate_window()));
+                if let Some(panel) = self.panel(id, cx) {
+                    self.show_pulled(&panel, cx);
                 }
             }
         }
@@ -692,8 +698,16 @@ impl Dock {
         if !self.may_go(&panel, to, cx) {
             return;
         }
-        if to == Place::Closed {
-            return self.close(&[id.to_owned().into()], window, cx);
+        match to {
+            Place::Closed => return self.close(&[id.to_owned().into()], window, cx),
+            Place::PoppedOut => {
+                let at = Away::PoppedOut {
+                    bounds: None,
+                    display: None,
+                };
+                return self.pull(&[id.to_owned().into()], id, at, window, cx);
+            }
+            Place::Docked | Place::Hidden => {}
         }
         let along: Vec<_> = self.goes_along(id, to, cx).iter().filter_map(|id| self.panel(id, cx)).collect();
         let had_keyboard = along.iter().any(|p| has_keyboard(p, window, cx));
@@ -703,16 +717,8 @@ impl Dock {
         for (was, id) in along {
             let Some((panel, _)) = self.take(&id, window, cx) else { continue };
             match to {
-                Place::Docked => self.dock(&panel, &was, window, cx),
-                Place::Hidden => self.put_out(panel, Away::Hidden, was, window, cx),
-                Place::PoppedOut => {
-                    let place = Away::PoppedOut {
-                        bounds: None,
-                        display: None,
-                    };
-                    self.put_out(panel, place, was, window, cx);
-                }
-                Place::Closed => {}
+                Place::Hidden => self.hide(panel, was, window, cx),
+                _ => self.dock(&panel, &was, window, cx),
             }
         }
         match to {
@@ -737,7 +743,7 @@ impl Dock {
         let current = self.panels(cx).find(|p| has_keyboard(p, window, cx));
         let id = current.map(|p| p.read(cx).id.clone());
         if let Some(id) = &id {
-            go(&cx.weak_entity(), id, Place::Closed, window, cx);
+            go(&cx.weak_entity(), id, Place::Closed, cx);
         }
         id.is_some()
     }
@@ -747,21 +753,31 @@ impl Dock {
     /// [`close_all`](Self::close_all) calls this: it has asked about what would be lost. What was typed and is still there is kept in any case.
     fn let_go(&mut self, panels: &[Entity<DockPanel>], window: &mut Window, cx: &mut Context<Self>) {
         let had_keyboard = panels.iter().any(|p| has_keyboard(p, window, cx));
-        for panel in panels {
+        let pulled = self.with_keyboard(panels, cx);
+        // Before the first one goes: later it would be nobody's neighbour.
+        let near: Vec<_> = panels.iter().map(|p| self.near(p, cx)).collect();
+        for (panel, near) in panels.iter().zip(near) {
             let one = panel.read(cx);
             let (id, typed, state) = (one.id.clone(), one.typed(cx), one.state(cx));
-            let away = self.out(&id, cx).map(|out| out.place.clone());
+            let away = self.away(&id, cx);
             let Some((_, anchor)) = self.take(&id, window, cx) else { continue };
             let id = id.to_string();
             if let Some(text) = typed.text() {
                 self.drafts.keep(&id, text.to_owned());
             }
-            self.closed.push(Closed { id, away, anchor, state });
+            self.closed.push(Closed {
+                id,
+                away,
+                anchor,
+                near,
+                state,
+            });
         }
         // After GPUI Kit, which has given the keyboard to a neighbour.
         if had_keyboard {
             self.keyboard_back(window, cx);
         }
+        self.keyboard_back_in(&pulled, cx);
         match rule::forget_oldest(&mut self.closed) {
             0 => {}
             many => log::info!("where {many} panels were that closed long ago is forgotten"),
@@ -773,12 +789,14 @@ impl Dock {
     /// Takes a panel from where it is.
     fn take(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<(Entity<DockPanel>, Anchor)> {
         self.flyout.take_if(|f| *f == id);
-        if let Some(at) = self.out.iter().position(|o| o.panel.read(cx).id == id) {
-            let mut out = self.out.remove(at);
-            self.close_window(&mut out, cx);
-            return Some((out.panel, out.anchor));
+        if let Some(at) = self.hidden.iter().position(|one| one.panel.read(cx).id == id) {
+            let Hidden { panel, anchor } = self.hidden.remove(at);
+            return Some((panel, anchor));
         }
         let panel = self.panel(id, cx)?;
+        if self.pulled(id, cx).is_some() {
+            return self.take_pulled(panel, cx);
+        }
         let anchor = self.anchor(&panel, cx);
         self.tiles.update(cx, |tiles, cx| tiles.remove(&panel, window, cx));
         Some((panel, anchor))
@@ -786,64 +804,11 @@ impl Dock {
 
     /// Where an open panel stands in the dock, or stood there last.
     fn anchor(&self, panel: &Entity<DockPanel>, cx: &App) -> Anchor {
-        match self.out.iter().find(|out| out.panel == *panel) {
-            Some(out) => out.anchor.clone(),
+        let id = &panel.read(cx).id;
+        let hidden = self.hidden(id, cx).map(|one| &one.anchor);
+        match hidden.or_else(|| self.pulled(id, cx)?.was(id)) {
+            Some(was) => was.clone(),
             None => self.tiles.read(cx).anchor(panel, cx),
-        }
-    }
-
-    fn close_window(&self, out: &mut Out, cx: &mut Context<Self>) {
-        if let Some(window) = out.window.take() {
-            windows::close_window(window, cx);
-        }
-    }
-
-    fn put_out(&mut self, panel: Entity<DockPanel>, place: Away, anchor: Anchor, window: &mut Window, cx: &mut Context<Self>) {
-        DockPanel::belongs_to(&panel, cx.weak_entity(), WeakEntity::new_invalid(), window, cx);
-        if let Away::PoppedOut { bounds, display } = &place {
-            window::open(&panel, *bounds, display.as_deref(), window, cx);
-        }
-        self.out.push(Out {
-            panel,
-            place,
-            anchor,
-            window: None,
-        });
-    }
-
-    /// Gives the panel a window of its own at this place.
-    fn float(&mut self, id: &str, place: Away, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((panel, anchor)) = self.take(id, window, cx) {
-            self.put_out(panel, place, anchor, window, cx);
-            cx.emit(Changed);
-        }
-    }
-
-    /// Whether the panel still wants the window that opened for it.
-    fn has_window(&mut self, panel: &Entity<DockPanel>, window: AnyWindowHandle) -> bool {
-        let out = self
-            .out
-            .iter_mut()
-            .find(|o| o.panel == *panel && o.window.is_none() && o.place.place() == Place::PoppedOut);
-        out.map(|o| o.window = Some(window)).is_some()
-    }
-
-    /// The window of the panel closed. The window of the dock, if the panel was still in it.
-    fn lost_window(&mut self, panel: &Entity<DockPanel>, window: AnyWindowHandle) -> Option<AnyWindowHandle> {
-        let out = self.out.iter_mut().find(|o| o.panel == *panel && o.window == Some(window))?;
-        out.window = None;
-        Some(self.host)
-    }
-
-    /// Notes where the window of a panel is.
-    fn moved(&mut self, panel: &Entity<DockPanel>, place: Away, cx: &mut Context<Self>) {
-        let out = self
-            .out
-            .iter_mut()
-            .find(|o| o.panel == *panel && o.place.place() == Place::PoppedOut);
-        if let Some(out) = out.filter(|o| o.place != place) {
-            out.place = place;
-            cx.emit(Changed);
         }
     }
 }

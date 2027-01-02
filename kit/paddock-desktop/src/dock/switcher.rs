@@ -163,7 +163,7 @@ impl Dock {
         let switcher = self.switcher.as_ref()?;
         if !window.modifiers().control {
             // Ctrl went up before the lists were drawn, and nothing in them could hear it.
-            cx.defer_in(window, |dock, window, cx| dock.choose(window, cx));
+            super::later(&cx.weak_entity(), cx, |dock, window, cx| dock.choose(window, cx));
         }
         let (look, room) = (Theme::get(cx), window.viewport_size());
         let lists = switcher.lists.iter().enumerate().map(|(n, list)| {

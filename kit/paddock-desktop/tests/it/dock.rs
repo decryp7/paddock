@@ -409,7 +409,7 @@ fn a_popped_out_panel_comes_back(cx: &mut TestAppContext) {
     let bench = bench(cx);
     let before = bench.page.bounds("panel-sample.files").unwrap();
     // With its button, and as the system closes a window that nobody else may keep open.
-    for way in ["dock-sample.files", "vanish"] {
+    for way in ["dock-window", "vanish"] {
         let out = bench.popped_out("sample.files");
         assert!(!bench.page.shows("panel-sample.files"));
         match way {
@@ -1273,7 +1273,10 @@ fn assert_rule(b: &Bench, ids: &[&str], after: &str) {
         let list = list.as_array().unwrap().iter();
         list.map(|one| one.pointer(id).unwrap().as_str().unwrap().to_owned()).collect()
     };
-    found.extend(of(&saved["away"], "/panel/id"));
+    found.extend(of(&saved["hidden"], "/panel/id"));
+    for window in saved["windows"].as_array().unwrap() {
+        ids_in(&window["dock"]["center"], &mut found);
+    }
     let closed = of(&saved["closed"], "/id");
     for id in ids {
         let times = found.iter().filter(|f| f == id).count();
@@ -1781,24 +1784,6 @@ fn ctrl_and_tab_is_for_panels_that_are_seen(cx: &mut TestAppContext) {
     }
 }
 
-/// Panels floated over the dock once.
-#[gpui::test]
-fn a_panel_at_a_place_that_is_no_more_goes_into_the_dock(cx: &mut TestAppContext) {
-    let first = bench(cx);
-    first.page.click("clicks-0");
-    first.put(COUNTER, Place::Hidden);
-    let mut saved = first.save();
-    for away in saved["away"].as_array_mut().unwrap() {
-        if away["panel"]["id"] == COUNTER {
-            away["place"] = json!({ "kind": "floating", "spot": { "x": 1.0, "y": 2.0, "w": 300.0, "h": 200.0 } });
-        }
-    }
-    first.close();
-    let again = open(&first.cx, Some(saved));
-    assert_eq!(again.place(COUNTER), Place::Docked);
-    assert!(again.page.shows("clicks-1"));
-}
-
 #[gpui::test]
 fn an_arrangement_that_cant_be_read_gives_the_first_one(cx: &mut TestAppContext) {
     let first = bench(cx);
@@ -2251,10 +2236,10 @@ fn a_file_opens_no_more_windows_than_may(cx: &mut TestAppContext) {
     let first = bench(cx);
     first.popped_out("sample.log");
     let mut saved = first.save();
-    let away = saved["away"].as_array_mut().unwrap();
-    let one = away.iter().find(|a| a["place"]["kind"] == "poppedOut").unwrap().to_string();
+    let windows = saved["windows"].as_array_mut().unwrap();
+    let one = windows[0].to_string();
     let more = (0..20).map(|n| serde_json::from_str(&one.replace("sample.log", &format!("{COUNTER}#{n}"))).unwrap());
-    away.extend(more);
+    windows.extend(more);
     first.close();
     let again = open(&first.cx, Some(saved));
     assert_eq!(first.cx.windows().len(), 13);
@@ -2399,11 +2384,16 @@ fn the_dividers_at_the_right_and_at_the_bottom_stop_too(cx: &mut TestAppContext)
 
 /// Holds a title or a tab over the middle of a panel, and then over this guide.
 fn holds_over(b: &Bench, what: &str, over: &str, guide: &str) {
-    let [from, to] = [what, over].map(|name| b.page.bounds(name).unwrap().center());
-    b.page.hold(what, (to.x - from.x).into(), (to.y - from.y).into());
-    let guide = b.page.bounds(guide).unwrap_or_else(|| panic!("{guide} is shown"));
+    holds_in(&b.page, &b.cx, what, over, guide);
+}
+
+/// As [`holds_over`], in the window of this page.
+fn holds_in(page: &Page, cx: &TestAppContext, what: &str, over: &str, guide: &str) {
+    let [from, to] = [what, over].map(|name| page.bounds(name).unwrap().center());
+    page.hold(what, (to.x - from.x).into(), (to.y - from.y).into());
+    let guide = page.bounds(guide).unwrap_or_else(|| panic!("{guide} is shown"));
     let way = guide.center() - to;
-    moves_on(b, way.x.into(), way.y.into());
+    moves_in(page, cx, way.x.into(), way.y.into());
 }
 
 fn docks(b: &Bench, what: &str, over: &str, guide: &str) {
@@ -2516,6 +2506,10 @@ fn a_group_that_comes_back_into_a_small_window_leaves_the_other_its_room(cx: &mu
 
 /// A dock with the middle and these sides, each with its panels.
 fn with_sides(cx: &TestAppContext, sides: &[(Area, f32, &[&'static str])]) -> Bench {
+    open_with(&started(cx), middle_and(sides), None)
+}
+
+fn middle_and(sides: &[(Area, f32, &[&'static str])]) -> Vec<Start> {
     let mut parts = parts();
     parts.retain(|part| part.area == Area::Center);
     parts.extend(sides.iter().map(|(area, size, panels)| Start {
@@ -2524,16 +2518,21 @@ fn with_sides(cx: &TestAppContext, sides: &[(Area, f32, &[&'static str])]) -> Be
         panels: panels.to_vec(),
         hidden: false,
     }));
-    open_with(&started(cx), parts, None)
+    parts
 }
 
 /// Moves the pointer on by this much. The button stays down.
 fn moves_on(b: &Bench, dx: f32, dy: f32) {
-    let mut cx = VisualTestContext::from_window(b.page.window(), &b.cx);
+    moves_in(&b.page, &b.cx, dx, dy);
+}
+
+/// As [`moves_on`], in the window of this page.
+fn moves_in(page: &Page, all: &TestAppContext, dx: f32, dy: f32) {
+    let mut cx = VisualTestContext::from_window(page.window(), all);
     let at = cx.update(|window, _| window.mouse_position());
     cx.simulate_mouse_move(at + gpui::point(px(dx), px(dy)), MouseButton::Left, Modifiers::default());
     cx.update(|window, cx| window.render_frame(cx));
-    b.cx.run_until_parked();
+    all.run_until_parked();
 }
 
 #[gpui::test]
@@ -2863,9 +2862,6 @@ fn a_panel_that_got_a_window_during_the_drag_stays_there(cx: &mut TestAppContext
 fn a_title_takes_all_its_tabs_along_and_a_tab_goes_alone(cx: &mut TestAppContext) {
     let b = with_sides(cx, &[(Area::Left, 300.0, &["sample.files", "sample.log", "sample.hints"])]);
     b.page.click("tab-sample.log");
-    // One window holds one panel, so all three stay when they are let go beside the guides.
-    b.page.drag("title-sample.log", 400.0, 300.0);
-    assert_eq!(b.place("sample.log"), Place::Docked);
     docks(&b, "title-sample.log", "panel-sample.counter", "guide-right");
     assert!(!b.page.shows("fold-left"), "nothing is left at the left");
     assert!(b.page.shows("panel-sample.log"), "the one in front stays in front");
@@ -2943,32 +2939,269 @@ fn a_panel_let_go_beside_the_guides_gets_a_window_there(cx: &mut TestAppContext)
     assert_eq!(b.place("sample.files"), Place::PoppedOut);
 }
 
+/// A double click of the left button, with these keys down.
+fn clicks_twice(page: &Page, all: &TestAppContext, name: &str, key: Modifiers) {
+    let at = page.bounds(name).unwrap().center();
+    let mut cx = VisualTestContext::from_window(page.window(), all);
+    for click_count in [1, 2] {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: key,
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: key,
+            click_count,
+        });
+    }
+    all.run_until_parked();
+}
+
 #[gpui::test]
 fn a_double_click_with_the_key_gives_a_panel_its_window(cx: &mut TestAppContext) {
     let b = bench(cx);
-    let twice = |key: Modifiers| {
-        let at = b.page.bounds("name-sample.files").unwrap().center();
-        let mut cx = VisualTestContext::from_window(b.page.window(), &b.cx);
-        for click_count in [1, 2] {
-            cx.simulate_event(gpui::MouseDownEvent {
-                button: MouseButton::Left,
-                position: at,
-                modifiers: key,
-                click_count,
-                first_mouse: false,
-            });
-            cx.simulate_event(gpui::MouseUpEvent {
-                button: MouseButton::Left,
-                position: at,
-                modifiers: key,
-                click_count,
-            });
+    clicks_twice(&b.page, &b.cx, "name-sample.files", Modifiers::default());
+    assert_eq!(b.place("sample.files"), Place::Docked, "a plain one does nothing");
+    clicks_twice(&b.page, &b.cx, "name-sample.files", b.cx.read(Modifiers::secondary_key));
+    assert_eq!(b.place("sample.files"), Place::PoppedOut);
+}
+
+const THREE: [&str; 3] = ["sample.files", "sample.log", "sample.hints"];
+
+/// Three tools in one window: the files at the left and the two others, with the log in front, as tabs at the right.
+fn two_groups(b: &Bench) -> Page {
+    b.page.click("tab-sample.log");
+    b.page.drag("title-sample.log", 400.0, 300.0);
+    let out = Page::new("out", b.window_of("sample.log").expect("the group has a window"), &b.cx);
+    holds_in(&out, &b.cx, "tab-sample.files", "panel-sample.log", "guide-left");
+    out.release();
+    b.cx.run_until_parked();
+    out
+}
+
+/// Three tools as tabs at the left side.
+const AT_LEFT: (Area, f32, &[&str]) = (Area::Left, 300.0, &THREE);
+
+fn three(cx: &TestAppContext) -> Bench {
+    with_sides(cx, &[AT_LEFT])
+}
+
+fn title_of(b: &Bench, page: &Page) -> String {
+    VisualTestContext::from_window(page.window(), &b.cx)
+        .window_title()
+        .unwrap_or_default()
+}
+
+#[gpui::test]
+fn a_title_let_go_beside_the_guides_gives_all_its_tabs_one_window(cx: &mut TestAppContext) {
+    let b = three(cx);
+    b.page.click("tab-sample.log");
+    let before = b.save();
+    b.page.drag("title-sample.log", 400.0, 300.0);
+    let window = b.window_of("sample.log").expect("they have a window");
+    assert_eq!(THREE.map(|id| b.window_of(id)), [Some(window); 3]);
+    assert!(!b.page.shows("fold-left"), "nothing is left at the left");
+    let out = Page::new("out", window, &b.cx);
+    assert!(
+        out.shows("panel-sample.log") && !out.shows("panel-sample.files"),
+        "the one in front stays so"
+    );
+    let left = |id: &str| out.bounds(&format!("tab-{id}")).unwrap().left();
+    assert!(left(THREE[0]) < left(THREE[1]) && left(THREE[1]) < left(THREE[2]));
+    assert_eq!(title_of(&b, &out), "Log");
+    assert!(!out.shows("title-sample.log"), "the title bar names it already");
+    out.click("dock-window");
+    b.cx.run_until_parked();
+    assert_eq!(b.cx.windows(), [b.page.window()]);
+    assert_eq!(b.save()["dock"], before["dock"], "all stand where they were");
+}
+
+#[gpui::test]
+fn a_window_with_two_groups_comes_back_from_a_file(cx: &mut TestAppContext) {
+    let b = three(cx);
+    let out = two_groups(&b);
+    assert!(out.shows("panel-sample.files") && out.shows("panel-sample.log"));
+    assert_eq!(title_of(&b, &out), "Files, Log");
+    let at = |page: &Page| ["sample.files", "sample.log"].map(|id| page.bounds(&format!("panel-{id}")).unwrap());
+    let (was, saved) = (at(&out), b.save());
+    assert!(was[0].right() <= was[1].left(), "{was:?}");
+    let again = open(&b.cx, Some(saved.clone()));
+    let window = again.window_of("sample.files").expect("it opens again");
+    assert_eq!(THREE.map(|id| again.window_of(id)), [Some(window); 3]);
+    let other = Page::new("again", window, &b.cx);
+    assert_eq!((at(&other), other.frame()), (was, out.frame()));
+    assert_eq!(again.save()["windows"], saved["windows"]);
+    other.click("dock-window");
+    b.cx.run_until_parked();
+    assert_eq!(THREE.map(|id| again.place(id)), [Place::Docked; 3]);
+}
+
+/// One panel leaves, and the others stay. It comes back beside them, also after it was closed.
+#[gpui::test]
+fn a_panel_closes_and_opens_in_its_window_with_others(cx: &mut TestAppContext) {
+    let b = three(cx);
+    let out = two_groups(&b);
+    let window = Some(out.window());
+    let was = out.bounds("panel-sample.files").unwrap();
+    let in_it = |f: &dyn Fn(&mut Dock, &mut Window, &mut Context<Dock>)| {
+        let done =
+            b.cx.clone()
+                .update_window(out.window(), |_, window, cx| b.dock.update(cx, |dock, cx| f(dock, window, cx)));
+        done.unwrap().unwrap();
+        b.cx.run_until_parked();
+    };
+    in_it(&|_, window, _| window.activate_window());
+    out.click("panel-sample.log").click("panel-sample.files");
+    in_it(&|dock, window, cx| assert!(dock.close_current(window, cx)));
+    assert_eq!(THREE.map(|id| b.window_of(id)), [None, window, window]);
+    assert_eq!(b.place("sample.files"), Place::Closed);
+    assert!(out.has_keyboard(), "the panel used before has it");
+    b.show("sample.files");
+    assert_eq!(b.window_of("sample.files"), window);
+    assert_eq!(out.bounds("panel-sample.files"), Some(was));
+    out.click("dock-sample.files");
+    b.cx.run_until_parked();
+    assert_eq!(THREE.map(|id| b.place(id)), [Place::Docked, Place::PoppedOut, Place::PoppedOut]);
+    assert!(b.page.shows("panel-sample.files"));
+}
+
+/// The X asks once for everything in the window. With "no" nothing has changed.
+#[gpui::test]
+fn the_x_of_a_window_with_more_panels_asks_once_and_closes_them_all(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(ONE).show(OTHER);
+    b.act(|dock, window, cx| {
+        dock.close(&[COUNTER.into()], window, cx);
+        dock.put("sample.log", Place::PoppedOut, window, cx);
+    });
+    let out = Page::new("out", b.window_of("sample.log").unwrap(), &b.cx);
+    // The dock doesn't put two documents into one window by a gesture of this step, so the file does.
+    let mut saved = b.save();
+    let tabs = saved["dock"]["center"]["children"][0]["children"].as_array().unwrap().clone();
+    let drafts: Vec<_> = tabs.into_iter().filter(|tab| tab.to_string().contains("sample.draft#")).collect();
+    assert_eq!(drafts.len(), 2, "{saved}");
+    saved["windows"][0]["dock"]["center"]["children"][0]["children"] = json!(drafts);
+    saved["dock"]["center"]["children"] = json!([]);
+    out.vanish();
+    let b = open(&b.cx, Some(saved));
+    for answer in ["escape", "discard-panels"] {
+        let window = b.window_of(ONE).expect("it is in the window");
+        assert_eq!(b.window_of(OTHER), Some(window));
+        let out = Page::new("both", window, &b.cx);
+        let tabs = || [ONE, OTHER].map(|id| out.bounds(&format!("tab-{id}")).expect("its tab is seen"));
+        let before = tabs();
+        assert!(!out.click_close());
+        let question = b.question(window).expect("both are unsaved");
+        if answer == "escape" {
+            question.press(answer);
+        } else {
+            question.click(answer);
         }
         b.cx.run_until_parked();
-        b.place("sample.files")
+        assert!(b.question(window).is_none(), "one question");
+        if answer == "escape" {
+            assert_eq!([ONE, OTHER].map(|id| b.window_of(id)), [Some(window); 2]);
+            assert_eq!(tabs(), before, "nothing has changed");
+        }
+    }
+    assert_eq!([ONE, OTHER].map(|id| b.place(id)), [Place::Closed; 2]);
+    b.show(ONE).show(OTHER);
+    assert!(b.window_of(ONE).is_some());
+    assert_eq!(b.window_of(ONE), b.window_of(OTHER), "each opens where it last was");
+}
+
+#[gpui::test]
+fn a_window_that_the_system_closes_puts_all_its_panels_back(cx: &mut TestAppContext) {
+    let b = three(cx);
+    let before = b.save();
+    let out = two_groups(&b);
+    out.vanish();
+    assert_eq!(THREE.map(|id| b.place(id)), [Place::Docked; 3]);
+    let order = |saved: &Value| {
+        let mut ids = Vec::new();
+        ids_in(&saved["dock"]["left_dock"]["panel"], &mut ids);
+        ids
     };
-    assert_eq!(twice(Modifiers::default()), Place::Docked, "a plain one does nothing");
-    assert_eq!(twice(b.cx.read(Modifiers::secondary_key)), Place::PoppedOut);
+    assert_eq!(order(&b.save()), order(&before));
+    assert_eq!(b.cx.windows(), [b.page.window()]);
+}
+
+#[gpui::test]
+fn a_double_click_with_the_key_docks_what_was_pulled_out(cx: &mut TestAppContext) {
+    let b = three(cx);
+    let key = b.cx.read(Modifiers::secondary_key);
+    let out = two_groups(&b);
+    clicks_twice(&out, &b.cx, "tab-sample.hints", key);
+    assert_eq!(THREE.map(|id| b.place(id)), [Place::PoppedOut, Place::PoppedOut, Place::Docked]);
+    clicks_twice(&b.page, &b.cx, "name-sample.hints", key);
+    assert_ne!(b.window_of("sample.hints"), Some(out.window()), "a window of its own");
+    clicks_twice(&out, &b.cx, "name-sample.files", key);
+    assert_eq!(THREE.map(|id| b.place(id)), [Place::Docked, Place::PoppedOut, Place::PoppedOut]);
+}
+
+/// Its groups move within the window, and one of them gets a window of its own.
+#[gpui::test]
+fn in_a_pulled_out_window_only_a_part_of_it_can_leave(cx: &mut TestAppContext) {
+    let b = three(cx);
+    let out = two_groups(&b);
+    holds_in(&out, &b.cx, "title-sample.files", "panel-sample.log", "guide-join");
+    assert!(!out.shows("guide-edge-left"), "it has no parts at its edges");
+    out.release();
+    b.cx.run_until_parked();
+    assert!(out.shows("tab-sample.files") && out.shows("tab-sample.log"), "one group again");
+    out.drag("tab-sample.files", 30.0, -90.0);
+    b.cx.run_until_parked();
+    let own = b.window_of("sample.files").expect("it has a window");
+    assert!(own != out.window(), "another one");
+    let own = Page::new("own", own, &b.cx);
+    own.click("panel-sample.files");
+    b.act(|dock, window, cx| dock.close(&["sample.hints".into()], window, cx));
+    assert_eq!(b.window_of("sample.log"), Some(out.window()));
+    assert_eq!(b.cx.windows().len(), 3);
+}
+
+/// The program takes a panel back before the window with it and two others is there.
+#[gpui::test]
+fn a_panel_that_leaves_while_its_window_opens_is_not_in_it(cx: &mut TestAppContext) {
+    let b = three(cx);
+    two_groups(&b);
+    let saved = b.save();
+    b.act(|dock, window, cx| {
+        dock.rearrange(middle_and(&[AT_LEFT]), Some(&saved), window, cx);
+        dock.put("sample.files", Place::Docked, window, cx);
+    });
+    b.cx.run_until_parked();
+    assert_eq!(THREE.map(|id| b.place(id)), [Place::Docked, Place::PoppedOut, Place::PoppedOut]);
+    assert_eq!(b.cx.windows().len(), 2);
+    assert!(b.page.shows("panel-sample.files"));
+    let out = Page::new("out", b.window_of("sample.log").unwrap(), &b.cx);
+    assert!(out.shows("panel-sample.log") && !out.shows("panel-sample.files"));
+    assert_eq!(title_of(&b, &out), "Log");
+}
+
+/// GPUI Kit gives the keyboard to the neighbour in the same tabs. The person used another group before.
+#[gpui::test]
+fn the_panel_used_before_in_the_same_window_gets_the_keyboard(cx: &mut TestAppContext) {
+    let b = three(cx);
+    let out = two_groups(&b);
+    // GPUI tells of the keyboard only in the window in front.
+    VisualTestContext::from_window(out.window(), &b.cx).update(|window, _| window.activate_window());
+    out.click("panel-sample.files").click("panel-sample.log");
+    let closes = |id: &str| {
+        let done = b.cx.clone().update_window(out.window(), |_, window, cx| {
+            b.dock.update(cx, |dock, cx| dock.close_current(window, cx))
+        });
+        assert!(done.unwrap().unwrap());
+        b.cx.run_until_parked();
+        assert_eq!(b.place(id), Place::Closed, "{id}");
+    };
+    closes("sample.log");
+    closes("sample.files");
+    assert_eq!(b.window_of("sample.hints"), Some(out.window()));
 }
 
 /// The person works in the window of a panel. A message for the window of its dock is seen from there, and one for another window isn't.

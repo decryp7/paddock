@@ -12,20 +12,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A panel outside the dock, in a file.
+/// A hidden panel, in a file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct SavedAway {
-    pub(super) place: Away,
+pub(super) struct SavedHidden {
     pub(super) panel: Value,
     #[serde(default)]
     pub(super) anchor: Anchor,
 }
 
-impl SavedAway {
-    /// The id of its panel, or nothing when the file has none there.
-    pub(super) fn id(&self) -> &str {
-        id_of(&self.panel).unwrap_or_default()
-    }
+/// A window with panels that were pulled out, in a file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct SavedWindow {
+    pub(super) at: Away,
+    pub(super) dock: DockAreaState,
+    /// Where its panels were in the dock, by their ids.
+    #[serde(default)]
+    pub(super) was: BTreeMap<String, Anchor>,
 }
 
 /// Where a panel was when it closed, and how it looked. It opens there again, like that. What the person typed in it isn't here, for of
@@ -38,6 +40,9 @@ pub(super) struct Closed {
     pub(super) away: Option<Away>,
     #[serde(default)]
     pub(super) anchor: Anchor,
+    /// Where it stood in a window that was pulled out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) near: Option<Anchor>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub(super) state: Value,
 }
@@ -48,7 +53,9 @@ pub(super) struct Saved {
     pub(super) version: u32,
     pub(super) dock: DockAreaState,
     #[serde(default)]
-    pub(super) away: Vec<SavedAway>,
+    pub(super) hidden: Vec<SavedHidden>,
+    #[serde(default)]
+    pub(super) windows: Vec<SavedWindow>,
     /// The one that closed last stands at the end.
     #[serde(default)]
     pub(super) closed: Vec<Closed>,
@@ -216,6 +223,23 @@ impl Taker<'_> {
         }
     }
 
+    /// Whether the dock of a window still holds a panel.
+    fn dock(&mut self, dock: &mut DockAreaState) -> bool {
+        let holds = self.part(&mut dock.center);
+        if !holds {
+            // The middle may be empty: it is there all the same.
+            dock.center = PanelState::new(SPLIT);
+            dock.center.info = PanelInfo::stack(Vec::new(), Axis::Horizontal);
+        }
+        for edge in [&mut dock.left_dock, &mut dock.right_dock, &mut dock.bottom_dock] {
+            self.edge(edge);
+        }
+        holds
+            || [&dock.left_dock, &dock.right_dock, &dock.bottom_dock]
+                .iter()
+                .any(|edge| edge.is_some())
+    }
+
     fn edge(&mut self, edge: &mut Option<DockState>) {
         *edge = edge.take().and_then(|dock| {
             let mut panel = dock.panel().clone();
@@ -245,38 +269,60 @@ pub(super) fn keep(saved: &mut Saved, known: &dyn Fn(&str) -> bool) -> LeftOut {
         drafts: &mut saved.drafts,
         out: LeftOut::default(),
     };
-    if !taker.part(&mut saved.dock.center) {
-        // The middle may be empty: it is there all the same.
-        let mut empty = PanelState::new(SPLIT);
-        empty.info = PanelInfo::stack(Vec::new(), Axis::Horizontal);
-        saved.dock.center = empty;
-    }
-    for edge in [&mut saved.dock.left_dock, &mut saved.dock.right_dock, &mut saved.dock.bottom_dock] {
-        taker.edge(edge);
-    }
-    saved.away.retain(|away| taker.panel(&away.panel));
+    taker.dock(&mut saved.dock);
+    saved.hidden.retain(|hidden| taker.panel(&hidden.panel));
+    saved.windows.retain_mut(|window| taker.dock(&mut window.dock));
     saved.closed.retain(|closed| taker.take(Some(&closed.id)));
     taker.out.forgotten = forget_oldest(&mut saved.closed);
     taker.out
 }
 
-/// The ids of the panels that are open in this arrangement.
-pub(super) fn open(saved: &Saved) -> BTreeSet<String> {
-    fn walk(part: &PanelState, found: &mut BTreeSet<String>) {
+/// The panels in this dock, each as it was saved.
+pub(super) fn open_in(dock: &DockAreaState) -> Vec<Value> {
+    fn walk(part: &PanelState, found: &mut Vec<Value>) {
         if let PanelInfo::Panel(panel) = &part.info {
-            found.extend(id_of(panel).map(str::to_owned));
+            found.push(panel.clone());
         }
         part.children.iter().for_each(|child| walk(child, found));
     }
-    let mut found = saved.away.iter().map(|away| away.id().to_owned()).collect();
-    walk(&saved.dock.center, &mut found);
-    for edge in [&saved.dock.left_dock, &saved.dock.right_dock, &saved.dock.bottom_dock]
-        .into_iter()
-        .flatten()
-    {
+    let mut found = Vec::new();
+    walk(&dock.center, &mut found);
+    for edge in [&dock.left_dock, &dock.right_dock, &dock.bottom_dock].into_iter().flatten() {
         walk(edge.panel(), &mut found);
     }
     found
+}
+
+/// The ids of the panels that are open in this arrangement.
+pub(super) fn open(saved: &Saved) -> BTreeSet<String> {
+    let docks = std::iter::once(&saved.dock).chain(saved.windows.iter().map(|window| &window.dock));
+    let panels = docks
+        .flat_map(open_in)
+        .chain(saved.hidden.iter().map(|hidden| hidden.panel.clone()));
+    panels.filter_map(|panel| id_of(&panel).map(str::to_owned)).collect()
+}
+
+/// A dock with these panels as the tabs of one group.
+pub(super) fn tabs(panels: Vec<PanelState>, front: usize) -> DockAreaState {
+    let (mut tabs, mut split) = (PanelState::new(TABS), PanelState::new(SPLIT));
+    (tabs.children, tabs.info) = (panels, PanelInfo::tabs(front));
+    (split.children, split.info) = (vec![tabs], PanelInfo::stack(Vec::new(), Axis::Horizontal));
+    DockAreaState {
+        center: split,
+        ..Default::default()
+    }
+}
+
+/// Only these panels are left in the dock.
+pub(super) fn only(dock: &mut DockAreaState, ids: &BTreeSet<String>) {
+    Taker {
+        known: &|id| ids.contains(id),
+        taken: BTreeSet::new(),
+        // What was typed in the others is theirs.
+        drafts: &mut Drafts::default(),
+        out: LeftOut::default(),
+    }
+    .dock(dock);
 }
 
 /// The closed panels after another arrangement came. How each looked is known from `before`, which is newer, and where it was from `there`, for a
@@ -288,20 +334,22 @@ pub(super) fn closed_now(
     first: impl Fn(&str) -> (Option<Away>, Anchor),
 ) -> Vec<Closed> {
     let place = |id: &str| {
-        there
-            .iter()
-            .find(|closed| closed.id == id)
-            .map(|c| (c.away.clone(), c.anchor.clone()))
+        let there = there.iter().find(|closed| closed.id == id);
+        there.map(|c| (c.away.clone(), c.anchor.clone(), c.near.clone()))
     };
     let only_there = there
         .iter()
         .filter(|closed| !before.iter().any(|other| other.id == closed.id))
         .cloned();
     let now = before.iter().map(|closed| {
-        let (away, anchor) = place(&closed.id).unwrap_or_else(|| first(&closed.id));
+        let (away, anchor, near) = place(&closed.id).unwrap_or_else(|| {
+            let (away, anchor) = first(&closed.id);
+            (away, anchor, None)
+        });
         Closed {
             away,
             anchor,
+            near,
             ..closed.clone()
         }
     });
@@ -350,13 +398,10 @@ mod tests {
     }
 
     fn saved(center: Value, left: Value, away: &[&str], closed: &[&str]) -> Saved {
-        let away: Vec<_> = away
-            .iter()
-            .map(|id| json!({ "place": { "kind": "hidden" }, "panel": { "id": id, "state": null } }))
-            .collect();
+        let away: Vec<_> = away.iter().map(|id| json!({ "panel": { "id": id, "state": null } })).collect();
         let closed: Vec<_> = closed.iter().map(|id| json!({ "id": id })).collect();
         let dock = json!({ "center": center, "left_dock": left });
-        read(&json!({ "version": VERSION, "dock": dock, "away": away, "closed": closed })).unwrap()
+        read(&json!({ "version": VERSION, "dock": dock, "hidden": away, "closed": closed })).unwrap()
     }
 
     #[test]
@@ -445,7 +490,7 @@ mod tests {
         ];
         let group = json!({ "panel_name": TABS, "children": four, "info": { "tabs": { "active_index": 3 } } });
         let mut whole = saved(split(&[group], &[1.0]), Value::Null, &["old.b"], &["old.c"]);
-        whole.away[0].panel = json!({ "id": "old.b", "state": null, "typed": "three" });
+        whole.hidden[0].panel = json!({ "id": "old.b", "state": null, "typed": "three" });
         whole.drafts.keep("old.c", "four".into());
         let (now, out) = kept(whole);
         assert!(!out.is_whole());
@@ -543,6 +588,7 @@ mod tests {
                 area,
                 ..Default::default()
             },
+            near: None,
             state: state.into(),
         };
         use super::super::Area::{Bottom, Left, Right};
@@ -572,6 +618,7 @@ mod tests {
                 id: format!("a.text#{n}"),
                 away: None,
                 anchor: Anchor::default(),
+                near: None,
                 state: "x".repeat(*size).into(),
             };
             let mut closed: Vec<_> = sizes.iter().enumerate().map(one).collect();

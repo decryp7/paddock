@@ -1,7 +1,7 @@
 //! Tools behind their icons at an edge. A group hides as a whole, at the edge where it stood, and comes back as one.
 
 use super::tree::{Anchor, Area};
-use super::{Away, Dock, Out, Place, Sizes, away_button, skin};
+use super::{Dock, Hidden, Place, Sizes, away_button, skin};
 use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::prelude::FluentBuilder;
@@ -69,8 +69,8 @@ impl Dock {
                 if others.iter().all(is_tool) { others } else { Vec::new() }
             }
             (Place::Hidden, Place::Docked) => {
-                let hidden = self.out.iter().filter(|out| out.place == Away::Hidden);
-                let hidden: Vec<_> = hidden.map(|out| (out.panel.read(cx).id.as_ref(), &out.anchor)).collect();
+                let hidden = self.hidden.iter();
+                let hidden: Vec<_> = hidden.map(|one| (one.panel.read(cx).id.as_ref(), &one.anchor)).collect();
                 together(id, &hidden).into_iter().map(str::to_owned).collect()
             }
             _ => Vec::new(),
@@ -92,7 +92,7 @@ impl Dock {
 
     /// The hidden panel that is shown for a moment, over the others.
     pub(super) fn shown_hidden(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let out = self.out(self.flyout.as_ref()?, cx)?;
+        let out = self.hidden(self.flyout.as_ref()?, cx)?;
         let theme = Theme::get(cx);
         let edge = Edge::of(out.anchor.area);
         let size = px(edge.size(&out.anchor, &out.panel.read(cx).kind.sizes));
@@ -123,7 +123,7 @@ impl Dock {
         Some(flyout)
     }
 
-    fn title(&self, out: &Out, edge: Edge, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn title(&self, out: &Hidden, edge: Edge, cx: &Context<Self>) -> impl IntoElement + use<> {
         let panel = out.panel.read(cx);
         let (dock, id) = (cx.weak_entity(), panel.id.clone());
         let to = |to, icon, off| away_button(&dock, &id, to, icon, off).small();
@@ -140,8 +140,8 @@ impl Dock {
     /// The icons of the panels that are hidden at this edge.
     pub(super) fn icons(&self, edge: Edge, cx: &Context<Self>) -> Option<Div> {
         let theme = Theme::get(cx);
-        let here = |out: &&Out| out.place == Away::Hidden && Edge::of(out.anchor.area) == edge;
-        let hidden = self.out.iter().filter(here).map(|out| {
+        let hidden = self.hidden.iter().filter(|one| Edge::of(one.anchor.area) == edge);
+        let hidden = hidden.map(|out| {
             let panel = out.panel.read(cx);
             let id = panel.id.clone();
             let is_shown = self.flyout.as_ref() == Some(&id);

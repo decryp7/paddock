@@ -6,7 +6,7 @@ use super::panel::DockPanel;
 use super::sizes::FLOOR;
 use super::tiles::Tiles;
 use super::tree::{self, Area, Side};
-use super::{Away, Changed, Place, go, in_host};
+use super::{Away, Changed, later};
 use crate::{drag, screens};
 use gpui::component::ActiveTheme;
 use gpui::component::dock::{DockArea, InsertTarget, NodeId, PaneRef, PanelId, panel_handle};
@@ -100,10 +100,10 @@ pub(super) fn row(tiles: &WeakEntity<Tiles>, places: &Places, node: NodeId, is_t
         .child(notes(move |bounds, _| places.borrow_mut().rows.push((node, bounds))))
         .child(content)
         // Before the tab hears it: GPUI Kit's tab keeps the press for itself.
-        .capture_any_mouse_down(move |event, window, cx| {
+        .capture_any_mouse_down(move |event, _, cx| {
             if event.button == MouseButton::Left {
                 // Panels that are gone go nowhere.
-                gpui::if_there(tiles.update(cx, |tiles, cx| tiles.press(node, is_title, event, window, cx)));
+                gpui::if_there(tiles.update(cx, |tiles, cx| tiles.press(node, is_title, event, cx)));
             }
         })
 }
@@ -222,13 +222,18 @@ impl Tiles {
             };
             Edge { side, of: place, gives }
         };
-        let edges = [Side::Left, Side::Right, Side::Top, Side::Bottom].map(edge).to_vec();
+        // A window that was pulled out has groups and no parts at its edges.
+        let sides: &[Side] = if self.is_main {
+            &[Side::Left, Side::Right, Side::Top, Side::Bottom]
+        } else {
+            &[]
+        };
+        let edges = sides.iter().copied().map(edge).collect();
         let load = Load {
             is_document: carried.iter().any(|p| p.read(cx).kind.is_document),
             from: nodes.iter().position(|n| *n == carry.from),
             is_whole,
-            // Until a window holds several panels, only one of them gets one.
-            may_float: may_float && carried.len() == 1,
+            may_float,
         };
         Some(Look {
             field: Field { groups, edges },
@@ -307,7 +312,7 @@ impl Tiles {
     }
 
     /// The button went down on a title or in a row of tabs.
-    fn press(&mut self, node: NodeId, is_title: bool, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn press(&mut self, node: NodeId, is_title: bool, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.carry = None;
         let Some((panels, front)) = self.group(node, cx) else { return };
         // One that is shown larger covers all places to which it could go.
@@ -325,8 +330,19 @@ impl Tiles {
         };
         let Some(front) = front else { return };
         if event.click_count == 2 {
-            if let ([one], true) = (&ids[..], event.modifiers.secondary(cx)) {
-                go(&self.dock, one, Place::PoppedOut, window, cx);
+            if event.modifiers.secondary(cx) {
+                let (dock, to_dock) = (self.dock.clone(), !self.is_main);
+                let at = Away::PoppedOut {
+                    bounds: None,
+                    display: None,
+                };
+                later(&dock, cx, move |dock, window, cx| {
+                    if to_dock {
+                        dock.dock_all(&ids, &front, window, cx);
+                    } else {
+                        dock.pull(&ids, &front, at, window, cx);
+                    }
+                });
             }
             return;
         }
@@ -395,7 +411,7 @@ impl Tiles {
         self.dock.upgrade().is_some_and(|dock| !dock.read(cx).is_full())
     }
 
-    /// Gives the panel a window of its own, with the title bar below the pointer. On another display it opens at the edge of the dock's: GPUI
+    /// Gives the panels a window of their own, with the title bar below the pointer. On another display it opens at the edge of the dock's: GPUI
     /// doesn't say how the displays lie beside each other.
     fn float(&self, carry: &Carry, field: &Field, from: Option<usize>, window: &Window, cx: &mut Context<Self>) {
         let size = from.map(|from| field.groups[from].at.size);
@@ -416,9 +432,8 @@ impl Tiles {
             bounds,
             display: screens::uuid(window, cx),
         };
-        let (dock, id) = (self.dock.clone(), carry.front.clone());
-        // Later: the dock takes it from here.
-        cx.defer(move |cx| in_host(&dock, cx, |dock, window, cx| dock.float(&id, place, window, cx)));
+        let (dock, ids, front) = (self.dock.clone(), carry.ids.clone(), carry.front.clone());
+        later(&dock, cx, move |dock, window, cx| dock.pull(&ids, &front, place, window, cx));
     }
 
     /// The layer with the guides, while something is dragged. Before that it only hears the pointer, so that a click stays one.
