@@ -950,11 +950,19 @@ fn debrief_never_takes_a_folder_that_cannot_be_listed_for_an_empty_one() {
         "let e = dir.read_dir().ok();",
         "let e = paddock_env::list_folder(d, |_| ());",
         "let e = list_folder(d, |_why| {});",
+        "let e = paddock_env::list_whole_folder(&d).ok();",
+        "let empty = paddock_env::list_whole_folder(&d).is_ok_and(|e| e.is_empty());",
+        "let e = std::fs::read_dir(d).map_or(0, |e| e.count());",
+        "let e = list_whole_folder(&d).unwrap_or_default();",
+        "let e = list_whole_folder(&d).unwrap_or_else(|_| Vec::new());",
+        "let there = list_whole_folder(&d).is_ok();",
     ] {
         assert_eq!(in_debrief(body), [2], "{body}");
     }
     for body in [
         "for e in std::fs::read_dir(d)? { e?; }",
+        "let e = list_whole_folder(&d).unwrap_or_else(|why| said(why));",
+        "let n = text.parse().unwrap_or(1);",
         "let e = paddock_env::list_folder(d, |why| seen.push(why));",
         "// conformance: dropped-error — only the words of a hint hang on it\nlet e = paddock_env::list_folder(d, |_| ());",
     ] {

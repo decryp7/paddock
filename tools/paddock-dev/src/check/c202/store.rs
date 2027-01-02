@@ -5,8 +5,8 @@
 //! (roadmap 2047). Nor may what an answer lacks be dropped without a word: `.parts().0` and `let (rows, _) = answer.parts()`.
 //!
 //! **Is a folder that can't be listed taken for an empty one?** Parsers of the person were missing without a word, and files that one side could
-//! not read looked removed (roadmap 2176). Looked for are the forms of the shared crates behind [`LISTS`], and a `list_folder` whose error nobody
-//! reads.
+//! not read looked removed (roadmap 2176). Looked for are the same forms straight behind [`LISTS`] and `list_whole_folder`, and a `list_folder`
+//! whose error nobody reads.
 //!
 //! Every other dropped error of Debrief is not looked for.
 //!
@@ -20,8 +20,8 @@
 //! behind something that is called a store or `s`.
 
 use super::{
-    BORROWS, CommentView, Crates, Finding, Form, Kind, LIST_FOLDER, LISTS, Maker, PORTS_FIX, Scanned, Site, Walk, finding, judge_site,
-    nobody_reads, read_files, scan_with,
+    BORROWS, CommentView, Crates, Finding, Form, Kind, LIST_FOLDER, LIST_WHOLE_FOLDER, LISTS, Maker, PORTS_FIX, Scanned, Site, Walk,
+    finding, judge_site, nobody_reads, read_files, scan_with,
 };
 use crate::check::Ctx;
 use paddock_repo_graph::model::os::is_test_file;
@@ -129,14 +129,18 @@ fn scan(text: &str, questions: &Rc<BTreeSet<String>>) -> Result<Scanned, syn::Er
         ..Walk::default()
     };
     let mut found = scan_with(text, walk)?;
-    let of_folders = scan_with(text, Walk::default())?.sites.into_iter();
-    found.sites.extend(of_folders.filter(of_a_folder));
+    let folders = Walk {
+        folders: true,
+        ..Walk::default()
+    };
+    found.sites.extend(scan_with(text, folders)?.sites.into_iter().filter(of_a_folder));
     Ok(found)
 }
 
 /// Whether the place drops the error of a folder's listing.
 fn of_a_folder(s: &Site) -> bool {
-    s.of.as_deref().is_some_and(|of| LISTS.contains(&of) || of == LIST_FOLDER)
+    s.of.as_deref()
+        .is_some_and(|of| LISTS.contains(&of) || of == LIST_FOLDER || of == LIST_WHOLE_FOLDER)
 }
 
 /// Looks at Debrief, when a file of it is asked for.

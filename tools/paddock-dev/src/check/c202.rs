@@ -158,6 +158,9 @@ pub const LOOKS: [&str; 9] = [
 /// The functions and the method that list a folder; `listing` is the tool's own (`crate::look`).
 pub const LISTS: [&str; 2] = ["read_dir", "listing"];
 
+/// The shared function that answers with the whole list of a folder or with its error (`paddock_env::list_whole_folder`); only Debrief is asked about it.
+pub const LIST_WHOLE_FOLDER: &str = "list_whole_folder";
+
 /// The shared function that lists a folder and hands its error to a closure (`paddock_env::list_folder`).
 pub const LIST_FOLDER: &str = "list_folder";
 
@@ -610,6 +613,8 @@ struct Walk {
     listings: BTreeSet<String>,
     /// The questions to Debrief's store, when only their answers are looked for ([`store`]).
     questions: Option<std::rc::Rc<BTreeSet<String>>>,
+    /// Debrief's listings of folders are looked for ([`store`]).
+    folders: bool,
 }
 
 /// The 1-based line and column of a place in the text.
@@ -689,12 +694,17 @@ impl Walk {
         }
     }
 
+    /// Whether the forms count that are looked for only by [`store`].
+    fn all_forms(&self) -> bool {
+        self.questions.is_some() || self.folders
+    }
+
     /// A use of a method of [`BY_TYPE`].
     fn perhaps(&mut self, method: &syn::Ident, start: proc_macro2::Span, of: Maker) {
         if let Some((_, form)) = BY_TYPE.iter().find(|(name, _)| method == name) {
             let at = at(start.start());
-            if self.questions.is_some() {
-                // Every question to the store is answered with a result, so nothing has to be asked of the compiler.
+            if self.all_forms() {
+                // Every question to the store and every listing is answered with a result, so nothing has to be asked of the compiler.
                 return self.site(at.0, *form, of);
             }
             self.perhaps.push(Perhaps {
@@ -877,12 +887,12 @@ impl<'ast> Visit<'ast> for Walk {
         }
         if (m.method == "is_ok" || m.method == "is_err")
             && let of @ Maker::Call(_) = self.maker(&m.receiver)
-            && matches!(&of, Maker::Call(name) if self.questions.is_some() || LOOKS.contains(&name.as_str()))
+            && matches!(&of, Maker::Call(name) if self.all_forms() || LOOKS.contains(&name.as_str()))
         {
             self.site(m.method.span().start().line, Form::Asked, of);
         }
         self.perhaps(&m.method, m.method.span(), self.maker(&m.receiver));
-        if self.questions.is_some() && m.method == "unwrap_or_else" && store::reads_nothing(&m.args) {
+        if self.all_forms() && m.method == "unwrap_or_else" && store::reads_nothing(&m.args) {
             self.site(m.method.span().start().line, Form::UnwrapOrElse, self.maker(&m.receiver));
         }
         // What the closure is given is the listing itself.
@@ -931,7 +941,7 @@ impl<'ast> Visit<'ast> for Walk {
         if let Some(init) = &l.init {
             let open = init.diverge.as_ref().map(|_| l.let_token.span.start().line);
             self.patterns(Form::LetElse, open, [(&l.pat, false)], &init.expr);
-            if self.questions.is_some() && matches!(l.pat, syn::Pat::Wild(_)) {
+            if self.all_forms() && matches!(l.pat, syn::Pat::Wild(_)) {
                 self.site(l.let_token.span.start().line, Form::LetUnderscore, self.maker(&init.expr));
             }
         }
