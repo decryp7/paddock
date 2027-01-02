@@ -106,8 +106,20 @@ pub fn open_folder(folder: &Path) -> Result<()> {
     #[cfg(windows)]
     let opened = crate::open::tool_path(crate::open::Os::CURRENT, folder)
         .map_err(|e| e.to_string())
-        .and_then(|folder| native::open(folder.as_os_str()));
+        .and_then(|folder| native::open(as_a_folder(folder)));
     opened.map_err(CommandError::io)
+}
+
+/// The folder with a separator at its end, so that it can only mean a folder. Windows takes the name of a file here too, and its page
+/// doesn't say what becomes of `C:\logs` beside a `C:\logs.exe`:
+/// <https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecutew> (read on 2 January 2027).
+#[cfg(any(windows, test))]
+fn as_a_folder(folder: std::path::PathBuf) -> std::ffi::OsString {
+    let mut text = folder.into_os_string();
+    if !text.as_encoded_bytes().ends_with(b"\\") {
+        text.push("\\");
+    }
+    text
 }
 
 fn is_program(folder: &Path) -> bool {
@@ -276,6 +288,18 @@ mod tests {
             (Path::new("-R"), "only the whole path of a folder is opened"),
         ] {
             assert_eq!(open_folder(bad).unwrap_err().message, why, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn what_windows_opens_says_that_it_is_a_folder() {
+        for (folder, handed) in [
+            (r"C:\App\logs", r"C:\App\logs\"),
+            (r"C:\App\logs\", r"C:\App\logs\"),
+            (r"C:\", r"C:\"),
+            (r"\\server\share", r"\\server\share\"),
+        ] {
+            assert_eq!(as_a_folder(folder.into()), handed);
         }
     }
 
