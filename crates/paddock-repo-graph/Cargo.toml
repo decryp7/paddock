@@ -28,6 +28,7 @@ paddock-proc = { workspace = true, optional = true }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
 [dev-dependencies]
+paddock-proc = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 paddock-testkit = { workspace = true }
 

@@ -12,7 +12,7 @@
     )
 )]
 
-use crate::{Limits, Outcome, command, run_bounded};
+use crate::{Limits, Outcome, Output, command, run_bounded};
 use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -77,19 +77,25 @@ pub fn ask_shell(shell: &Path, timeout: Duration) -> Option<String> {
                 continue;
             }
         };
-        if !matches!(out.outcome, Outcome::Exited(_)) {
-            continue;
-        }
-        match out.stdout().up_to(END) {
-            Ok(said) => {
-                if let Some(p) = said.as_deref().and_then(parse_probe_output) {
-                    return Some(p);
-                }
-            }
-            Err(cut) => log::warn!("The PATH of {} is not known: {cut}", shell.display()),
+        if let Some(path) = path_in(&out, shell) {
+            return Some(path);
         }
     }
     None
+}
+
+/// The `PATH` in what `shell` has said. It counts when its end mark came, whatever else is missing.
+fn path_in(out: &Output, shell: &Path) -> Option<String> {
+    if !matches!(out.outcome, Outcome::Exited(_)) {
+        return None;
+    }
+    match out.stdout().up_to(END) {
+        Ok(said) => said.as_deref().and_then(parse_probe_output),
+        Err(cut) => {
+            log::warn!("The PATH of {} is not known: {cut}", shell.display());
+            None
+        }
+    }
 }
 
 /// The login `PATH` of this machine's user, `None` when no shell answers (and always on Windows, where services use
@@ -177,30 +183,42 @@ mod tests {
         assert!(said.contains("could not be asked for its PATH"), "{said}");
     }
 
-    /// A start file that prints a lot, or that leaves a program behind which holds the output, doesn't cost the `PATH` when it came.
+    /// A start file that leaves a program behind which holds the output: the run is over at its limit, and what is there is not known to be whole.
+    /// `each_stream_says_for_itself_whether_it_is_whole` in `run.rs` shows that a real run ends so.
+    #[test]
+    fn an_answer_counts_also_when_a_program_left_behind_holds_the_output() {
+        let held = |said: &str| Output::fake(Outcome::fake_exit(0), said, "").held();
+        let asked = Path::new("a-shell");
+        crate::testchild::log_lines();
+        let whole = held(&format!("{BEGIN}/a:/b{END}"));
+        assert_eq!(path_in(&whole, asked).as_deref(), Some("/a:/b"));
+        assert_eq!(crate::testchild::log_lines(), Vec::<String>::new());
+        assert_eq!(path_in(&held(&format!("{BEGIN}/a:/b")), asked), None);
+        let said = crate::testchild::log_lines().join("\n");
+        assert!(said.contains("left behind"), "{said}");
+    }
+
+    /// A start file that prints a lot doesn't cost the `PATH` when it came.
     #[cfg(unix)]
     #[test]
     fn an_answer_counts_when_its_end_came_whatever_else_is_cut() {
         let t = tempfile::tempdir().unwrap();
-        let ask = |lines: &str, limit| {
+        let ask = |lines: &str| {
             let shell = t.path().join("shell");
             paddock_testkit::exe::write_program(&shell, format!("#!/bin/sh\n{lines}\n")).unwrap();
             crate::testchild::log_lines();
             (
-                ask_shell(&shell, limit),
+                ask_shell(&shell, Duration::from_secs(60)),
                 crate::testchild::log_lines().join("\n"),
             )
         };
-        let (long, much) = (Duration::from_secs(60), "printf '%0100000d' 0");
+        let much = "printf '%0100000d' 0";
         let path = format!("printf '{BEGIN}/a:/b{END}'");
-        assert_eq!(ask(&path, long).0.as_deref(), Some("/a:/b"));
-        let found = ask(&format!("{path}; {much}"), long).0;
+        assert_eq!(ask(&path).0.as_deref(), Some("/a:/b"));
+        let found = ask(&format!("{path}; {much}")).0;
         assert_eq!(found.as_deref(), Some("/a:/b"));
-        // clock: expires — the program left behind holds the output longer than this
-        let left = ask(&format!("{path}; sleep 30 &"), Duration::from_secs(2)).0;
-        assert_eq!(left.as_deref(), Some("/a:/b"));
         // The end didn't come: nobody knows the `PATH`, and the log says why.
-        let (none, said) = ask(&format!("{much}; {path}"), long);
+        let (none, said) = ask(&format!("{much}; {path}"));
         assert_eq!(none, None);
         assert!(said.contains("more than 65536 bytes"), "{said}");
     }

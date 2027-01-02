@@ -1037,6 +1037,7 @@ fn land_inner(
                 push_check(ports, ev, branch, &used)?;
             } else if used != p.head {
                 make_ready(ports, ev, branch, &main, &used)?;
+                push_check(ports, ev, branch, &used)?;
             }
             push_branch(ports, ev, branch, &used)?;
             used

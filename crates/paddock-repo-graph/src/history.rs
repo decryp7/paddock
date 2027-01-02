@@ -100,19 +100,44 @@ impl GitHistory {
 
     fn lines(&self, args: &[&str]) -> Result<Vec<String>, GraphError> {
         let out = self.git(args)?;
-        if !out.success() {
-            return Err(GraphError::History(format!(
-                "git {} failed: {}",
-                args.first().unwrap_or(&""),
-                out.stderr().shown().trim()
-            )));
-        }
-        Ok(whole(&out)?
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect())
+        lines_in(&out, args.first().unwrap_or(&""))
     }
+}
+
+/// The lines that `git question` printed.
+#[cfg(feature = "git-history")]
+fn lines_in(out: &paddock_proc::Output, question: &str) -> Result<Vec<String>, GraphError> {
+    Ok(good(out, question)?
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// A file as `git show` printed it; `None` when git says that it isn't there.
+#[cfg(feature = "git-history")]
+fn file_in(out: &paddock_proc::Output) -> Result<Option<String>, GraphError> {
+    // A git that we ended did not say that the file is absent.
+    if let Some(why) = out.unfinished() {
+        return Err(GraphError::History(format!("git show {why}")));
+    }
+    out.success().then(|| whole(out)).transpose()
+}
+
+#[cfg(feature = "git-history")]
+fn commits_in(out: &paddock_proc::Output) -> Result<Vec<Commit>, GraphError> {
+    Ok(parse_log(&good(out, "log")?))
+}
+
+/// What `git question` printed, when git ended well and nothing of it is missing.
+#[cfg(feature = "git-history")]
+fn good(out: &paddock_proc::Output, question: &str) -> Result<String, GraphError> {
+    if !out.success() {
+        let why = out.stderr().shown();
+        let why = why.trim();
+        return Err(GraphError::History(format!("git {question} failed: {why}")));
+    }
+    whole(out)
 }
 
 /// What git printed, when nothing of it is missing.
@@ -147,25 +172,13 @@ impl History for GitHistory {
 
     fn file_at(&self, rev: &str, path: &str) -> Result<Option<String>, GraphError> {
         check_rev(rev)?;
-        let out = self.git(&["show", &format!("{rev}:{path}")])?;
-        // A git that we ended did not say that the file is absent.
-        if let Some(why) = out.unfinished() {
-            return Err(GraphError::History(format!("git show {why}")));
-        }
-        out.success().then(|| whole(&out)).transpose()
+        file_in(&self.git(&["show", &format!("{rev}:{path}")])?)
     }
 
     fn log(&self, range: &str, limit: usize) -> Result<Vec<Commit>, GraphError> {
         check_rev(range)?;
         let n = format!("-n{limit}");
-        let out = self.git(&["log", &n, &format!("--format=%H{FIELD}%s"), range])?;
-        if !out.success() {
-            return Err(GraphError::History(format!(
-                "git log failed: {}",
-                out.stderr().shown().trim()
-            )));
-        }
-        Ok(parse_log(&whole(&out)?))
+        commits_in(&self.git(&["log", &n, &format!("--format=%H{FIELD}%s"), range])?)
     }
 }
 
@@ -209,22 +222,20 @@ mod tests {
         }
     }
 
-    /// git ends well and says only a part: each question is an error, never a shorter list.
-    #[cfg(all(unix, feature = "git-history"))]
+    /// git ends well and says only a part: each answer is an error, never a shorter list.
+    #[cfg(feature = "git-history")]
     #[test]
     fn what_git_said_only_in_part_is_an_error() {
-        let t = tempfile::tempdir().unwrap();
-        let git = t.path().join("git");
-        paddock_testkit::exe::write_program(&git, "#!/bin/sh\nprintf 'one\\ntw'\nsleep 30 &\n")
-            .unwrap();
-        // clock: expires — the program that git left behind holds the output longer than this
-        let limit = std::time::Duration::from_secs(1);
-        let h = GitHistory::new(t.path()).stall(limit).with_program(&git);
+        let said = "one\ntw";
+        let out = paddock_proc::Output::fake(paddock_proc::Outcome::fake_exit(0), said, "");
+        assert_eq!(lines_in(&out, "ls-files").unwrap(), ["one", "tw"]);
+        assert_eq!(file_in(&out).unwrap().as_deref(), Some(said));
+        assert!(commits_in(&out).is_ok());
+        let out = out.held();
         for result in [
-            h.tracked_files().err(),
-            h.changed_files("a", "b").err(),
-            h.file_at("a", "b").err(),
-            h.log("a", 1).err(),
+            lines_in(&out, "ls-files").err(),
+            file_in(&out).err(),
+            commits_in(&out).err(),
         ] {
             let why = result.expect("it is an error").to_string();
             assert!(why.contains("left behind"), "{why}");
@@ -237,15 +248,14 @@ mod tests {
     fn a_git_that_was_ended_does_not_say_that_a_file_is_absent() {
         let t = tempfile::tempdir().unwrap();
         let git = t.path().join("git");
-        let answer = |script: &str| {
-            paddock_testkit::exe::write_program(&git, script).unwrap();
-            // clock: expires — the git that hangs says nothing for longer than this
-            let limit = std::time::Duration::from_secs(1);
-            let h = GitHistory::new(t.path()).stall(limit).with_program(&git);
-            h.file_at("a", "b")
-        };
-        assert!(answer("#!/bin/sh\nexec sleep 30\n").is_err());
-        assert_eq!(answer("#!/bin/sh\nexit 128\n").unwrap(), None);
+        let asks = || GitHistory::new(t.path()).with_program(&git);
+        paddock_testkit::exe::write_program(&git, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        // clock: expires — the git that hangs says nothing for longer than this
+        let limit = std::time::Duration::from_secs(1);
+        assert!(asks().stall(limit).file_at("a", "b").is_err());
+        // One that ends by itself gets the time that it needs (roadmap 1908).
+        paddock_testkit::exe::write_program(&git, "#!/bin/sh\nexit 128\n").unwrap();
+        assert_eq!(asks().file_at("a", "b").unwrap(), None);
     }
 
     #[test]
