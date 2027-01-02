@@ -1885,7 +1885,7 @@ fn a_shown_tool_hides_when_the_person_goes_to_another_panel(cx: &mut TestAppCont
     b.show("sample.hints");
     assert!(b.page.shows("flyout"));
     ctrl(&b, true);
-    b.page.press("ctrl-tab").click_with(&format!("switch-{COUNTER}"), HELD);
+    b.page.press("ctrl-tab");
     ctrl(&b, false);
     assert!(!b.page.shows("flyout"), "Ctrl+Tab");
     b.show("sample.hints");
@@ -1913,6 +1913,17 @@ fn a_panel_that_is_asked_for_ends_the_large_view_of_another(cx: &mut TestAppCont
         b.page.shows("panel-sample.hints") && b.page.shows("clicks-0"),
         "the tool that came back"
     );
+}
+
+/// The next tab has the keyboard then, and not the panel that was used before behind the large group.
+#[gpui::test]
+fn a_tab_that_closes_in_the_large_view_leaves_it_large(cx: &mut TestAppContext) {
+    let b = with_sides(cx, &[(Area::Left, 240.0, &TOOLS)]);
+    b.act(|_, window, _| window.activate_window());
+    b.show(COUNTER).show("sample.log").page.click("larger-sample.log");
+    b.put("sample.log", Place::Closed);
+    assert!(!b.page.shows("clicks-0"));
+    assert!(TOOLS.contains(&current(&b)));
 }
 
 /// The three edges, and the part of the dock that stands there.

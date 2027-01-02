@@ -184,10 +184,12 @@ fn the_panels_of_the_workbench_move(cx: &mut TestAppContext) {
     resets(&main, cx);
     assert_eq!(cx.windows().len(), 1);
     assert!(main.shows("hidden-sample.hints"));
-    // The commands of the Window menu stand in the palette too.
+    // The commands of the Window menu stand in the palette too. They lead to the page with the panels from every other one.
     cx.update(|cx| main.window().update(cx, |_, w, _| w.activate_window())).unwrap();
+    main.click("notices");
+    assert!(!main.shows("hidden-sample.hints"));
     main.press("secondary-shift-p").type_text("Hints").press("enter");
-    assert!(main.shows("flyout"));
+    assert!(main.shows("flyout") && main.has_keyboard());
 }
 
 /// What somebody typed is in the file before a crash.

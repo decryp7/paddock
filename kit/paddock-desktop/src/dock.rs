@@ -120,6 +120,9 @@ struct Out {
 /// The arrangement changed, or what is in a panel.
 pub struct Changed;
 
+/// A person chose one of the [`commands`] for the panels. A program that has them on one of its pages shows that page now.
+pub struct Called;
+
 impl Dock {
     /// The panels as they were at the last end of the program, or as `start` says. They are remembered under `name` ([`crate::layout`]). An
     /// arrangement that can't be used, or that has a panel which this program doesn't have, stays in that file as it was: as the part `unread:`
@@ -180,6 +183,7 @@ pub struct Dock {
 }
 
 impl EventEmitter<Changed> for Dock {}
+impl EventEmitter<Called> for Dock {}
 
 /// Moves the panel `id`, from a menu or a button of its own, wherever that stands.
 fn go(dock: &WeakEntity<Dock>, id: &SharedString, to: Place, window: &mut Window, cx: &mut App) {
