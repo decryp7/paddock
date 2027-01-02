@@ -18,7 +18,8 @@ pub use paddock_window::tray::{QUIT_ID, SHOW_ID, TrayEntry, TrayView, check, dis
 pub use popover::like;
 pub use popover::{Popover, close_popover};
 
-use crate::{last_window, windows};
+use crate::last_window;
+use crate::windows::{self, By};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, DisplayId, Global, QuitMode, Result, Task};
@@ -229,7 +230,7 @@ fn now_shown(cx: &App) -> Result<()> {
 /// The way back to a program without a window whose icon can't be seen: macOS calls it when the person clicks the program in the Dock.
 pub fn reopen(cx: &mut App) {
     if let Some(program) = cx.try_global::<Tray>().map(|t| t.program.clone()) {
-        (program.show)(cx);
+        windows::for_a_person(By::Dock, cx, |cx| (program.show)(cx));
     }
 }
 
@@ -259,12 +260,12 @@ fn happened(event: &Event, cx: &mut App) {
     match event {
         Event::Click | Event::ClickOn(_) => match left_click(program.popover.is_some(), std::env::consts::OS) {
             Click::Popover => popover::toggle(event.item(), cx),
-            Click::Show => (program.show)(cx),
+            Click::Show => windows::for_a_person(By::Icon, cx, |cx| (program.show)(cx)),
             // The icon opens it.
             Click::Menu => {}
         },
         Event::Menu(id) => {
-            match action_of(id) {
+            windows::for_a_person(By::Menu, cx, |cx| match action_of(id) {
                 TrayAction::Show => (program.show)(cx),
                 TrayAction::ShowWindow(name) => {
                     if !windows::to_front(&name, cx) {
@@ -273,7 +274,7 @@ fn happened(event: &Event, cx: &mut App) {
                 }
                 TrayAction::Quit => (program.quit)(cx),
                 TrayAction::NewWindow | TrayAction::App(_) => (program.act)(id, cx),
-            }
+            });
             // The system turns the tick of an entry by itself, whatever the program made of the click.
             if let Err(e) = now_shown(cx) {
                 log::warn!("the tray's menu could not be renewed: {e:#}");

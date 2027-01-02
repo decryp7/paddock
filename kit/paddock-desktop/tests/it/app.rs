@@ -12,7 +12,7 @@ use paddock_desktop::menus::{self, Entry, Menu};
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, SharedOsSettings};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Memory, QUIT_ID, TrayView, item};
-use paddock_desktop::windows::{self, Showing};
+use paddock_desktop::windows::{self, By, Showing, Step};
 use paddock_desktop::{safe_mode, settings};
 use paddock_env::{AppDirs, AppId, MapVars, Os};
 use serde_json::json;
@@ -196,10 +196,14 @@ fn what_macos_asks_a_running_program_to_open_is_opened_and_the_rest_is_told(cx: 
     });
     let (heard, (tell, told)) = (Heard::default(), futures::channel::mpsc::unbounded());
     let hear = heard.clone();
-    cx.spawn(async move |cx| app::open_urls(told, SPEC, move |open, _| hear.borrow_mut().push(open), &cx).await)
-        .detach();
+    let open = move |open, cx: &mut App| {
+        hear.borrow_mut().push(open);
+        windows::to_front("main", cx);
+    };
+    cx.spawn(async move |cx| app::open_urls(told, SPEC, open, &cx).await).detach();
     tell.unbounded_send(vec![there, gone, "kit-test://show/7".into()]).unwrap();
     cx.run_until_parked();
+    assert_eq!(cx.update(windows::steps), [Step::Asked(By::Link), Step::Ahead(By::Link)]);
     let main = page("main", &cx).unwrap();
     main.resize(900.0, 700.0);
     assert!(main.shows("“gone.md” can't be opened"));
@@ -217,9 +221,12 @@ fn a_main_window_that_vanished_opens_again_with_a_second_start(cx: &mut TestAppC
     let main = cx.read(|cx| windows::get("main", cx)).unwrap();
     Page::new("main", main, &cx).vanish();
     assert!(cx.read(|cx| windows::get("main", cx)).is_none());
+    cx.update(windows::steps);
     assert!(begin(&[], home.path()).unwrap().is_none());
     cx.run_until_parked();
     assert!(cx.read(|cx| windows::get("main", cx)).is_some());
+    let by = By::SecondStart;
+    assert_eq!(cx.update(windows::steps), [Step::Asked(by), Step::Ahead(by)]);
 }
 
 #[gpui::test]
