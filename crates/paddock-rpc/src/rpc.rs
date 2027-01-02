@@ -6,6 +6,7 @@ use crate::work::{Ended, TwoSteps, Works};
 use bytes::Bytes;
 use http::uri::PathAndQuery;
 use hyper_util::rt::TokioIo;
+use paddock_ipc::{AccountId, AccountLimits, Permit, Weight};
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
@@ -13,6 +14,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 use tokio::sync::{Barrier, Notify, oneshot};
 use tokio_stream::StreamExt;
 use tonic::body::Body;
@@ -157,6 +159,12 @@ pub struct Trial {
     pub two_steps: TwoSteps,
     /// Without one anybody may call everything.
     pub gate: Option<Gate>,
+    /// How many requests each account may have at once. Without one: as many as it likes.
+    pub accounts: Option<AccountLimits>,
+    /// The account that this connection's requests count for.
+    pub counts_as: Option<AccountId>,
+    /// Stands for calls that wait for something before anybody reads them: no request is ever read.
+    pub reads_nothing: bool,
 }
 
 impl Trial {
@@ -207,7 +215,8 @@ impl Trial {
         Ok(Response::new(Touch { could, ..asked }))
     }
 
-    async fn work(self, request: Request<Work>) -> Result<Response<WorkEnd>, Status> {
+    async fn work(self, mut request: Request<Work>) -> Result<Response<WorkEnd>, Status> {
+        let place = request.extensions_mut().remove::<Place>();
         let asked = request.into_inner();
         let works = self
             .works
@@ -217,7 +226,11 @@ impl Trial {
             let (_never, never) = tokio::sync::watch::channel(false);
             steps.work(crate::work::Asked::from(never), false).await
         } else {
-            let work = works.run(asked.id, |stop| steps.work(stop, !asked.looks_away));
+            let work = works.run(asked.id, |stop| async move {
+                // The account's place belongs to the work, not to the call.
+                let _place = place;
+                steps.work(stop, !asked.looks_away).await
+            });
             work.await.map_err(Status::resource_exhausted)?
         };
         let how = match ended {
@@ -300,11 +313,25 @@ impl tower::Service<http::Request<Body>> for Trial {
         Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, request: http::Request<Body>) -> Self::Future {
+    fn call(&mut self, mut request: http::Request<Body>) -> Self::Future {
         let this = self.clone();
         Box::pin(async move {
             if let Some(Err(no)) = this.gate.as_ref().map(|gate| gate.ask(&request)) {
                 return Ok(no.into_http());
+            }
+            if this.reads_nothing {
+                std::future::pending::<()>().await;
+            }
+            // Before anything is read: what an account sends beyond its places costs no memory.
+            if let (Some(limits), Some(account)) = (&this.accounts, &this.counts_as) {
+                let slow = request.uri().path() == WORK;
+                let weight = if slow { Weight::Slow } else { Weight::Light };
+                match limits.try_acquire(account, weight) {
+                    Ok(permit) => drop(request.extensions_mut().insert(Place(Arc::new(permit)))),
+                    Err(busy) => {
+                        return Ok(Status::resource_exhausted(busy.to_string()).into_http());
+                    }
+                }
             }
             Ok(match request.uri().path() {
                 ECHO => {
@@ -357,22 +384,73 @@ impl tower::Service<http::Request<Body>> for Trial {
     }
 }
 
+/// The place of a request among those of its account. It travels with the request; the last copy frees it.
+#[derive(Clone)]
+struct Place(#[allow(dead_code, reason = "it is held, not read")] Arc<Permit>);
+
+/// The limits of one served connection.
+#[derive(Debug, Clone)]
+pub struct Wire {
+    pub streams: u32,
+    pub windows: Windows,
+    /// All fields of a request's head together; HTTP/2's library takes 16 MiB without it.
+    pub head: Option<u32>,
+    /// How long a connection may live, and how long its last calls may then still take.
+    pub session: Option<(Duration, Duration)>,
+}
+
+impl Wire {
+    pub fn with_streams(streams: u32) -> Wire {
+        Wire {
+            streams,
+            windows: Windows::for_requests(streams),
+            head: None,
+            session: None,
+        }
+    }
+
+    /// For Dyno's helper.
+    pub fn helper() -> Wire {
+        Wire {
+            head: Some(8 << 10),
+            session: Some((Duration::from_secs(120), Duration::from_secs(5))),
+            ..Wire::with_streams(16)
+        }
+    }
+}
+
 /// Serves one connection until it is gone or `end` comes.
 ///
 /// tonic's server takes a stream of connections and never says that one has ended, so the connection itself says it (`gone`).
 pub async fn serve(
-    (conn, gone): (Conn, oneshot::Receiver<()>),
+    conn: (Conn, oneshot::Receiver<()>),
     service: Trial,
     streams: u32,
     end: impl Future<Output = ()>,
 ) -> Result<(), tonic::transport::Error> {
-    let windows = Windows::for_requests(streams);
+    serve_as(conn, service, Wire::with_streams(streams), end).await
+}
+
+/// [`serve`] with limits of its own.
+pub async fn serve_as(
+    (conn, gone): (Conn, oneshot::Receiver<()>),
+    service: Trial,
+    wire: Wire,
+    end: impl Future<Output = ()>,
+) -> Result<(), tonic::transport::Error> {
+    let mut server = Server::builder();
+    if let Some((age, grace)) = wire.session {
+        server = server
+            .max_connection_age(age)
+            .max_connection_age_grace(grace);
+    }
     let one = tokio_stream::once(Ok::<_, io::Error>(conn)).chain(tokio_stream::pending());
-    Server::builder()
+    server
         .accept_http1(false)
-        .max_concurrent_streams(streams)
-        .initial_stream_window_size(windows.stream)
-        .initial_connection_window_size(windows.connection)
+        .max_concurrent_streams(wire.streams)
+        .http2_max_header_list_size(wire.head)
+        .initial_stream_window_size(wire.windows.stream)
+        .initial_connection_window_size(wire.windows.connection)
         .serve_with_incoming_shutdown(service, one, async {
             tokio::select! {
                 _ = gone => {}
@@ -515,6 +593,17 @@ impl Calls {
         let codec = ProstCodec::<Work, WorkEnd>::default();
         let path = PathAndQuery::from_static(CANCEL);
         self.0.unary(request, path, codec).await.map(|_| ())
+    }
+
+    /// Calls a method by its path.
+    pub async fn any(mut self, path: &'static str) -> Result<(), Status> {
+        self.ready().await?;
+        let codec = ProstCodec::<Echo, Echo>::default();
+        let path = PathAndQuery::from_static(path);
+        self.0
+            .unary(Request::new(Echo::default()), path, codec)
+            .await
+            .map(|_| ())
     }
 
     pub async fn drip(&mut self, items: u64, size: u32) -> Result<Streaming<Echo>, Status> {

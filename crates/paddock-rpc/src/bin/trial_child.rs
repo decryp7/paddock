@@ -9,6 +9,8 @@
 //! - `worker`: opens both connections; its own call comes first, then it serves until the app closes.
 //! - `locks-itself`: the same, and it locks itself before tokio starts. `locks-too-late`, the planted fault: after that.
 //! - `filters-first`, `filters-late`: the same pair on Linux with a filter in Landlock's place (see `refuse_files_on_this_thread`).
+//! - `few-files`, `few-files-gives-up`: a server that sets a low limit of open files for itself and uses them all up. It prints endpoint and token,
+//!   then what its server says; each line on standard input frees them again. The second is the planted fault.
 //! - `app <pid>`: plays the app for the process `<pid>`. It prints endpoint and token, serves, and never answers. It prints `paired` when the child's
 //!   call is here.
 #![allow(
@@ -42,6 +44,10 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     if mode == "app" {
         return app(std::env::args().nth(2).unwrap().parse().unwrap());
+    }
+    #[cfg(unix)]
+    if mode.starts_with("few-files") {
+        return few_files(mode == "few-files-gives-up");
     }
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line).unwrap();
@@ -121,6 +127,60 @@ fn main() {
         }
     });
     std::process::exit(0);
+}
+
+#[cfg(unix)]
+fn few_files(gives_up: bool) {
+    use paddock_rpc::helper::Helper;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let helper = Helper {
+        gives_up,
+        ..Helper::new(Trial::default())
+    };
+    let (said, stop) = (helper.said.clone(), helper.stop.clone());
+    let listener = Listener::bind().unwrap();
+    let token = Token::random().unwrap();
+    println!("{} {}", listener.name(), token.to_hex());
+    let handle = rt.handle().clone();
+    let server = std::thread::spawn(move || helper.run(listener, &token, &handle));
+    let mut limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: plain calls with a pointer to a local value; the limit is this program's own.
+    #[allow(unsafe_code)]
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limits), 0);
+        limits.rlim_cur = 64;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limits), 0);
+    }
+    let mut files = Vec::new();
+    // Another thread may give one back for a moment, so this goes on until the server has met the fault.
+    let heard = loop {
+        files.extend(std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()));
+        if server.is_finished() {
+            break "the server is gone".to_owned();
+        }
+        if let Some(first) = said.lock().unwrap().first() {
+            break first.clone();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    println!("{heard}");
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).unwrap();
+    drop(files);
+    println!("free again");
+    until_stdin_ends();
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    println!(
+        "the server: {:?}",
+        server.join().unwrap().map_err(|e| e.raw_os_error())
+    );
 }
 
 fn asks(stream: Stream) {

@@ -9,6 +9,7 @@ mod calls;
 mod cancel;
 mod ends;
 mod handover;
+mod helper;
 mod locked;
 mod pairs;
 mod rights;
@@ -20,6 +21,9 @@ use paddock_rpc::first::{Way, hear, say};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{ChildStdin, ChildStdout, Stdio};
 use tokio::runtime::{Builder, Runtime};
+
+#[global_allocator]
+static MEMORY: paddock_rpc::counted::Counted = paddock_rpc::counted::Counted;
 
 /// The trial's other program. It ends with the test, or when its standard input closes.
 struct Child {
