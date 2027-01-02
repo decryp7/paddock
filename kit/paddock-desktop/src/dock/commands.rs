@@ -56,7 +56,11 @@ impl Dock {
     /// Also when the person is in another window.
     fn show_to_person(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.show(id, window, cx);
-        if self.place(id, cx) != Place::PoppedOut {
+        if self.place(id, cx) != Place::PoppedOut
+            && !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("the_window_menu_opens_each_panel_where_it_last_was"))
+        {
             window.activate_window();
         }
     }

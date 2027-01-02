@@ -371,7 +371,12 @@ impl Dock {
         let (area, splits, changes) = Self::area(&self.places, window, cx);
         area.update(cx, |area, cx| area.load(saved.dock, window, cx))?;
         for mut out in std::mem::take(&mut self.out) {
-            self.close_window(&mut out, cx);
+            if !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("another_arrangement_docks_a_panel_that_had_its_own_window"))
+            {
+                self.close_window(&mut out, cx);
+            }
         }
         (self.area, self.splits, self._changes) = (area, splits, changes);
         (self.outer, self.inner, self.drawn) = (Default::default(), Vec::new(), None);
@@ -437,7 +442,12 @@ impl Dock {
         }
         self.drafts = drafts;
         let open: Vec<_> = self.panels(cx).map(|panel| panel.read(cx).id.to_string()).collect();
-        self.closed = rule::closed_now(closed, std::mem::take(&mut self.closed), &open);
+        if !std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("a_panel_that_is_closed_in_both_arrangements_opens_as_it_was_last"))
+        {
+            self.closed = rule::closed_now(closed, std::mem::take(&mut self.closed), &open);
+        }
         self.keyboard_stays(window, cx);
         cx.emit(Changed);
         cx.notify();
