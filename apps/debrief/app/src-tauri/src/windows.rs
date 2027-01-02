@@ -315,16 +315,10 @@ pub fn label_order(label: &str) -> (u8, u32, String) {
 pub struct CurrentWindow(Arc<WindowState>);
 
 impl CurrentWindow {
-    /// The state of window `label` (created on first use). A pop-out panel
-    /// window (`p-<host>-<n>`) has no workspace of its own: it gets its window's.
+    /// The state of window `label` (created on first use).
     pub fn of(manager: &App, label: &str) -> CmdResult<CurrentWindow> {
         let windows = manager.state::<Windows>();
-        crate::error::lift(
-            windows
-                .get_or_create(crate::panel_windows::resolve(label))
-                .map(CurrentWindow)
-                .map_err(err),
-        )
+        crate::error::lift(windows.get_or_create(label).map(CurrentWindow).map_err(err))
     }
 
     pub fn arc(&self) -> &Arc<WindowState> {
@@ -339,22 +333,9 @@ impl Deref for CurrentWindow {
     }
 }
 
-/// Events only the window itself acts on (files to open, its close and open
-/// prompts); its pop-out panels do not get them.
-pub const HOST_ONLY_EVENTS: [&str; 3] = [
-    OPEN_EVENT,
-    crate::window_manager::CLOSE_REQUESTED_EVENT,
-    crate::window_manager::OPEN_ASK_EVENT,
-];
-
-/// Sends an event to one window and its pop-out panels (they show the same
-/// workspace), never to other windows. Never fails (a closed window just misses it).
+/// Sends an event to one window, never to others. Never fails (a closed window just misses it).
 pub fn emit_to_window<S: Serialize + Clone>(app: &App, label: &str, event: &str, payload: S) {
-    if HOST_ONLY_EVENTS.contains(&event) {
-        let _ = app.emit_to(label, event, payload);
-        return;
-    }
-    let _ = app.emit_to_group(label, event, payload);
+    let _ = app.emit_to(label, event, payload);
 }
 
 /// Queues paths for a window's UI and tells it to take them.

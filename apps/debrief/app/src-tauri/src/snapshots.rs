@@ -624,7 +624,7 @@ pub enum EngineErrorKind {
     ImportCrash,
 }
 
-/// Tells the window whose workspace contained a failure (and its pop-out panels), so it can take an error
+/// Tells the window whose workspace contained a failure, so it can take an error
 /// snapshot. Never fails.
 pub fn emit_engine_error(app: &App, window: &str, error: &EngineError) {
     // Logged here too (with the window's breadcrumbs, attached by the log to errors), so a

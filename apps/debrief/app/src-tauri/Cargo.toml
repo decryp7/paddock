@@ -108,12 +108,8 @@ debrief-plugin-dumps = { path = "../../crates/debrief-plugin-dumps", default-fea
 debrief-dump = { path = "../../crates/debrief-dump", features = ["test-support"] }
 debrief-core = { path = "../../crates/debrief-core", features = ["test-support"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-# Which mouse button is down (`pointer`).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "bitflags", "NSEvent"] }
-
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_System_Com", "Win32_System_Console", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_System_Com", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [package.metadata.paddock]
 # What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the

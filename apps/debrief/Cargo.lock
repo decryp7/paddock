@@ -2066,7 +2066,6 @@ dependencies = [
  "keyring",
  "log",
  "notify-debouncer-mini",
- "objc2-app-kit 0.3.2",
  "open",
  "paddock-desktop",
  "paddock-diag",

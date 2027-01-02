@@ -11,7 +11,6 @@
 use crate::app::App;
 use crate::desk::{Gone, Look, Mirror, Opening};
 use crate::notify::{notify, NotificationKind};
-use crate::panel_windows;
 use crate::window_prefs::{OnClose, SharedPrefs, WindowPrefs, WINDOW_SECTION};
 use crate::windows::{emit_to_window, label_order, queue_open, CurrentWindow, Windows, MAIN};
 use crate::{err, CmdResult};
@@ -73,16 +72,12 @@ fn answered(choice: CloseChoice, tray_available: bool) -> CloseDecision {
     }
 }
 
-/// How many Debrief windows the user sees besides `closing`. `windows` are all of them with whether they are visible; the panels and
-/// dialogs of a window do not count, so closing the last window is noticed while one of them is open.
+/// How many Debrief windows the user sees besides `closing`. `windows` are all of them with whether they are visible.
 fn other_visible(windows: impl IntoIterator<Item = (String, bool)>, closing: &str) -> usize {
-    windows
-        .into_iter()
-        .filter(|(label, visible)| *visible && label != closing && !is_auxiliary(label))
-        .count()
+    windows.into_iter().filter(|(label, visible)| *visible && label != closing).count()
 }
 
-/// What a window's end sets off, once its panels, dialogs and browser are gone.
+/// What a window's end sets off, once its browser is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AfterClose {
     /// Its live tail, plugins and workspace.
@@ -117,12 +112,6 @@ pub fn clean_title(title: &str) -> String {
     }
 }
 
-/// Pop-out panels and the drag ghost belong to a Debrief window; they are not
-/// windows of their own.
-pub fn is_auxiliary(label: &str) -> bool {
-    panel_windows::is_popout(label) || crate::dialog_windows::is_dialog(label) || label == crate::drag_ghost::GHOST_LABEL
-}
-
 /// The open windows, `main` first.
 pub fn list(app: &App) -> Vec<WindowInfo> {
     let windows = app.state::<Windows>();
@@ -130,7 +119,6 @@ pub fn list(app: &App) -> Vec<WindowInfo> {
         .desk()
         .windows()
         .into_iter()
-        .filter(|label| !is_auxiliary(label))
         .filter_map(|label| {
             let look = app.desk().look(&label)?;
             let title = windows.get(&label).map(|s| s.title()).filter(|t| !t.is_empty());
@@ -163,7 +151,7 @@ pub fn changed(app: &App) {
 /// its UI on startup. Returns the window's label.
 pub fn open_new(app: &App, pending: Vec<String>) -> anyhow::Result<String> {
     let windows = app.state::<Windows>();
-    if app.desk().windows().iter().filter(|l| !is_auxiliary(l)).count() >= MAX_WINDOWS {
+    if app.desk().windows().len() >= MAX_WINDOWS {
         anyhow::bail!("Debrief already has {MAX_WINDOWS} windows open; close one first");
     }
     let label = windows.next_label();
@@ -254,11 +242,10 @@ pub fn import_finished(app: &App, label: &str, events: u64) {
     );
 }
 
-/// A window came to the front. A pop-out panel stands for its host (files from other apps go there).
+/// A window came to the front: files from other apps go there.
 pub fn focused(app: &App, label: &str) {
-    let host = panel_windows::resolve(label);
-    app.state::<Windows>().note_focus(host);
-    crate::notification_centre::on_focus(app, host);
+    app.state::<Windows>().note_focus(label);
+    crate::notification_centre::on_focus(app, label);
 }
 
 /// A window has painted its first frame. The start-up work that the main window did not need starts now.
@@ -279,8 +266,7 @@ pub fn dropped<P: AsRef<std::path::Path>>(app: &App, label: &str, paths: &[P]) {
 /// close unless the decision is [`CloseDecision::Close`].
 pub fn close_requested(app: &App, label: &str) -> CloseDecision {
     let windows = app.state::<Windows>();
-    // Closing a pop-out panel window docks the panel back, closing a browser just closes it; the app is not affected.
-    if windows.exiting() || is_auxiliary(label) {
+    if windows.exiting() {
         return CloseDecision::Close;
     }
     let seen = list(app).into_iter().map(|w| (w.label, w.visible));
@@ -318,9 +304,6 @@ pub fn gone(app: &App, mirror: &Mirror, label: &str, why: Gone) {
 }
 
 fn destroyed(app: &App, label: &str, why: Gone) {
-    if is_auxiliary(label) {
-        return;
-    }
     log::info!(Window = label, Made = why != Gone::NotMade; "Window destroyed");
     crate::browser::owner_destroyed(app, label);
     let windows = app.state::<Windows>();
@@ -484,12 +467,9 @@ mod tests {
     }
 
     #[test]
-    fn a_window_is_the_last_one_when_only_its_panels_and_dialogs_are_left() {
-        let panel = panel_windows::popout_label(MAIN, 1);
-        let ghost = crate::drag_ghost::GHOST_LABEL;
+    fn a_window_is_the_last_one_when_no_other_can_be_seen() {
         let table = [
             (vec![(MAIN, true)], 0),
-            (vec![(MAIN, true), (panel.as_str(), true), (ghost, true)], 0),
             (vec![(MAIN, true), ("w-2", false)], 0),
             (vec![(MAIN, true), ("w-2", true)], 1),
             (vec![(MAIN, true), ("w-2", true), ("w-3", true), ("w-4", false)], 2),

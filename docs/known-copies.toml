@@ -260,12 +260,6 @@ paths = ["crates/paddock-startup/src/watchdog.rs"]
 status = "built"
 adr = "0012"
 
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/startup_watchdog.rs"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "The canonical was taken from this file (Debrief ADR 0058)."
-
 [[mechanism]]
 id = "tray"
 title = "The tray or menu-bar icon: building it, its menu and its actions"
@@ -318,13 +312,7 @@ canonical = "paddock-dialogs"
 paths = ["crates/paddock-dialogs/src/**"]
 status = "built"
 adr = "0026"
-# ADR 0043 (2026-11-03): the canonical sizing is now `paddock_dialogs::size`. Debrief's copy is frozen: it takes no sizing
-# change except a fix with the rule 55 trailer, and adopts the shared dialogs on this model in 1.2 (docs/plans/debrief-1-2-api-dialogs.md).
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/dialog_contracts.rs", "apps/debrief/app/src-tauri/src/dialog_placement.rs", "apps/debrief/app/src-tauri/src/dialog_windows.rs"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
+# ADR 0043 (2026-11-03): the canonical sizing is now `paddock_dialogs::size`.
 
 [[mechanism]]
 id = "app-menu"
@@ -334,11 +322,6 @@ paths = ["crates/paddock-menu/src/**"]
 status = "built"
 adr = "0012"
 
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/menu.rs"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
 [[mechanism]]
 id = "panel-windows"
 title = "Panels popped out into windows and the drag ghost"
@@ -346,11 +329,6 @@ canonical = "paddock-panels"
 paths = ["crates/paddock-panels/src/**"]
 status = "built"
 adr = "0013"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/panel_windows.rs", "apps/debrief/app/src-tauri/src/drag_ghost/**"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
 
 [[mechanism]]
 id = "health-registry"

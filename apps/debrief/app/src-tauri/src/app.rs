@@ -8,10 +8,7 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum To<'a> {
     Everyone,
-    /// The window itself, without its panels.
     Window(&'a str),
-    /// A window with its panels and dialogs: they show the same workspace.
-    Group(&'a str),
 }
 
 impl To<'_> {
@@ -19,7 +16,6 @@ impl To<'_> {
         match self {
             To::Everyone => true,
             To::Window(label) => label == window,
-            To::Group(label) => label == window || crate::panel_windows::resolve(window) == label,
         }
     }
 }
@@ -150,11 +146,6 @@ impl App {
         self.say(To::Window(window), message, payload)
     }
 
-    /// Like [`App::emit_to`], also to the window's panels and dialogs.
-    pub fn emit_to_group(&self, window: &str, message: &str, payload: impl Serialize) -> serde_json::Result<()> {
-        self.say(To::Group(window), message, payload)
-    }
-
     fn say(&self, to: To<'_>, message: &str, payload: impl Serialize) -> serde_json::Result<()> {
         self.0.page.hears(to, message, serde_json::to_value(payload)?);
         Ok(())
@@ -222,13 +213,8 @@ mod tests {
 
     #[test]
     fn a_message_reaches_the_windows_it_is_for() {
-        let panel = crate::panel_windows::popout_label("w-2", 3);
-        for (to, reached) in [
-            (To::Everyone, [true, true, true, true]),
-            (To::Window("w-2"), [false, true, false, false]),
-            (To::Group("w-2"), [false, true, true, true]),
-        ] {
-            assert_eq!(["main", "w-2", &panel, "d-w-2-1"].map(|w| to.reaches(w)), reached, "{to:?}");
+        for (to, reached) in [(To::Everyone, [true, true, true]), (To::Window("w-2"), [false, true, false])] {
+            assert_eq!(["main", "w-2", "w-20"].map(|w| to.reaches(w)), reached, "{to:?}");
         }
     }
 

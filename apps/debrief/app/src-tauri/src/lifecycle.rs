@@ -1320,8 +1320,7 @@ pub async fn restart_app(app: App, state: CurrentWindow, lifecycle: &Lifecycle, 
     Ok(())
 }
 
-/// Starts a new Debrief process (optionally in safe mode, reopening `session`) and quits this one. Also used by
-/// the start-up watchdog's "Restart in Safe Mode" (`startup_watchdog`).
+/// Starts a new Debrief process (optionally in safe mode, reopening `session`) and quits this one.
 pub(crate) fn relaunch(app: &App, safe_mode: bool, session: Option<&Path>) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
     let args = relaunch_args(safe_mode, session);

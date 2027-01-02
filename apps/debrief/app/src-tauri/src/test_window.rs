@@ -129,7 +129,7 @@ impl System for Screen {
         crate::sync::lock(&self.0).tray
     }
 
-    fn place(&self, _: &str) -> Option<(crate::dialog_placement::Rect, Vec<crate::dialog_placement::Monitor>)> {
+    fn place(&self, _: &str) -> Option<(crate::browser::placement::Rect, Vec<crate::browser::placement::Display>)> {
         None
     }
 

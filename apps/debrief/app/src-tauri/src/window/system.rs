@@ -2,8 +2,8 @@
 //! with the kit's parts.
 
 use super::{desk, tray};
+use crate::browser::placement::{Display, Rect};
 use crate::desk::System;
-use crate::dialog_placement::{Monitor, Rect};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use futures::StreamExt;
 use gpui::App;
@@ -50,7 +50,7 @@ impl Wishes {
 
 impl System for Wishes {
     /// Not known: only the AI's browser asks, and it opens in the middle of the screen then.
-    fn place(&self, _: &str) -> Option<(Rect, Vec<Monitor>)> {
+    fn place(&self, _: &str) -> Option<(Rect, Vec<Display>)> {
         None
     }
 

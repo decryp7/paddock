@@ -5,7 +5,7 @@
 //! webview) for a [`GrantedPath`] to read or write, and gets either the canonical path or a message that
 //! tells the user to choose the file again.
 //!
-//! Grants are per window (a pop-out panel shares its host's), bounded ([`MAX_GRANTS`] per window, the
+//! Grants are per window, bounded ([`MAX_GRANTS`] per window, the
 //! oldest go first) and expire after [`GRANT_TTL`] (the window's project file does not). Paths are
 //! compared canonically: `..`, `.` and links resolve before the check, so no spelling reaches another
 //! file. A read grant on a folder covers what is inside it.
@@ -204,19 +204,14 @@ pub fn grants(manager: &App) -> PathGrants {
     manager.state::<PathGrants>().clone()
 }
 
-/// The grant key of a window: a pop-out panel uses its host's.
-fn key(label: &str) -> String {
-    crate::panel_windows::resolve(label).to_string()
-}
-
 /// Grants `path` to `window` (see [`PathGrants::grant`]).
 pub fn grant(manager: &App, window: &str, path: &Path, access: Access, source: GrantSource) -> CmdResult<GrantedPath> {
-    grants(manager).grant(&key(window), path, access, source)
+    grants(manager).grant(window, path, access, source)
 }
 
 /// Grants every resolvable path to `window` for reading.
 pub fn grant_read_all<S: AsRef<Path>>(manager: &App, window: &str, paths: &[S], source: GrantSource) -> usize {
-    grants(manager).grant_all(&key(window), paths, source)
+    grants(manager).grant_all(window, paths, source)
 }
 
 /// Tests only: lets `window` read and write anything under `dir` (as if every file there was chosen).
@@ -225,7 +220,7 @@ pub fn allow_under(manager: &App, window: &str, dir: &Path) {
     let dir = canonical(dir).expect("an existing folder");
     let all = grants(manager);
     let mut map = all.lock();
-    let list = map.entry(key(window)).or_default();
+    let list = map.entry(window.to_string()).or_default();
     for access in [Access::Read, Access::Write] {
         list.push(Grant {
             path: dir.clone(),
@@ -246,7 +241,7 @@ impl WindowGrants {
     pub fn of(manager: &App, label: &str) -> WindowGrants {
         WindowGrants {
             grants: grants(manager),
-            window: key(label),
+            window: label.to_string(),
         }
     }
 
@@ -726,7 +721,7 @@ mod tests {
         let t = TempDir::new("grants-window");
         let file = t.0.join("a.log");
         std::fs::write(&file, "x").unwrap();
-        // Files from the command line (queued for a window) are granted to it, and its pop-outs.
+        // Files from the command line (queued for a window) are granted to it.
         crate::windows::queue_open(app.handle(), "main", vec![s(&file)]);
         assert!(WindowGrants::of(app.handle(), "main").read_file(&s(&file), &[]).is_ok());
         assert!(WindowGrants::of(app.handle(), "p-main-1").read_file(&s(&file), &[]).is_ok());

@@ -184,7 +184,7 @@ impl Mirror {
 /// window's own too, and answers at once: none waits for the window's thread.
 pub trait System: Send + Sync {
     /// Where a window stands, and the screens there are. `None` when it isn't known.
-    fn place(&self, window: &str) -> Option<(crate::dialog_placement::Rect, Vec<crate::dialog_placement::Monitor>)>;
+    fn place(&self, window: &str) -> Option<(crate::browser::placement::Rect, Vec<crate::browser::placement::Display>)>;
     /// Makes the icon in the tray, where the system has one. It shows [`crate::tray::shows`].
     fn make_tray(&self);
     /// Whether an icon in the tray is there, from which a hidden window can be shown again.
