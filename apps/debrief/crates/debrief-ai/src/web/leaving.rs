@@ -448,8 +448,29 @@ fn merged(mut ranges: Vec<(Range<usize>, Verdict)>) -> Vec<(Range<usize>, Verdic
     out
 }
 
-/// Every letter of `text` in a part with a verdict: `staying` as it is, and what is between judged word by word.
+/// `staying` with the signs that make a name of a part beside them and touch no other word: they stay with it.
+fn with_their_signs(text: &str, exit: Exit, staying: Vec<(Range<usize>, Verdict)>) -> Vec<(Range<usize>, Verdict)> {
+    let sign = |c: char| makes_a_name(c, exit);
+    let widened = staying.into_iter().map(|(range, verdict)| {
+        let (before, after) = (&text[..range.start], &text[range.end..]);
+        let (start, end) = (before.trim_end_matches(sign), after.trim_start_matches(sign));
+        let mut at = range.clone();
+        if !matches!(verdict, Verdict::Harmless(_)) {
+            if !start.ends_with(char::is_alphanumeric) {
+                at.start = start.len();
+            }
+            if !end.starts_with(char::is_alphanumeric) {
+                at.end = text.len() - end.len();
+            }
+        }
+        (at, verdict)
+    });
+    merged(widened.collect())
+}
+
+/// Every letter of `text` in a part with a verdict: `staying` with their signs, and what is between judged word by word.
 fn segments(text: &str, exit: Exit, staying: Vec<(Range<usize>, Verdict)>) -> Vec<Segment> {
+    let staying = with_their_signs(text, exit, staying);
     let mut parts: Vec<(Range<usize>, Verdict)> = Vec::new();
     let mut at = 0;
     let end = text.len();
@@ -754,6 +775,14 @@ mod tests {
                 }
                 // Beside a name of the logs too, and when the sentences of the logs may go.
                 if name {
+                    for word in [
+                        format!("{sign}SRV1234"),
+                        format!("SRV1234{sign}{sign}"),
+                        format!("{sign}{sign}SRV1234{sign}"),
+                    ] {
+                        let report = read_with(&format!("{before}{word}{after}"), exit, &["SRV1234"]);
+                        assert_eq!(staying(&report), [(word.as_str(), Verdict::LogName)], "{report:?}");
+                    }
                     let text = format!("{before}{sign}server the connection to the server");
                     let report = read(&text, exit, &NamesInText::default(), &|_| InLogs::Found);
                     let all = report.leaving_with_sentences().unwrap();
