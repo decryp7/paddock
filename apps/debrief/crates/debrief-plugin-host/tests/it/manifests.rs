@@ -32,18 +32,15 @@ fn plugins_that_stand_still_instead_of_describing_themselves_are_ended() {
     let (_dir, hang) = fake_as("hang");
     let said = hang.with_extension("pid");
     // The time without movement runs while the fake starts too. A run that was ended before the fake said that it hangs shows nothing, so
-    // the next one may stand still for twice as long.
-    let mut stall = Duration::from_secs(1);
-    loop {
+    // the next one may stand still for longer.
+    let ran = [1, 4, 16, 64, 256].into_iter().any(|seconds| {
         // clock: expires — the fake never describes itself
+        let stall = Duration::from_secs(seconds);
         let err = load_manifests_within(&hang, Limits::hang_guarded().stall(stall)).unwrap_err();
         assert_eq!(err, "the plugins stood still while they described themselves, and were ended");
-        if said.try_exists().unwrap() {
-            break;
-        }
-        assert!(stall < paddock_testkit::HANG_GUARD, "the fake never said that it hangs");
-        stall *= 2;
-    }
+        said.try_exists().unwrap()
+    });
+    assert!(ran, "the fake never said that it hangs");
     // Precondition (ER-33): the fake ran far enough to say who it was, so "gone" below means it was stopped.
     // Read as a record (rule 53, C128): a pid handed on since the fake ended reads as ended, never as the fake.
     let fake = paddock_testkit_start::recorded::look_pid_file(&said).expect("the hanging fake did not start within the bound");

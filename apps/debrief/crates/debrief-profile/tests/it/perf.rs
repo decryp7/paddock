@@ -72,17 +72,17 @@ fn synthetic(samples: usize, frames: u32) -> Profile {
     b.finish().unwrap()
 }
 
-fn time<T>(label: &str, budget: Duration, f: impl FnOnce() -> T) -> T {
+fn time<T>(label: &str, budget_ms: u64, f: impl FnOnce() -> T) -> T {
     let start = Instant::now();
     let out = f();
     let took = start.elapsed();
-    println!(
-        "{label:<36} {:>9.1} ms (budget {} ms)",
-        took.as_secs_f64() * 1e3,
-        budget.as_millis()
-    );
+    println!("{label:<36} {:>9.1} ms (budget {} ms)", took.as_secs_f64() * 1e3, budget_ms);
     if !cfg!(debug_assertions) {
-        assert!(took <= budget, "{label} took {took:?}, budget {budget:?}");
+        // clock: matter — a measuring run asks how fast this is
+        assert!(
+            took <= Duration::from_millis(budget_ms),
+            "{label} took {took:?}, budget {budget_ms} ms"
+        );
     }
     out
 }
@@ -91,9 +91,8 @@ fn time<T>(label: &str, budget: Duration, f: impl FnOnce() -> T) -> T {
 fn one_million_samples_fifty_thousand_frames() {
     let release = !cfg!(debug_assertions);
     let samples = if release { 1_000_000 } else { 200_000 };
-    let ms = Duration::from_millis;
 
-    let p = time("build profile (import cost)", ms(1000), || synthetic(samples, 50_000));
+    let p = time("build profile (import cost)", 1000, || synthetic(samples, 50_000));
     println!(
         "samples {}  frames {}  stack nodes {}  threads {}",
         p.samples.len(),
@@ -115,10 +114,10 @@ fn one_million_samples_fifty_thousand_frames() {
         offset: 0,
         limit: 200,
     };
-    let page = time("hotspots (cold: builds the tree)", ms(1000), || store.hotspots(&hot).unwrap());
+    let page = time("hotspots (cold: builds the tree)", 1000, || store.hotspots(&hot).unwrap());
     assert_eq!(page.rows.len(), 200);
-    time("hotspots (warm, cached tree)", ms(400), || store.hotspots(&hot).unwrap());
-    time("hotspots by type", ms(400), || {
+    time("hotspots (warm, cached tree)", 400, || store.hotspots(&hot).unwrap());
+    time("hotspots by type", 400, || {
         store
             .hotspots(&HotspotsRequest {
                 group_by: GroupBy::Type,
@@ -141,14 +140,14 @@ fn one_million_samples_fifty_thousand_frames() {
         search_regex: false,
         max_rects: None,
     };
-    let g = time("flame graph layout (1600 px, search)", ms(300), || store.flame(&flame_req).unwrap());
+    let g = time("flame graph layout (1600 px, search)", 300, || store.flame(&flame_req).unwrap());
     println!(
         "  rects {}  max depth {}  matched {:.1}%",
         g.rects.len(),
         g.max_depth,
         g.matched_pct
     );
-    time("inverted flame graph layout", ms(500), || {
+    time("inverted flame graph layout", 500, || {
         store
             .flame(&FlameRequest {
                 direction: TreeDirection::BottomUp,
@@ -156,7 +155,7 @@ fn one_million_samples_fifty_thousand_frames() {
             })
             .unwrap()
     });
-    time("call tree top level + hot path", ms(100), || {
+    time("call tree top level + hot path", 100, || {
         store
             .hot_path(&HotPathRequest {
                 profile_id: id,
@@ -176,7 +175,7 @@ fn one_million_samples_fifty_thousand_frames() {
         just_my_code: Some(JustMyCode::default()),
         ..ProfileView::default()
     };
-    time("time range + just my code (rebuild)", ms(1000), || {
+    time("time range + just my code (rebuild)", 1000, || {
         store
             .hotspots(&HotspotsRequest {
                 view: ranged.clone(),
@@ -184,7 +183,7 @@ fn one_million_samples_fifty_thousand_frames() {
             })
             .unwrap()
     });
-    time("thread timeline (400 buckets)", ms(100), || {
+    time("thread timeline (400 buckets)", 100, || {
         store
             .thread_timeline(&ThreadTimelineRequest {
                 profile_id: id,
@@ -196,7 +195,7 @@ fn one_million_samples_fifty_thousand_frames() {
             })
             .unwrap()
     });
-    time("function diff vs baseline", ms(1500), || {
+    time("function diff vs baseline", 1500, || {
         store
             .function_diff(&FunctionDiffRequest {
                 baseline_id: base,
@@ -211,7 +210,7 @@ fn one_million_samples_fifty_thousand_frames() {
             })
             .unwrap()
     });
-    time("findings", ms(2000), || {
+    time("findings", 2000, || {
         store
             .findings(&FindingsRequest {
                 profile_id: id,

@@ -46,7 +46,9 @@ mod tests {
         let c = SystemClock;
         let before = c.now();
         let start = Instant::now();
+        // clock: data — at least this long; a pause only adds to it
         c.sleep(Duration::from_millis(30), &AtomicBool::new(false));
+        // clock: data — the same
         assert!(start.elapsed() >= Duration::from_millis(30));
         let start = Instant::now();
         c.sleep(paddock_testkit::HANG_GUARD, &AtomicBool::new(true));
