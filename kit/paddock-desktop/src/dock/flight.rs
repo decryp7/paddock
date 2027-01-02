@@ -119,7 +119,7 @@ impl Dock {
     /// These panels follow the pointer from now on. Nothing happens when the system doesn't say where the pointer and the windows are, and when no
     /// window opens for them.
     pub(super) fn take_off(&mut self, takes: Takes, window: &mut Window, cx: &mut Context<Self>) {
-        // Nobody heard the button of the one before, and `goes_on` hasn't looked yet. The person can take the next panel again.
+        // Nobody heard the button of the one before, `goes_on` has not looked yet, and this one begins in another window. The person can take it again.
         if self.flight.is_some() {
             log::info!("a drag of panels ends, because the next one begins");
             return self.land(false, window, cx);
