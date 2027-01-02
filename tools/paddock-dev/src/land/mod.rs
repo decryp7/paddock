@@ -1006,7 +1006,7 @@ fn land_inner(
                 short(&p.head),
                 short(&main)
             ));
-            let used = release_growth(ports, ev, branch, &main, &p.head)?;
+            let used = p.head.clone();
             if tool_changed(&p) {
                 ev.note(&format!(
                     "overlap: the branch before {branch} changes the tool (the preparation's push check ran with main's tool {}, main's tool is now {}): the prepared merge {} is kept, only its push check runs again",

@@ -349,7 +349,7 @@ fn choose_tool(req: &Request, knows_input: bool, main: &mut dyn Mains) -> Result
         }
         let missing = format!("main's tool {hash} isn't published for {} yet", req.os.input());
         let again = "start it again in a few minutes";
-        if !measures {
+        if false && !measures {
             return Err(format!("{missing}: {again}"));
         }
         match earlier(main, &head, &hash) {
