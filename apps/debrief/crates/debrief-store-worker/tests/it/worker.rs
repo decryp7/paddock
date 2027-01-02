@@ -969,3 +969,58 @@ fn held_with(tag: &str, sooner: Option<Sooner>) -> (StoreWorker, debrief_store_w
     let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
     (w, store, dir)
 }
+
+#[cfg(unix)]
+#[test]
+fn a_worker_that_stands_still_is_ended_as_it_was() {
+    let (w, store, dir) = impatient_as_it_was("still");
+    let pid = w.status().pid.unwrap();
+    let worker = paddock_proc::ProcessId::of(pid).expect("the worker runs");
+    let pipe = dir.0.join("project.zip");
+    let made = paddock_proc::command("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let error = w
+        .open_project(&pipe, &dir.0.join("opened"), Profile::default_profile(), None)
+        .err()
+        .expect("nothing was opened")
+        .to_string();
+    assert!(error.contains("it was ended, because it stood still for "), "{error}");
+    paddock_testkit::wait_until("the worker has ended", || worker.presence() == paddock_proc::Presence::Gone);
+    let next = store.summary().unwrap();
+    assert_eq!(next.total, 0);
+    assert_ne!(w.status().pid, Some(pid));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_query_that_stands_still_is_ended_although_its_threads_look_around_as_it_was() {
+    let (w, store, dir) = impatient_as_it_was("hangs");
+    let pid = w.status().pid.unwrap();
+    std::fs::write(dir.0.join("query"), "").unwrap();
+    let (tx, ended) = std::sync::mpsc::channel();
+    let asks = store.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(QueryControl::new().scope(|| asks.overview(&anything())).map(drop));
+    });
+    reaches("query", &dir, &ended);
+    let error = ended.recv_timeout(paddock_testkit::HANG_GUARD).expect("the call is given up");
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("it was ended, because it stood still for "), "{error}");
+    std::fs::remove_file(dir.0.join("query")).unwrap();
+    assert!(QueryControl::new().scope(|| store.overview(&anything())).is_ok());
+    assert_ne!(w.status().pid, Some(pid));
+}
+
+fn impatient_as_it_was(tag: &str) -> (StoreWorker, debrief_store_worker::RemoteStore, TempDir) {
+    held_as_it_was(tag, Some(Duration::from_secs(2)))
+}
+
+fn held_as_it_was(tag: &str, stall: Option<Duration>) -> (StoreWorker, debrief_store_worker::RemoteStore, TempDir) {
+    let mut cfg = confined(env!("CARGO_BIN_EXE_debrief-store-worker"));
+    cfg.patience.stall = stall.unwrap_or(cfg.patience.stall);
+    let dir = TempDir::new(tag);
+    cfg.env.push(("DEBRIEF_HOLD".into(), dir.0.display().to_string()));
+    let w = StoreWorker::new(cfg).unwrap();
+    let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
+    (w, store, dir)
+}

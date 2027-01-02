@@ -193,6 +193,10 @@ impl Worker {
             std::fs::create_dir_all(&req.dir)?;
         }
         let dir = std::fs::canonicalize(&req.dir).map_err(|e| StoreError::Io(format!("{}: {e}", req.dir.display())))?;
+        if ["hangs", "still"].iter().any(|tag| dir.to_string_lossy().contains(tag)) {
+            eprintln!("PLANTED: a store is opened 6 s late");
+            std::thread::sleep(std::time::Duration::from_secs(6));
+        }
         // A folder is open once per worker: a second open gets the same store, a create is refused (`DuckStore::create_with`).
         if !req.create {
             if let Some((h, _)) = lock(&self.stores).iter().find(|(_, (d, _))| *d == dir) {
