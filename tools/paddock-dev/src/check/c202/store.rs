@@ -25,6 +25,10 @@ const DEBRIEF: &str = "apps/debrief/";
 /// Where the ports of Debrief's store stand.
 pub const PORTS: &str = "apps/debrief/crates/debrief-core/src/ports/";
 
+/// Where Debrief's code stands: its app and its crates. Each has to have some, else the check would be green without having looked.
+const PARTS: [&str; 2] = ["apps/debrief/app/", "apps/debrief/crates/"];
+const PARTS_FIX: &str = "Write where the code is now into `PARTS` of tools/paddock-dev/src/check/c202/store.rs.";
+
 /// A crate that only tests use, and one whose store is another.
 const NOT_READ: [&str; 2] = ["apps/debrief/crates/debrief-plugin-e2e/", "apps/debrief/crates/debrief-profile/"];
 
@@ -63,11 +67,11 @@ fn questions_in(text: &str) -> Result<BTreeSet<String>, syn::Error> {
     Ok(found.0)
 }
 
-/// Whether the file is code of Debrief that a shipped build can hold, as far as the path says.
+/// Whether the file is code of Debrief that a shipped build can hold, as far as the path says: below a `src`, wherever in Debrief that
+/// stands, so code that moves is still read.
 fn product(rel: &str) -> bool {
     let Some(below) = rel.strip_prefix(DEBRIEF) else { return false };
-    let source = below.starts_with("app/src-tauri/src/") || below.starts_with("crates/") && below.split('/').nth(2) == Some("src");
-    source && rel.ends_with(".rs") && !is_test_file(rel) && !NOT_READ.iter().any(|n| rel.starts_with(n))
+    below.contains("/src/") && rel.ends_with(".rs") && !is_test_file(rel) && !NOT_READ.iter().any(|n| rel.starts_with(n))
 }
 
 /// Whether the closure among `args` leaves what it is given unread.
@@ -149,6 +153,13 @@ pub(super) fn judge_debrief(ctx: &Ctx) -> OfDebrief {
         out.findings
             .push(finding(PORTS, 1, message, PORTS_FIX).with_outcome(super::Outcome::NotMeasured));
         return out;
+    }
+    for part in PARTS {
+        if !ctx.tree_files().iter().any(|f| f.starts_with(part) && product(f)) {
+            let message = "no code of Debrief was found here, so whether it drops an answer of its store is not known";
+            out.findings
+                .push(finding(part, 1, message, PARTS_FIX).with_outcome(super::Outcome::NotMeasured));
+        }
     }
     out.questions = questions.len();
     let questions = Rc::new(questions);
