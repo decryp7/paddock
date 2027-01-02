@@ -2,10 +2,13 @@
 //! plugin processes, the store worker) and the factory that gives each new window its own store and host.
 
 use crate::engine::{Engine, Host, StoreHost};
+use crate::performance::live::Live;
 use crate::profile::{load_profile, ProfileDoc};
+use crate::settings::{PluginsSection, Store};
 use crate::windows::{WindowFactory, WindowState};
+use debrief_core::settings::Configurable;
 use debrief_plugin_host::Builtins;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// One per app.
@@ -15,6 +18,8 @@ pub struct AppState {
     /// The app's configuration folder (plugin and app settings).
     pub(crate) config_dir: Option<PathBuf>,
     pub(crate) safe_mode: bool,
+    /// Debrief's sections in the program's settings.
+    pub(crate) settings: Arc<Store>,
     /// Plugins the user turned off (read once: changes need a restart).
     disabled: Arc<Vec<String>>,
     /// The built-in plugins, each in its own process (ADR 0017), shared by every window: a running process
@@ -31,12 +36,12 @@ pub struct AppState {
     /// The parser library (ADR 0026), shared by every window.
     pub(crate) parsers: Arc<crate::parsers::ParserLibrary>,
     /// Settings ▸ Performance as the processes get it, and what their memory watchers report (ADR 0031).
-    pub(crate) performance: Arc<crate::performance::live::Live>,
+    pub(crate) performance: Arc<Live>,
 }
 
 /// The folder of scratch stores: `<data>/stores`, or, without a data folder, a fresh private folder (random name, owner
 /// only, created atomically) that is removed when the returned guard is dropped. Never a fixed name in the shared temp folder.
-pub(crate) fn store_root(data: Option<&std::path::Path>) -> anyhow::Result<(PathBuf, Option<Arc<tempfile::TempDir>>)> {
+pub(crate) fn store_root(data: Option<&Path>) -> anyhow::Result<(PathBuf, Option<Arc<tempfile::TempDir>>)> {
     match data {
         Some(d) => Ok((d.join("stores"), None)),
         None => {
@@ -49,8 +54,45 @@ pub(crate) fn store_root(data: Option<&std::path::Path>) -> anyhow::Result<(Path
 }
 
 /// The folder for the notes about unfinished files, which Debrief and its store worker share.
-pub(crate) fn part_notes(data: Option<&std::path::Path>, store_root: &std::path::Path) -> PathBuf {
+pub(crate) fn part_notes(data: Option<&Path>, store_root: &Path) -> PathBuf {
     data.unwrap_or(store_root).join(debrief_core::overwrite::PART_NOTES)
+}
+
+/// The configuration folder, which holds the folder of the profiles.
+fn config_dir(profile_dir: Option<&Path>) -> Option<PathBuf> {
+    profile_dir.and_then(Path::parent).map(Path::to_owned)
+}
+
+/// What the settings say about the plugins and the processes of this run.
+pub struct Chosen {
+    settings: Arc<Store>,
+    /// Plugins that are off.
+    disabled: Vec<String>,
+    performance: Arc<Live>,
+}
+
+impl Chosen {
+    /// Adds the sections "Performance" and "Plugins" and reads them. On the first run the values suggested for this computer hold, if
+    /// `data_dir` is given: the folder that projects are kept in.
+    pub fn read(
+        settings: Arc<Store>,
+        plugins: &Builtins,
+        safe_mode: bool,
+        config_dir: Option<PathBuf>,
+        data_dir: Option<&Path>,
+    ) -> anyhow::Result<Chosen> {
+        let performance = Live::start(&settings, config_dir, data_dir)?;
+        let switches = plugins.plugins().into_iter();
+        let switches = switches.map(|p| (p.id().to_owned(), p.name().to_owned(), p.version().to_owned()));
+        let section = Arc::new(PluginsSection::new(switches.collect(), safe_mode));
+        settings.register(section.clone())?;
+        let disabled = section.off(&settings.values(&section.settings_section()));
+        Ok(Chosen {
+            settings,
+            disabled,
+            performance,
+        })
+    }
 }
 
 impl AppState {
@@ -62,6 +104,7 @@ impl AppState {
         lib_dir: Option<PathBuf>,
         plugins_dir: Option<PathBuf>,
         safe_mode: bool,
+        settings: Arc<Store>,
     ) -> anyhow::Result<AppState> {
         let mut plugins = if safe_mode {
             Builtins::none()
@@ -69,58 +112,56 @@ impl AppState {
             Builtins::load(&debrief_plugin_host::builtins::default_binary())
         };
         let installed = crate::plugin_packages::Installed::load(plugins_dir, safe_mode, &mut plugins);
-        let config_dir = profile_dir.as_ref().and_then(|d| d.parent()).map(PathBuf::from);
-        let disabled = crate::plugin_config::load_plugin_settings(config_dir.as_deref()).disabled;
-        let performance = crate::performance::live::Live::start(config_dir.clone(), data_dir.as_deref());
+        let chosen = Chosen::read(
+            settings,
+            &plugins,
+            safe_mode,
+            config_dir(profile_dir.as_deref()),
+            data_dir.as_deref(),
+        )?;
         let (root, scratch) = store_root(data_dir.as_deref())?;
         let stores = crate::engine::WorkerHost::new(
-            disabled,
+            chosen.disabled.clone(),
             safe_mode,
             lib_dir,
             part_notes(data_dir.as_deref(), &root),
             installed.for_store_worker(),
-            performance.worker_launch(),
-            Some(performance.hub.listener()),
+            chosen.performance.worker_launch(),
+            Some(chosen.performance.hub.listener()),
         )?;
-        performance.attach_worker(stores.worker());
+        chosen.performance.attach_worker(stores.worker());
         let plugins = Arc::new(plugins);
-        performance.attach_plugins(plugins.clone());
-        let mut state = AppState::with(profile_dir, safe_mode, plugins, Arc::new(stores), root);
+        chosen.performance.attach_plugins(plugins.clone());
+        let mut state = AppState::with(profile_dir, safe_mode, plugins, Arc::new(stores), root, chosen);
         state._store_scratch = scratch;
         state.installed = Arc::new(installed);
-        state.performance = performance;
         Ok(state)
     }
 
-    /// The state with the given plugins and store host (tests).
+    /// The state with the given plugins and store host.
     pub fn with(
         profile_dir: Option<PathBuf>,
         safe_mode: bool,
         plugins: Arc<Builtins>,
         stores: Arc<dyn StoreHost>,
         store_root: PathBuf,
+        chosen: Chosen,
     ) -> AppState {
-        let config_dir = profile_dir.as_ref().and_then(|d| d.parent()).map(PathBuf::from);
-        let disabled = crate::plugin_config::load_plugin_settings(config_dir.as_deref()).disabled;
+        let config_dir = config_dir(profile_dir.as_deref());
         let parsers = crate::parsers::ParserLibrary::load(crate::parsers::parser_dir(config_dir.as_deref()).as_deref());
-        // Tests' states: the saved settings, no first-run suggestion.
-        let performance = crate::performance::live::Live::with(
-            config_dir.clone(),
-            crate::performance::load(config_dir.as_deref()),
-            crate::performance::section::cores(),
-        );
         AppState {
             profile_dir,
             config_dir,
             safe_mode,
-            disabled: Arc::new(disabled),
+            settings: chosen.settings,
+            disabled: Arc::new(chosen.disabled),
             plugins,
             installed: Arc::new(crate::plugin_packages::Installed::none()),
             stores,
             store_root,
             _store_scratch: None,
             parsers: Arc::new(parsers),
-            performance,
+            performance: chosen.performance,
         }
     }
 

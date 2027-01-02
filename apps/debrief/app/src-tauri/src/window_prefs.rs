@@ -3,7 +3,6 @@
 //! tray. Stored in `settings.json` by [`crate::settings`]; the live values are
 //! kept in [`SharedPrefs`] for the window, tray and notification code.
 
-use crate::app::App;
 use debrief_core::settings::{Configurable, EnumOption, FieldKind, SectionOwner, SettingField, SettingsSection, ValidValues};
 use serde_json::{json, Value};
 use std::sync::{Arc, RwLock};
@@ -98,7 +97,7 @@ impl SharedPrefs {
     }
 }
 
-/// The settings adapter registered with the settings service.
+/// The section "Window & tray".
 pub struct WindowSection {
     pub prefs: SharedPrefs,
 }
@@ -159,12 +158,6 @@ impl Configurable for WindowSection {
         self.prefs.set(WindowPrefs::from_values(values));
         Ok(())
     }
-}
-
-/// Registers the section with the settings service and applies its stored values.
-pub fn register(app: &App) -> anyhow::Result<()> {
-    let prefs = app.state::<SharedPrefs>().clone();
-    crate::settings::register(app, Arc::new(WindowSection { prefs }), crate::settings::SectionGroup::App)
 }
 
 #[cfg(test)]

@@ -189,8 +189,7 @@ impl ActionLog for ActivityLog {
     }
 }
 
-/// Manages the hub and the approvals and registers Settings ▸ Web browser. Call from `setup` after
-/// `settings::init`.
+/// Manages the hub and the approvals and registers Settings ▸ Web browser.
 pub fn init(app: &App) {
     let hub = app.state::<BrowserState>().0.clone();
     let renderers = renderers(app).unwrap_or_default();
@@ -224,7 +223,6 @@ pub fn init(app: &App) {
                 .ok()
                 .map(|d| profile::folder(&d)),
         }),
-        crate::settings::SectionGroup::App,
     ) {
         log::warn!("Web browser settings not registered: {e:#}");
     }

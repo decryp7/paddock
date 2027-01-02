@@ -1615,28 +1615,14 @@ mod tests {
         )
         .unwrap();
         ipc("plugin_reset", serde_json::json!({"id": "net.decryptology.web"}), "op-plugin-reset").unwrap();
-        let events: Vec<(String, String, String)> = crate::activity::captured()
+        let events: Vec<String> = crate::activity::captured()
             .into_iter()
-            // The logger is process-wide: keep only this test's operations, not those of tests running alongside.
+            // The logger is process-wide: keep only what happened to this plugin, not what tests running alongside did.
             .filter(|c| c.props.get("Kind").is_some_and(|k| k == "domain"))
-            .filter(|c| c.props.get("OperationId").is_some_and(|op| op.starts_with("op-plugin-")))
-            .map(|c| {
-                (
-                    c.props["Operation"].clone(),
-                    c.props["OperationId"].clone(),
-                    c.props["Plugin"].clone(),
-                )
-            })
+            .filter(|c| c.props.get("Plugin").is_some_and(|id| id == "net.decryptology.web"))
+            .map(|c| c.props["Operation"].clone())
             .collect();
-        let want = |e: &str, op: &str| (e.to_string(), op.to_string(), "net.decryptology.web".to_string());
-        assert_eq!(
-            events,
-            vec![
-                want("plugin.disabled", "op-plugin-disable"),
-                want("plugin.enabled", "op-plugin-enable"),
-                want("plugin.reset", "op-plugin-reset")
-            ]
-        );
+        assert_eq!(events, ["plugin.disabled", "plugin.enabled", "plugin.reset"]);
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 
@@ -2444,17 +2430,7 @@ mod tests {
     }
 
     #[test]
-    fn plugin_settings_and_safe_mode() {
-        let d = temp("plugins");
-        assert_eq!(load_plugin_settings(Some(&d)), PluginSettings::default());
-        save_plugin_settings(
-            &d,
-            &PluginSettings {
-                disabled: vec!["net.decryptology.web".into()],
-            },
-        )
-        .unwrap();
-        let s = load_plugin_settings(Some(&d));
+    fn a_disabled_plugin_is_listed_as_such_and_safe_mode_installs_none() {
         // Stand-ins for two plugin processes (installed like `RemotePlugin`s).
         struct Named(&'static str);
         impl Plugin for Named {
@@ -2472,7 +2448,7 @@ mod tests {
             }
         }
         let two = || -> Vec<Arc<dyn Plugin>> { vec![Arc::new(Named("net.decryptology.web")), Arc::new(Named("net.decryptology.windows"))] };
-        let registry = install(two(), false, &s.disabled).unwrap();
+        let registry = install(two(), false, &["net.decryptology.web".into()]).unwrap();
         let web = registry.plugins().into_iter().find(|p| p.id == "net.decryptology.web").unwrap();
         assert_eq!(web.status, debrief_core::plugin::PluginStatus::Disabled);
         assert!(install(two(), true, &[]).unwrap().plugins().is_empty(), "safe mode installs none");
@@ -2481,9 +2457,6 @@ mod tests {
         assert!(all
             .iter()
             .all(|p| p.status == debrief_core::plugin::PluginStatus::Active && p.inactive_reason.is_none()));
-        std::fs::write(d.join(PLUGINS_FILE), "not json").unwrap();
-        assert_eq!(load_plugin_settings(Some(&d)), PluginSettings::default());
-        std::fs::remove_dir_all(d).unwrap();
     }
 
     fn project(name: &str) -> ProjectFile {

@@ -397,7 +397,7 @@ pub fn remember_close(app: &App, on_close: OnClose) {
         on_close,
         ..app.state::<SharedPrefs>().get()
     };
-    match crate::settings::apply_section(app, WINDOW_SECTION, prefs.to_json()) {
+    match crate::settings::store(app).set(WINDOW_SECTION, &prefs.to_json()) {
         Ok(r) if r.applied => {}
         Ok(_) => log::warn!("the close choice could not be remembered"),
         Err(e) => log::warn!("the close choice could not be remembered: {e}"),
@@ -734,9 +734,6 @@ mod tests {
         let r = requested.clone();
         main.listen(CLOSE_REQUESTED_EVENT, move |_| *r.lock().unwrap() += 1);
         app.screen().set_tray(true);
-        // The settings service applies process-wide plugin settings: one test at a time.
-        let _serial = crate::settings::tests::serial();
-        crate::window_prefs::register(&h).unwrap();
         // Ask (default): the window stays and its UI is asked.
         assert_eq!(close_requested(&h, MAIN), CloseDecision::Ask);
         assert_eq!(*requested.lock().unwrap(), 1);

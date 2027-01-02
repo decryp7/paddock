@@ -48,6 +48,7 @@ paddock-env = { path = "../../../../crates/paddock-env" }
 paddock-diag = { path = "../../../../crates/paddock-diag" }
 paddock-log = { path = "../../../../crates/paddock-log" }
 paddock-proc = { path = "../../../../crates/paddock-proc" }
+paddock-settings = { path = "../../../../crates/paddock-settings" }
 # The shared single-flight guard of the live follow-up refresh (Dyno ADR 0034, decision 3).
 paddock-jobs = { path = "../../../../crates/paddock-jobs" }
 # Child-process logs (`debrief_ipc::child_log`) for problem reports.

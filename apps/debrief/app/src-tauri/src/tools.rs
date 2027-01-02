@@ -469,7 +469,8 @@ pub(crate) mod tests {
     #[test]
     fn a_disabled_tools_plugin_contributes_no_tools() {
         let dir = crate::test_support::TempDir::new("tools-disabled");
-        std::fs::write(dir.0.join("plugins.json"), r#"{"disabled":["net.decryptology.tools"]}"#).unwrap();
+        let off = json!({ "version": 1, "sections": { "plugins": { "net.decryptology.tools": false } } });
+        std::fs::write(dir.0.join(paddock_settings::FILE_NAME), off.to_string()).unwrap();
         let app = test_app_with_commands(Some(dir.0.join("profiles")));
         let main = window(&app, "main");
         let listed = ipc(&main, "tools_list", json!({})).unwrap();

@@ -353,34 +353,17 @@ fn the_ai_settings_section_is_registered_and_applies() {
     let f = Fixture::new("settings");
     let core = f.core();
     let app = f.app(core.clone());
-    let main = window(&app, "main");
-    let overview = ipc(&main, "settings_sections", json!({})).unwrap();
-    let ai = overview["sections"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["id"] == "ai")
-        .unwrap()
-        .clone();
-    assert_eq!((ai["group"].as_str(), ai["status"].as_str()), (Some("ai"), Some("active")));
-    let keys: Vec<&str> = ai["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| f["key"].as_str().unwrap())
-        .collect();
+    let settings = crate::settings::store(&app);
+    let sections = settings.all().sections();
+    let ai = sections.iter().find(|s| s.id == crate::settings::AI_SECTION).unwrap();
+    let keys: Vec<&str> = ai.fields.iter().map(|f| f.key.as_str()).collect();
     assert_eq!(
         keys,
         ["context_length", "max_tokens", "temperature"],
         "the model and its runtime are Pitwall's"
     );
-    let r = ipc(
-        &main,
-        "set_settings",
-        json!({"section": "ai", "values": {"context_length": 4096, "max_tokens": 512}}),
-    )
-    .unwrap();
-    assert_eq!(r["applied"], true, "{r}");
+    let set = settings.set("ai", &json!({"context_length": 4096, "max_tokens": 512})).unwrap();
+    assert!(set.applied, "{set:?}");
     assert_eq!((core.settings().context_length, core.settings().max_tokens), (4096, 512));
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(f.tmp.0.join("ai/ai.json")).unwrap()).unwrap();
     assert_eq!(

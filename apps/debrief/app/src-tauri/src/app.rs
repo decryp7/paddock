@@ -80,7 +80,7 @@ services! {
     jobs: crate::jobs::Jobs,
     centre: crate::notification_centre::NotificationCentre,
     health: Arc<crate::health::hub::Health>,
-    settings: crate::settings::SettingsService,
+    settings: Arc<crate::settings::Store>,
     symbols: Arc<crate::symbols::Symbols>,
     ai: crate::ai::AiState,
     video: Option<crate::video::VideoState>,

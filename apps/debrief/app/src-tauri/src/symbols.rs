@@ -401,10 +401,10 @@ impl Configurable for SymbolsSection {
     }
 }
 
-/// Registers the Symbols section. Call after `settings::init`.
+/// Registers the Symbols section.
 pub fn init(app: &App) {
     let symbols = of(app);
-    if let Err(e) = crate::settings::register(app, Arc::new(SymbolsSection { symbols }), crate::settings::SectionGroup::Symbols) {
+    if let Err(e) = crate::settings::register(app, Arc::new(SymbolsSection { symbols })) {
         log::error!("Could not register the symbols settings: {e:#}");
     }
 }

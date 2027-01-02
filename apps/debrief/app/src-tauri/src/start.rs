@@ -5,6 +5,7 @@ use crate::app::{App, Page, Services};
 use crate::app_context::AppContext;
 use crate::desk::{Desk, Opening, System};
 use crate::lifecycle::{InstanceScope, Lifecycle};
+use crate::settings::{Settings, Store};
 use crate::startup_timings::{Mark, StartupTimings};
 use crate::windows::{Windows, MAIN};
 use crate::AppState;
@@ -44,13 +45,12 @@ pub fn app(parts: Parts, page: Box<dyn Page>, desk: Desk, system: Box<dyn System
         windows.kept_by(&lifecycle);
         let notes = crate::app_state::part_notes(context.data.as_deref(), &state.store_root);
         let part_notes = paddock_env::PartNotes::watch(notes, tell_when_there(late.clone(), made));
-        let settings = crate::settings::build(&state, windows.clone(), lifecycle.safe_mode);
         Services {
             part_notes,
             timings,
             after_paint: Default::default(),
             background: Default::default(),
-            prefs: Default::default(),
+            prefs: state.settings.prefs.clone(),
             notifier: Default::default(),
             jobs: crate::jobs::Jobs::new(clock.clone()),
             centre: crate::notification_centre::NotificationCentre::new(
@@ -59,7 +59,7 @@ pub fn app(parts: Parts, page: Box<dyn Page>, desk: Desk, system: Box<dyn System
                 save_delay,
             ),
             health: crate::health::commands::made(late.clone()),
-            settings,
+            settings: state.settings.clone(),
             symbols: Arc::new(crate::symbols::Symbols::new(context.data.as_ref().map(|d| d.join("symbols")))),
             ai: crate::ai::AiState(ai),
             video: crate::video::made(context.data.clone().ok_or(crate::app_dirs::NoFolder)),
@@ -144,10 +144,11 @@ fn started_as_fake_browser(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> 
 }
 
 /// Starts Debrief: its services in their order and the first window, which opens `paths`. `context` says where its folders are and
-/// how it was asked to start ([`AppContext::at`]).
+/// how it was asked to start ([`AppContext::at`]). Debrief adds its sections to `settings`.
 pub fn start(
     paths: &[PathBuf],
     context: AppContext,
+    settings: Arc<Settings>,
     updates: Option<crate::updater::Source>,
     page: Box<dyn Page>,
     desk: Desk,
@@ -156,8 +157,7 @@ pub fn start(
     let timings = StartupTimings::default();
     // From the process start to here: argument parsing and whatever shows Debrief.
     timings.step("before setup");
-    let diag = crate::diagnostics::load(context.config.as_deref());
-    crate::activity::set_config(diag.activity);
+    let settings = Arc::new(Store::new(settings)?);
     // Child processes' stderr and start/exit lines (for problem reports): `<logs>/children/<name>.log`.
     if let Some(dir) = &context.log {
         debrief_ipc::child_log::set_dir(crate::activity::report::children_dir(dir));
@@ -181,6 +181,7 @@ pub fn start(
         context.resources.as_ref().map(|d| d.join("lib")),
         context.data.as_ref().map(|d| d.join("plugins")),
         context.safe_mode,
+        settings,
     )?;
     timings.step("app state");
     if let Some(problem) = state.plugins.problem() {
@@ -227,10 +228,8 @@ pub fn start(
     step("health");
 
     // ---- settings ----
-    crate::settings::init(&app);
-    crate::symbols::init(&app);
     crate::plugin_packages::init(&app);
-    crate::window_prefs::register(&app)?;
+    crate::symbols::init(&app);
     crate::updater::init(&app);
     step("settings");
     crate::ai::init(&app);
@@ -238,6 +237,8 @@ pub fn start(
     crate::share::init_bundles_root(&app);
     crate::browser::init(&app);
     step("browser");
+    crate::settings::init(&app);
+    step("plugin settings");
     crate::config_store::tell_troubles(&app);
     crate::snapshots::prune_on_startup(&app);
     step("snapshots");
@@ -377,7 +378,17 @@ mod tests {
             ..AppContext::below(dir)
         };
         let (screen, desk) = Screen::with_desk();
-        let app = start(&paths, context, None, Box::new(screen.clone()), desk, Box::new(screen.clone()));
+        let config = crate::app_dirs::under(dir, crate::app_dirs::AppDir::Config);
+        let settings = Arc::new(Settings::open(config.join(paddock_settings::FILE_NAME)));
+        let app = start(
+            &paths,
+            context,
+            settings,
+            None,
+            Box::new(screen.clone()),
+            desk,
+            Box::new(screen.clone()),
+        );
         (app.unwrap(), screen)
     }
 

@@ -79,7 +79,9 @@ fn removing_a_plugin_ends_its_running_process() {
     let process = plugins.processes()[0].clone();
     process.warm_up();
     let process_id = paddock_proc::ProcessId::of(process.status().pid.expect("it runs")).expect("its identity");
-    let mut state = crate::AppState::with(None, false, plugins, stores, t.0.join("stores"));
+    let settings = Arc::new(crate::test_support::settings_in(None));
+    let chosen = crate::app_state::Chosen::read(settings, &plugins, false, None, None).unwrap();
+    let mut state = crate::AppState::with(None, false, plugins, stores, t.0.join("stores"), chosen);
     state.installed = Arc::new(Installed {
         dir: Some(PluginsDir::new(t.0.as_path())),
         loaded: [(id.to_string(), (record(id), Ok(process.clone())))].into(),

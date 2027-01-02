@@ -1,5 +1,5 @@
-//! One way to keep configuration and state files (ADR 0016): `settings.json`, `diagnostics.json`,
-//! `plugins.json`, `recent.json`, `notifications.json` and `updates.json` are read and written here.
+//! One way to keep the state files of Debrief's own (ADR 0016): `performance.json`, `recent.json`, `notifications.json` and
+//! `updates.json` are read and written here. What a person sets is in the program's settings ([`crate::settings`]).
 //!
 //! - **Versioned**: a document is `{ "version": N, ... }`, kept by the shared [`paddock_env::VersionedFile`]. A file of an older version
 //!   is read when its fields still fit (pre-v1: nothing is converted).
@@ -63,6 +63,11 @@ pub(crate) fn note(path: &Path, problem: Option<&Problem>) {
     if !known {
         found.untold.insert(path.to_path_buf(), problem.to_string());
     }
+}
+
+/// Keeps what another owner of a file says about it, for the user.
+pub(crate) fn tell_later(path: &Path, message: &str) {
+    crate::sync::lock(&FOUND).untold.insert(path.to_path_buf(), message.to_owned());
 }
 
 /// The files below `dir` with a trouble that nobody was told yet; each is given once.

@@ -497,19 +497,12 @@ pub fn ask(app: &App, label: &str, cmd: &str, body: Value, op: Option<&str>) -> 
             arg(&body, "from")?,
             arg(&body, "to")?,
         ))),
-        "set_settings" => reply(block(crate::settings::set_settings(
-            app.clone(),
-            OpId::of(op, label),
-            arg(&body, "section")?,
-            arg(&body, "values")?,
-        ))),
         "set_watched_folder_enabled" => reply(block(crate::watched::set_watched_folder_enabled(
             app.clone(),
             win.clone(),
             arg(&body, "path")?,
             arg(&body, "enabled")?,
         ))),
-        "settings_sections" => reply(block(crate::settings::settings_sections(app.clone()))),
         "plugin_reset" => reply(block(crate::plugin_config::plugin_reset(
             app.state(),
             app.state(),
@@ -518,7 +511,6 @@ pub fn ask(app: &App, label: &str, cmd: &str, body: Value, op: Option<&str>) -> 
         ))),
         "plugin_set_enabled" => reply(block(crate::plugin_config::plugin_set_enabled(
             app.state(),
-            OpId::of(op, label),
             arg(&body, "id")?,
             arg(&body, "enabled")?,
         ))),

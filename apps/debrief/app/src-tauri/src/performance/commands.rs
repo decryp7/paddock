@@ -1,5 +1,5 @@
 //! The commands of Settings ▸ Performance.
-//! Suggest settings and the presets only propose values (queries); applying them goes through `set_settings`, which
+//! Suggest settings and the presets only propose values (queries); applying them goes through the settings, which
 //! validates them like any edit.
 
 use super::live::Live;

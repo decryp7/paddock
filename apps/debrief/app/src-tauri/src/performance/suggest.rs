@@ -107,7 +107,7 @@ pub struct Proposal {
     pub environment: Option<Environment>,
     /// The fields that change, in the section's order.
     pub rows: Vec<Row>,
-    /// The section's values to apply (`set_settings` validates them again).
+    /// The section's values to apply (the settings check them again).
     pub values: Value,
 }
 

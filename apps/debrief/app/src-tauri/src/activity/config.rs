@@ -14,7 +14,7 @@ pub enum Detail {
     Detailed,
 }
 
-/// The `activity` part of `diagnostics.json`.
+/// The part of the diagnostics settings that the activity log follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ActivitySettings {

@@ -410,7 +410,7 @@ pub fn init(app: &App) {
         settings: updates.settings.clone(),
         endpoint_host: updates.endpoint_host.clone(),
     };
-    if let Err(e) = crate::settings::register(app, Arc::new(section), crate::settings::SectionGroup::App) {
+    if let Err(e) = crate::settings::register(app, Arc::new(section)) {
         log::error!("Could not register the updates settings: {e:#}");
     }
     let available = updates.client.is_some();

@@ -1,34 +1,10 @@
-//! Which plugins run (ADR 0002, ADR 0017: each in its own process): `plugins.json` (through [`crate::config_store`]) is the one place their
-//! enablement is kept, read when a window's registry is built and changed by the Plugins settings section
-//! and `plugin_set_enabled` alike; `plugin_reset` lifts a quarantine. Split out of `lifecycle.rs`.
+//! Which plugins run (ADR 0002, ADR 0017: each in its own process): the section "Plugins" of the settings is the one place where that is
+//! kept. It is read when Debrief starts, and changed in the settings and by `plugin_set_enabled`; `plugin_reset` lifts a quarantine.
 
 use crate::windows::Windows;
-use crate::{err, AppState, CmdResult};
+use crate::{AppState, CmdResult};
 use debrief_core::{Plugin, PluginRegistry};
-use serde::{Deserialize, Serialize};
-use std::path::Path;
 use std::sync::Arc;
-
-/// The file of the enabled plugins, in the config folder.
-pub(crate) const PLUGINS_FILE: &str = "plugins.json";
-
-#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PluginSettings {
-    #[serde(default)]
-    pub disabled: Vec<String>,
-}
-
-/// The format of `plugins.json`, the one place plugin enablement is kept (the Plugins settings section and
-/// `plugin_set_enabled` both go through [`set_plugin_enabled`]).
-const PLUGINS_VERSION: u32 = 1;
-
-pub fn load_plugin_settings(dir: Option<&Path>) -> PluginSettings {
-    crate::config_store::ConfigStore::new(dir.map(Path::to_path_buf)).load(PLUGINS_FILE, PLUGINS_VERSION)
-}
-
-pub(crate) fn save_plugin_settings(dir: &Path, s: &PluginSettings) -> anyhow::Result<()> {
-    Ok(crate::config_store::ConfigStore::new(Some(dir.to_path_buf())).save(PLUGINS_FILE, PLUGINS_VERSION, s)?)
-}
 
 /// Installs `all` and resolves them. A plugin that fails to install does not
 /// stop Debrief: the error is logged, and a plugin whose registration failed is
@@ -78,21 +54,12 @@ pub async fn plugin_reset(windows: &Windows, state: &AppState, op: crate::activi
 }
 
 /// Enables or disables a plugin from the next start (returns `true`: restart needed).
-pub async fn plugin_set_enabled(state: &AppState, op: crate::activity::OpId, id: String, enabled: bool) -> CmdResult<bool> {
-    set_plugin_enabled(state, id, enabled, op.as_deref())
-}
-
-/// Enables or disables a plugin from the next start (what `plugin_set_enabled` does); `true`: restart needed.
-pub fn set_plugin_enabled(state: &AppState, id: String, enabled: bool, op: Option<&str>) -> CmdResult<bool> {
-    let dir = state.config_dir.as_ref().ok_or("no configuration folder")?;
-    let mut s = load_plugin_settings(Some(dir));
-    s.disabled.retain(|d| *d != id);
-    if !enabled {
-        s.disabled.push(id.clone());
+pub async fn plugin_set_enabled(state: &AppState, id: String, enabled: bool) -> CmdResult<bool> {
+    let change = serde_json::json!({ id.as_str(): enabled });
+    let set = state.settings.set(crate::settings::PLUGINS_SECTION, &change)?;
+    match set.errors.first() {
+        Some(e) => Err(e.message.clone().into()),
+        None if set.values.get(&id).is_none() => Err(format!("there is no plugin \"{id}\"").into()),
+        None => Ok(true),
     }
-    save_plugin_settings(dir, &s).map_err(err)?;
-    log::info!(Plugin = id.as_str(), Enabled = enabled; "Plugin setting changed");
-    let event = if enabled { "plugin.enabled" } else { "plugin.disabled" };
-    crate::activity::domain_event(event, op, &[("Plugin", &id)]);
-    Ok(true)
 }

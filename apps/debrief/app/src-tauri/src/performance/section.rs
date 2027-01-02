@@ -1,14 +1,13 @@
-//! The Performance section: its schema (the one validator of every value, from the Settings screen, an imported
-//! settings file or a hand-edited `performance.json`), the relations between its fields, and the presets.
+//! The Performance section: its schema (the one validator of every value), the relations between its fields, and the presets.
 
 use super::live::Live;
 use super::PerformanceSettings;
 use crate::builtin_sections::{int, PERFORMANCE_SECTION};
-use crate::settings::ExternalValues;
 use debrief_core::settings::{Configurable, FieldError, FieldKind, SectionOwner, SettingField, SettingsSection, ValidValues};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Smallest and largest per-plugin cap, MB (the bounds every plugin gets, `debrief_plugin_api::sandbox`).
@@ -295,16 +294,19 @@ impl Preset {
     }
 }
 
-/// The section, served by the app (its values live in `performance.json`).
+/// The section; its values reach the running parts through [`Live`].
 pub struct PerformanceSection {
-    pub dir: Option<PathBuf>,
-    /// The running values to update after a change (none in tests of the section alone).
-    pub live: Option<Arc<Live>>,
+    live: Arc<Live>,
+    /// The stored values were applied.
+    started: AtomicBool,
 }
 
 impl PerformanceSection {
-    fn settings_with(&self, values: &ValidValues) -> PerformanceSettings {
-        super::load(self.dir.as_deref()).with_values(&values.to_json())
+    pub fn new(live: Arc<Live>) -> PerformanceSection {
+        PerformanceSection {
+            live,
+            started: AtomicBool::new(false),
+        }
     }
 }
 
@@ -313,37 +315,26 @@ impl Configurable for PerformanceSection {
         schema()
     }
 
+    /// Stored values hold as they are, for example with a spill folder on a drive that isn't there now. A change has to fit.
     fn apply_settings(&self, values: &ValidValues) -> anyhow::Result<()> {
-        let dir = self
-            .dir
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("there is no configuration folder"))?;
-        let s = self.settings_with(values);
-        if let Some(e) = check(&s, cores()).first() {
-            anyhow::bail!("{}", e.message);
+        let s = self.live.settings().with_values(&values.to_json());
+        let wrong = check(&s, self.live.cores());
+        if self.started.swap(true, Ordering::Relaxed) {
+            if let Some(e) = wrong.first() {
+                anyhow::bail!("{}", e.message);
+            }
         }
-        super::save(dir, &s)?;
-        if let Some(live) = &self.live {
-            live.apply(&s);
+        for e in &wrong {
+            log::warn!(Key = e.key.as_str(); "Performance: {}", e.message);
         }
+        self.live.apply(&s);
         Ok(())
-    }
-}
-
-impl ExternalValues for PerformanceSection {
-    fn load(&self) -> Value {
-        super::load(self.dir.as_deref()).to_values()
-    }
-
-    fn check(&self, values: &ValidValues) -> Vec<FieldError> {
-        check(&self.settings_with(values), cores())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::performance::tests::temp;
 
     #[test]
     fn the_schema_is_valid_and_its_defaults_are_the_settings_defaults() {
@@ -504,24 +495,19 @@ mod tests {
     }
 
     #[test]
-    fn the_section_saves_what_the_processes_read_and_refuses_what_does_not_fit() {
-        let d = temp("section");
-        let section = PerformanceSection {
-            dir: Some(d.clone()),
-            live: None,
-        };
-        let schema = section.settings_section();
-        let (valid, _) = debrief_core::settings::sanitize(&schema, &json!({"storeCapMb": 4096, "importBudgetMb": 1024}));
-        assert!(section.check(&valid).is_empty());
-        section.apply_settings(&valid).unwrap();
-        assert_eq!(super::super::load(Some(&d)).store_cap_mb, 4096);
-        assert_eq!(section.load()["importBudgetMb"], 1024);
-        let (too_big, _) = debrief_core::settings::sanitize(&schema, &json!({"storeCapMb": 512, "importBudgetMb": 1024}));
-        assert_eq!(section.check(&too_big)[0].key, "importBudgetMb");
-        assert!(section.apply_settings(&too_big).is_err(), "applying re-checks");
-        assert_eq!(super::super::load(Some(&d)).store_cap_mb, 4096, "nothing saved");
-        let none = PerformanceSection { dir: None, live: None };
-        assert!(none.apply_settings(&valid).is_err());
-        let _ = std::fs::remove_dir_all(&d);
+    fn a_change_reaches_the_processes_and_what_does_not_fit_is_refused() {
+        let live = Live::with(None, PerformanceSettings::default(), 8);
+        let section = PerformanceSection::new(live.clone());
+        let values = |v| debrief_core::settings::sanitize(&schema(), &v).0;
+        let too_big = json!({"storeCapMb": 512, "importBudgetMb": 1024});
+        section.apply_settings(&values(too_big.clone())).unwrap();
+        assert_eq!(live.settings().store_cap_mb, 512, "stored values hold, whatever they are");
+        section
+            .apply_settings(&values(json!({"storeCapMb": 4096, "importBudgetMb": 1024})))
+            .unwrap();
+        assert_eq!((live.settings().store_cap_mb, live.settings().import_budget_mb), (4096, 1024));
+        let refused = section.apply_settings(&values(too_big)).unwrap_err();
+        assert!(refused.to_string().contains("must fit in the worker's cap"), "{refused}");
+        assert_eq!(live.settings().store_cap_mb, 4096, "a refused change changes nothing");
     }
 }

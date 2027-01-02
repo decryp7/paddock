@@ -1,8 +1,8 @@
 //! Settings ▸ Performance (ADR 0031): how much memory and CPU Debrief's processes may use (the store worker, plugins,
 //! the AI worker), DuckDB's knobs, the warning before a cap stops a process and suggested values for this computer.
 //!
-//! - here: what `performance.json` holds ([`PerformanceSettings`], format 2; missing, older, newer or damaged: the
-//!   defaults) and its loading, bounded by the section's schema;
+//! - here: the values ([`PerformanceSettings`]): those of the section "Performance", and the caps of single plugins, which
+//!   `performance.json` holds (missing, older, newer or damaged: none);
 //! - [`section`]: the schema (the one validator), the relations between fields, the presets;
 //! - [`tuning`]: the pure derivation of the processes' knobs from the settings (budgets in, knobs out);
 //! - [`suggest`]: the pure suggestion from the environment, and the environment probe;
@@ -31,7 +31,7 @@ pub const MAX_PLUGIN_CAPS: usize = 256;
 /// Longest plugin id a per-plugin cap is kept for.
 const MAX_PLUGIN_ID: usize = 200;
 
-/// What `performance.json` holds. Sizes are MB; 0 means "automatic" where the field says so.
+/// How much Debrief's processes may use. Sizes are MB; 0 means "automatic" where the field says so.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PerformanceSettings {
@@ -72,7 +72,7 @@ pub struct PerformanceSettings {
     /// DuckDB's allocator background threads.
     pub allocator_background_threads: bool,
     /// Caps the user set for single plugins in the Plugins panel, by plugin id (not a field of the section).
-    pub plugin_memory: BTreeMap<String, u32>,
+    pub plugin_memory: PluginCaps,
 }
 
 impl Default for PerformanceSettings {
@@ -125,25 +125,6 @@ impl PerformanceSettings {
         s.plugin_memory = self.plugin_memory.clone();
         s
     }
-
-    /// Every field within the schema's limits (an out-of-range value takes its default) and the per-plugin caps
-    /// bounded: a hand-edited file cannot ask for what the section would refuse.
-    pub fn bounded(self) -> PerformanceSettings {
-        let schema = section::schema();
-        let (valid, problems) = debrief_core::settings::sanitize(&schema, &self.to_values());
-        for p in &problems {
-            log::warn!("{FILE}: {} ({}); its default is used", p.message, p.key);
-        }
-        let mut s = PerformanceSettings::default().with_values(&valid.to_json());
-        s.plugin_memory = self
-            .plugin_memory
-            .into_iter()
-            .filter(|(id, _)| !id.is_empty() && id.len() <= MAX_PLUGIN_ID)
-            .take(MAX_PLUGIN_CAPS)
-            .map(|(id, mb)| (id, mb.clamp(section::MIN_PLUGIN_MB, section::MAX_PLUGIN_MB)))
-            .collect();
-        s
-    }
 }
 
 /// Memory warnings and stops go to the notification centre from now on (called once it is managed).
@@ -155,20 +136,31 @@ pub fn attach_notifications(app: &App) {
     }));
 }
 
-/// The settings in `dir` (none, older, newer or damaged: the defaults; a damaged file is kept aside).
-pub fn load(dir: Option<&Path>) -> PerformanceSettings {
-    crate::config_store::ConfigStore::new(dir.map(Path::to_path_buf))
-        .load::<PerformanceSettings>(FILE, VERSION)
-        .bounded()
+/// The caps of single plugins, by plugin id.
+pub type PluginCaps = BTreeMap<String, u32>;
+
+/// What `performance.json` holds.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CapsFile {
+    plugin_memory: PluginCaps,
 }
 
-/// Whether `dir` has no settings file yet (the first run, which applies the suggested values).
-pub fn first_run(dir: Option<&Path>) -> bool {
-    dir.is_some_and(|d| !d.join(FILE).exists())
+/// The caps in `dir`, bounded: a file changed by hand cannot ask for what the Plugins page would refuse.
+pub fn load_caps(dir: Option<&Path>) -> PluginCaps {
+    let file: CapsFile = crate::config_store::ConfigStore::new(dir.map(Path::to_path_buf)).load(FILE, VERSION);
+    let caps = file.plugin_memory.into_iter();
+    caps.filter(|(id, _)| !id.is_empty() && id.len() <= MAX_PLUGIN_ID)
+        .take(MAX_PLUGIN_CAPS)
+        .map(|(id, mb)| (id, mb.clamp(section::MIN_PLUGIN_MB, section::MAX_PLUGIN_MB)))
+        .collect()
 }
 
-pub fn save(dir: &Path, s: &PerformanceSettings) -> anyhow::Result<()> {
-    Ok(crate::config_store::ConfigStore::new(Some(dir.to_path_buf())).save(FILE, VERSION, s)?)
+pub fn save_caps(dir: &Path, caps: &PluginCaps) -> anyhow::Result<()> {
+    let file = CapsFile {
+        plugin_memory: caps.clone(),
+    };
+    Ok(crate::config_store::ConfigStore::new(Some(dir.to_path_buf())).save(FILE, VERSION, &file)?)
 }
 
 #[cfg(test)]
@@ -183,100 +175,55 @@ mod tests {
     }
 
     #[test]
-    fn an_older_file_with_the_old_index_threads_gets_the_automatic_writer() {
-        let d = temp("index-threads");
-        std::fs::write(
-            d.join(FILE),
-            json!({"version": 2, "indexThreads": 2, "queryThreads": 8}).to_string(),
-        )
-        .unwrap();
-        let s = load(Some(&d));
-        assert_eq!(
-            (s.index_writer_threads, s.query_threads),
-            (0, 8),
-            "the old key is dropped, the others kept"
-        );
-        assert_eq!(s.index_heap_per_thread_mb, section::DEFAULT_INDEX_HEAP_PER_THREAD_MB);
-        std::fs::write(
-            d.join(FILE),
-            json!({"version": 2, "indexWriterThreads": 6, "indexHeapPerThreadMb": 128}).to_string(),
-        )
-        .unwrap();
-        let s = load(Some(&d));
-        assert_eq!((s.index_writer_threads, s.index_heap_per_thread_mb), (6, 128));
-        std::fs::write(d.join(FILE), json!({"version": 2, "indexHeapPerThreadMb": 4}).to_string()).unwrap();
-        assert_eq!(
-            load(Some(&d)).index_heap_per_thread_mb,
-            section::DEFAULT_INDEX_HEAP_PER_THREAD_MB,
-            "below Tantivy's floor"
-        );
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
     fn the_defaults_are_the_tested_budgets() {
         let d = PerformanceSettings::default();
         assert_eq!((d.store_cap_mb, d.import_budget_mb, d.query_budget_mb), (2048, 768, 300));
         assert!(!d.return_memory_at_once && d.allocator_background_threads);
-        assert_eq!(load(None), d);
-        assert!(!first_run(None));
     }
 
     #[test]
-    fn a_missing_damaged_older_or_newer_file_gives_the_defaults() {
+    fn a_missing_damaged_older_or_newer_file_gives_no_plugin_caps() {
         let d = temp("damaged");
-        assert!(first_run(Some(&d)));
-        assert_eq!(load(Some(&d)), PerformanceSettings::default());
+        assert!(load_caps(None).is_empty() && load_caps(Some(&d)).is_empty());
         std::fs::write(d.join(FILE), "{ not json").unwrap();
-        assert_eq!(load(Some(&d)), PerformanceSettings::default());
+        assert!(load_caps(Some(&d)).is_empty());
         assert!(!d.join(FILE).exists(), "kept aside");
         // Format 1 held only Low memory mode: not migrated (no compatibility before v1).
         std::fs::write(d.join(FILE), r#"{"version":1,"lowMemory":true}"#).unwrap();
-        assert_eq!(load(Some(&d)), PerformanceSettings::default());
-        std::fs::write(d.join(FILE), r#"{"version":9,"storeCapMb":4096}"#).unwrap();
-        assert_eq!(load(Some(&d)), PerformanceSettings::default(), "a newer file is not trusted");
-        assert!(
-            save(&d, &PerformanceSettings::default()).is_err() && d.join(FILE).exists(),
-            "nor replaced"
-        );
-        // A wrong type in one field: the whole document is damaged.
-        std::fs::write(d.join(FILE), r#"{"version":2,"storeCapMb":"lots"}"#).unwrap();
-        assert_eq!(load(Some(&d)), PerformanceSettings::default());
+        assert!(load_caps(Some(&d)).is_empty());
+        std::fs::write(d.join(FILE), r#"{"version":9,"pluginMemory":{"p":300}}"#).unwrap();
+        assert!(load_caps(Some(&d)).is_empty(), "a newer file is not trusted");
+        assert!(save_caps(&d, &PluginCaps::new()).is_err() && d.join(FILE).exists(), "nor replaced");
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn hand_edited_values_out_of_range_take_their_defaults_and_plugin_caps_are_bounded() {
+    fn plugin_caps_changed_by_hand_are_bounded() {
         let d = temp("bounded");
         let mut caps = serde_json::Map::new();
         for i in 0..300 {
             caps.insert(format!("p{i:03}"), json!(1));
         }
         caps.insert(String::new(), json!(512));
-        let doc = json!({"version": 2, "storeCapMb": 1, "queryThreads": 8, "pluginMemory": caps});
-        std::fs::write(d.join(FILE), doc.to_string()).unwrap();
-        let s = load(Some(&d));
-        assert_eq!(s.store_cap_mb, 2048, "below the schema's minimum: the default");
-        assert_eq!(s.query_threads, 8, "valid values are kept");
-        assert_eq!(s.plugin_memory.len(), MAX_PLUGIN_CAPS);
-        assert!(s.plugin_memory.values().all(|mb| *mb == section::MIN_PLUGIN_MB));
-        assert!(!s.plugin_memory.contains_key(""));
+        std::fs::write(d.join(FILE), json!({"version": 2, "pluginMemory": caps}).to_string()).unwrap();
+        let caps = load_caps(Some(&d));
+        assert_eq!(caps.len(), MAX_PLUGIN_CAPS);
+        assert!(caps.values().all(|mb| *mb == section::MIN_PLUGIN_MB));
+        assert!(!caps.contains_key(""));
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn values_round_trip_through_the_section_and_keep_the_plugin_caps() {
+    fn values_go_over_the_settings_and_keep_the_plugin_caps() {
         let mut s = PerformanceSettings::default();
         s.plugin_memory.insert("p".into(), 300);
-        let v = s.to_values();
-        assert!(v.get("pluginMemory").is_none());
+        assert!(s.to_values().get("pluginMemory").is_none());
         let changed = s.with_values(&json!({"storeCapMb": 4096, "unknown": 1}));
         assert_eq!(changed.store_cap_mb, 4096);
         assert_eq!(changed.plugin_memory["p"], 300);
         let d = temp("save");
-        save(&d, &changed).unwrap();
-        assert_eq!(load(Some(&d)), changed);
-        assert!(!first_run(Some(&d)));
+        save_caps(&d, &changed.plugin_memory).unwrap();
+        assert_eq!(load_caps(Some(&d)), changed.plugin_memory);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

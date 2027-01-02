@@ -277,22 +277,12 @@ pub fn system_info(inputs: &ReportInputs) -> Value {
         });
     let mut unreadable = Vec::new();
     let settings = inputs.config_dir.as_deref().map(|d| {
-        let mut section = serde_json::Map::new();
-        for (key, file) in [
-            ("settings", "settings.json"),
-            ("diagnostics", "diagnostics.json"),
-            ("plugins", "plugins.json"),
-        ] {
-            let value = match read_config(&d.join(file)) {
-                Ok(v) => v.map(|v| without_secrets(&v)),
-                Err(why) => {
-                    unreadable.push(json!({ "file": file, "reason": why }));
-                    None
-                }
-            };
-            section.insert(key.into(), value.unwrap_or(Value::Null));
-        }
-        Value::Object(section)
+        let file = paddock_settings::FILE_NAME;
+        let value = read_config(&d.join(file)).unwrap_or_else(|why| {
+            unreadable.push(json!({ "file": file, "reason": why }));
+            None
+        });
+        json!({ "settings": value.map(|v| without_secrets(&v)) })
     });
     json!({
         "appVersion": env!("CARGO_PKG_VERSION"),
@@ -1305,12 +1295,10 @@ pub(crate) mod tests {
         inputs.snapshots = None;
         let config = inputs.config_dir.clone().unwrap();
         std::fs::write(config.join("settings.json"), "{ not json").unwrap();
-        std::fs::write(config.join("plugins.json"), vec![b' '; (MAX_CONFIG_FILE + 1) as usize]).unwrap();
         let info = system_info(&inputs);
         let bad = unreadable_settings(&info);
-        assert_eq!(bad.len(), 2, "{bad:?}");
+        assert_eq!(bad.len(), 1, "{bad:?}");
         assert!(bad[0].starts_with("settings.json is not valid JSON"));
-        assert!(bad[1].starts_with("plugins.json is larger than"));
         assert!(info["configuration"]["settings"].is_null());
         let out = d.join("r.zip");
         assert!(write(&part_notes(), &inputs, "", &out, true).is_ok());
@@ -1318,7 +1306,10 @@ pub(crate) mod tests {
         assert!(p
             .entries
             .iter()
-            .any(|e| e.name == "system-info.json" && e.summary.contains("2 unreadable")));
+            .any(|e| e.name == "system-info.json" && e.summary.contains("1 unreadable")));
+        std::fs::write(config.join("settings.json"), vec![b' '; (MAX_CONFIG_FILE + 1) as usize]).unwrap();
+        let bad = unreadable_settings(&system_info(&inputs));
+        assert!(bad[0].starts_with("settings.json is larger than"), "{bad:?}");
         std::fs::remove_dir_all(d).unwrap();
     }
 

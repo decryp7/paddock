@@ -82,7 +82,9 @@ fn shipped_with(exe: &Path) -> Option<PathBuf> {
 /// # Errors
 /// A part of the kit or one of Debrief's services did not start.
 pub fn start(paths: &[PathBuf], context: AppContext, toaster: Arc<dyn Toaster>, icon: tray::Make, cx: &mut App) -> Result<Option<Showing>> {
-    start_settings(cx)?;
+    let all = Arc::new(settings::open(cx));
+    all.register(Arc::new(settings::appearance()))?;
+    all.register(logging::section(None, cx))?;
     layout::start(cx);
     crate::pages::start(cx);
     about::start(facts()?, cx)?;
@@ -90,7 +92,9 @@ pub fn start(paths: &[PathBuf], context: AppContext, toaster: Arc<dyn Toaster>, 
     let (bus, heard) = bus::new();
     let (wishes, wished) = system::new();
     let (desk, ordered) = desk::new();
-    let app = crate::start::start(paths, context, None, Box::new(bus), desk, Box::new(wishes))?;
+    let app = crate::start::start(paths, context, all.clone(), None, Box::new(bus), desk, Box::new(wishes))?;
+    // Every section is there now.
+    settings::start(all, App::restart, cx);
     let showing = desk::start(app, ordered, cx);
     bus::start(heard, cx);
     system::start(wished, icon, cx);
@@ -104,14 +108,6 @@ pub fn start(paths: &[PathBuf], context: AppContext, toaster: Arc<dyn Toaster>, 
 pub(super) fn open(asked: Open, cx: &mut App) {
     let app = desk::app(cx);
     crate::instance::open_files(app, crate::instance::existing(&asked.what.paths), asked.new_window);
-}
-
-fn start_settings(cx: &mut App) -> Result<()> {
-    let all = settings::open(cx);
-    all.register(Arc::new(settings::appearance()))?;
-    all.register(logging::section(None, cx))?;
-    settings::start(Arc::new(all), App::restart, cx);
-    Ok(())
 }
 
 /// What the About window says.

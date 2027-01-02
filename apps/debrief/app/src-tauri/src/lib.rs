@@ -118,7 +118,8 @@ pub(crate) fn err(e: impl std::fmt::Display) -> String {
 pub(crate) mod test_support {
     use super::*;
     use crate::app::App;
-    use std::path::PathBuf;
+    use crate::app_state::Chosen;
+    use std::path::{Path, PathBuf};
 
     /// An older file that is about to be replaced. A second name keeps hold of it, so a program that writes over it, instead of putting
     /// a whole new file in its place, is seen: a crash halfway would leave neither.
@@ -674,6 +675,14 @@ pub(crate) mod test_support {
         }
     }
 
+    /// The settings in this folder; without one they live in memory.
+    pub(crate) fn settings_in(config: Option<&Path>) -> settings::Store {
+        let all = config.map_or_else(settings::Settings::in_memory, |dir| {
+            settings::Settings::open(dir.join(paddock_settings::FILE_NAME))
+        });
+        settings::Store::new(std::sync::Arc::new(all)).unwrap()
+    }
+
     fn made(profile_dir: Option<PathBuf>, safe_mode: bool, desk: Option<crate::desk::Desk>, change: impl FnOnce(&mut start::Parts)) -> App {
         // No store thread outlives the test (CI 6734 and 7997): they are stopped and joined when the test thread ends.
         debrief_store_duck::stop_store_threads_when_this_thread_ends();
@@ -691,7 +700,15 @@ pub(crate) mod test_support {
         let root = process_scratch_dir("test-stores");
         PluginsStopWithTheTest::register(&plugins);
         let stores = engine::local::with_plugins(plugins.clone(), safe_mode);
-        let shared = AppState::with(profile_dir, safe_mode, plugins, stores, root);
+        let config = profile_dir.as_deref().and_then(Path::parent);
+        let chosen = Chosen::read(
+            std::sync::Arc::new(settings_in(config)),
+            &plugins,
+            safe_mode,
+            config.map(Path::to_owned),
+            None,
+        );
+        let shared = AppState::with(profile_dir, safe_mode, plugins, stores, root, chosen.unwrap());
         let factory = shared.factory();
         let windows = windows::Windows::new(Box::new(move |label| {
             let state = factory(label)?;

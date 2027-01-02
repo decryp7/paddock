@@ -2077,6 +2077,7 @@ dependencies = [
  "paddock-log",
  "paddock-panels",
  "paddock-proc",
+ "paddock-settings",
  "paddock-testkit",
  "paddock-testkit-start",
  "semver",

@@ -112,7 +112,7 @@ pub fn init(app: &App) {
     let section = TrustSection {
         trust: state.installed.trust.clone(),
     };
-    if let Err(e) = crate::settings::register(app, Arc::new(section), crate::settings::SectionGroup::Plugins) {
+    if let Err(e) = crate::settings::register(app, Arc::new(section)) {
         log::error!("Plugin trust settings unavailable: {e:#}");
     }
 }

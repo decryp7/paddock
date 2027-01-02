@@ -85,7 +85,7 @@ pub(crate) fn core_of(context: &crate::app_context::AppContext) -> Arc<AiCore> {
     Arc::new(AiCore::new(context.config.as_ref().map(|d| d.join("ai")), context.safe_mode, deps))
 }
 
-/// Registers Settings → AI and looks at Pitwall in the background. Call after `settings::init`.
+/// Registers Settings → AI and looks at Pitwall in the background.
 pub fn init(app: &App) {
     manage(app);
     let core = app.state::<AiState>().0.clone();
@@ -102,7 +102,7 @@ pub fn manage(app: &App) {
     let jobs = app.state::<crate::jobs::Jobs>();
     let handle = app.clone();
     jobs.set_retry(crate::jobs::JobKind::Ai, move |job| requests::retry(&handle, job));
-    if let Err(e) = crate::settings::register(app, Arc::new(AiSettingsSection { core }), crate::settings::SectionGroup::Ai) {
+    if let Err(e) = crate::settings::register(app, Arc::new(AiSettingsSection { core })) {
         log::warn!("AI settings section not registered: {e:#}");
     }
 }

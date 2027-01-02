@@ -1,11 +1,13 @@
-//! The running values of Settings ▸ Performance: loaded (or, on the first run, suggested and saved) when Debrief starts,
+//! The running values of Settings ▸ Performance: read (or, on the first run, suggested and stored) when Debrief starts,
 //! handed to the store worker's supervisor, the plugin processes and the AI launcher, and updated when the section
 //! changes. Each process reads them at its next start (ADR 0031 §7).
 
+use super::section::PerformanceSection;
 use super::suggest::{probe, suggest};
 use super::tuning;
 use super::watch::MemoryHub;
 use super::PerformanceSettings;
+use crate::settings::{Store, PERFORMANCE_SECTION};
 use crate::sync::lock;
 use debrief_plugin_host::{Builtins, PluginLimits};
 use debrief_store_client::{StoreWorker, WorkerLaunch};
@@ -43,22 +45,25 @@ pub struct Live {
 }
 
 impl Live {
-    /// The settings in the configuration folder `dir`; on the first run (no file yet) the values suggested for this
-    /// computer (`data_dir` is where projects are kept), saved so they show in Settings.
-    pub fn start(dir: Option<PathBuf>, data_dir: Option<&Path>) -> Arc<Live> {
-        let settings = match (&dir, super::first_run(dir.as_deref())) {
-            (Some(d), true) => {
-                let env = probe(data_dir.unwrap_or(d));
-                let s = suggest(&env, &PerformanceSettings::default());
-                log::info!(TotalMb = env.total_memory_mb, Cores = env.cores, StoreCapMb = s.store_cap_mb; "First run: performance settings suggested for this computer");
-                if let Err(e) = super::save(d, &s) {
-                    log::warn!("The suggested performance settings could not be saved: {e:#}");
-                }
-                s
-            }
-            _ => super::load(dir.as_deref()),
+    /// The stored settings; `dir` holds the caps of single plugins. On the first run they are the values suggested for this computer, where
+    /// `data_dir` is the folder that projects are kept in. They are stored, so that the settings show them.
+    pub fn start(store: &Store, dir: Option<PathBuf>, data_dir: Option<&Path>) -> anyhow::Result<Arc<Live>> {
+        let first_run = store.is_first_run();
+        let settings = PerformanceSettings {
+            plugin_memory: super::load_caps(dir.as_deref()),
+            ..PerformanceSettings::default()
         };
-        Live::with(dir, settings, super::section::cores())
+        let live = Live::with(dir, settings, super::section::cores());
+        store.register(Arc::new(PerformanceSection::new(live.clone())))?;
+        if let (true, Some(data)) = (first_run, data_dir) {
+            let env = probe(data);
+            let suggested = suggest(&env, &live.settings());
+            log::info!(TotalMb = env.total_memory_mb, Cores = env.cores, StoreCapMb = suggested.store_cap_mb; "First run: performance settings suggested for this computer");
+            if let Err(e) = store.set(PERFORMANCE_SECTION, &suggested.to_values()) {
+                log::warn!("The suggested performance settings could not be saved: {e}");
+            }
+        }
+        Ok(live)
     }
 
     /// Fixed settings and cores (tests).
@@ -73,6 +78,10 @@ impl Live {
             worker: Mutex::new(None),
             plugins: Mutex::new(None),
         })
+    }
+
+    pub fn cores(&self) -> u32 {
+        self.cores
     }
 
     /// The budget for open captures and documents, shared by every window.
@@ -119,7 +128,7 @@ impl Live {
         lock(&self.worker).clone()
     }
 
-    /// New settings (already saved): every process gets them at its next start.
+    /// New settings: every process gets them at its next start.
     pub fn apply(&self, s: &PerformanceSettings) {
         *self.settings.write().unwrap_or_else(|p| p.into_inner()) = s.clone();
         self.budget.set_limit(documents_limit(s));
@@ -153,7 +162,7 @@ impl Live {
             }
         }
         if let Some(d) = &self.dir {
-            super::save(d, &s).map_err(|e| format!("the cap could not be saved: {e:#}"))?;
+            super::save_caps(d, &s.plugin_memory).map_err(|e| format!("the cap could not be saved: {e:#}"))?;
         }
         self.apply(&s);
         Ok(())
@@ -182,17 +191,17 @@ mod tests {
     }
 
     #[test]
-    fn the_first_run_saves_suggested_values_and_later_runs_load_them() {
+    fn a_later_run_keeps_what_the_first_one_suggested_and_the_person_chose() {
         let d = temp("live-first");
-        let first = Live::start(Some(d.clone()), None);
-        assert!(d.join(super::super::FILE).exists(), "saved on the first run");
-        let again = Live::start(Some(d.clone()), None);
+        let store = || crate::test_support::settings_in(Some(&d));
+        let kept = store();
+        let first = Live::start(&kept, Some(d.clone()), Some(&d)).unwrap();
+        kept.set(PERFORMANCE_SECTION, &serde_json::json!({ "queryThreads": 7 })).unwrap();
+        let again = Live::start(&store(), Some(d.clone()), Some(&d)).unwrap();
         assert_eq!(again.settings(), first.settings());
-        assert_eq!(
-            Live::start(None, None).settings(),
-            PerformanceSettings::default(),
-            "no folder: the defaults"
-        );
+        assert_eq!(again.settings().query_threads, 7);
+        let without = Live::start(&crate::test_support::settings_in(None), None, Some(&d)).unwrap();
+        assert_eq!(without.settings(), PerformanceSettings::default(), "nothing is kept: the defaults");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -212,10 +221,7 @@ mod tests {
         s.documents_memory_mb = 2048;
         live.apply(&s);
         assert_eq!(live.documents_budget().limit(), 2048 << 20);
-        assert!(
-            PerformanceSettings::default().bounded().documents_memory_mb == 0,
-            "the default is Auto"
-        );
+        assert_eq!(PerformanceSettings::default().documents_memory_mb, 0, "the default is Auto");
     }
 
     #[test]
@@ -254,10 +260,10 @@ mod tests {
         assert!(live.set_plugin_cap("p.one", Some(10)).unwrap_err().contains("64 to 4096"));
         live.set_plugin_cap("p.one", Some(512)).unwrap();
         assert_eq!(plugins.process("p.one").unwrap().memory_cap(), 512 << 20);
-        assert_eq!(super::super::load(Some(&d)).plugin_memory["p.one"], 512);
+        assert_eq!(super::super::load_caps(Some(&d))["p.one"], 512);
         live.set_plugin_cap("p.one", None).unwrap();
         assert_eq!(plugins.process("p.one").unwrap().memory_cap(), 1 << 30);
-        assert!(super::super::load(Some(&d)).plugin_memory.is_empty());
+        assert!(super::super::load_caps(Some(&d)).is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -318,7 +318,7 @@ How it behaves:
 - `apply_settings` runs in the plugin process under the same crash containment as every other call: a
   failure is an error shown to the user, counts towards quarantine, and the values are not saved.
 - If the plugin process restarts (crash, hang), the supervisor re-applies the stored values to the new one.
-- Disabled and quarantined plugins still show their section, read-only, with a note.
+- A disabled or quarantined plugin still shows its section. A change is refused, and the message says why.
 - Values of plugins that are not installed are kept in `settings.json`, so uninstalling and
   reinstalling a plugin keeps its settings. Stored values are re-validated on every start;
   invalid ones fall back to the default (and are logged).
@@ -326,7 +326,7 @@ How it behaves:
   a log belongs in the profile instead.
 
 App modules (for example the AI assistant, section id `ai`) register the same trait with
-`SettingsService::register` in `app/src-tauri/src/settings.rs`.
+`settings::register` in `app/src-tauri/src/settings.rs`.
 
 ### Manifests and permissions
 

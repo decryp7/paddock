@@ -649,7 +649,7 @@ pub(crate) fn config_dir(app: &App) -> Option<PathBuf> {
 
 pub(crate) fn store(app: &App) -> CmdResult<SnapshotStore> {
     let dir = crate::app_dirs::log(app).map_err(err)?;
-    let limits = Limits::from(&crate::diagnostics::load(config_dir(app).as_deref()).snapshots);
+    let limits = Limits::from(&crate::diagnostics::of(app).snapshots);
     Ok(SnapshotStore::new(
         dir.join("snapshots"),
         Some(crate::logging::active_log_file(&dir)),
@@ -665,7 +665,7 @@ pub fn prune_on_startup(app: &App) {
 }
 
 /// Automatic snapshots follow the one switch in the diagnostics settings
-/// (`diagnostics.json` → `snapshots.enabled`); a snapshot the user asks for is always taken.
+/// (`snapshotsEnabled`); a snapshot the user asks for is always taken.
 fn allowed(settings: &crate::diagnostics::SnapshotLimits, context: &SnapshotContext) -> Result<(), SnapshotError> {
     if settings.enabled || context.manual {
         Ok(())
@@ -697,7 +697,7 @@ pub async fn save_error_snapshot(
 pub(crate) fn save_snapshot(app: &App, label: &str, image: String, mime: String, mut context: SnapshotContext) -> CmdResult<SaveResult> {
     let app = app.clone();
     context.breadcrumbs = crate::activity::breadcrumbs(Some(label), crate::activity::BREADCRUMBS_PER_ERROR);
-    allowed(&crate::diagnostics::load(config_dir(&app).as_deref()).snapshots, &context).map_err(|e| e.to_string())?;
+    allowed(&crate::diagnostics::of(&app).snapshots, &context).map_err(|e| e.to_string())?;
     let (format, bytes) = validate_image(&mime, &image).map_err(|e| e.to_string())?;
     let store = store(&app)?;
     let first_time = !store.dir().join(NOTICE_MARKER).exists();
@@ -1346,8 +1346,7 @@ mod tests {
 
     #[test]
     fn only_the_diagnostics_switch_turns_automatic_snapshots_off() {
-        let d = temp("switch");
-        let mut settings = crate::diagnostics::load(Some(&d)).snapshots;
+        let mut settings = crate::diagnostics::SnapshotLimits::default();
         assert!(settings.enabled, "on by default");
         let mut c = ctx("panel-failed");
         assert!(allowed(&settings, &c).is_ok());
