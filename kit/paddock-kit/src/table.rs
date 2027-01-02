@@ -29,6 +29,7 @@ use gpui::{
 };
 use gpui_kit::component::{Icon, IconName, input};
 use reach::{Copying, Going, Said, one_line};
+use stand::AtTheTop;
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -312,6 +313,9 @@ impl<R: Rows> Table<R> {
     }
 
     /// The view stays at the last row while new ones come, until the person scrolls away from it.
+    ///
+    /// Only for rows whose newest stands last. Don't use it where the person can turn the order: with the newest first, new rows would come
+    /// above a view at the top, and nobody would see them.
     pub fn follow(mut self) -> Self {
         (self.follows, self.following) = (true, true);
         self
@@ -363,12 +367,22 @@ impl<R: Rows> Table<R> {
         &self.rows
     }
 
-    /// Changes the rows. A view that follows goes to the last one, and one at the top stays there. Any other stays at the rows that are in it
-    /// when others come or go above them. When the rows have another order now, it stays at its place. When none in view is left, it shows the
+    /// Changes the rows. A view that follows goes to the last one, and one at the top stays there, unless the table follows its last row. Any
+    /// other stays at the rows that are in it when others come or go above them. When the rows have another order now, it stays at its place. When none in view is left, it shows the
     /// nearest row. For both it remembers the 200 rows on each side; when none of those is left, it stays at its place. In a list that isn't
     /// [whole](Rows::whole) the nearest row is the program's matter, with [`Table::go`]: only it knows which rows there are.
     pub fn change<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut R) -> T) -> T {
-        let stood = self.stood(None);
+        self.changes(AtTheTop::Stays, cx, f)
+    }
+
+    /// As [`Table::change`], and the rows in view stay there also when the view is at the top. For a list with the oldest row first, when older
+    /// ones come above it: who reads the first row goes on reading it. Only the program knows which of the two its rows need.
+    pub fn change_keeping_view<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut R) -> T) -> T {
+        self.changes(AtTheTop::GoesWithItsRows, cx, f)
+    }
+
+    fn changes<T>(&mut self, at_the_top: AtTheTop, cx: &mut Context<Self>, f: impl FnOnce(&mut R) -> T) -> T {
+        let stood = self.stood(None, at_the_top);
         let result = f(&mut self.rows);
         self.stand(&stood);
         cx.notify();
@@ -637,7 +651,7 @@ impl<R: Rows> Table<R> {
     }
 
     fn fold(&mut self, place: u64, cx: &mut Context<Self>) {
-        let stood = self.stood(self.rows.key(place));
+        let stood = self.stood(self.rows.key(place), AtTheTop::Stays);
         self.rows.toggle(place, cx);
         self.stand(&stood);
         cx.notify();

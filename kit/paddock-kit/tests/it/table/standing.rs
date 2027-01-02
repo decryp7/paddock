@@ -62,6 +62,12 @@ impl Stands {
         cx.run_until_parked();
     }
 
+    fn change_keeping_view(&self, f: impl FnOnce(&mut Vec<u64>)) {
+        let mut cx = self.cx.clone();
+        self.table.update(&mut cx, |t, cx| t.change_keeping_view(cx, |rows| f(&mut rows.0)));
+        cx.run_until_parked();
+    }
+
     /// Where the row with this number stands, from the top of the view.
     fn at(&self, key: u64) -> Option<f32> {
         let place = self.cx.read(|cx| self.table.read(cx).rows().place(&key))?;
@@ -150,5 +156,20 @@ fn a_view_at_the_top_shows_what_comes_first(cx: &mut TestAppContext) {
     let s = Stands::new(cx);
     s.page.scroll("table-rows", 0.0, 1e6);
     s.change(|rows| rows.insert(0, 7_000));
+    assert_eq!(s.at(7_000), Some(0.0));
+}
+
+/// Older rows come above somebody who reads the first one. Only the program knows that this isn't a list with the newest row first.
+#[gpui::test]
+fn who_reads_at_the_top_sees_the_same_rows_or_what_comes_first_as_the_program_says(cx: &mut TestAppContext) {
+    let s = Stands::new(cx);
+    let older = |rows: &mut Vec<u64>, first: u64| drop(rows.splice(0..0, first..first + 10));
+    s.page.scroll("table-rows", 0.0, 1e6);
+    s.change(|rows| older(rows, 7_000));
+    assert_eq!((s.at(7_000), s.at(0)), (Some(0.0), None), "the newest first");
+    s.change_keeping_view(|rows| older(rows, 8_000));
+    assert_eq!((s.at(7_000), s.at(8_009)), (Some(0.0), None), "the oldest first");
+    // Rows that stood above come back with a filter that goes, and the view is no longer at the top.
+    s.change_keeping_view(|rows| older(rows, 9_000));
     assert_eq!(s.at(7_000), Some(0.0));
 }
