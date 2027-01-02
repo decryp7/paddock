@@ -223,6 +223,14 @@ pub fn resolve<'a>(look: &Look<'_>, icons: &'a [CustomIcon]) -> Glyph<'a> {
 mod tests {
     use super::*;
 
+    /// A plugin and a file of markers bring their own colours.
+    #[test]
+    fn whatever_stands_where_a_colour_should_reading_it_never_panics() {
+        paddock_testkit::assert_never_panics(&[b"#abc", b"#aabbcc", "#\u{e9}bc".as_bytes()], |bytes| {
+            Colour::read(&String::from_utf8_lossy(bytes))
+        });
+    }
+
     #[test]
     fn the_shapes_of_the_kinds_fill_their_place_and_stay_in_it() {
         let kinds = ["start", "stop", "warning", "exception", "fatal", "error", "else"];

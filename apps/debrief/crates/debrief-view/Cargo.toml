@@ -28,6 +28,7 @@ serde_json.workspace = true
 [dev-dependencies]
 # The self dev-dependency that turns `test-support` on for this package's own tests and examples (rule 99). Without it CI leaves them out.
 debrief-view = { path = ".", features = ["test-support"] }
+paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 
 [lints]
 workspace = true
