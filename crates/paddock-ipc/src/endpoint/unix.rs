@@ -494,6 +494,145 @@ mod tests {
     #[allow(unused_imports)]
     use super::*;
 
+    /// A server that takes nobody, with a full queue, and the clients that wait in it. Filled without the code under test.
+    #[allow(unsafe_code)]
+    fn full() -> (Listener, Vec<UnixStream>) {
+        let listener = Listener::bind(None).unwrap();
+        // SAFETY: the descriptor belongs to `listener`, which lives on; a second `listen` only changes the length of the queue.
+        let set = unsafe { libc::listen(listener.listener.as_raw_fd(), QUEUE) };
+        assert_eq!(set, 0, "{}", io::Error::last_os_error());
+        // Linux takes one client more than the number says, and the next one would wait here.
+        #[cfg(target_os = "linux")]
+        let clients = (0..=QUEUE)
+            .map(|_| UnixStream::connect(&listener.name).unwrap())
+            .collect();
+        #[cfg(not(target_os = "linux"))]
+        let clients = {
+            let clients: Vec<_> = std::iter::from_fn(|| UnixStream::connect(&listener.name).ok())
+                .take(32)
+                .collect();
+            assert!(
+                clients.len() < 32,
+                "the queue took {} clients",
+                clients.len()
+            );
+            clients
+        };
+        (listener, clients)
+    }
+
+    const QUEUE: libc::c_int = 2;
+
+    /// Connects on a thread of its own. What comes of it, and the thread, which a signal can reach.
+    fn connecting(
+        name: &str,
+        limit: Duration,
+    ) -> (
+        std::sync::mpsc::Receiver<io::Result<Stream>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let (done, end) = std::sync::mpsc::channel();
+        let name = name.to_owned();
+        let thread = std::thread::spawn(move || drop(done.send(Stream::connect(&name, limit))));
+        (end, thread)
+    }
+
+    /// The server takes nobody, so without a limit this never ends: then the guard below turns it red.
+    #[test]
+    fn a_connect_to_a_server_with_a_full_queue_ends_with_its_limit() {
+        let (listener, _clients) = full();
+        // conformance: expiry-under-test — nobody is accepted: the connect has to end by itself
+        let (end, _) = connecting(&listener.name, Duration::from_millis(50));
+        let e = end
+            .recv_timeout(paddock_testkit::HANG_GUARD)
+            .expect("the connect still waits, far beyond its limit")
+            .err()
+            .expect("nobody was accepted");
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e:?}");
+            assert!(
+                e.to_string().contains("no new connection within 50ms"),
+                "{e}"
+            );
+        }
+        // Refused at once: the system doesn't let a client wait.
+        #[cfg(target_os = "macos")]
+        assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused, "{e:?}");
+    }
+
+    /// The limit counts for the whole wait: signals that come all the time break each try off, and if each began the limit anew, it would
+    /// never end.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(unsafe_code)]
+    fn signals_dont_make_the_wait_of_a_connect_longer() {
+        use std::os::unix::thread::JoinHandleExt;
+        extern "C" fn nothing(_: libc::c_int) {}
+        // SAFETY: a handler that does nothing, for a signal that nothing else here uses. Without SA_RESTART, so the connect sees it.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = nothing as *const () as libc::sighandler_t;
+            assert_eq!(
+                libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()),
+                0
+            );
+        }
+        let (listener, _clients) = full();
+        // conformance: expiry-under-test — nobody is accepted: the connect has to end by itself
+        let (end, thread) = connecting(&listener.name, Duration::from_millis(300));
+        let mut ended = None;
+        assert!(
+            paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+                // SAFETY: the thread is not joined yet, so its handle is valid, also when it has ended.
+                unsafe { libc::pthread_kill(thread.as_pthread_t(), libc::SIGUSR1) };
+                ended = end.try_recv().ok();
+                ended.is_some()
+            }),
+            "the connect still waits: each signal began its limit anew"
+        );
+        let e = ended.unwrap().err().expect("nobody was accepted");
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e:?}");
+        thread.join().unwrap();
+    }
+
+    /// A full queue is no refusal on Linux: who waits gets in as soon as the server takes the others.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_connect_that_waits_gets_in_when_the_server_goes_on() {
+        let (mut listener, clients) = full();
+        let (end, thread) = connecting(&listener.name, paddock_testkit::HANG_GUARD);
+        // conformance: expiry-under-test — it waits; a connect that is refused instead says so in this moment
+        let early = end.recv_timeout(Duration::from_millis(50));
+        assert!(
+            early.is_err(),
+            "it didn't wait: {:?}",
+            early.map(|e| e.err())
+        );
+        for _ in 0..=clients.len() {
+            listener.accept(paddock_testkit::HANG_GUARD).unwrap();
+        }
+        assert!(
+            end.recv_timeout(paddock_testkit::HANG_GUARD)
+                .unwrap()
+                .is_ok()
+        );
+        thread.join().unwrap();
+    }
+
+    /// A path that would be cut names another server, so it is refused before anything is asked.
+    #[test]
+    fn a_path_that_no_socket_can_have_is_refused() {
+        for path in [String::new(), "/tmp/a\0b".into(), "/".repeat(200)] {
+            let e = Stream::connect(&path, paddock_testkit::HANG_GUARD)
+                .err()
+                .expect("no such server");
+            #[cfg(target_os = "linux")]
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{path:?}: {e:?}");
+            drop(e);
+        }
+    }
+
     /// The client's checks of a system server, with this account standing in for root (a test cannot be root).
     #[test]
     fn a_server_run_by_the_expected_account_in_its_closed_folder_is_trusted() {

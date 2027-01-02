@@ -621,8 +621,9 @@ impl Client {
         Client::connect_on(endpoint, token, limit, protocol, &clock, handshake_limit())
     }
 
-    /// [`Client::connect`] with the handshake limited to `timeout` on `clock`. A host that refuses with a code other
-    /// than `version` or `auth` (e.g. `busy`) is [`IpcError::Remote`].
+    /// [`Client::connect`] within `timeout`, the connect and the handshake together. The wait for the endpoint is the system's own; what it
+    /// took counts on `clock`, which limits the handshake. A host that refuses with a code other than `version` or `auth` (e.g. `busy`) is
+    /// [`IpcError::Remote`].
     pub fn connect_on(
         endpoint: &str,
         token: &Token,
@@ -631,7 +632,20 @@ impl Client {
         clock: &Arc<dyn Clock>,
         timeout: Duration,
     ) -> Result<Connection, IpcError> {
-        let mut stream = Stream::connect(endpoint, timeout)?;
+        let open = |limit| Stream::connect(endpoint, limit);
+        Client::connect_through(open, token, limit, protocol, clock, timeout)
+    }
+
+    /// [`Client::connect_on`] over the stream that `open` gives within the limit it is told.
+    fn connect_through(
+        open: impl FnOnce(Duration) -> io::Result<Stream>,
+        token: &Token,
+        limit: FrameLimit,
+        protocol: ProtocolVersion,
+        clock: &Arc<dyn Clock>,
+        timeout: Duration,
+    ) -> Result<Connection, IpcError> {
+        let mut stream = open(timeout)?;
         // Before the token leaves this process: the one answering must run as this account (rule 53: a discovery file only
         // hints; a listener planted by another account must not receive the token). On Windows the server process's token says whose
         // it is (`GetNamedPipeServerProcessId`), not the pipe's access list.
@@ -699,6 +713,70 @@ fn refusal_error(error: RemoteError) -> IpcError {
 fn a_program_waits_10_seconds_for_a_handshake_and_a_test_as_long_as_the_hang_guard() {
     assert_eq!(HANDSHAKE_TIMEOUT, Duration::from_secs(10));
     assert_eq!(handshake_limit(), paddock_env::hang_guard::HANG_GUARD);
+}
+
+#[cfg(test)]
+mod one_limit_tests {
+    use super::*;
+    use paddock_env::hang_guard::HANG_GUARD;
+    use paddock_jobs::time::FakeClock;
+    use std::sync::mpsc;
+
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    /// A client whose connect takes `connect` of its [`LIMIT`], to a host that never answers: what it is told, and the host's end.
+    fn after_a_connect_of(
+        connect: Duration,
+        clock: &FakeClock,
+    ) -> (mpsc::Receiver<Result<(), IpcError>>, Stream) {
+        let (client, host) = crate::endpoint::pair().unwrap();
+        let (tell, told) = mpsc::channel();
+        let clock = clock.clone();
+        std::thread::spawn(move || {
+            let on: Arc<dyn Clock> = Arc::new(clock.clone());
+            let open = |limit| {
+                assert_eq!(limit, LIMIT);
+                clock.advance(connect);
+                Ok(client)
+            };
+            let end = Client::connect_through(
+                open,
+                &Token::random().unwrap(),
+                FrameLimit::default(),
+                ProtocolVersion::UNVERSIONED,
+                &on,
+                LIMIT,
+            );
+            drop(tell.send(end.map(drop)));
+        });
+        (told, host)
+    }
+
+    #[test]
+    fn the_handshake_gets_what_the_connect_left_of_the_limit() {
+        let clock = FakeClock::new();
+        let (told, _silent) = after_a_connect_of(Duration::from_secs(9), &clock);
+        assert!(clock.wait_for_started(1, HANG_GUARD));
+        clock.advance(Duration::from_millis(999));
+        assert_eq!(clock.waiters(), 1, "not before the limit");
+        clock.advance(Duration::from_millis(1));
+        let end = told.recv_timeout(HANG_GUARD);
+        assert_eq!(
+            end.expect("it waits on, beyond its limit"),
+            Err(IpcError::Timeout)
+        );
+    }
+
+    #[test]
+    fn a_connect_that_took_the_whole_limit_begins_no_handshake() {
+        let clock = FakeClock::new();
+        let (told, _silent) = after_a_connect_of(LIMIT, &clock);
+        assert_eq!(
+            told.recv_timeout(HANG_GUARD).unwrap(),
+            Err(IpcError::Timeout)
+        );
+        assert_eq!(clock.waits_started(), 0);
+    }
 }
 
 #[cfg(test)]
