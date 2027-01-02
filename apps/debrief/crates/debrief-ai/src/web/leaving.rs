@@ -294,13 +294,22 @@ fn makes_a_name(c: char, exit: Exit) -> bool {
     matches!(c, '@' | '\\' | '$' | '~') || (c == '/' && exit == Exit::Text)
 }
 
+/// Whether `c` belongs to a word, also at its ends.
+fn of_word(c: char, exit: Exit) -> bool {
+    c.is_alphanumeric() || makes_a_name(c, exit)
+}
+
+/// Whether `c` parts two words: a space in a text, every separator in an address.
+fn parts_words(c: char, exit: Exit) -> bool {
+    match exit {
+        Exit::Text => c.is_whitespace(),
+        Exit::Address { .. } => !of_word(c, exit),
+    }
+}
+
 /// The ranges of `text` that are words (`Text`: between spaces, without the punctuation at their ends; `Address`: between separators).
 fn words(text: &str, exit: Exit) -> Vec<Range<usize>> {
-    let of_word = |c: char| c.is_alphanumeric() || makes_a_name(c, exit);
-    match exit {
-        Exit::Text => words_between(text, char::is_whitespace, of_word),
-        Exit::Address { .. } => words_between(text, |c| !of_word(c), of_word),
-    }
+    words_between(text, |c| parts_words(c, exit), |c| of_word(c, exit))
 }
 
 /// The ranges of `text` between what `ends_word`, from the first to the last sign that is `of_word`.
@@ -448,19 +457,19 @@ fn merged(mut ranges: Vec<(Range<usize>, Verdict)>) -> Vec<(Range<usize>, Verdic
     out
 }
 
-/// `staying` with the signs that make a name of a part beside them and touch no other word: they stay with it.
+/// `staying` with the signs that make a name of a part beside them and belong to no other word: they stay with it.
 fn with_their_signs(text: &str, exit: Exit, staying: Vec<(Range<usize>, Verdict)>) -> Vec<(Range<usize>, Verdict)> {
     let sign = |c: char| makes_a_name(c, exit);
     let widened = staying.into_iter().map(|(range, verdict)| {
         let (before, after) = (&text[..range.start], &text[range.end..]);
-        let (start, end) = (before.trim_end_matches(sign), after.trim_start_matches(sign));
+        let no_word = |beside: Option<&str>| !beside.is_some_and(|piece| piece.contains(char::is_alphanumeric));
         let mut at = range.clone();
         if !matches!(verdict, Verdict::Harmless(_)) {
-            if !start.ends_with(char::is_alphanumeric) {
-                at.start = start.len();
+            if no_word(before.rsplit(|c| parts_words(c, exit)).next()) {
+                at.start = before.trim_end_matches(sign).len();
             }
-            if !end.starts_with(char::is_alphanumeric) {
-                at.end = text.len() - end.len();
+            if no_word(after.split(|c| parts_words(c, exit)).next()) {
+                at.end = text.len() - after.trim_start_matches(sign).len();
             }
         }
         (at, verdict)
@@ -787,8 +796,19 @@ mod tests {
                     let report = read(&text, exit, &NamesInText::default(), &|_| InLogs::Found);
                     let all = report.leaving_with_sentences().unwrap();
                     assert!(all.contains("connection") && !all.contains(sign), "{all:?}");
-                    let report = read_with(&format!("{before}SRV1234{sign}server{after}"), exit, &["SRV1234"]);
-                    assert!(!report.leaving().contains("server"), "{sign:?}: {report:?}");
+                    let beside = match exit {
+                        Exit::Text => vec![
+                            format!("SRV1234{sign}server"),
+                            format!("SRV1234{sign}.server"),
+                            format!("SRV1234{sign}-server"),
+                            format!("server-{sign}SRV1234"),
+                        ],
+                        Exit::Address { .. } => vec![format!("SRV1234{sign}server")],
+                    };
+                    for word in beside {
+                        let report = read_with(&format!("{before}{word}{after}"), exit, &["SRV1234"]);
+                        assert!(!report.leaving().contains("server"), "{word:?}: {report:?}");
+                    }
                 }
             }
         }
