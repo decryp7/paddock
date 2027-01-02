@@ -147,21 +147,24 @@ struct Watch {
     heard: Option<Heard>,
 }
 
-/// What the real git said in earlier rounds to the questions that it is asked the same way in each round. A start of git is slow on Windows, so a
-/// test with many rounds asks each of them once.
+/// What the real git said in earlier rounds, for a test whose every round starts with the same files. A start of git is slow on Windows, so such
+/// a test asks each question once.
 #[derive(Default)]
 pub(crate) struct Heard {
-    /// The commands that change nothing and whose answer is the same in each round, as the test knows.
-    same: &'static [&'static str],
+    /// The commands that change something: they are started each time. `None`: every command is.
+    changing: Option<&'static [&'static str]>,
     said: Vec<((PathBuf, Vec<String>), Output)>,
     /// How often the real git was started.
     pub started: usize,
 }
 
 impl Heard {
-    /// `same`: the commands that are asked once.
-    pub(crate) fn once(same: &'static [&'static str]) -> Heard {
-        Heard { same, ..Heard::default() }
+    /// Everything but the commands `changing` is asked once.
+    pub(crate) fn once_but(changing: &'static [&'static str]) -> Heard {
+        Heard {
+            changing: Some(changing),
+            ..Heard::default()
+        }
     }
 }
 
@@ -236,7 +239,7 @@ fn hear(words: &[&str], folder: &Path, real: &dyn Fn() -> Result<Output, String>
     let question = (folder.to_path_buf(), words.iter().map(ToString::to_string).collect::<Vec<_>>());
     let (mut same, mut known) = (false, None);
     with(&mut |h| {
-        same = h.same.iter().any(|s| words.contains(s));
+        same = h.changing.is_some_and(|c| !c.contains(&words[0]));
         known = h.said.iter().find(|(q, _)| same && *q == question).map(|(_, out)| out.clone());
         h.started += usize::from(known.is_none());
     });

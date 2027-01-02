@@ -468,7 +468,7 @@ mod tests {
                 "each round starts the same"
             );
         };
-        let mut heard = Heard::once(&["status", "rev-parse"]);
+        let mut heard = Heard::once_but(&["worktree"]);
         let mut run = |plan, lock: Option<&str>| {
             watch_hearing(&mut heard, plan, || {
                 pool::remove(&repo, wt.to_str().unwrap(), head.trim(), lock)
@@ -525,7 +525,7 @@ mod tests {
         }
         // Each start takes long on Windows, and a test that takes 15 minutes is stopped.
         eprintln!("{rounds} rounds, {} starts of git, calls: {calls:?}", heard.started);
-        assert!(heard.started <= 4 * rounds, "{} starts of git in {rounds} rounds", heard.started);
+        assert!(heard.started <= 3 * rounds, "{} starts of git in {rounds} rounds", heard.started);
     }
 
     /// The look before the move found nothing new, and the one after it does.
