@@ -1126,6 +1126,41 @@ fn a_process_that_the_system_does_not_tell_is_not_called_none() {
     assert_eq!(service.job_process(), Ok(None));
 }
 
+/// The installer waits until the old process is gone. On Windows a made-up number can open another program of the machine that runs the
+/// test, and one that may not be opened is "not known".
+#[test]
+fn whether_a_process_still_runs_is_asked_of_the_machine_that_named_it() {
+    use paddock_proc::{Presence, ProcessId, StartTime};
+    let here = ProcessId::of(std::process::id()).expect("own process");
+    let made_up = ProcessId::new(4_000_001, StartTime::from_micros(5));
+    let sys = FakeSystem::new();
+    sys.put_process(made_up);
+    let app = Box::new(FakeAppService::new(&sys));
+    let boxed = || Box::new(sys.clone());
+    let run_entry = WindowsRun::new(spec(Kind::UserAgent), Target::exe("C:\\p.exe"), boxed());
+    let backends: [Box<dyn Backend>; 5] = [
+        Box::new(LaunchdBundled::new(
+            spec(Kind::UserAgent),
+            501,
+            app,
+            boxed(),
+        )),
+        Box::new(launchd_file(&sys)),
+        Box::new(system_unit(&sys)),
+        Box::new(run_entry),
+        Box::new(scm(&sys)),
+    ];
+    for mut b in backends {
+        let seen = [made_up, here].map(|id| b.process_presence(id));
+        assert_eq!(
+            seen,
+            [Presence::Running, Presence::Gone],
+            "{:?}",
+            b.mechanism()
+        );
+    }
+}
+
 #[test]
 fn the_bundled_agent_names_the_process_of_the_job_by_identity() {
     let me = paddock_proc::ProcessId::of(std::process::id()).expect("own process");
