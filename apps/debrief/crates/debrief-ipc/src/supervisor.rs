@@ -269,7 +269,7 @@ impl<C: Connection> Shared<C> {
 
     /// The start with this number, from the backoff to its end.
     fn start(&self, number: u64, restarted: bool, stop: &Stop) {
-        let launched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.launched(restarted, stop)))
+        let launched = paddock_jobs::caught(|| self.launched(restarted, stop))
             .unwrap_or_else(|_| Err(IpcError::Spawn(format!("starting {} failed inside Debrief", self.cfg.label))));
         // A person's no and a stop say nothing about the child. Everything else counts, also a restore that it answered with an error, and a
         // start that ends at the memory cap: it would do so each time.
