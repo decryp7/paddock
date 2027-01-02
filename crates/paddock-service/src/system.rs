@@ -297,7 +297,10 @@ mod tests {
     fn helpers_report_their_output_and_a_hung_one_is_stopped() {
         let mut s = RealSystem::new();
         let o = s
-            .run("/bin/sh", &["-c", "echo hi; echo oops >&2; exit 3"])
+            .run(
+                "/bin/sh",
+                &["-c", "sleep 32; echo hi; echo oops >&2; exit 3"],
+            )
             .unwrap();
         assert_eq!(
             (o.code, o.stdout.trim(), o.stderr.trim()),

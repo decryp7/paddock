@@ -533,6 +533,7 @@ fn helper_main() {
                 let _ = write!(out, "{PREFIX}len {}\n{line}\n", line.len());
                 let _ = out.flush();
             }
+            std::thread::sleep(Duration::from_secs(4));
         }
         _ => {}
     }

@@ -189,7 +189,7 @@ fn a_silent_idle_command_is_ended_as_hung_and_a_namesake_is_left_alone() {
 fn a_command_at_its_run_limit_is_not_called_hung() {
     let w = World::new();
     let spinner = StandIn::new(&bin(&w), "spinner")
-        .answers(Actions::new().burns_cpu())
+        .answers(Actions::new().sleeps(Duration::from_secs(4)).burns_cpu())
         .install()
         .expect("stand-in");
     let prog = spinner.program().to_string_lossy().into_owned();
