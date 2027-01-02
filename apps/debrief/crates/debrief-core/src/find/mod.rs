@@ -16,7 +16,7 @@
 
 use crate::api::FacetRequest;
 use crate::catalogue::{CatalogueRequest, Scope};
-use crate::limits::{highest, FieldPath, FOUND_VALUES, KEPT_NAMES};
+use crate::limits::{FieldPath, FOUND_VALUES, KEPT_NAMES, NAMES_ALIKE};
 use crate::names::group::Spelling;
 use crate::names::resolve::{Clarification, How, Resolver};
 use crate::names::{NameBook, NameSettings, SearchContext, Vocabulary};
@@ -510,18 +510,17 @@ fn shown(limit: usize) -> usize {
     limit.clamp(1, MAX_VALUES)
 }
 
-/// The best of the `found` values, which stand in their order.
-fn best(mut found: Vec<ValueMatch>, limit: usize) -> Bounded<Vec<ValueMatch>> {
+/// The first of the `found` values, which stand in their order, best first. Their number is the exact one only when
+/// everything was searched.
+fn best(mut found: Vec<ValueMatch>, limit: usize, not_searched: &[String]) -> Bounded<Vec<ValueMatch>> {
     let all = found.len() as u64;
     found.truncate(shown(limit));
-    let cut = Cut::counted_top(
-        &FOUND_VALUES,
-        FieldPath::lit("values"),
-        found.len() as u64,
-        all,
-        highest("match"),
-        0,
-    );
+    let (of, shown) = (FieldPath::lit("values"), found.len() as u64);
+    let cut = if not_searched.is_empty() {
+        Cut::counted_first(&FOUND_VALUES, of, shown, all, 0)
+    } else {
+        Cut::at_least(&FOUND_VALUES, of, shown, all)
+    };
     Bounded::with(found, cut)
 }
 
@@ -565,7 +564,7 @@ pub fn resolve_names(
     let (plain, not_searched) = resolve_plain(store, text)?;
     let Some(layer) = layer.filter(|l| !l.book.groups().is_empty()) else {
         return Ok(Resolved {
-            values: best(plain, limit),
+            values: best(plain, limit, &not_searched),
             clarify: None,
             not_searched,
         });
@@ -624,7 +623,7 @@ pub fn resolve_names(
         v.evidence = found.rows.iter().map(|e| e.id.get()).collect();
     }
     Ok(Resolved {
-        values: best(values, limit),
+        values: best(values, limit, &not_searched),
         clarify: res.clarify,
         not_searched,
     })
@@ -723,6 +722,9 @@ fn resolve_plain(store: &(impl SearchSource + ?Sized), text: &str) -> StoreResul
         if cuts.iter().any(|cut| cut.limit() == KEPT_NAMES.row().id) {
             not_searched.push("The list of names in the logs is not complete.".into());
         }
+        if cuts.iter().any(|cut| cut.limit() == NAMES_ALIKE.row().id) {
+            not_searched.push(format!("Only the {} names most like it were compared.", names.len()));
+        }
         for c in names {
             let (field, kind) = match &c.scope {
                 Scope::Entity(k) => (ENTITY_FIELD.to_string(), Some(*k)),
@@ -748,6 +750,9 @@ fn resolve_plain(store: &(impl SearchSource + ?Sized), text: &str) -> StoreResul
         }
     } else {
         not_searched = facet_values(store, &summary, &text, &words, &wanted, &mut out)?;
+        if catalogue.pending > 0 {
+            not_searched.push("The names in the texts of the logs are still being read in.".into());
+        }
     }
     let best = out.iter().map(|m| m.via).min();
     out.retain(|m| m.via != Via::Fuzzy || best == Some(Via::Fuzzy));
