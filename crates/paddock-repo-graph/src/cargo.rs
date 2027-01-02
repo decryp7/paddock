@@ -360,19 +360,31 @@ impl CargoCli {
 
     /// The answer of `cmd`, the question about `manifest`.
     fn ask(&self, manifest: &str, cmd: std::process::Command) -> Result<String, GraphError> {
-        let fail = |reason: String| GraphError::Metadata {
-            manifest: manifest.to_string(),
-            reason,
-        };
         let out = paddock_proc::run_bounded(cmd, self.limits.max_output(1 << 28))
-            .map_err(|e| fail(e.to_string()))?;
-        if !out.success() {
-            let err = out.stderr().shown();
-            let tail: Vec<&str> = err.trim().lines().rev().take(3).collect();
-            return Err(fail(tail.into_iter().rev().collect::<Vec<_>>().join(" ")));
-        }
-        out.stdout().text().map_err(|cut| fail(cut.to_string()))
+            .map_err(|e| failed(manifest, e.to_string()))?;
+        answer_in(&out, manifest)
     }
+}
+
+#[cfg(feature = "cargo-metadata")]
+fn failed(manifest: &str, reason: String) -> GraphError {
+    GraphError::Metadata {
+        manifest: manifest.to_string(),
+        reason,
+    }
+}
+
+/// What cargo said about `manifest`, when it ended well and nothing of it is missing.
+#[cfg(feature = "cargo-metadata")]
+fn answer_in(out: &paddock_proc::Output, manifest: &str) -> Result<String, GraphError> {
+    if !out.success() {
+        let err = out.stderr().shown();
+        let tail: Vec<&str> = err.trim().lines().rev().take(3).collect();
+        let tail = tail.into_iter().rev().collect::<Vec<_>>().join(" ");
+        return Err(failed(manifest, tail));
+    }
+    let text = out.stdout().text();
+    text.map_err(|cut| failed(manifest, cut.to_string()))
 }
 
 #[cfg(test)]
@@ -494,19 +506,18 @@ mod tests {
         );
     }
 
-    #[cfg(all(unix, feature = "cargo-metadata"))]
+    /// cargo ended well, and a program that it left behind held its output until the run was over.
+    #[cfg(feature = "cargo-metadata")]
     #[test]
     fn metadata_that_came_only_in_part_is_an_error() {
-        let t = tempfile::tempdir().unwrap();
-        let cargo = t.path().join("cargo");
-        paddock_testkit::exe::write_program(&cargo, "#!/bin/sh\nprintf '{}'\nsleep 30 &\n")
-            .unwrap();
-        // clock: expires — the program that cargo left behind holds the output longer than this
-        let limit = std::time::Duration::from_secs(1);
-        let cli = CargoCli::new(t.path()).stall(limit).with_program(&cargo);
-        let mut answers = cli.metadata(&["Cargo.toml".to_string()]);
-        let why = answers.remove(0).unwrap_err().to_string();
-        assert!(why.contains("left behind"), "{why}");
+        let out = paddock_proc::Output::fake(paddock_proc::Outcome::fake_exit(0), "{}", "");
+        assert_eq!(answer_in(&out, "w/Cargo.toml").unwrap(), "{}");
+        let why = answer_in(&out.held(), "w/Cargo.toml").unwrap_err();
+        let why = why.to_string();
+        assert!(
+            why.contains("w/Cargo.toml") && why.contains("left behind"),
+            "{why}"
+        );
     }
 
     /// Every call waits until all are in, so it ends well only when they run at the same time.
@@ -549,25 +560,21 @@ mod tests {
 
     #[cfg(all(unix, feature = "cargo-metadata"))]
     #[test]
-    fn a_cargo_that_hangs_is_ended_and_named_and_the_others_answer() {
+    fn a_cargo_that_hangs_is_ended_and_named() {
         let t = tempfile::tempdir().unwrap();
         let cargo = t.path().join("cargo");
-        let script = "#!/bin/sh\nfor m; do :; done\ncase $m in */b/Cargo.toml) exec sleep 45;; esac\nprintf %s \"$m\"\n";
-        paddock_testkit::exe::write_program(&cargo, script).unwrap();
-        let asked = ["a", "b", "c"].map(|w| format!("{w}/Cargo.toml"));
-        for m in &asked {
-            std::fs::create_dir_all(t.path().join(m).parent().unwrap()).unwrap();
-        }
-        // clock: expires — the cargo that hangs says nothing for longer than this
+        paddock_testkit::exe::write_program(&cargo, "#!/bin/sh\nexec sleep 45\n").unwrap();
+        std::fs::create_dir(t.path().join("b")).unwrap();
+        // clock: expires — the cargo that hangs says nothing for longer than this. It is asked alone: a healthy one beside it would have to
+        // answer in this time too (roadmap 1908). That one without an answer doesn't touch the others is the test above.
         let limit = std::time::Duration::from_secs(2);
         let cli = CargoCli::new(t.path()).stall(limit).with_program(&cargo);
-        let mut answers = cli.metadata(&asked);
-        let hung = answers.remove(1).unwrap_err().to_string();
+        let mut answers = cli.metadata(&["b/Cargo.toml".to_string()]);
+        let hung = answers.remove(0).unwrap_err().to_string();
         assert!(
             hung.contains("cargo metadata failed for b/Cargo.toml"),
             "{hung}"
         );
-        assert!(answers.iter().all(Result::is_ok), "{answers:?}");
     }
 
     #[test]

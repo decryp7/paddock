@@ -144,6 +144,18 @@ pub(crate) struct Plan {
 struct Watch {
     plan: Option<Plan>,
     seen: Vec<String>,
+    heard: Option<Heard>,
+}
+
+/// What the real git said in earlier rounds to the questions that it is asked the same way in each round. A start of git is slow on Windows, so a
+/// test with many rounds asks each of them once.
+#[derive(Default)]
+pub(crate) struct Heard {
+    /// The commands that change nothing and whose answer is the same in each round, as the test knows.
+    pub same: &'static [&'static str],
+    said: Vec<((PathBuf, Vec<String>), Output)>,
+    /// How often the real git was started.
+    pub started: usize,
 }
 
 thread_local! {
@@ -154,16 +166,26 @@ thread_local! {
 ///
 /// It is red when the planned call never came: then nothing was tried.
 pub(crate) fn watch<T>(plan: Option<Plan>, work: impl FnOnce() -> T) -> (T, Vec<String>) {
+    watch_hearing(&mut Heard::default(), plan, work)
+}
+
+/// [`watch`], where the questions in `heard` are answered from there once the real git has answered them.
+pub(crate) fn watch_hearing<T>(heard: &mut Heard, plan: Option<Plan>, work: impl FnOnce() -> T) -> (T, Vec<String>) {
     struct End;
     impl Drop for End {
         fn drop(&mut self) {
             WATCHED.set(None);
         }
     }
-    WATCHED.set(Some(Watch { plan, seen: Vec::new() }));
+    WATCHED.set(Some(Watch {
+        plan,
+        seen: Vec::new(),
+        heard: Some(std::mem::take(heard)),
+    }));
     let _end = End;
     let done = work();
-    let seen = WATCHED.with_borrow_mut(Option::take).expect("somebody else ended the watch").seen;
+    let Watch { seen, heard: now, .. } = WATCHED.with_borrow_mut(Option::take).expect("somebody else ended the watch");
+    *heard = now.expect("the watch has it");
     if let Some(p) = plan {
         assert!(seen.len() > p.at, "call {} never came, only {seen:?}", p.at);
     }
@@ -186,7 +208,8 @@ pub(crate) fn answer(
         })
     });
     if let Some(plan) = watched {
-        return Some(plan.map_or_else(real, |p| p.how.end(folder, real)));
+        let real = || hear(words, folder, real);
+        return Some(plan.map_or_else(&real, |p| p.how.end(folder, &real)));
     }
     let stage = NOW.with_borrow(Weak::upgrade)?;
     let order = Order {
@@ -198,6 +221,26 @@ pub(crate) fn answer(
     let said = stage.git.borrow().start(&order);
     stage.unprepared.borrow_mut().pop();
     Some(said)
+}
+
+/// The answer of the real git, or what it said to the same question before ([`Heard`]).
+fn hear(words: &[&str], folder: &Path, real: &dyn Fn() -> Result<Output, String>) -> Result<Output, String> {
+    let with = |f: &mut dyn FnMut(&mut Heard)| WATCHED.with_borrow_mut(|w| w.as_mut().and_then(|w| w.heard.as_mut()).map(f));
+    let question = (folder.to_path_buf(), words.iter().map(ToString::to_string).collect::<Vec<_>>());
+    let (mut same, mut known) = (false, None);
+    with(&mut |h| {
+        same = h.same.iter().any(|s| words.contains(s));
+        known = h.said.iter().find(|(q, _)| same && *q == question).map(|(_, out)| out.clone());
+        h.started += usize::from(known.is_none());
+    });
+    if let Some(out) = known {
+        return Ok(out);
+    }
+    let out = real()?;
+    if same {
+        with(&mut |h| h.said.push((question.clone(), out.clone())));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

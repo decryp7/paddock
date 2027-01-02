@@ -47,6 +47,12 @@ Conventional Commits; one semver tag for the whole repo.
   the one new exception, until gRPC replaces it.
 - The scenario `stall` can no longer hang: its clock moves on until the sender has ended, for 30 s at most.
 
+### A client no longer waits for ever at a server that stands still (roadmap 2164)
+
+- `paddock-ipc`: `Stream::connect` and `Stream::connect_system` keep their time limit on Linux. When too many clients already waited, the system let the next one wait without an end.
+  Now it ends with "the server took no new connection within ...". On macOS such a client is refused at once, by the system itself; on Windows the limit already held.
+- `Client::connect_on` has one limit for the connect and the handshake together. Before, each of them had the whole limit, so a caller could wait twice as long as it had said.
+
 ### The CI image has clang 20 (for Debrief's first landing, roadmap 1115)
 
 - Version 6 has clang, lld and llvm 20.1.2 from Ubuntu itself, also as `clang-cl`, `lld-link` and `llvm-rc`. Ubuntu's own choice is 18, and

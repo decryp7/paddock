@@ -104,6 +104,15 @@ pub enum HowEnded {
     NotStarted,
 }
 
+/// How a child ended that the end of its scope has waited for: whether it was asked to stop, and its status when it is gone.
+fn after_the_grace(was_asked: bool, gone: Option<ExitStatus>) -> HowEnded {
+    match gone {
+        Some(_) if was_asked => HowEnded::Asked,
+        Some(status) => HowEnded::Exited(Some(status)),
+        None => HowEnded::Ended,
+    }
+}
+
 impl std::fmt::Display for HowEnded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -699,12 +708,7 @@ impl Scope {
                 continue;
             };
             if slot.how.is_none() {
-                let status = child.exit_status();
-                slot.how = Some(match status {
-                    Some(_) if asked.contains(&i) => HowEnded::Asked,
-                    Some(s) => HowEnded::Exited(Some(s)),
-                    None => HowEnded::Ended,
-                });
+                slot.how = Some(after_the_grace(asked.contains(&i), child.exit_status()));
             }
             ended.push((child.kill_on(os), slot.program.clone()));
             if child.gave_up() {
@@ -955,6 +959,23 @@ mod tests {
     use super::*;
     use crate::supervised::tests::STAYS;
     use crate::testchild::{Mode, child};
+
+    #[test]
+    fn a_child_was_asked_only_when_it_went_after_the_request_and_within_the_grace() {
+        let gone = Some(ExitStatus::default());
+        for (was_asked, status, how) in [
+            (true, gone, HowEnded::Asked),
+            (true, None, HowEnded::Ended),
+            (false, gone, HowEnded::Exited(gone)),
+            (false, None, HowEnded::Ended),
+        ] {
+            assert_eq!(
+                after_the_grace(was_asked, status),
+                how,
+                "{was_asked} {status:?}"
+            );
+        }
+    }
 
     /// Ends a scope with one child that can't be ended, as far as the looks at it say: its report and whether the scope's folder is there.
     fn ended_with_one_that_stays(

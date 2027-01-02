@@ -10,7 +10,15 @@
 
 use crate::Progress;
 use crate::hang::{HangWatch, Verdict};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How far the clock of a run is: from its start, and from the bytes that its program has printed so far. Tests have another than
+/// [`real_time`]: one that only goes on when the program does, so that a slow machine never ends a healthy program.
+pub(crate) type RunClock = fn(Instant, &dyn Fn() -> u64) -> Duration;
+
+pub(crate) fn real_time(started: Instant, _: &dyn Fn() -> u64) -> Duration {
+    started.elapsed()
+}
 
 /// Why a run is ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
