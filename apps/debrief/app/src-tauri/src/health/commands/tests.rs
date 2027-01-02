@@ -214,6 +214,14 @@ fn a_missing_worker_or_libduckdb_is_not_measured_on_a_developer_machine_and_a_fa
     assert_eq!(worker_precondition(&tmp.0, lib, true), Precondition::Ready);
 }
 
+#[test]
+fn a_store_that_may_not_start_at_this_moment_has_not_failed_and_one_that_crashed_has() {
+    assert_eq!(why_it_failed(&StoreError::Busy("an update is being prepared".into())), None);
+    let (failure, detail) = why_it_failed(&StoreError::Engine("the store worker exited (signal: 6)".into())).unwrap();
+    assert_eq!(failure, crate::engine::store_failure::StoreFailure::Crashed);
+    assert!(detail.contains("signal: 6"), "{detail}");
+}
+
 fn process_is_alive(pid: u32) -> bool {
     let p = sysinfo::Pid::from_u32(pid);
     let mut sys = sysinfo::System::new().expect("a System");
