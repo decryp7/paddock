@@ -8,11 +8,12 @@
 
 use crate::batch::EventId;
 use crate::limits::{highest, EXCEPTION_INSTANCES};
+use crate::query::Instance;
 use crate::row::RowRef;
 use paddock_limits::{Bounded, FieldPath, Total};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 /// Frames kept per exception, and nesting levels followed; both bound memory on hostile input.
@@ -64,7 +65,8 @@ pub struct ExceptionGroup {
     pub count: usize,
     /// Occurrences per instance key (for example a source file or host), most frequent first.
     pub instances: Bounded<Vec<(String, usize)>>,
-    /// The fields whose values name an instance, such as `@source` or `MachineName`: what `instances` counts.
+    /// The fields whose values name the group's instances, such as `MachineName`. `@source` is among them when an event
+    /// without the first field is in the group: the name of its log stands for it.
     pub instance_fields: Vec<String>,
     pub first_ts: Option<i64>,
     pub last_ts: Option<i64>,
@@ -520,24 +522,27 @@ fn text_fingerprint(first_line: &str) -> String {
 
 struct Acc {
     group: ExceptionGroup,
+    names_source: bool,
+    /// The places in the list of fields of those that have a value in an instance.
+    fields: BTreeSet<usize>,
     instances: HashMap<String, usize>,
 }
 
 /// Groups the exceptions of `records` by fingerprint. Each item pairs a record with an instance key
 /// (such as its source file), made from the fields `by`. Records without an exception are skipped. Result is ordered by
 /// count, most frequent first.
-pub fn group<R: RowRef, K: AsRef<str>>(records: impl IntoIterator<Item = (R, K)>, by: &[String]) -> Vec<ExceptionGroup> {
+pub fn group<R: RowRef>(records: impl IntoIterator<Item = (R, Instance)>, by: &[String]) -> Vec<ExceptionGroup> {
     let mut grouper = Grouper::new(by);
     for (r, instance) in records {
-        grouper.add(r.exception().map(Parsed::of), &r, instance.as_ref());
+        grouper.add(r.exception().map(Parsed::of), &r, instance);
     }
     grouper.finish()
 }
 
 /// [`group`] with the parsing and fingerprinting (the costly, pure part) done on `stages`' pool and the counting in
 /// record order on one thread: the same groups as [`group`], found faster. The flag is false when cancelled.
-pub fn group_pipelined<R: RowRef + Send + Sync, K: AsRef<str> + Send + Sync>(
-    records: impl Iterator<Item = (R, K)>,
+pub fn group_pipelined<R: RowRef + Send + Sync>(
+    records: impl Iterator<Item = (R, Instance)>,
     by: &[String],
     stages: &crate::stages::Stages<'_>,
 ) -> (Vec<ExceptionGroup>, bool) {
@@ -545,7 +550,7 @@ pub fn group_pipelined<R: RowRef + Send + Sync, K: AsRef<str> + Send + Sync>(
     let done = stages.run(
         records,
         |(r, _)| r.exception().map(Parsed::of),
-        |(r, instance), parsed, _| grouper.add(parsed, &r, instance.as_ref()),
+        |(r, instance), parsed, _| grouper.add(parsed, &r, instance),
     );
     (grouper.finish(), done)
 }
@@ -600,7 +605,7 @@ impl Grouper {
     }
 
     /// Counts `r` under `instance`; a record without an exception (`parsed` none) is skipped.
-    pub fn add<R: RowRef + ?Sized>(&mut self, parsed: Option<Parsed>, r: &R, instance: &str) {
+    pub fn add<R: RowRef + ?Sized>(&mut self, parsed: Option<Parsed>, r: &R, instance: Instance) {
         let Some(Parsed {
             fp,
             type_name,
@@ -610,7 +615,7 @@ impl Grouper {
         else {
             return;
         };
-        let (accs, by) = (&mut self.accs, &self.by);
+        let accs = &mut self.accs;
         let i = *self.index.entry(fp.clone()).or_insert_with(|| {
             accs.push(Acc {
                 group: ExceptionGroup {
@@ -620,18 +625,22 @@ impl Grouper {
                     top_frame,
                     count: 0,
                     instances: Bounded::complete(Vec::new()),
-                    instance_fields: by.clone(),
+                    instance_fields: Vec::new(),
                     first_ts: None,
                     last_ts: None,
                     sample_ids: Vec::new(),
                 },
+                names_source: false,
+                fields: BTreeSet::new(),
                 instances: HashMap::new(),
             });
             accs.len() - 1
         });
         let a = &mut self.accs[i];
         a.group.count += 1;
-        *a.instances.entry(instance.to_string()).or_default() += 1;
+        *a.instances.entry(instance.key).or_default() += 1;
+        a.names_source |= instance.names_source;
+        a.fields.extend(instance.fields);
         if let Some(ts) = r.ts() {
             a.group.first_ts = Some(a.group.first_ts.map_or(ts, |t| t.min(ts)));
             a.group.last_ts = Some(a.group.last_ts.map_or(ts, |t| t.max(ts)));
@@ -643,6 +652,7 @@ impl Grouper {
 
     /// The groups, most frequent first.
     pub fn finish(self) -> Vec<ExceptionGroup> {
+        let by = self.by;
         let mut out: Vec<ExceptionGroup> = self
             .accs
             .into_iter()
@@ -650,6 +660,9 @@ impl Grouper {
                 let mut inst: Vec<(String, usize)> = a.instances.into_iter().collect();
                 inst.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
                 a.group.instances = Bounded::ranked(inst, &EXCEPTION_INSTANCES, FieldPath::lit("instances"), highest("count"));
+                let source = (a.names_source && !by.iter().any(|f| f == "@source")).then(|| "@source".to_string());
+                let named = a.fields.iter().filter_map(|i| by.get(*i).cloned());
+                a.group.instance_fields = source.into_iter().chain(named).collect();
                 a.group
             })
             .collect();

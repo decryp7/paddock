@@ -374,8 +374,13 @@ fn a_group_of_exceptions_names_the_fields_of_its_places() {
             r#"{{"@t":"2026-10-14T10:{minute:02}:{second:02}Z","@l":"Error","@mt":"failed","@x":"System.InvalidOperationException: nope\n   at Shop.Pay()","MachineName":"WEB{host:03}","Env":"prod"}}"#
         )
     };
+    let bare =
+        |t: &str| format!(r#"{{"@t":"2026-10-14T11:00:00Z","@l":"Error","@mt":"failed","@x":"System.{t}: nope\n   at Shop.Old()"}}"#);
+    let boom_in_old = boom(0).replace(",\"MachineName\":\"WEB000\",\"Env\":\"prod\"", "");
     std::fs::write(&path, (0..240).map(boom).collect::<Vec<_>>().join("\n")).unwrap();
-    let p = common::pair_of(Profile::default_profile(), &[path]);
+    let old = dir.0.join("legacy.clef");
+    std::fs::write(&old, [bare("TimeoutException"), boom_in_old].join("\n")).unwrap();
+    let p = common::pair_of(Profile::default_profile(), &[path, old]);
     let places = |group_by: &[&str]| {
         let query = Filter {
             group_by: group_by.iter().map(|f| f.to_string()).collect(),
@@ -387,15 +392,20 @@ fn a_group_of_exceptions_names_the_fields_of_its_places() {
         for (one, other) in of_duck.iter().zip(&of_memory) {
             assert_eq!((&one.instance_fields, &one.instances), (&other.instance_fields, &other.instances));
         }
-        let group = &of_duck[0];
-        (
-            group.instance_fields.clone(),
-            group.instances.parts().0.len(),
-            group.instance_count(),
-        )
+        let said = of_duck
+            .iter()
+            .map(|g| (g.instance_fields.join(", "), g.instances.parts().0.len(), g.instance_count()));
+        said.collect::<Vec<_>>()
     };
-    assert_eq!(places(&[]), (vec!["MachineName".to_string()], 100, 120), "what the log itself says");
-    assert_eq!(places(&["Env"]), (vec!["Env".to_string()], 1, 1), "what was asked for");
+    // 2602: an event without the field is named by its log, and the group says that too.
+    let of_a_log = ("@source".to_string(), 1, 1);
+    let of_both = ("@source, MachineName".to_string(), 100, 121);
+    assert_eq!(places(&[]), [of_both, of_a_log.clone()], "what the logs themselves say");
+    assert_eq!(
+        places(&["Env"]),
+        [("@source, Env".to_string(), 2, 2), of_a_log],
+        "what was asked for"
+    );
 }
 
 /// 2366: ten events, one in each second, and an analysis looks at three. Each that reads events says so, in its own list; those

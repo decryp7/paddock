@@ -750,9 +750,7 @@ fn resolve_plain(store: &(impl SearchSource + ?Sized), text: &str) -> StoreResul
         }
     } else {
         not_searched = facet_values(store, &summary, &text, &words, &wanted, &mut out)?;
-        if catalogue.pending > 0 {
-            not_searched.push("The names in the texts of the logs are still being read in.".into());
-        }
+        not_searched.push("The names in the texts of the logs were not searched.".into());
     }
     let best = out.iter().map(|m| m.via).min();
     out.retain(|m| m.via != Via::Fuzzy || best == Some(Via::Fuzzy));

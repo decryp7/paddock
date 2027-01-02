@@ -226,7 +226,7 @@ fn a_name_only_in_message_text_is_resolved_with_its_kind() {
 }
 
 /// A store whose catalogue is not built yet: everything else is the workspace's.
-struct Unbuilt(WorkspaceStore);
+struct Unbuilt(WorkspaceStore, u64);
 
 impl SearchSource for Unbuilt {
     fn summary(&self) -> StoreResult<crate::ports::SummaryReply> {
@@ -244,7 +244,7 @@ impl SearchSource for Unbuilt {
     fn catalogue(&self, _: &CatalogueRequest) -> StoreResult<crate::catalogue::CatalogueReply> {
         Ok(crate::catalogue::CatalogueReply {
             built: false,
-            pending: 1,
+            pending: self.1,
             candidates: Bounded::complete(Vec::new()),
         })
     }
@@ -283,10 +283,13 @@ fn a_number_of_values_is_not_exact_when_not_all_names_were_compared() {
 
 #[test]
 fn until_the_catalogue_is_built_values_come_from_facets() {
-    let s = Unbuilt(store_with(
-        "unbuilt",
-        &[("Started Acme.Render.Worker.exe", "Acme.Render.Worker.exe"), ("idle", "agent")],
-    ));
+    let logs = || {
+        store_with(
+            "unbuilt",
+            &[("Started Acme.Render.Worker.exe", "Acme.Render.Worker.exe"), ("idle", "agent")],
+        )
+    };
+    let s = Unbuilt(logs(), 1);
     let v = values_of(&s, "render worker", 5);
     assert_eq!(v.len(), 1, "{v:#?}");
     assert_eq!(
@@ -294,9 +297,12 @@ fn until_the_catalogue_is_built_values_come_from_facets() {
         ("ProcessName", None),
         "the names in message text need the catalogue"
     );
-    let said = resolve_names(&s, "zebrafish", 5, None).unwrap();
-    assert!(said.values.parts().0.is_empty());
-    assert_eq!(said.not_searched, ["The names in the texts of the logs are still being read in."]);
+    // 2603: nothing is pending any more while the names of the last log are being saved, and they can't be searched yet.
+    for pending in [1, 0] {
+        let said = resolve_names(&Unbuilt(logs(), pending), "zebrafish", 5, None).unwrap();
+        assert!(said.values.parts().0.is_empty());
+        assert_eq!(said.not_searched, ["The names in the texts of the logs were not searched."]);
+    }
 }
 
 /// A store that still reads logs in and lists only some of their fields; nothing matches any text.
