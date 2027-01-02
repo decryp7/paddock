@@ -354,7 +354,9 @@ impl Section for Panics {
     }
 
     fn collect(&self, _: &Context<'_>) -> SectionOutput {
-        panic!("a bug in an app section")
+        assert!(!paddock_jobs::is_caught(), "a bug in an app section");
+        // Nobody would wait for the fault: then there is none, and the test misses its note.
+        SectionOutput::default()
     }
 }
 

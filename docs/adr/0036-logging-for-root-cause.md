@@ -206,7 +206,8 @@ never their contents (decision U4).
 **Amendment, proposed on 2 January 2027 (roadmap 1115).** A fault that the program survives isn't a crash. Work whose fault its caller
 handles runs through `paddock_jobs::caught` (also `paddock_log::caught`). The hook then logs an error with the place and the backtrace, and
 writes no crash marker, so the next start doesn't name it as the reason of an end that had another one. Enforced by
-`crates/paddock-log/tests/installed.rs` and `crates/paddock-jobs/tests/it/caught.rs`. A plain `catch_unwind` still leaves a marker.
+`crates/paddock-log/tests/installed.rs` and `crates/paddock-jobs/tests/it/caught.rs`. A plain `catch_unwind` still leaves a
+marker, except that inside such work it uses up the word for the next fault; a place that catches inside it uses `caught` as well.
 
 ### 5. The bundle reads every process, even with the background process down
 

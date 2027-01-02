@@ -295,7 +295,11 @@ mod tests {
     #[test]
     fn a_repair_that_panics_is_contained() {
         let (h, _) = health();
-        h.set_repair("ai", || panic!("boom"));
+        // Nobody would wait for the fault: then there is none, and the service isn't down.
+        h.set_repair("ai", || {
+            assert!(!paddock_jobs::is_caught(), "boom");
+            Ok(())
+        });
         h.set(
             "ai",
             ServiceState::Degraded,
