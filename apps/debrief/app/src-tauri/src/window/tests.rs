@@ -16,7 +16,7 @@ use paddock_desktop::layout;
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, SharedOsSettings};
 use paddock_desktop::system::{pretended, Seen};
 use paddock_desktop::tray::Memory;
-use paddock_desktop::windows::{Ended, Follows, Worked};
+use paddock_desktop::windows::{Ended, Follows, LastWork, Out, Worked};
 use paddock_env::{AppDirs, AppId, MapVars, Os};
 use std::cell::Cell;
 use std::path::Path;
@@ -676,28 +676,74 @@ fn with_ask_each_time_the_window_asks_and_the_files_go_where_the_person_says(cx:
     quits(&cx);
 }
 
-/// What Debrief's last work before an update says has ended, and `meanwhile` while that holds. Then the program stays after all.
-fn before_an_update(cx: &TestAppContext, meanwhile: impl FnOnce()) -> Ended {
+/// Debrief's last work before an update, and what it says has ended.
+fn last_work_before_an_update(cx: &TestAppContext) -> (LastWork, Ended) {
     // The answer comes from a thread of Debrief's own.
     cx.executor().allow_parking();
-    let work = cx.update(|cx| program::last_work(Follows::AnUpdate, cx));
+    let mut work = cx.update(|cx| program::last_work(Follows::AnUpdate, cx));
     let said = Rc::new(Cell::new(None));
-    let (task, says) = (work.task, said.clone());
+    let (task, says) = (
+        std::mem::replace(&mut work.task, gpui::Task::ready(Ok(Ended::SomethingRunsOn))),
+        said.clone(),
+    );
     cx.update(|cx| cx.spawn(async move |_| says.set(Some(task.await.unwrap()))).detach());
     let ended = paddock_testkit::wait_for("what has ended", || {
         cx.run_until_parked();
         said.get()
     });
+    (work, ended)
+}
+
+/// What it says has ended, and `meanwhile` while that holds. Then the program stays after all.
+fn before_an_update(cx: &TestAppContext, meanwhile: impl FnOnce()) -> Ended {
+    let (work, ended) = last_work_before_an_update(cx);
     meanwhile();
     cx.update(|cx| work.if_stays.unwrap()(Worked::Done(ended), cx));
     ended
+}
+
+const RECORDING_ENDED: &str = "Process monitor has ended for an update that wasn't installed. Start it again if you need it.";
+
+/// The process monitor records, as its plugin tells it.
+fn records(app: &Debrief) {
+    use crate::background::{BackgroundTasks, TaskKind, TaskSpec};
+    let task = TaskSpec {
+        id: "monitor".into(),
+        label: "Process monitor".into(),
+        kind: TaskKind::ProcessMonitor,
+        window: None,
+    };
+    app.state::<BackgroundTasks>().register(task, None).unwrap();
+}
+
+/// Its plugin has ended, and nothing starts it again. Without a word the person would believe that it still records.
+#[gpui::test]
+fn a_recording_that_ended_for_an_update_that_was_not_installed_is_told(cx: &mut TestAppContext) {
+    let (app, cx) = started(cx, shown);
+    records(&app);
+    assert_eq!(before_an_update(&cx, || ()), Ended::Everything);
+    cx.run_until_parked();
+    assert!(drawn("main", &cx).unwrap().shows(RECORDING_ENDED));
+}
+
+/// From then on Debrief's files are replaced.
+#[gpui::test]
+fn once_the_program_goes_for_an_update_nothing_starts_any_more(cx: &mut TestAppContext) {
+    let (_app, cx) = started(cx, |_| {});
+    let (work, ended) = last_work_before_an_update(&cx);
+    assert_eq!(ended, Ended::Everything);
+    let LastWork { if_stays, if_ends, .. } = work;
+    drop(if_stays);
+    drop(cx.update(|cx| if_ends.unwrap()(Out::RestartToUpdate, cx)));
+    assert!(debrief_ipc::gate::now().was_shut());
 }
 
 /// An import goes on in the worker, and a plugin's work in its process, while nobody asks them anything. Jobs knows of both.
 #[gpui::test]
 fn an_update_is_refused_while_a_job_is_not_done_and_no_other_begins(cx: &mut TestAppContext) {
     use crate::jobs::{Controls, Done, JobKind, JobSpec, Jobs};
-    let (app, cx) = started(cx, |_| {});
+    let (app, cx) = started(cx, shown);
+    records(&app);
     let jobs = app.state::<Jobs>().clone();
     let job = |title| {
         let (release, released) = std::sync::mpsc::channel::<()>();
@@ -712,6 +758,12 @@ fn an_update_is_refused_while_a_job_is_not_done_and_no_other_begins(cx: &mut Tes
     };
     let (first, release) = job("an import");
     assert_eq!(before_an_update(&cx, || ()), Ended::SomethingRunsOn);
+    cx.run_until_parked();
+    let page = drawn("main", &cx).unwrap();
+    assert!(
+        page.shows("The update wasn't installed, because this is still under way: an import. Wait for it or cancel it, then try again.")
+    );
+    assert!(!page.shows(RECORDING_ENDED), "nobody has ended");
     release.send(()).unwrap();
     first.wait().unwrap().unwrap();
     let mut second = None;

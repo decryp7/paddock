@@ -4,23 +4,24 @@ use super::{bus, desk, menus, system, tray};
 use crate::activity;
 use crate::app::App as Debrief;
 use crate::app_context::AppContext;
+use crate::background::{BackgroundTasks, TaskKind};
 use crate::jobs::Jobs;
 use crate::window_manager;
 use crate::window_prefs::{self, SharedPrefs};
-use debrief_ipc::gate;
+use debrief_ipc::gate::{self, NotEnded};
 use futures::FutureExt;
 use gpui::theme::{Accent, Look};
 use gpui::{App, AppContext as _, Result, Task};
 use paddock_desktop::about::About;
 use paddock_desktop::app::{self, Open, Program, Spec};
-use paddock_desktop::notices::{self, SharedOsSettings, SystemClock, Toaster};
+use paddock_desktop::notices::{self, NoticeSeverity, SharedOsSettings, SystemClock, Toaster};
 use paddock_desktop::tray::Native;
 use paddock_desktop::windows::{self, Ended, Follows, LastWork, OnClose, Out, Showing};
 use paddock_desktop::{about, layout, logging, settings};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// So long the end waits for Debrief's last work, all its steps together ([`crate::lifecycle::exit_teardown`]).
@@ -172,15 +173,15 @@ fn remember(answer: OnClose, cx: &mut App) {
 
 /// Until nobody can refuse any more Debrief runs as before. Only an update needs more: it takes the place of the files that the plugins and
 /// the store worker run from, so all of them have to end first, and none may start meanwhile. Nothing under way is broken off for it: a
-/// question, an import or another job refuses the update. What only listens in the background ends, as it does with Debrief. Whoever ended for
-/// nothing starts again when it is needed.
+/// question, an import or another job refuses the update, and then nobody has ended. What only listens in the background ends, as it does with
+/// Debrief. If the program stays after that, whoever ended starts again when it is needed; a process monitor doesn't, so the person is told.
 pub(super) fn last_work(follows: Follows, cx: &App) -> LastWork {
     let app = desk::app(cx).clone();
     let shut = (follows == Follows::AnUpdate).then(|| Arc::new(Halted::new(&app)));
     let task = match shut.clone() {
         None => Task::ready(Ok(Ended::SomethingRunsOn)),
         Some(shut) => {
-            let ended = crate::runtime::spawn_blocking(move || all_ended(&shut));
+            let ended = crate::runtime::spawn_blocking(move || shut.all_ended());
             // thread: no work is done here; it only hands on what Debrief's own thread has found out.
             cx.background_spawn(async move { Ok(ended.await?) })
         }
@@ -190,7 +191,17 @@ pub(super) fn last_work(follows: Follows, cx: &App) -> LastWork {
         limit: LAST,
         task,
         must_end: false,
-        if_stays: Some(Box::new(move |_, _| drop(opens_again))),
+        if_stays: Some(Box::new(move |_, cx| {
+            let Some(halted) = opens_again else {
+                return;
+            };
+            let told = crate::sync::lock(&halted.told).split_off(0);
+            // The work has ended by now, or ends at its limit, and then nobody holds it any more.
+            drop(halted);
+            for text in told {
+                menus::tell(NoticeSeverity::Warning, text, cx);
+            }
+        })),
         if_ends: Some(Box::new(move |out, cx| {
             // Nothing starts any more from files that are being replaced, until this process has gone.
             std::mem::forget(shut);
@@ -214,6 +225,9 @@ pub(super) fn last_work(follows: Follows, cx: &App) -> LastWork {
 struct Halted {
     shut: gate::Shut,
     jobs: JobsHeld,
+    app: Debrief,
+    /// What the person hears when the program stays.
+    told: Mutex<Vec<String>>,
 }
 
 struct JobsHeld(Jobs);
@@ -225,33 +239,61 @@ impl Halted {
         Halted {
             shut: gate::shut(),
             jobs: JobsHeld(jobs),
+            app: app.clone(),
+            told: Mutex::default(),
         }
+    }
+
+    /// Whether none of Debrief's own programs runs any more.
+    fn all_ended(&self) -> Ended {
+        // An import goes on in the store worker, and a plugin's work in its process, while nobody asks either of them anything.
+        let under_way = || self.jobs.0.first_active().map(|job| job.title);
+        // Asked before anybody ends: afterwards the list has lost it.
+        let records = self.records();
+        let ended = self.shut.wait(CHILDREN, &under_way);
+        let (told, ended) = match ended {
+            Ok(()) => {
+                log::info!("The plugins and the store worker have ended, so an update may be installed");
+                (records, Ended::Everything)
+            }
+            Err(why) => {
+                log::warn!("No update is installed now, because {why}");
+                let told = match why {
+                    NotEnded::UnderWay(job) => vec![format!(
+                        "The update wasn't installed, because this is still under way: {job}. Wait for it or cancel it, then try again."
+                    )],
+                    NotEnded::StillRuns { others_ended: true, .. } => records,
+                    NotEnded::StillRuns { .. } => Vec::new(),
+                };
+                (told, Ended::SomethingRunsOn)
+            }
+        };
+        *crate::sync::lock(&self.told) = told;
+        ended
+    }
+
+    /// What nobody starts again once its plugin has ended.
+    fn records(&self) -> Vec<String> {
+        let tasks = self
+            .app
+            .state::<BackgroundTasks>()
+            .list()
+            .into_iter()
+            .filter(|task| task.kind == TaskKind::ProcessMonitor);
+        tasks
+            .map(|task| {
+                format!(
+                    "{} has ended for an update that wasn't installed. Start it again if you need it.",
+                    task.label
+                )
+            })
+            .collect()
     }
 }
 
 impl Drop for JobsHeld {
     fn drop(&mut self) {
         self.0.hold_starts(false);
-    }
-}
-
-/// Whether none of Debrief's own programs runs any more.
-fn all_ended(halted: &Halted) -> Ended {
-    // An import goes on in the store worker, and a plugin's work in its process, while nobody asks either of them anything.
-    let jobs = halted.jobs.0.find_active(|_| true).len();
-    if jobs > 0 {
-        log::warn!("No update is installed now, because {jobs} jobs are not done");
-        return Ended::SomethingRunsOn;
-    }
-    match halted.shut.wait(CHILDREN) {
-        Ok(()) => {
-            log::info!("The plugins and the store worker have ended, so an update may be installed");
-            Ended::Everything
-        }
-        Err(left) => {
-            log::warn!("No update is installed now, because this may still run: {left}");
-            Ended::SomethingRunsOn
-        }
     }
 }
 

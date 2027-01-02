@@ -210,6 +210,7 @@ pub struct Lease<C> {
 
 /// What a supervisor holds, for its callers and for the thread of a start.
 struct Shared<C> {
+    me: Weak<Shared<C>>,
     cfg: SupervisorConfig,
     ledger: Arc<CrashLedger>,
     launch: Launch<C>,
@@ -231,6 +232,8 @@ struct Current<C> {
     /// How often a start began, and how often one worked.
     starts: u64,
     generation: u64,
+    /// How often its owner gave the child up, whether one was there or not.
+    given_up: u64,
     /// How many callers wait for the child to start.
     waiting: usize,
 }
@@ -243,12 +246,44 @@ pub struct Supervisor<C: Connection> {
 }
 
 impl<C: Connection> crate::gate::Owner for Shared<C> {
-    fn has_child(&self) -> bool {
-        lock(&self.child).live.is_some()
+    fn set_aside(&self) -> crate::gate::Child {
+        let mut child = lock(&self.child);
+        // A call takes its hold on the child under this lock, so nobody else has one now.
+        match child.live.take_if(|(_, conn)| Arc::strong_count(conn) == 1) {
+            Some((generation, conn)) => crate::gate::Child::Aside(Box::new(Aside {
+                of: self.me.clone(),
+                generation,
+                given_up: child.given_up,
+                conn,
+            })),
+            None if child.live.is_some() => crate::gate::Child::Works,
+            None => crate::gate::Child::None,
+        }
+    }
+}
+
+/// A child that no call reaches for the moment.
+struct Aside<C: Connection> {
+    of: Weak<Shared<C>>,
+    generation: u64,
+    given_up: u64,
+    conn: Arc<C>,
+}
+
+impl<C: Connection> crate::gate::Aside for Aside<C> {
+    fn pid(&self) -> Option<u32> {
+        self.conn.pid()
     }
 
-    fn take_out_of_use(&self) {
-        self.retire_if(|_| true);
+    fn put_back(self: Box<Self>) {
+        let Some(shared) = self.of.upgrade() else {
+            return;
+        };
+        let mut child = lock(&shared.child);
+        // Else it was stopped or replaced meanwhile, and ends here.
+        if child.live.is_none() && child.given_up == self.given_up {
+            child.live = Some((self.generation, self.conn));
+        }
     }
 }
 
@@ -256,6 +291,10 @@ impl<C: Connection> Shared<C> {
     /// Takes the live child out of use, if it is the one that `is` means. It ends with the last call on it.
     fn retire_if(&self, is: impl FnOnce(&C) -> bool) {
         let mut child = lock(&self.child);
+        if child.live.is_none() {
+            // Nor does one come back that is set aside at this moment.
+            child.given_up += 1;
+        }
         let Some((_, conn)) = child.live.take_if(|(_, c)| is(c)) else {
             return;
         };
@@ -299,7 +338,7 @@ impl<C: Connection> Shared<C> {
         // A person's no and a stop say nothing about the child. Everything else counts, also a restore that it answered with an error, and a
         // start that ends at the memory cap: it would do so each time.
         match &launched {
-            Err(IpcError::Denied(_) | IpcError::Cancelled | IpcError::NotRunning | IpcError::Stopped) | Ok(_) => {}
+            Err(IpcError::Denied(_) | IpcError::NotNow(_) | IpcError::Cancelled | IpcError::NotRunning | IpcError::Stopped) | Ok(_) => {}
             Err(e) if !stop.asked() => self.record(e),
             Err(_) => {}
         }
@@ -351,7 +390,8 @@ impl<C: Connection> Supervisor<C> {
     }
 
     fn made(cfg: SupervisorConfig, launch: Launch<C>, restore: Option<Restore<C>>) -> Self {
-        let shared = Arc::new(Shared {
+        let shared = Arc::new_cyclic(|me| Shared {
+            me: me.clone(),
             ledger: Arc::new(CrashLedger::new(cfg.max_crashes, cfg.crash_window)),
             cfg,
             launch,
@@ -362,6 +402,7 @@ impl<C: Connection> Supervisor<C> {
                 failed: None,
                 starts: 0,
                 generation: 0,
+                given_up: 0,
                 waiting: 0,
             }),
             started: Condvar::new(),
@@ -545,6 +586,8 @@ impl<C: Connection> Supervisor<C> {
             }
         }
         let current = child.live.take().map(|(_, conn)| conn);
+        // One that is set aside at this moment doesn't come back.
+        child.given_up += 1;
         drop(child);
         let retired = std::mem::take(&mut *lock(&self.shared.retired));
         for conn in current.into_iter().chain(retired.iter().filter_map(Weak::upgrade)) {

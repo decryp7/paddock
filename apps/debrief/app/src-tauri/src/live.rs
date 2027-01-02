@@ -20,6 +20,7 @@ use debrief_core::workspace::{
 use notify_debouncer_mini::notify;
 use paddock_jobs::{Answer, SingleFlight};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -82,6 +83,8 @@ pub(crate) struct LiveSlot {
     session: Mutex<LiveSession>,
     /// A refresh left an event held back: ask again once the file is idle.
     flush_wanted: AtomicBool,
+    /// Files whose change wasn't read, because no store worker started while an update was about to be installed. The next refresh reads them.
+    missed: Mutex<BTreeSet<PathBuf>>,
     /// The single-flight guard of the follow-up refresh that waits for the idle time (Debrief's instance of Dyno ADR 0034, decision 3).
     /// The loop is per window and a stop is per session: a session that stops while the loop waits must not take a newer session's request
     /// with it. So a request carries its session, the newest one is kept, and the loop hands over to it, or ends, under the guard's lock.
@@ -462,6 +465,21 @@ pub(crate) fn apply_changes(state: &WindowState, paths: &[PathBuf]) -> TailRepor
 fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Instant) -> TailReport {
     let _one_at_a_time = crate::sync::lock(&state.live.refreshing);
     let options = tail_options(state);
+    let mut missed = crate::sync::lock(&state.live.missed);
+    let with_missed: Vec<PathBuf>;
+    let paths = if missed.is_empty() {
+        paths
+    } else {
+        with_missed = missed
+            .iter()
+            .cloned()
+            .chain(paths.iter().cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        &with_missed
+    };
+    let since = debrief_ipc::gate::now();
     let store = state.engine.store();
     if matches!(&store, Err(e) if e.code == crate::ErrorCode::Cancelled) {
         log::info!("Live tail stopped: this window was closed");
@@ -496,8 +514,16 @@ fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Inst
         Ok(report)
     });
     match done {
-        Ok(report) => report,
+        Ok(report) => {
+            missed.clear();
+            report
+        }
         Err(e) => {
+            if since.was_shut() {
+                // Debrief may stay, and these files may never change again.
+                missed.extend(paths.iter().cloned());
+                state.live.flush_wanted.store(true, Ordering::SeqCst);
+            }
             log::warn!(Files = paths.len() as u64; "Live tail refresh failed: {}", crate::activity::privacy::redact(&e));
             TailReport::default()
         }
@@ -936,6 +962,39 @@ mod tests {
         assert_eq!(runs(), 2, "the waiting events were annotated by the follow-up");
         assert!(!pending());
         assert!(!win.live.flush_wanted.load(Ordering::SeqCst), "nothing is left to follow up");
+    }
+
+    /// An update was about to be installed, and then Debrief stayed. The log never changes again.
+    #[test]
+    fn build_lines_that_came_while_no_store_worker_started_are_read_afterwards() {
+        use std::io::Write as _;
+        let Some(exe) = crate::health::commands::tests::built_store_worker() else {
+            return;
+        };
+        paddock_proc::warm_up(&exe, &["--self-test"]).unwrap_or_else(|e| panic!("{e}"));
+        let dir = TempDir::new("live-update");
+        let worker = debrief_store_client::StoreWorker::new(debrief_store_client::WorkerConfig::for_tests(exe)).unwrap();
+        let store = worker
+            .open_store(&dir.0.join("store"), debrief_core::Profile::default_profile(), true, None)
+            .unwrap();
+        let win = crate::windows::tests::window_state("live-update", debrief_core::PluginRegistry::new());
+        win.engine.replace(Arc::new(store), crate::engine::StoreKind::Project).unwrap();
+        let log = dir.0.join("a.log");
+        std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n").unwrap();
+        crate::test_support::import(&win, std::slice::from_ref(&log));
+        let shut = debrief_ipc::gate::shut();
+        shut.wait(LOADED_CI, &|| None).unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        // The newest event is held back until the file is idle, so the line after it brings it.
+        file.write_all(b"2026-10-14 10:00:01 INFO second\n2026-10-14 10:00:02 INFO third\n")
+            .unwrap();
+        assert!(apply_changes(&win, std::slice::from_ref(&log)).is_empty());
+        assert!(win.live.flush_wanted.load(Ordering::SeqCst), "the follow-up is wanted");
+        drop(shut);
+        let report = apply_changes(&win, &[]);
+        assert_eq!(report.appended, 1, "{report:?}");
+        assert!(crate::sync::lock(&win.live.missed).is_empty());
+        worker.shutdown();
     }
 
     /// The tray (main thread) and `set_live` stop a session at once; a stopped session applies nothing.
