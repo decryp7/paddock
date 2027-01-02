@@ -77,6 +77,7 @@ impl Workspace {
             rule: LaneRule::of(&cq.group_by),
             // An import holds the workspace until it is over.
             reading_in: false,
+            part: None,
             version: self.data_version(),
         }
     }

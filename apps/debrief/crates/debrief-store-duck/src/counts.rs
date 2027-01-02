@@ -131,13 +131,19 @@ impl Counts {
 
     /// Counts an event. `who` are its fields with a value that can name its instance.
     pub fn add(&mut self, source: u32, ts: Option<i64>, level: u8, who: &[(&str, &str)]) {
-        let writer = self.writer(source, who);
-        self.writers[writer as usize].saw(ts, ts);
-        let second = ts.map(|ts| ts.div_euclid(1_000));
-        *self.cells.entry((writer, second, level)).or_default() += 1;
+        self.add_many(source, ts.map(|ts| (ts, ts)), level, who, 1);
     }
 
-    fn writer(&mut self, source: u32, who: &[(&str, &str)]) -> u32 {
+    /// Counts `n` events of one second; `times` are those of the first and the last one.
+    pub fn add_many(&mut self, source: u32, times: Option<(i64, i64)>, level: u8, who: &[(&str, &str)], n: u64) {
+        let writer = self.writer(source, who);
+        self.writers[writer as usize].saw(times.map(|t| t.0), times.map(|t| t.1));
+        let second = times.map(|(first, _)| first.div_euclid(1_000));
+        *self.cells.entry((writer, second, level)).or_default() += n;
+    }
+
+    /// The number of the writer, also of one without an event.
+    pub fn writer(&mut self, source: u32, who: &[(&str, &str)]) -> u32 {
         let who = if self.instances.0.is_empty() { &[] } else { who };
         self.name.clear();
         self.name.push_str(&source.to_string());
@@ -234,6 +240,11 @@ fn row(step: u32, ((writer, time, level), n): (Cell, u64)) -> Row {
 }
 
 impl Counted {
+    /// The timed events in steps of `step` seconds, one that is there.
+    pub fn of_step(&self, step: u32) -> impl Iterator<Item = &Row> {
+        self.rows.iter().filter(move |r| r.step == step && r.time.is_some())
+    }
+
     /// As `segments.steps`: one bit for each of [`STEPS`].
     pub fn steps(&self) -> u8 {
         let has = |step: u32| self.rows.iter().any(|r| r.step == step);
