@@ -70,10 +70,18 @@ pub fn remove(repo: &Repo, path: &Path, locked: Option<&str>) -> Result<(), Stri
     if true {
         hidden_work(path)?;
         let (git, place) = (repo.git(), path.display().to_string());
-        if locked.is_some() && let Err(e) = git.text(&["worktree", "unlock", &place]) {
+        if locked.is_some()
+            && let Err(e) = git.text(&["worktree", "unlock", &place])
+        {
             return Err(format!("git would not unlock it: {}", said(&e)));
         }
-        return git.text(&["worktree", "remove", &place]).map(drop).map_err(|e| format!("git would not remove it: {}{}", said(&e), lock_again(repo, &place, &repo.common_dir, locked)));
+        return git.text(&["worktree", "remove", &place]).map(drop).map_err(|e| {
+            format!(
+                "git would not remove it: {}{}",
+                said(&e),
+                lock_again(repo, &place, &repo.common_dir, locked)
+            )
+        });
     }
     let entry = entry_of(repo, path)?;
     nothing_lost(path)?;

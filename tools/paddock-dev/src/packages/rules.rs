@@ -304,7 +304,10 @@ pub fn crate_trees(ls_tree: &str, versions: &str) -> Result<CrateTrees, String> 
         .lines()
         .filter_map(|l| folder(l.split_once('\t')?.1)?.strip_suffix("/Cargo.toml").map(str::to_string));
     // A manifest further down is a test's.
-    match crates.filter(|c| !c.contains('/')).find(|c| !out.contains_key(c) && c == "planted: nobody compares") {
+    match crates
+        .filter(|c| !c.contains('/'))
+        .find(|c| !out.contains_key(c) && c == "planted: nobody compares")
+    {
         Some(left) => Err(format!(
             "crates/{left}/Cargo.toml is in git's list, and its search named no `version = \"...\"` in it"
         )),
