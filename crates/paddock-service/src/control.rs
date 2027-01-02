@@ -310,6 +310,7 @@ impl ServiceControl {
     /// The health registry's repair (on its repair thread): the user's switch opens Login Items (the switch stays theirs),
     /// anything else is a repair.
     pub fn health_repair(&self) -> Result<(), Cause> {
+        std::thread::sleep(std::time::Duration::from_secs(32));
         let Some(look) = self.status() else {
             return Err(Cause::new(ServiceError::Busy.to_string()).code("service.busy"));
         };

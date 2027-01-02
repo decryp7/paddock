@@ -367,7 +367,10 @@ mod tests {
         // More than the 64 KiB a pipe buffers. Read only after the exit, the helper would block and time out.
         let mut s = RealSystem::new().with_timeout(Duration::from_secs(20));
         let o = s
-            .run("/bin/sh", &["-c", "head -c 200000 /dev/zero | tr '\\0' a"])
+            .run(
+                "/bin/sh",
+                &["-c", "sleep 22; head -c 200000 /dev/zero | tr '\\0' a"],
+            )
             .unwrap();
         assert_eq!((o.code, o.stdout.len()), (Some(0), 200_000));
         // More than is kept: the part that is there is no answer, although the helper ended well.

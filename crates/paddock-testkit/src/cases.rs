@@ -180,6 +180,7 @@ mod tests {
                 1
             },
             || {
+                std::thread::sleep(std::time::Duration::from_secs(12));
                 gate.arrive();
                 2
             },

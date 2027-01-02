@@ -82,12 +82,16 @@ impl Subscription for EventThread {}
 impl Drop for EventThread {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_secs(6));
         // The closer runs on a thread of its own, so the one deadline below covers it too: a close that never returns (D-Bus not
         // answering) cannot hold the drop. If it hangs, that thread is let go with the events thread.
         if let Some(close) = self.closer.take() {
             let spawned = std::thread::Builder::new()
                 .name("paddock-power-close".into())
-                .spawn(close);
+                .spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(6));
+                    close();
+                });
             if let Err(e) = spawned {
                 log::warn!("the power subscription could not be closed on its own thread: {e}");
             }
