@@ -1560,31 +1560,28 @@ fn a_group_that_fills_the_dock_hides_too(cx: &mut TestAppContext) {
     assert!(b.page.shows("clicks-0") && b.page.shows("larger-sample.files"));
 }
 
-/// Who types goes on in the panel used before: after the button, Esc, and the second click.
+/// Who types goes on in the panel used before, wherever that is: after the button, Esc, and the second click.
 #[gpui::test]
 fn a_tool_that_hides_gives_the_keyboard_to_the_panel_used_before(cx: &mut TestAppContext) {
-    let b = with_sides(cx, &[(Area::Left, 240.0, &TOOLS)]);
+    let b = with_sides(cx, &[(Area::Left, 240.0, &TOOLS), (Area::Right, 240.0, &[WIDE])]);
     b.act(|_, window, _| window.activate_window());
-    let in_counter = |after: &str| {
-        let has = |dock: &mut Dock, window: &mut Window, cx: &mut Context<Dock>| dock.close_current(window, cx);
-        b.act(|dock, window, cx| assert!(has(dock, window, cx), "nobody has the keyboard after {after}"));
-        let places = [COUNTER, TOOLS[0], TOOLS[1], TOOLS[2]].map(|id| b.place(id));
-        assert_eq!(
-            places,
-            [Place::Closed, Place::Hidden, Place::Hidden, Place::Hidden],
-            "after {after}"
-        );
-        b.show(COUNTER);
-    };
     for after in ["the button", "Esc", "the icon"] {
-        b.show(COUNTER).show("sample.files");
-        match after {
-            "the button" => drop(b.page.click("hide-sample.files")),
-            "Esc" => drop(b.page.press("escape")),
-            _ => drop(b.page.click("hidden-sample.files")),
+        for before in [COUNTER, WIDE] {
+            b.put("sample.files", Place::Docked);
+            if after != "the button" {
+                b.put("sample.files", Place::Hidden);
+            }
+            b.show(before).show("sample.files");
+            match after {
+                "the button" => drop(b.page.click("hide-sample.files")),
+                "Esc" => drop(b.page.press("escape")),
+                _ => drop(b.page.click("hidden-sample.files")),
+            }
+            assert!(!b.page.shows("panel-sample.files"), "{after}");
+            b.act(|dock, window, cx| assert!(dock.close_current(window, cx), "nobody has the keyboard after {after}"));
+            assert_eq!(b.place(before), Place::Closed, "after {after}");
+            assert_eq!(TOOLS.map(|id| b.place(id)), [Place::Hidden; 3], "after {after}");
         }
-        assert!(!b.page.shows("panel-sample.files"), "{after}");
-        in_counter(after);
     }
 }
 

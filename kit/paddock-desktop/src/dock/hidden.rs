@@ -7,8 +7,7 @@ use gpui::component::IconName;
 use gpui::prelude::FluentBuilder;
 use gpui::theme::{Contrast, Theme};
 use gpui::{
-    Context, Div, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, SharedString, Styled, Window,
-    div, px,
+    Context, Div, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, SharedString, Styled, Window, div, px,
 };
 
 /// The width of a hidden panel that is shown for a moment, when it had none of its own.
@@ -97,7 +96,6 @@ impl Dock {
         let theme = Theme::get(cx);
         let edge = Edge::of(out.anchor.area);
         let size = px(edge.size(&out.anchor, &out.panel.read(cx).kind.sizes));
-        let whole = self.whole.clone();
         let flyout = div()
             .id("flyout")
             .debug_selector(|| "flyout".into())
@@ -113,13 +111,8 @@ impl Dock {
             .bg(theme.colors.surface_1)
             .border_color(theme.colors.border_strong)
             .when(theme.look.contrast == Contrast::Standard, |d| d.shadow_lg())
-            .on_mouse_down_out(cx.listener(move |dock, event: &MouseDownEvent, window, cx| {
-                // The icons at the edges do what belongs to them.
-                let is_at_edge = whole.get().contains(&event.position) && !dock.area.read(cx).bounds().contains(&event.position);
-                if !is_at_edge {
-                    dock.hide_flyout(window, cx);
-                }
-            }))
+            // Also at its own icon: a button lets a click go when what it does has changed since the press.
+            .on_mouse_down_out(cx.listener(|dock, _: &MouseDownEvent, window, cx| dock.hide_flyout(window, cx)))
             .on_key_down(cx.listener(|dock, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     dock.hide_flyout(window, cx);
@@ -166,9 +159,7 @@ impl Dock {
             .items_center()
             .gap(theme.space.s1)
             .bg(theme.colors.surface_1)
-            .border_color(theme.colors.hairline)
-            // A click between the icons is one elsewhere.
-            .on_mouse_down(MouseButton::Left, cx.listener(|dock, _, window, cx| dock.hide_flyout(window, cx)));
+            .border_color(theme.colors.hairline);
         let side = |strip: Div| strip.flex_col().w(px(STRIP)).h_full().py(theme.space.s1);
         let strip = match edge {
             Edge::Left => side(strip).border_r_1(),

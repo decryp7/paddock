@@ -31,8 +31,8 @@ use gpui::component::IconName;
 use gpui::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, InsertTarget, NodeId, PanelId, panel_handle};
 use gpui::text::t;
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, ModifiersChangedEvent,
-    ParentElement, Pixels, Render, SharedString, Styled, Subscription, WeakEntity, Window, canvas, div, px,
+    AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, ModifiersChangedEvent, ParentElement,
+    Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use hidden::Edge;
 use paddock_panels::MAX_POPOUTS;
@@ -41,7 +41,6 @@ use panel::{DockPanel, is_known};
 use rule::{Closed, LeftOut, Saved, SavedAway};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::cell::Cell;
 use std::rc::Rc;
 use tree::Anchor;
 
@@ -156,8 +155,6 @@ pub struct Dock {
     is_kept: bool,
     /// The hidden panel that is shown for a moment.
     flyout: Option<SharedString>,
-    /// Where the dock stands in the window, with the icons at its edges.
-    whole: Rc<Cell<Bounds<Pixels>>>,
     host: AnyWindowHandle,
     /// How often the keyboard came into a panel: the newest count is the panel used last.
     uses: u64,
@@ -290,7 +287,6 @@ impl Dock {
             drafts: Drafts::default(),
             is_kept: false,
             flyout: None,
-            whole: Rc::default(),
             host: window.window_handle(),
             uses: 0,
             grabbed: None,
@@ -909,7 +905,6 @@ impl Render for Dock {
             .child(self.area.clone())
             .child(self.sees_its_size(cx))
             .children(self.shown_hidden(cx));
-        let whole = self.whole.clone();
         let middle = div()
             .flex()
             .flex_1()
@@ -922,7 +917,6 @@ impl Render for Dock {
             .flex()
             .flex_col()
             .size_full()
-            .child(canvas(move |bounds, _, _| whole.set(bounds), |_, (), _, _| {}).absolute().inset_0())
             .child(middle)
             .children(self.icons(Edge::Bottom, cx))
             .children(self.dragging(cx))
