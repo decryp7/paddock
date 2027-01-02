@@ -397,6 +397,10 @@ impl PageDriver for ChromiumPage {
 }
 
 #[cfg(test)]
+#[path = "../../../../crates/chromium-driver/tests/it/support/pages.rs"]
+mod pages;
+
+#[cfg(test)]
 mod tests {
     // Used by the Unix-only fake-browser tests below.
     #[cfg(unix)]
@@ -1483,7 +1487,7 @@ mod tests {
         /// of the two the server hears first.
         fn serve() -> u16 {
             let went = (Mutex::new(false), std::sync::Condvar::new());
-            chromium_driver::pages::serve(move |path| {
+            pages::serve(move |path| {
                 let (gone, told) = &went;
                 match path {
                     "/late" => {
@@ -1508,8 +1512,8 @@ mod tests {
         #[test]
         fn the_late_page_is_answered_whichever_request_is_heard_first() {
             let port = serve();
-            assert!(chromium_driver::pages::ask(port, "/go").unwrap().ends_with("ok"));
-            assert!(chromium_driver::pages::ask(port, "/late").unwrap().ends_with("ok"));
+            assert!(pages::ask(port, "/go").unwrap().ends_with("ok"));
+            assert!(pages::ask(port, "/late").unwrap().ends_with("ok"));
         }
 
         /// The folder throwaway profiles go below, the renderers, a page over them and the cues it sent. The folder is first so

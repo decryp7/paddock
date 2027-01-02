@@ -58,7 +58,7 @@ fn renders_a_scripted_page_and_leaves_nothing_behind() {
     let Some(exe) = browser_or_skip() else {
         paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
     };
-    let port = chromium_driver::pages::serve(|_| PAGE.into());
+    let port = crate::pages::serve(|_| PAGE.into());
     let base = tempfile::tempdir().unwrap();
     let opts = LaunchOptions {
         accent: Some(0x2a7de1),
