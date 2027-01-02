@@ -1,6 +1,7 @@
 //! gRPC on one connection. The messages and the service stand here as generated code would write them.
 
 use crate::handover::{Conn, Who};
+use crate::work::{Ended, TwoSteps, Works};
 use bytes::Bytes;
 use http::uri::PathAndQuery;
 use hyper_util::rt::TokioIo;
@@ -22,6 +23,8 @@ const ECHO: &str = "/trial.Trial/Echo";
 const COUNT: &str = "/trial.Trial/Count";
 const TOUCH: &str = "/trial.Trial/Touch";
 const DRIP: &str = "/trial.Trial/Drip";
+const WORK: &str = "/trial.Trial/Work";
+const CANCEL: &str = "/trial.Trial/Cancel";
 const LARGE: &str = "/trial.Trial/Large";
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -47,6 +50,25 @@ pub struct Drip {
     pub items: u64,
     #[prost(uint32, tag = "2")]
     pub size: u32,
+}
+
+/// Asks for the two steps, or (`Cancel`) for their end.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Work {
+    #[prost(uint64, tag = "1")]
+    pub id: u64,
+    /// The planted faults: the work doesn't look whether somebody cancels; the work runs inside the call.
+    #[prost(bool, tag = "2")]
+    pub looks_away: bool,
+    #[prost(bool, tag = "3")]
+    pub in_the_call: bool,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct WorkEnd {
+    /// 1 finished, 2 cancelled. Anything else is not known. Of `Cancel`: 1 it was at work and has been asked to stop.
+    #[prost(uint32, tag = "1")]
+    pub how: u32,
 }
 
 /// How much the other end may send before we have read it.
@@ -109,6 +131,8 @@ pub struct Trial {
     /// How many items `Drip` has given to tonic.
     pub dripped: Arc<AtomicU64>,
     pub ask_back: Option<AskBack>,
+    pub works: Option<Works>,
+    pub two_steps: TwoSteps,
 }
 
 impl Trial {
@@ -157,6 +181,35 @@ impl Trial {
             std::fs::read(&asked.path).is_ok()
         };
         Ok(Response::new(Touch { could, ..asked }))
+    }
+
+    async fn work(self, request: Request<Work>) -> Result<Response<WorkEnd>, Status> {
+        let asked = request.into_inner();
+        let works = self
+            .works
+            .ok_or_else(|| Status::unimplemented("no work here"))?;
+        let steps = self.two_steps;
+        let ended = if asked.in_the_call {
+            let (_never, never) = tokio::sync::watch::channel(false);
+            steps.work(crate::work::Asked::from(never), false).await
+        } else {
+            let work = works.run(asked.id, |stop| steps.work(stop, !asked.looks_away));
+            work.await.map_err(Status::resource_exhausted)?
+        };
+        let how = match ended {
+            Ended::Finished => 1,
+            Ended::Cancelled => 2,
+            Ended::NotKnown => 0,
+        };
+        Ok(Response::new(WorkEnd { how }))
+    }
+
+    async fn cancel(self, request: Request<Work>) -> Result<Response<WorkEnd>, Status> {
+        let works = self
+            .works
+            .ok_or_else(|| Status::unimplemented("no work here"))?;
+        let how = u32::from(works.cancel(request.into_inner().id));
+        Ok(Response::new(WorkEnd { how }))
     }
 
     /// Items that each travel in a frame of their own.
@@ -243,6 +296,18 @@ impl tower::Service<http::Request<Body>> for Trial {
                 TOUCH => {
                     let method = tower::service_fn(move |r: Request<Touch>| this.clone().touch(r));
                     tonic::server::Grpc::new(ProstCodec::<Touch, Touch>::default())
+                        .unary(method, request)
+                        .await
+                }
+                WORK => {
+                    let method = tower::service_fn(move |r: Request<Work>| this.clone().work(r));
+                    tonic::server::Grpc::new(ProstCodec::<WorkEnd, Work>::default())
+                        .unary(method, request)
+                        .await
+                }
+                CANCEL => {
+                    let method = tower::service_fn(move |r: Request<Work>| this.clone().cancel(r));
+                    tonic::server::Grpc::new(ProstCodec::<WorkEnd, Work>::default())
                         .unary(method, request)
                         .await
                 }
@@ -353,6 +418,48 @@ impl Calls {
             .await?
             .into_inner()
             .could)
+    }
+
+    /// Asks for the work and waits for its end.
+    pub async fn work(&mut self, work: Work) -> Result<Ended, Status> {
+        self.ready().await?;
+        let codec = ProstCodec::<Work, WorkEnd>::default();
+        let path = PathAndQuery::from_static(WORK);
+        let end = self
+            .0
+            .unary(Request::new(work), path, codec)
+            .await?
+            .into_inner();
+        Ok(match end.how {
+            1 => Ended::Finished,
+            2 => Ended::Cancelled,
+            _ => Ended::NotKnown,
+        })
+    }
+
+    /// Asks the work `id` to stop, and waits at most `limit` for what the `waiting` call then says. Only the worker says "cancelled".
+    pub async fn cancel(
+        &mut self,
+        id: u64,
+        waiting: &mut tokio::task::JoinHandle<Result<Ended, Status>>,
+        limit: std::time::Duration,
+    ) -> Ended {
+        let asked = async {
+            self.ready().await?;
+            let codec = ProstCodec::<Work, WorkEnd>::default();
+            let path = PathAndQuery::from_static(CANCEL);
+            let work = Work {
+                id,
+                ..Work::default()
+            };
+            self.0.unary(Request::new(work), path, codec).await
+        };
+        let both = async { tokio::join!(asked, waiting) };
+        // Whether the cancel itself got through doesn't matter: the first call's answer is the truth.
+        match tokio::time::timeout(limit, both).await {
+            Ok((_, Ok(Ok(ended)))) => ended,
+            _ => Ended::NotKnown,
+        }
     }
 
     pub async fn drip(&mut self, items: u64, size: u32) -> Result<Streaming<Echo>, Status> {
