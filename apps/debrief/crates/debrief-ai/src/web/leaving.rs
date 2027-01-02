@@ -5,6 +5,7 @@
 //! 1. A part that [`super::privacy`] recognises (an address, a path, a key, a user name) is taken out.
 //! 2. So is a name that the loaded logs know, whatever it looks like, and a run of words that stands in an event and not in its template.
 //! 3. Of the rest, only what the short list in [`RULES`] names is harmless.
+//!    A sign that makes a name of a word (`@` and the like) belongs to it, so neither of them is harmless.
 //! 4. Everything else is [`Verdict::NotKnown`]: it stays here, and the user sees it and can let it go.
 
 use super::privacy::private_ranges;
@@ -301,16 +302,23 @@ fn verdict_of(core: &str, rules: Rules) -> Verdict {
     Verdict::NotKnown
 }
 
+/// Signs that make a name or a path of the word beside them: an account, a share, a home folder. Such a sign that touches its word is
+/// judged with it, so no list of words knows the two. One between spaces says nothing. In an address `/` only parts two words.
+fn makes_a_name(c: char, exit: Exit) -> bool {
+    matches!(c, '@' | '\\' | '$' | '~') || (c == '/' && exit == Exit::Text)
+}
+
 /// The ranges of `text` that are words (`Text`: between spaces, without the punctuation at their ends; `Address`: between separators).
 fn words(text: &str, exit: Exit) -> Vec<Range<usize>> {
+    let of_word = |c: char| c.is_alphanumeric() || makes_a_name(c, exit);
     match exit {
-        Exit::Text => words_between(text, char::is_whitespace),
-        Exit::Address { .. } => words_between(text, |c| !c.is_alphanumeric()),
+        Exit::Text => words_between(text, char::is_whitespace, of_word),
+        Exit::Address { .. } => words_between(text, |c| !of_word(c), of_word),
     }
 }
 
-/// The ranges of `text` between what `ends_word`, without the signs at their ends.
-fn words_between(text: &str, ends_word: impl Fn(char) -> bool) -> Vec<Range<usize>> {
+/// The ranges of `text` between what `ends_word`, from the first to the last sign that is `of_word`.
+fn words_between(text: &str, ends_word: impl Fn(char) -> bool, of_word: impl Fn(char) -> bool) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut start = None;
     for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
@@ -318,9 +326,9 @@ fn words_between(text: &str, ends_word: impl Fn(char) -> bool) -> Vec<Range<usiz
             (None, false) => start = Some(i),
             (Some(s), true) => {
                 let word = &text[s..i];
-                let inner = word.trim_matches(|c: char| !c.is_alphanumeric());
-                if !inner.is_empty() {
-                    let at = s + word.len() - word.trim_start_matches(|c: char| !c.is_alphanumeric()).len();
+                let inner = word.trim_matches(|c: char| !of_word(c));
+                if inner.contains(char::is_alphanumeric) {
+                    let at = s + word.len() - word.trim_start_matches(|c: char| !of_word(c)).len();
                     out.push(at..at + inner.len());
                 }
                 start = None;
@@ -350,7 +358,7 @@ fn runs(text: &str, exit: Exit) -> Vec<Run> {
     let mut out = Vec::new();
     // The signs that a word may hold: in an address every sign parts two words.
     let in_word = |c: char| exit == Exit::Text && matches!(c, '\'' | '’' | '-');
-    let all = words_between(text, |c| !c.is_alphanumeric() && !in_word(c));
+    let all = words_between(text, |c| !c.is_alphanumeric() && !in_word(c), char::is_alphanumeric);
     let plain = |r: &Range<usize>| text[r.clone()].chars().all(|c| c.is_alphabetic() || in_word(c));
     for five in all.windows(SENTENCE_WORDS) {
         if five.iter().all(plain) {
@@ -744,6 +752,58 @@ mod tests {
             assert!(report.any() && report.left_out()[0].starts_with("not known: "), "{report:?}");
         }
         assert!(!read_with("error: (timeout), \"server\"", Exit::Text, &[], false).any());
+    }
+
+    #[test]
+    fn a_sign_that_makes_a_name_stays_with_its_word() {
+        let address = Exit::Address { host: 0 };
+        let mut signs = 0;
+        for sign in (0..128u8).map(char::from).filter(|c| !c.is_alphanumeric()) {
+            for (exit, before, after) in [(Exit::Text, "error ", " timeout"), (address, "error/", "/timeout")] {
+                let name = matches!(sign, '@' | '\\' | '$' | '~') || (sign == '/' && exit == Exit::Text);
+                signs += usize::from(name);
+                for word in [
+                    format!("{sign}server"),
+                    format!("server{sign}"),
+                    format!("{sign}{sign}server"),
+                    format!("{sign}7"),
+                ] {
+                    let report = read_with(&format!("{before}{word}{after}"), exit, &[], false);
+                    let invisible = sign.is_control() && !sign.is_whitespace();
+                    assert_eq!(report.any(), name || invisible, "{word:?}: {report:?}");
+                    if name {
+                        let stays: String = report.staying().map(Segment::text).collect();
+                        assert_eq!(stays, word, "{report:?}");
+                    }
+                }
+                // Beside a name of the logs too, and when the sentences of the logs may go.
+                if name {
+                    let text = format!("{before}{sign}server the connection to the server");
+                    let report = read(&text, exit, &NamesInText::default(), &|_| InLogs::Found, RULES);
+                    let all = report.leaving_with_sentences().unwrap();
+                    assert!(all.contains("connection") && !all.contains(sign), "{all:?}");
+                    let report = read_with(&format!("{before}SRV1234{sign}server{after}"), exit, &["SRV1234"], false);
+                    assert!(!report.leaving().contains("server"), "{sign:?}: {report:?}");
+                }
+            }
+        }
+        assert_eq!(signs, 9);
+    }
+
+    #[test]
+    fn a_sign_between_spaces_says_nothing() {
+        for sign in ['@', '\\', '$', '~', '/'] {
+            for (text, leaves, stays) in [
+                (format!("timeout {sign} server"), "timeout server", vec![]),
+                (format!("timeout {sign} SRV1234"), "timeout", vec![("SRV1234", Verdict::LogName)]),
+                (format!("SRV1234 {sign} timeout"), "timeout", vec![("SRV1234", Verdict::LogName)]),
+                (format!("{sign} timeout"), "timeout", vec![]),
+                (format!("timeout {sign}"), "timeout", vec![]),
+            ] {
+                let report = read_with(&text, Exit::Text, &["SRV1234"], false);
+                assert_eq!((report.leaving().as_str(), staying(&report)), (leaves, stays), "{text}");
+            }
+        }
     }
 
     #[test]
