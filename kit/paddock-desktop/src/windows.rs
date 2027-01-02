@@ -340,7 +340,9 @@ fn closes_now(window: &mut Window, cx: &mut App) -> bool {
 /// As [`closes_now`], without a look at what it means for the program.
 fn closes_itself(window: &mut Window, cx: &mut App) -> bool {
     let agreed = Agreed::default();
-    let Some(mut asked) = asked(window, &agreed, cx) else { return true };
+    let Some(mut asked) = ask_parts(window, &agreed, cx) else {
+        return true;
+    };
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         while asked.await {
@@ -373,7 +375,7 @@ fn ask_again(window: AnyWindowHandle, agreed: &Agreed, cx: &mut App) -> Option<T
 }
 
 /// Asks one part of the window after the other. `None`: all of them let it close at once.
-fn asked(window: &mut Window, agreed: &Agreed, cx: &mut App) -> Option<Task<bool>> {
+fn ask_parts(window: &mut Window, agreed: &Agreed, cx: &mut App) -> Option<Task<bool>> {
     let handle = window.window_handle();
     let asks = cx.default_global::<Windows>().asks.get(&handle.window_id())?;
     let mut asks = asks.iter().map(|ask| ask.may.clone()).collect::<Vec<_>>().into_iter();
