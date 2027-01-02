@@ -7,6 +7,9 @@
 # is the hang guard (its slow-timeouts stop a test that hangs), as in ci.yml's test jobs, with the same setup actions. The inputs are the tool's
 # `run_test::INPUTS` (tests/it/run_test_workflow.rs holds the two equal); every input reaches a shell only through `env:`, checked first.
 #
+# With `package` (`./dev ci run-test --package <name>`) only the tests of the named packages are built, `-p <name>` instead of `--workspace`: one test
+# of Debrief writes 12.7 GB when all its programs are built for it (roadmap 2167). The run says so in its first lines.
+#
 # With `clippy` (`./dev ci run-test --clippy`) the job looks with Clippy instead of testing (roadmap 2086), on Linux, with the push check's own
 # arguments (`./dev ci clippy-args`), also for Windows once the image has cargo-xwin. The findings go out in the same artifact, as cargo's messages. No push and no landing reads it.
 #
@@ -15,8 +18,9 @@
 # tried on a branch, on each system, before a tag needs it. The
 # job names no signing or publishing secret and publishes nothing. The step `The release path was taken` fails a run that took another path.
 name: run-test
-# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
-run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51). It names the
+# system too: only the runs on Linux count against the limit there (roadmap 2163), and the list of runs doesn't show it otherwise.
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} {1} [dispatch {2}]', github.workflow, github.event.inputs.os, github.event.inputs.dispatch_id) || '' }}
 
 on:
   workflow_dispatch:
@@ -61,6 +65,10 @@ on:
         default: ""
       clippy:
         description: "Instead of tests, on linux: Clippy over these packages of the workspace, with a space between two, or * for all of them."
+        required: false
+        default: ""
+      package:
+        description: "Build the tests of these packages of the workspace only, with a space between two. Empty: the whole workspace."
         required: false
         default: ""
       dispatch_id:
@@ -108,7 +116,7 @@ jobs:
         os: ["${{ inputs.os == 'windows' && 'windows-latest' || inputs.os == 'macos' && 'macos-latest' || 'ubuntu-latest' }}"]
     runs-on: ${{ matrix.os }}
     # One image for every workspace, as for the apps in ci.yml.
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v6' || '' }}
     # A hang backstop only, never a speed limit (ER-12): the nextest `ci` profile stops each hung test; N iterations of a slow test may
     # take hours, and --max of the command bounds the wait.
     timeout-minutes: 300
@@ -125,6 +133,7 @@ jobs:
       FILTER: ${{ inputs.filter }}
       STRESS: ${{ inputs.stress }}
       CLIPPY: ${{ inputs.clippy }}
+      PACKAGE: ${{ inputs.package }}
       # Root in the Linux container: Chromium needs the opt-in to start without its sandbox, as in ci.yml and debrief.yml (ignored when not root).
       PADDOCK_BROWSER_NO_SANDBOX: "1"
       DEBRIEF_BROWSER_NO_SANDBOX: "1"
@@ -215,6 +224,9 @@ jobs:
             :*|*:linux) ;;
             *) echo "::error::Clippy runs on linux, not on $OS. Next: start it again with linux"; exit 1;;
           esac
+          # Each word becomes `-p <word>` of cargo.
+          case " $PACKAGE" in *[!A-Za-z0-9_\ -]*|*' -'*) echo "::error::package '$PACKAGE' is no list of package names. Next: pass the name from a Cargo.toml, e.g. paddock-proc"; exit 1;; esac
+          if [ -n "$CLIPPY" ] && [ -n "$PACKAGE" ]; then echo "::error::both clippy and package are given. Next: name the packages in clippy"; exit 1; fi
           if [ -n "$CLIPPY" ] && [ -n "$FILTER" ]; then echo "::error::both clippy and filter are given. Next: pass one of them"; exit 1; fi
           if [ -z "$FILTER$CLIPPY" ]; then echo "::error::filter is empty. Next: name the test, e.g. test(=module::tests::name)"; exit 1; fi
           # A measurement branch may lack the guards that it measures: it never runs on the user's own Mac (the first step), and elsewhere `dev`
@@ -389,13 +401,22 @@ jobs:
           [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
           mkdir -p "$RUNNER_TEMP/run-test-results"
           # The workspace's build flags from its contract (`nextestArgs`), the ones CI's leg of
-          # the workspace builds with (ER-62: run 10955 built crates without --all-features); a selection over the whole workspace, as CI's.
+          # the workspace builds with (ER-62: run 10955 built crates without --all-features); a selection over the whole workspace, as CI's, unless
+          # packages are named: one test of Debrief writes 12.7 GB when everything is built for it (roadmap 2167).
           args=$("${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-args --workspace "$WORKSPACE") || exit 1
           read -ra nextest_args <<< "$args"
           tool=$("${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" self hash | sed -n 's/^embedded //p')
           whose="the branch's own tool $tool (${OWN_TOOL:-no reason was passed})"
           [ -z "${PADDOCK_DEV_EXACT_HASH:-}" ] || whose="main's tool $tool"
           echo "::notice::run-test: ./dev is $whose"
+          only=; scope=(--workspace)
+          if [ -n "$PACKAGE" ]; then
+            read -ra names <<< "$PACKAGE"
+            scope=(); for name in "${names[@]}"; do scope+=(-p "$name"); done
+            only="only $PACKAGE of $WORKSPACE was built for it. Features can differ from a landing's build, so this run counts for no landing"
+          fi
+          # what is built: chosen
+          if [ -n "$only" ]; then echo "::notice::run-test: $only"; fi
           echo "::notice::run-test: $FILTER, each test $STRESS time(s), in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), build flags: ${args:-none}"
           # A report of an earlier run on this host must never be taken for this run's: remove it first.
           rm -f target/nextest/ci/junit.xml
@@ -405,7 +426,7 @@ jobs:
           set -o pipefail
           # What this system builds, in nextest's own words: `ci run-test --new` tells a test that is not built or ignored here from one that is
           # missing. `ci step` writes no line of its own to this output.
-          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests, the list" --kind compile -- cargo nextest list --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked -E "$FILTER" --message-format json > "$RUNNER_TEMP/run-test-results/listed.json" || { echo "::error::run-test: cargo nextest list failed. Next: read the build error above"; exit 1; }
+          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests, the list" --kind compile -- cargo nextest list "${scope[@]}" ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked -E "$FILTER" --message-format json > "$RUNNER_TEMP/run-test-results/listed.json" || { echo "::error::run-test: cargo nextest list failed. Next: read the build error above"; exit 1; }
           # The list above has all that the filter takes, so the report can name what the user's own Mac leaves out. The filter stands alone there
           # first: one whose brackets don't match has failed by now and can't open the ones here.
           [ -z "$MAY_RUN" ] || FILTER="($FILTER) & ($MAY_RUN)"
@@ -418,7 +439,7 @@ jobs:
           esac
           # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
           # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
-          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests" --kind test ${rights[@]+"${rights[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests" --kind test ${rights[@]+"${rights[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run "${scope[@]}" ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`

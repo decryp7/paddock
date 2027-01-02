@@ -13,6 +13,24 @@ use std::time::SystemTime;
 /// opens with it too); elsewhere a plain open is enough. The error says what failed and is for the caller to report: a caller whose
 /// behaviour depends on the time (an eviction order, an age) must not discard it.
 pub fn set_modified(path: &Path, time: SystemTime) -> std::io::Result<()> {
+    open(path)?.set_modified(time)
+}
+
+/// Sets when `path`, a folder or a file, came into being: for a test of what goes by that. Linux lets nobody set it.
+///
+/// # Errors
+/// As [`set_modified`].
+#[cfg(all(any(test, feature = "test-support"), any(target_os = "macos", windows)))]
+pub fn set_created(path: &Path, time: SystemTime) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    use std::os::darwin::fs::FileTimesExt as _;
+    #[cfg(windows)]
+    use std::os::windows::fs::FileTimesExt as _;
+    open(path)?.set_times(std::fs::FileTimes::new().set_created(time))
+}
+
+/// Opens `path` so that its times can be set (see [`set_modified`]).
+fn open(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(windows)]
     let file = {
         use std::os::windows::fs::OpenOptionsExt;
@@ -25,7 +43,7 @@ pub fn set_modified(path: &Path, time: SystemTime) -> std::io::Result<()> {
     };
     #[cfg(not(windows))]
     let file = std::fs::File::open(path);
-    file.and_then(|f| f.set_modified(time))
+    file
 }
 
 #[cfg(test)]

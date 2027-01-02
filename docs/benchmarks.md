@@ -1527,7 +1527,7 @@ Not benchmarks, though the names suggest it:
 |---|---|---|---|
 | [`debrief-bench.yml`](../.gitea/workflows/debrief-bench.yml) | `bench`: `cargo bench -p debrief-core --bench engine -- --quick` | Push to main touching `debrief-core`, `debrief-store-duck` or `debrief-store-worker`; nightly at 22:03 local (UTC+8; [ci-schedules.md](ci-schedules.md)); dispatch | Artifact `criterion-report` |
 | `debrief-bench.yml` | `store-bench`: `bench` and `bench_reads` at 10M events (report only), and the worker memory tests with 20 copies | Nightly and dispatch (skipped while main has not changed since the last green night) | Job log only |
-| [`debrief.yml`](../.gitea/workflows/debrief.yml) | `rust-test`, step "Memory budget": `analysis_memory` (release, Linux, `continue-on-error`) | Every run | Job log |
+| [`debrief.yml`](../.gitea/workflows/debrief.yml) | `rust-test`, step "Memory budget": `analysis_memory` (release, Linux) | Every run | Job log |
 | `debrief.yml` | `tauri-smoke`, steps "Start-up benchmark" on macOS (enforced) and Linux (report only) | Nightly 00:30 and dispatch | Artifact `startup-timings-<os>` |
 | `ci.yml` and each app's gates | nextest runs the memory tests that are not ignored (Debrief `memory.rs`, `worker.rs`, profile `perf.rs` in debug) | Every run | Job log |
 | [`bench-nightly.yml` template](../.gitea/workflow-templates/bench-nightly.yml) | `paddock-bench check` against `bench/budgets.toml` and the previous night | Not used by any app | — |
@@ -1537,7 +1537,7 @@ Not benchmarks, though the names suggest it:
 | Budget | Value | Owner | Enforced by |
 |---|---|---|---|
 | Debrief store worker importing | ≤ 768 MB (hard cap 2 GB); low-memory mode about 400 MB | Debrief [ADR 0014](../apps/debrief/docs/adr/0014-database-first-engine.md) §2, [ADR 0031](../apps/debrief/docs/adr/0031-performance-settings.md) | `memory.rs`, `worker.rs` (CI) |
-| Debrief worker idle and querying | ≤ 300 MB. The tests allow 320 MB on Linux and 630 MB on macOS | Debrief ADR 0014 §2; release-1.1.1 note | `worker.rs` (CI), `analysis_memory.rs` (CI, non-blocking), `bench_reads.rs` (`DEBRIEF_BENCH_STRICT=1` only) |
+| Debrief worker idle and querying | ≤ 300 MB. The tests allow 320 MB on Linux and 630 MB on macOS | Debrief ADR 0014 §2; release-1.1.1 note | `worker.rs` (CI), `analysis_memory.rs` (CI), `bench_reads.rs` (`DEBRIEF_BENCH_STRICT=1` only) |
 | Debrief interactive operation | < 0.5 s cold | Debrief ADR 0010, 0014 | `bench_reads.rs` with `STRICT` only; not in CI |
 | Debrief import throughput | ≥ 218k events/s (3 × the spike) | Debrief ADR 0014 §2 | **nothing** |
 | Debrief app process at 10M | < 250 MB | Debrief ADR 0014 §2 | **nothing** |
@@ -5596,6 +5596,8 @@ Whether a push gets slower when git shows gitleaks everything (`--text`, no rena
 - **Found in the history:** 18 places before, 24 now, none lost. The new ones are made-up values in tests whose files were moved, and one more line of a place that was known.
 - **`--tree` through a commit of its own** (30 December 2026, roadmap 1786, today's tree with 16,347 files, 3 rounds in turns, 1-minute load 44): 4.8, 8.8, 11.4 s; before, as a folder, 10.0, 11.3, 9.3 s.
   At that load the difference is within the spread: it is no slower.
+- **The finished files at a push** (2 January 2027, roadmap 2170, a branch of 35 commits, 3 rounds in turns, 1-minute load 20): only the commits 2.7, 0.7, 0.7 s (0.8 s of processor time); with
+  the files that they changed (`--changed-files`) 1.5, 1.3, 1.3 s (1.8 s); with every file (`--tree`) 5.1, 5.0, 5.8 s (24 s). So a push reads the changed files whole, and CI reads all.
 
 ## What a build waits for while the clean removes its folder (2026-12-25, disk-daily-clean)
 
@@ -5966,3 +5968,33 @@ other job ran on Windows; each run started after the one before it had ended.
 - **Same results:** every check said the same both times.
 - **What holds it back now:** the three licence lists use most of the processors for about 25 s, and the checks that run tests wait for room meanwhile (`ci-run-golden` 41 s with that wait, 6 s without).
 - **Not measured:** a changed file whose compile result isn't in sccache yet; the warm-up, in the old order, took 274 s with up to 12 compilers.
+
+## The long tests of a removal and the 13,000 names of git on Windows (2027-01-02, roadmap 2025)
+
+Seconds in the job `paddock-dev (windows-latest)`, from the logs of two landings. Run 15683 is before the change (a stop at 900 s was 13 s away), 15873 after it. The machine also works for
+other jobs, so the last three tests, which nobody changed, show how much faster it was by itself: 1.3 to 2.1 times.
+
+| Test | 15683 | 15873 | times faster |
+|---|---|---|---|
+| `a_removal_that_stops_after_any_step_is_finished_by_a_later_one` | 865 | 268 | 3.2 |
+| `build_after_a_removal_that_stopped_makes_the_right_program` | 887 | 284 | 3.1 |
+| `tree_every_path_has_a_key_of_its_own_that_git_takes` | 820 | 1.6 | 510 |
+| `build_in_an_untouched_folder_starts_nothing` (new) | – | 29 | – |
+| unchanged: `a_config_that_only_names_the_build_folder_does_not_change_the_hash` | 488 | 383 | 1.3 |
+| unchanged: `a_library_without_a_server_goes_the_whole_way` | 403 | 233 | 1.7 |
+| unchanged: `each_question_keeps_the_folder_also_when_it_has_no_answer` | 355 | 171 | 2.1 |
+
+So the two removal tests need about half of their time, not a third, when the machine is equally busy: one run each, no series.
+
+## What the package tests and the repair tests write on Linux (2027-01-02, roadmap 2168)
+
+Single runs on CI's Linux machine, one each, before (79f3c57db4) and after (69b5dfe236). Written is `WrittenBytes` of the step "Tests" in the job's record: what its programs handed to the
+system, pipes included, without the linker and the cache's server.
+
+| Tests | written before | after | seconds before | after | runs |
+|---|---|---|---|---|---|
+| nine of `paddock-bundle` (`deb::`) | 14.46 GB | 1.28 GB | 122 | 53 | 15927, 15931 |
+| seven of `paddock-dev` (`front_repair::`) | 7.30 GB | 1.63 GB | 22 | 16 | 15935, 15940 |
+
+- **Why:** the test program that is packed is linked without symbols on Linux; the stand-in for the compiler gives the tool a second name instead of copying it.
+- **Not measured:** the kit's step "Tests of the bundler" (AppImages of the same program); macOS and Windows, where nothing changed but one copy more per test of the repair on macOS.

@@ -1268,7 +1268,7 @@ fn tree_every_named_whole_tree_walker_is_a_test_that_exists() {
 /// from and the entry doesn't know would leave a stale list unseen until the night. For each app with a `notices` block: every `Cargo.toml` its
 /// programs are built from, the lock file, what the block names, the accepted licences, the script with what it imports, and the step itself.
 #[test]
-fn tree_every_file_a_licence_list_is_made_from_makes_its_entry_due() {
+fn graph_every_file_a_licence_list_is_made_from_makes_its_entry_due() {
     use paddock_dev::generators;
     let reg = generators::load(&root()).unwrap_or_else(|e| panic!("{e:?}"));
     let history = GitHistory::new(root());

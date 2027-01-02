@@ -94,11 +94,10 @@ fn c186_is_registered_and_listed() {
     );
     let gates = std::fs::read_to_string(root.join("docs/gates.toml")).unwrap();
     let t: toml::Table = gates.parse().unwrap();
-    let still_report_only = t["report_only"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e["id"].as_str() == Some("C186"));
+    // Without an entry the register has no such list at all.
+    let still_report_only = t
+        .get("report_only")
+        .is_some_and(|list| list.as_array().unwrap().iter().any(|e| e["id"].as_str() == Some("C186")));
     assert!(
         !still_report_only,
         "C186 is blocking since run 9910: its [[report_only]] entry in docs/gates.toml must be gone"

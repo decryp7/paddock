@@ -63,7 +63,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     defaults:
       run:
         working-directory: .
@@ -143,7 +143,7 @@ jobs:
     if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     env:
       # The store tests run at the app's own thread counts (debrief-store-duck tests/common::test_options), also by hand: a fault of these numbers
       # shows only here.
@@ -218,11 +218,8 @@ jobs:
 
       # The analyses' memory budget (ADR 0014) is the shipped worker's: measured on a release build, Linux only
       # (DuckDB's jemalloc is the allocator there; the test skips itself in debug builds).
-      # Non-blocking until Debrief 1.2 WP D-0 (user decision 2026-10-27): since the permanent entity catalogue the peak is
-      # about 338 MB against 315 and `compare` runs out of DuckDB memory at 64 MB (bisected to the catalogue, already in 1.1.1).
-      # The test still runs and its failure shows as a warning (exit 0), but a build that broke or no test run ends the step red (7)
-      # or not measured (6): `./dev ci nextest-exit` turns nextest's exit code into that, so the step has no `continue-on-error` (rule
-      # 113, user decision 288). D-0 fixes the catalogue's memory and makes it a gate.
+      # The step blocks. Its test keeps to the 300 MB of ADR 0014 since D-0 (7b252baf7e). `./dev ci nextest-exit` tells a failed test (5)
+      # from a build that broke (7) and a run without tests (6).
       - name: Memory budget
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
         env:
@@ -257,7 +254,7 @@ jobs:
     if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -329,7 +326,7 @@ jobs:
     if: github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.rust-test.result == 'success' && needs.plugin-sdk.result == 'success'
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     defaults:
       run:
         working-directory: .

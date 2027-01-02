@@ -48,9 +48,11 @@ fn write_record(file: &Path, line: &str) -> Result<(), String> {
 
 /// The scope line (`plan scope: {json}`) that run `run`'s plan job saved in its `plan-record` artifact ([`save_scope`]): `Ok(None)` when
 /// the run has no such artifact, or a record without the line (a run made before it was kept there). `Err` when the artifact cannot be
-/// read.
+/// read, or when the server has no such run.
 pub fn scope_of_run(client: &mut Client, run: u64) -> Result<Option<String>, String> {
-    let arts = client.run_artifacts(run, ARTIFACT_NAME)?.unwrap_or_default();
+    let arts = client
+        .run_artifacts(run, ARTIFACT_NAME)?
+        .ok_or_else(|| format!("the server has no run {run}"))?;
     let Some(a) = arts.iter().find(|a| a.name == ARTIFACT_NAME && !a.expired) else {
         return Ok(None);
     };

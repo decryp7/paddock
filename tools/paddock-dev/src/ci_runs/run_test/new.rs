@@ -1660,6 +1660,7 @@ pub(super) mod tests {
             os: Os::Linux,
             workspace: ws.into(),
             clippy: None,
+            packages: crate::clippy_forms::Packages::All,
             filter: "test(x)".into(),
             stress: 1,
             rehearsal: false,
