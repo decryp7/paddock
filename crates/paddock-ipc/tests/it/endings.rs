@@ -11,6 +11,10 @@ use paddock_ipc::testing::endings::ratchet::Ratchet;
 use paddock_ipc::testing::endings::{
     self, Fault, Outcome, Scenario, failure_text, ipc, judge, run_all,
 };
+use paddock_jobs::time::Clock;
+use std::io::Read;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 fn kinds(faults: &[Fault]) -> Vec<&'static str> {
     faults.iter().map(Fault::kind).collect()
@@ -64,6 +68,59 @@ fn the_reference_ends_an_unread_close_right_when_the_endpoint_reacts_before_the_
     .expect("applies");
     let faults = judge(&observed, &expect);
     assert!(faults.is_empty(), "{faults:?}\n{:?}", observed.log);
+}
+
+/// Run 15855: the send that waited got its place just before the clock moved, and the next one waited with a limit of its own,
+/// which nobody let pass. Here the peer's side reads until that place is free, and the sender goes on only when the clock has
+/// moved. The scenario must still end, with a later send as the one that stalls.
+#[test]
+fn a_send_that_gets_its_place_just_before_the_clock_moves_leaves_the_next_one_to_stall() {
+    let (held, holds) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (hold, count) = (held.clone(), holds.clone());
+    let order = ipc::StallOrder {
+        after_push: Box::new(move |clock| {
+            if hold.load(Ordering::SeqCst) && clock.monotonic().is_zero() {
+                count.fetch_add(1, Ordering::SeqCst);
+                while clock.monotonic().is_zero() {
+                    std::thread::yield_now();
+                }
+            }
+        }),
+        before_clock_moves: Box::new(move |peer, clock| {
+            held.store(true, Ordering::SeqCst);
+            let mut read = Vec::new();
+            let mut some = [0u8; 4096];
+            while clock.pending() > 0 {
+                let n = peer.read(&mut some).expect("the owner has more to send");
+                assert!(n > 0, "the owner ended before its send got a place");
+                read.extend_from_slice(&some[..n]);
+            }
+            read
+        }),
+    };
+    let report = endings::conclude(
+        "ipc-host",
+        Scenario::Stall,
+        &Applicability::none(),
+        endings::PRECONDITION_VERDICT,
+        ipc::logged(|| ipc::stall(order)),
+    );
+    // Only what the ratchet lists for this scenario may be wrong with the end: no hang.
+    let mut ratchet = Ratchet::load_from(env!("CARGO_MANIFEST_DIR")).expect("the ratchet file");
+    ratchet
+        .entries
+        .retain(|e| e.endpoint == "ipc-host" && e.scenario == Scenario::Stall.name());
+    if let Err(e) = ratchet.check("ipc-host", std::slice::from_ref(&report)) {
+        panic!("{e}\n\n{}", failure_text(std::slice::from_ref(&report)));
+    }
+    assert_eq!(
+        holds.load(Ordering::SeqCst),
+        1,
+        "one send got its place while the clock stood still"
+    );
 }
 
 #[test]

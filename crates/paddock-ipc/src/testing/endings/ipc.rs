@@ -536,40 +536,107 @@ fn peer_scenario(scenario: Scenario) -> Result<(Observed, Expect), &'static str>
             o.hung = hung;
             Ok((o, Expect::optional_reason()))
         }
-        Scenario::Stall => {
-            let clock = FakeClock::new();
-            let (x, mut y) = endpoint::pair().map_err(|_| "no pair")?;
-            let mut opts = PeerOptions::new("owner");
-            opts.clock = Arc::new(clock.clone());
-            opts.write_queue = 2;
-            opts.write_stall = Duration::from_secs(30);
-            let owner = Peer::start(Connection::raw(x, limit), Arc::new(crate::NoCalls), opts)
-                .map_err(|_| "no peer")?;
-            let o2 = owner.clone();
-            // Pushes to a peer that reads nothing until the queue is full and a send waits for room on the clock.
-            let sender = std::thread::spawn(move || {
-                let mut last = Ok(());
-                for _ in 0..4096 {
-                    last = o2.push(vec![7u8; 256 << 10]);
-                    if last.is_err() {
-                        break;
-                    }
-                }
-                last
-            });
-            if !clock.wait_for_pending(1, GUARD) {
-                return Err("the send never stalled");
-            }
-            clock.advance(Duration::from_secs(30));
-            let result = sender.join().ok();
-            let raw = read_to_end(&mut y, READ_GUARD);
-            let mut o = observed(raw, limit);
-            o.hung = result.is_none();
-            // The reason may be unsent (the peer was not reading); the end must still be orderly.
-            Ok((o, Expect::optional_reason()))
-        }
+        Scenario::Stall => stall(StallOrder::default()),
         _ => Err("not a peer scenario"),
     }
+}
+
+/// The size of one push to a peer that reads nothing: larger than what the OS takes at once.
+const UNREAD_PUSH: usize = 256 << 10;
+/// The outgoing queue of an owner whose peer reads nothing: small, so the third push waits for room.
+const UNREAD_QUEUE: usize = 2;
+/// How long a send of these rigs may wait for room, on the fake clock.
+const UNREAD_STALL: Duration = Duration::from_secs(30);
+
+/// An owner with a small queue on a fake clock, and the peer's raw side, which nobody reads yet.
+fn unread_owner() -> Result<(FakeClock, Peer, Stream), &'static str> {
+    let clock = FakeClock::new();
+    let (x, y) = endpoint::pair().map_err(|_| "no pair")?;
+    let mut opts = PeerOptions::new("owner");
+    opts.clock = Arc::new(clock.clone());
+    opts.write_queue = UNREAD_QUEUE;
+    opts.write_stall = UNREAD_STALL;
+    let owner = Peer::start(
+        Connection::raw(x, FrameLimit::default()),
+        Arc::new(crate::NoCalls),
+        opts,
+    )
+    .map_err(|_| "no peer")?;
+    Ok((clock, owner, y))
+}
+
+/// Pushes until one fails, on a thread of its own; `after_push` runs after each push that got its place.
+fn push_until_refused(
+    owner: &Peer,
+    after_push: impl Fn() + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let owner = owner.clone();
+    std::thread::spawn(move || {
+        while owner.push(vec![7u8; UNREAD_PUSH]).is_ok() {
+            after_push();
+        }
+    })
+}
+
+/// Whether `thread` ended, waiting at most [`GUARD`] for it. Each time it waits on `clock`, the clock moves on by `step`: a
+/// send that got its place leaves the next one to wait with a limit of its own, so one step is not always enough.
+fn ends_on_clock(thread: &std::thread::JoinHandle<()>, clock: &FakeClock, step: Duration) -> bool {
+    let guard = std::time::Instant::now() + GUARD;
+    while !thread.is_finished() {
+        if clock.pending() > 0 {
+            clock.advance(step);
+        } else if std::time::Instant::now() >= guard {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
+}
+
+/// What a test puts between two steps of [`stall`], to make an order that a busy machine can produce. By default nothing.
+pub struct StallOrder {
+    /// Runs on the sender after each push that got its place.
+    pub after_push: Box<dyn Fn(&FakeClock) + Send>,
+    /// Runs once, when a send waits on the clock and before the clock first moves. It may read from the peer's side; it
+    /// returns what it read.
+    pub before_clock_moves: Box<dyn FnOnce(&mut Stream, &FakeClock) -> Vec<u8>>,
+}
+
+impl Default for StallOrder {
+    fn default() -> Self {
+        StallOrder {
+            after_push: Box::new(|_| ()),
+            before_clock_moves: Box::new(|_, _| Vec::new()),
+        }
+    }
+}
+
+/// [`Scenario::Stall`]: an owner pushes to a peer that reads nothing until a send has waited its whole limit for room.
+///
+/// # Errors
+/// The rig could not be set up, or no send ever waited.
+pub fn stall(order: StallOrder) -> Result<(Observed, Expect), &'static str> {
+    let (clock, owner, mut y) = unread_owner()?;
+    let on_sender = clock.clone();
+    let after_push = order.after_push;
+    let sender = push_until_refused(&owner, move || after_push(&on_sender));
+    if !clock.wait_for_pending(1, GUARD) {
+        return Err("the send never stalled");
+    }
+    let mut read = (order.before_clock_moves)(&mut y, &clock);
+    clock.advance(UNREAD_STALL);
+    let hung = !ends_on_clock(&sender, &clock, UNREAD_STALL);
+    if hung {
+        // Reading would make room for a sender that goes on, and never come to an end.
+        owner.close();
+    }
+    let mut raw = read_to_end(&mut y, READ_GUARD);
+    read.append(&mut raw.bytes);
+    raw.bytes = read;
+    let mut o = observed(raw, FrameLimit::default());
+    o.hung = hung;
+    // The reason may be unsent (the peer was not reading); the end must still be orderly.
+    Ok((o, Expect::optional_reason()))
 }
 
 /// Reads the raw stream of `conn` to its end (for a caller that holds a connection).
