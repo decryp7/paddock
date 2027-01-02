@@ -67,6 +67,30 @@ Machines: "Mac mini" is the M4 Pro, 14 cores, 64 GB, shared with other agents' b
 Read the numbers as indications and compare only within one run's A/B. Results recorded before the template existed miss
 some fields; "n/s" means the source does not state them.
 
+### 2027-01-02, profile operations on Linux, release build (branch `feat/debrief-test-clocks`, roadmap 1115 and 2179)
+
+- **Commit:** badb6a1ae5, measured on `measure/debrief-profile-release` (0de0196322), which adds only the step to `run-test.yml`; CI run 16097
+- **Why:** the budgets are asserted only in this build from now on, and until now there were only numbers from Apple silicon
+- **Machine:** the Linux runner, in the image `paddock-ci:v6`; it did other work too (1-minute load 47 at the start of the job)
+- **Command:** `cargo nextest run --locked --profile bench --release -p debrief-profile --test it --no-tests=fail --no-capture perf::`
+- **Data:** 1,000,000 samples, 50,000 functions, 1,187,069 stack nodes, 16 threads; one run
+
+| Operation | Time | Budget | Budget / time |
+|---|---|---|---|
+| Build the profile | 122.7 ms | 1000 ms | 8 |
+| Hotspots, cold | 174.8 ms | 1000 ms | 5.7 |
+| Hotspots, warm | 78.3 ms | 400 ms | 5.1 |
+| Hotspots by type | 73.5 ms | 400 ms | 5.4 |
+| Flame graph layout with search | 45.0 ms | 300 ms | 6.7 |
+| Inverted flame graph | 27.1 ms | 500 ms | 18 |
+| Call tree top level and hot path | 0.9 ms | 100 ms | 111 |
+| Rebuild with range and just my code | 166.6 ms | 1000 ms | 6.0 |
+| Thread timeline | 3.6 ms | 100 ms | 28 |
+| Function diff | 280.0 ms | 1500 ms | 5.4 |
+| Findings with a baseline | 356.1 ms | 2000 ms | 5.6 |
+
+The step costs the daily run about 14 s: 7.5 s to build, because the memory budget before it has built most of it, and 1.4 s for the test.
+
 ### 2027-01-01, timeline: 50 lanes of 1,000 bars in one GPUI frame (branch `feat/debrief-first`, roadmap 1115 and 2072)
 
 - **Commit:** the kit at fd9f46b34a; a measuring program outside the repository, kept with the notes of the branch
