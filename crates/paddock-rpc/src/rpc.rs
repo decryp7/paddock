@@ -421,7 +421,7 @@ struct Place(#[allow(dead_code, reason = "it is held, not read")] Arc<Permit>);
 pub struct Wire {
     pub streams: u32,
     pub windows: Windows,
-    /// All fields of a request's head together; HTTP/2's library takes 16 MiB without it.
+    /// All fields of a request's head together; hyper takes 16 KiB without it, h2 alone 16 MiB.
     pub head: Option<u32>,
     /// How long a connection may live, and how long its last calls may then still take.
     pub session: Option<(Duration, Duration)>,
