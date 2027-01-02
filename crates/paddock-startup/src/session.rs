@@ -404,8 +404,7 @@ fn run(shared: &Shared) {
             std::mem::take(&mut q.pending).into_iter().collect()
         };
         // A bug in a write must not end the autosave for the rest of the run.
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shared.store.apply(&batch)));
+        let result = paddock_log::caught(|| shared.store.apply(&batch));
         let mut q = lock(&shared.queue);
         q.writing = false;
         q.batches += 1;

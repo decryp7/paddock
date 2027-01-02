@@ -60,6 +60,8 @@ pub use email::{EMAIL, mask_emails};
 pub use error::{LogError, Result};
 pub use files::{DailyFiles, LineSink, StdoutSink, TOTAL_CAP_BYTES};
 pub use install::{LogConfig, LogHandle, Logging};
+/// Runs work whose fault the program survives: the log has it, and the next start doesn't hear of a crash.
+pub use paddock_jobs::caught;
 pub use panic::{CrashMarker, MAX_BACKTRACE, MarkerError, bounded_lines, payload_message};
 pub use redact::{
     Hook, MAX_MESSAGE, MAX_TRUSTED_VALUE, MAX_VALUE, Redact, Redactor, SECRET, fingerprint,

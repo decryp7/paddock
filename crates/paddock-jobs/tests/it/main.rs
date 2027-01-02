@@ -3,6 +3,7 @@
 
 mod common;
 
+mod caught;
 mod eta;
 mod hash;
 mod journal;
