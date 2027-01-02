@@ -385,3 +385,49 @@ fn a_session_without_a_window_is_listed() {
     life.has_no_window(number);
     assert_eq!(lists(&life), []);
 }
+
+const SAVES_IN: &str = "DEBRIEF_TEST_SAVES_IN";
+
+/// What the program of the next test does: it saves again and again until it is killed. Without the folder in its environment it does nothing.
+#[test]
+fn saves_until_it_is_killed() {
+    let Some(data) = std::env::var_os(SAVES_IN) else { return };
+    let life = Lifecycle::begin(Some(data.into()), false);
+    // So many that it is killed long before, and ends by itself if nobody kills it.
+    for n in 0..20_000 {
+        save(&life, MAIN, &n.to_string());
+    }
+}
+
+/// A real kill, on each system: the next start sees that the last one broke off, and opens what was saved last, whole.
+#[test]
+fn what_a_killed_debrief_had_open_opens_again() {
+    paddock_testkit::only_on_ci!("kills a program of its own");
+    let d = TempDir::new("sessions-killed");
+    let mut debrief = paddock_proc::command(std::env::current_exe().unwrap());
+    debrief
+        .args(["lifecycle::sessions::tests::saves_until_it_is_killed", "--exact"])
+        .env(SAVES_IN, &d.0)
+        // A killed program leaves a cut coverage file, which would fail the measurement.
+        .env("LLVM_PROFILE_FILE", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .stdout(std::process::Stdio::null());
+    let mut debrief = debrief.spawn().unwrap();
+    let file = SessionStore::new(d.0.clone()).file(Number(1));
+    let saved = || {
+        let name = ProjectFile::load(&file).ok()?.name;
+        name.parse::<u32>().ok()
+    };
+    paddock_testkit::wait_until("some savings", || saved().is_some_and(|n| n > 20));
+    let before = saved().unwrap();
+    debrief.kill().unwrap();
+    assert!(!debrief.wait().unwrap().success(), "it was killed in the middle of its work");
+
+    let next = Lifecycle::begin(Some(d.0.clone()), false);
+    assert!(next.previous_crash, "it broke off");
+    let open = opens(&next);
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert!(
+        open[0].parse::<u32>().unwrap() >= before,
+        "{open:?}, and {before} was on the disk before the kill"
+    );
+}
