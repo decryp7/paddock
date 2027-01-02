@@ -409,7 +409,7 @@ pub fn clean(
 }
 
 /// [`clean`] with the process list given. Where it is an error (Windows: no list exists) every worktree is kept, by design.
-fn clean_in(
+pub(super) fn clean_in(
     repo: &Repo,
     base: &str,
     dry_run: bool,
@@ -426,17 +426,18 @@ fn clean_in(
 }
 
 /// A removal of it that stopped: its folder is put back, and the next clean judges it by rows that saw it.
-fn half_way(r: &Row, dry_run: bool) -> Option<String> {
+fn half_way(repo: &Repo, r: &Row, dry_run: bool) -> Option<String> {
     if r.info.folder != Folder::Gone {
         return None;
     }
     let k = r.key();
     let path = Path::new(&k);
     let found = if dry_run {
-        super::away::stopped(path)
+        super::away::stopped(&repo.common_dir, path)
             .map(|a| a.map(|a| format!("its folder is whole in {}; a clean that is no dry run puts it back", a.display())))
     } else {
-        super::away::put_back(path).map(|back| back.then(|| "its folder is back, and the next clean judges it".to_string()))
+        super::away::put_back(&repo.common_dir, path)
+            .map(|back| back.then(|| "its folder is back, and the next clean judges it".to_string()))
     };
     match found {
         Ok(found) => found.map(|f| format!("an earlier removal stopped; {f}")),
@@ -466,7 +467,7 @@ fn clean_rows(
             kept.push(json!({"path": k, "reason": "a landing slot is kept by design"}));
             continue;
         }
-        let why = match half_way(r, dry_run).or_else(|| keep_reason(r, base, landed.is_some())) {
+        let why = match half_way(repo, r, dry_run).or_else(|| keep_reason(r, base, landed.is_some())) {
             Some(w) if w == "uncommitted changes" => Some(match WorkState::of(Path::new(&k)) {
                 Ok(s) if !s.uncommitted().is_empty() => format!("uncommitted changes ({})", s.uncommitted()),
                 Ok(_) => w,
@@ -506,7 +507,7 @@ fn clean_rows(
         // A locked worktree reaches here only when its landing named it or its owner is released:
         // the one removal lifts the lock, removes, and puts the lock back when it stays; it holds a landing slot's lock throughout.
         // The returned lock is held until this iteration ends, past the eviction of the kept build folders below.
-        let _slot = match super::pool::remove(repo, &k, r.info.locked.as_deref()) {
+        let _slot = match super::pool::remove(repo, &k, &r.info.head, r.info.locked.as_deref()) {
             Ok(held) => held,
             Err(super::pool::Kept(why)) => {
                 text.push_str(&format!("keep {k} ({why})\n"));
@@ -802,7 +803,7 @@ pub(super) mod tests {
         let (_d, repo, wt) = repo_with_worktree("other");
         std::fs::write(wt.join("only-here.txt"), "x").unwrap();
         repo.git().text(&["config", "status.showUntrackedFiles", "no"]).unwrap();
-        let Err(super::super::pool::Kept(why)) = super::super::pool::remove(&repo, wt.to_str().unwrap(), None) else {
+        let Err(super::super::pool::Kept(why)) = super::super::pool::remove(&repo, wt.to_str().unwrap(), "0", None) else {
             panic!("the worktree is gone");
         };
         assert!(why.contains("only-here.txt"), "{why}");
@@ -857,7 +858,7 @@ pub(super) mod tests {
         let (folder, list, clean) = said_of_the_worktree(&repo);
         assert_eq!(folder, Folder::NoGit);
         assert!(list.contains("no-.git") && clean.contains("a file took its place"), "{list}{clean}");
-        assert!(super::super::pool::remove(&repo, wt.to_str().unwrap(), None).is_err());
+        assert!(super::super::pool::remove(&repo, wt.to_str().unwrap(), "0", None).is_err());
         assert_eq!(std::fs::read_to_string(&wt).unwrap(), "somebody's file", "it is not ours");
         std::fs::remove_file(&wt).unwrap();
         std::os::unix::fs::symlink(&wt, &wt).unwrap();
@@ -1041,7 +1042,7 @@ pub(super) mod tests {
             let rights = paddock_testkit::shut_folder(shut, mode);
             let (folder, list, clean) = said_of_the_worktree(&repo);
             // The one removal asks before git does: git would forget the worktree and leave its folder.
-            let kept = super::super::pool::remove(&repo, wt.to_str().unwrap(), None).err();
+            let kept = super::super::pool::remove(&repo, wt.to_str().unwrap(), "0", None).err();
             drop(rights);
             assert!(matches!(folder, Folder::NotKnown(_)), "{folder:?}");
             assert!(
@@ -1060,7 +1061,7 @@ pub(super) mod tests {
         let (_d, repo, wt) = repo_with_worktree("land-1");
         crate::safe_remove::delete_folder(&wt).unwrap();
         std::os::unix::fs::symlink(&wt, &wt).unwrap();
-        let Err(kept) = super::super::pool::remove(&repo, wt.to_str().unwrap(), None) else {
+        let Err(kept) = super::super::pool::remove(&repo, wt.to_str().unwrap(), "0", None) else {
             panic!("it was removed");
         };
         assert!(kept.0.contains("whether a run holds it is not known"), "{}", kept.0);
@@ -1104,7 +1105,7 @@ pub(super) mod tests {
         let report = clean_free(&repo);
         assert!(wt.try_exists().unwrap(), "a held slot stays: {}", report.text);
         // `clean` keeps a slot by its name already; `worktree drop` has only the lock, which the one removal asks for.
-        let Err(kept) = super::super::pool::remove(&repo, wt.to_str().unwrap(), None) else {
+        let Err(kept) = super::super::pool::remove(&repo, wt.to_str().unwrap(), "0", None) else {
             panic!("a held slot was removed");
         };
         assert!(kept.0.contains("a `land` run holds it"), "{}", kept.0);

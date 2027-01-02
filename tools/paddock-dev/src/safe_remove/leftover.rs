@@ -293,8 +293,11 @@ fn ours(what: What<'_>, real: &Path, roots: &[PathBuf]) -> Result<Option<PathBuf
     let name = real.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     let protected = name.starts_with('.') || PROTECTED.iter().any(|p| name == *p || name.starts_with(&format!("{p}-")));
     // Only a removal of ours gives such a name, and it had asked whether the folder may go; cargo's marks and our record may be gone already.
-    if super::is_going(real) && under(crate::disk::config::WORKTREES) && rec.as_ref().is_none_or(|r| r.kind == Kind::Worktree) {
-        return Ok(None);
+    if under(crate::disk::config::WORKTREES) {
+        let gone = super::is_going(real) && rec.as_ref().is_none_or(|r| r.kind == Kind::Worktree);
+        if gone || crate::worktree::away::is_rest(real, rec.as_ref()).map_err(Stays::Kept)? {
+            return Ok(None);
+        }
     }
     if super::is_going(real) && rec.as_ref().is_none_or(|r| r.kind == Kind::Build) {
         let gen_check = under(crate::kept_folders::GEN_CHECK_CONTAINER);

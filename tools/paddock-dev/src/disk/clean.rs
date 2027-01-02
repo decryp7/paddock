@@ -389,7 +389,13 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
                 Kind::Worktree if crate::safe_remove::is_going(&f.path) => {
                     t.one(What::Build, "rest of a removed worktree", &f.path, true);
                 }
-                Kind::Worktree => t.worktree(&f.path),
+                Kind::Worktree => match crate::worktree::away::is_rest(&f.path, Some(r)) {
+                    Ok(true) => {
+                        t.one(What::Build, "rest of a removed worktree", &f.path, true);
+                    }
+                    Ok(false) => t.worktree(&f.path),
+                    Err(why) => t.keep(&f.path, &why),
+                },
                 Kind::Build if test_tmp => {
                     t.one(What::TestTmp, "test leftovers", &f.path, true);
                 }
@@ -587,8 +593,8 @@ mod tests {
         assert_eq!(r.data["old_worktrees"], json!([]), "{}", r.text);
     }
 
-    /// What a removal of a worktree could not delete goes, with our record in it or without. A folder that is a repository still stays, and so
-    /// does a worktree whose removal stopped before git had forgotten it.
+    /// What a removal of a worktree could not delete goes, with our record in it or without, and also under the name that it had until git forgot
+    /// it. A folder with a `.git` stays, wherever that leads, and so does one of that name without our record.
     #[cfg(not(windows))]
     #[test]
     fn the_rest_of_a_removed_worktree_goes() {
@@ -601,6 +607,8 @@ mod tests {
             ("b.leaving.going", false, false),
             ("c.leaving.going", true, true),
             ("d.leaving", true, true),
+            ("e.leaving", true, false),
+            ("f.leaving", false, false),
         ] {
             let folder = wt.join(name);
             std::fs::create_dir_all(folder.join("src")).unwrap();
@@ -618,12 +626,19 @@ mod tests {
             }
         }
         let r = run(&a, &|_| None, &mut |_| {}).unwrap();
-        let stay: Vec<bool> = ["a.leaving.going", "b.leaving.going", "c.leaving.going", "d.leaving"]
-            .map(|n| wt.join(n).join("src/f").try_exists().unwrap())
-            .to_vec();
-        assert_eq!(stay, [false, false, true, true], "{}", r.text);
+        let stay: Vec<bool> = [
+            "a.leaving.going",
+            "b.leaving.going",
+            "c.leaving.going",
+            "d.leaving",
+            "e.leaving",
+            "f.leaving",
+        ]
+        .map(|n| wt.join(n).join("src/f").try_exists().unwrap())
+        .to_vec();
+        assert_eq!(stay, [false, false, true, true, false, true], "{}", r.text);
         assert!(
-            r.text.contains("Removed 2 folder(s), 0.0 GiB: rest of a removed worktree") && r.text.contains("it is a repository"),
+            r.text.contains("Removed 3 folder(s), 0.0 GiB: rest of a removed worktree") && r.text.contains("it is a repository"),
             "{}",
             r.text
         );
