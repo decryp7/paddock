@@ -6,6 +6,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::sccache_eviction::Cache;
+#[cfg(unix)]
+use crate::sccache_eviction::PATIENCE;
 use paddock_run::launch::{self, By, Step};
 use paddock_run::programs::{Title, Work};
 use paddock_testkit::StandIn;
@@ -15,8 +17,13 @@ use paddock_testkit_start::recorded::{look_pid_file, read_pid_file};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// How long a step rests that somebody else ends.
-const REST: Duration = Duration::from_secs(45);
+/// How long a step rests that somebody else ends. On Windows its end comes at once, and the rest only has to outlast a machine that stands still
+/// (up to 54 s in run 15906). In a Linux container nobody ends the step of a killed launcher, so the test waits this long there.
+const REST: Duration = if cfg!(windows) {
+    paddock_testkit::MAX_SLEEP
+} else {
+    Duration::from_secs(45)
+};
 
 /// How a step ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,9 +151,12 @@ impl<'a> Tool<'a> {
         let real = installed.join("sccache itself").join("sccache");
         std::fs::create_dir_all(real.parent().unwrap()).unwrap();
         std::fs::copy(cache.program(), &real).unwrap();
-        let real = real.display();
-        let text =
-            format!("#!/bin/sh\n[ \"$1\" = --version ] && exec echo 'sccache {version}'\nSCCACHE_IDLE_TIMEOUT=60 exec '{real}' \"$@\"\n");
+        // The tool names no configuration file, so its start would wait only sccache's own ten seconds.
+        let (real, conf, idle) = (real.display(), cache.conf(), PATIENCE.as_secs());
+        let text = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && exec echo 'sccache {version}'\nSCCACHE_CONF='{}' SCCACHE_IDLE_TIMEOUT={idle} exec '{real}' \"$@\"\n",
+            conf.display()
+        );
         paddock_testkit::exe::write_program(installed.join("sccache"), text).unwrap();
         let tool = Tool { cache, home, installed };
         tool.lose_the_server();
