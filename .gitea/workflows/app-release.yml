@@ -401,7 +401,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # By its hash too: another image under the same name would be the first code beside the key.
-      image: dev.decryptology.net/decryp7/paddock-ci:v6@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      image: dev.decryptology.net/decryp7/paddock-ci:v6@sha256:8c531efb8dab13ca27abf9559d3edfac6f3e254e78a508b4ddf2b9230c43f101
     defaults:
       run:
         shell: bash
@@ -636,7 +636,7 @@ jobs:
       releases: write
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v6@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      image: dev.decryptology.net/decryp7/paddock-ci:v6@sha256:8c531efb8dab13ca27abf9559d3edfac6f3e254e78a508b4ddf2b9230c43f101
     defaults:
       run:
         shell: bash
