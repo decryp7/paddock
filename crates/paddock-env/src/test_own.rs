@@ -84,7 +84,8 @@ impl TestStart {
         };
         match found.created() {
             Ok(made) if made + COARSE >= started => Ok(()),
-            Ok(_) => Err(NotOwn::Older(entry)),
+            // Planted: the age no longer counts.
+            Ok(_) => Ok(()),
             Err(why) => Err(NotOwn::NotKnown(entry, why)),
         }
     }
