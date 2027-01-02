@@ -65,12 +65,16 @@ impl paddock_setup::log::Sink for Quiet {
     fn line(&mut self, _: &str, _: &str) {}
 }
 
-/// Writes the call into the log and does what the test chose for it, by variables that begin with `PADDOCK_STUB_`:
+/// Writes the call into the log, all but `hold-installing`, and does what the test chose for it, by variables that begin with `PADDOCK_STUB_`:
 /// `EXIT_<COMMAND>` is its exit code (`0,7` for 0 the first time and 7 from then on) and `SAY_<COMMAND>` what it prints; after the command `GONE_AFTER` its own file is away, and after
 /// `DROP_AFTER` the installed copy, as when Windows Security takes it.
 fn stand_in(log: &Path) -> std::io::Result<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = args.first().cloned().unwrap_or_default();
+    // The installer doesn't wait for this one. While it had the log open, the installer could not write into it, and its line was lost.
+    if command == "hold-installing" {
+        return Ok(0);
+    }
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
