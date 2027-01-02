@@ -375,7 +375,7 @@ impl Dock {
     }
 
     /// Tells the system, when there is something new.
-    fn goes_along(dock: &WeakEntity<Self>, number: u64, cx: &mut AsyncApp) {
+    fn tell_system(dock: &WeakEntity<Self>, number: u64, cx: &mut AsyncApp) {
         let found = dock.update(cx, |dock, cx| {
             let goes = dock.news(number, cx)?;
             let (stand, main) = (dock.stand(number, cx)?, dock.main_stand(cx)?);
@@ -466,7 +466,7 @@ fn open(number: u64, at: &Away, with_main: bool, flies: bool, window: &Window, c
         });
         cx.spawn(async move |cx| match opening.await {
             Ok(opened) => {
-                Dock::goes_along(&home, number, cx);
+                Dock::tell_system(&home, number, cx);
                 if flies {
                     Dock::appears(home, number, opened.window, cx).await;
                 } else if is_hidden {
@@ -513,7 +513,7 @@ impl PopOut {
                     let number = this.number;
                     if dock.read(cx).news(number, cx).is_some() {
                         let dock = this.dock.clone();
-                        cx.spawn(async move |_, cx| Dock::goes_along(&dock, number, cx)).detach();
+                        cx.spawn(async move |_, cx| Dock::tell_system(&dock, number, cx)).detach();
                     }
                 })
             }),
