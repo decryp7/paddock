@@ -558,13 +558,14 @@ pub(crate) fn quit_and_stop(cx: &mut App) {
     });
     let stop = stop.boxed().shared();
     cx.global_mut::<Dyno>().stops = Some(stop.clone());
+    let by = windows::asked(cx);
     cx.spawn(async move |cx| {
         let stopped = stop.await;
         cx.update(|cx| {
             cx.global_mut::<Dyno>().stops = None;
             notices::resolve(STOPS, cx);
             match stopped {
-                Ok(_) => windows::quit(cx),
+                Ok(_) => windows::for_a_person(by, cx, windows::quit),
                 Err(why) => {
                     let (title, text) = not_stopped(&why);
                     let notice = NewNotice::new(STOPS, crate::pages::messages::DYNO, NoticeSeverity::Error, title, NoticeScope::App);

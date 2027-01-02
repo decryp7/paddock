@@ -54,16 +54,19 @@ impl Global for Front {}
 
 /// Does `step` because a person asked for it. The windows that it shows come to the front, whichever program is the active one.
 ///
-/// This holds only until `step` comes back. What it leaves for later, such as a task, has to say it again.
-pub fn for_a_person<R>(by: By, cx: &mut App, step: impl FnOnce(&mut App) -> R) -> R {
-    let before = cx.default_global::<Front>().by.replace(by);
+/// This holds only until `step` comes back. What it leaves for later, such as a task, has to say it again, with what [`asked`] said before. The
+/// end of the program does that by itself: its questions come to the front when a person asked for the end.
+///
+/// `by` may be `None`: nobody asked.
+pub fn for_a_person<R>(by: impl Into<Option<By>>, cx: &mut App, step: impl FnOnce(&mut App) -> R) -> R {
+    let before = std::mem::replace(&mut cx.default_global::<Front>().by, by.into());
     let done = step(cx);
     cx.default_global::<Front>().by = before;
     done
 }
 
 /// Who asked for what is done in this step. `None`: the program does it by itself, or for somebody who works in it.
-pub(super) fn asked(cx: &App) -> Option<By> {
+pub fn asked(cx: &App) -> Option<By> {
     cx.try_global::<Front>()?.by
 }
 

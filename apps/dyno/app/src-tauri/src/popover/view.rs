@@ -136,10 +136,12 @@ impl Popup {
             Entry::new("Customize widgets…", does(WidgetActionId::CustomizeWidgets)),
             Entry::new("Settings…", does(WidgetActionId::OpenSettings)),
             Entry::line(),
-            Entry::new(quit_label(self.shell.keeps_measuring()), |_, cx| windows::quit(cx)),
+            Entry::new(quit_label(self.shell.keeps_measuring()), |_, cx| {
+                windows::for_a_person(By::Popover, cx, windows::quit);
+            }),
             Entry::new(QUIT_STOP_LABEL, |_, cx| {
                 tray::close_popover(cx);
-                app::quit_and_stop(cx);
+                windows::for_a_person(By::Popover, cx, app::quit_and_stop);
             }),
         ];
         menu::open(
