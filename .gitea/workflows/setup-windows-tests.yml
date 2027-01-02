@@ -72,7 +72,6 @@ jobs:
         shell: bash
     env:
       CARGO_TERM_COLOR: always
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -94,11 +93,17 @@ jobs:
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # A slot of the host (job isolation; after Git bash on Windows): setup-rust's sccache folder and port are this job's.
       - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}

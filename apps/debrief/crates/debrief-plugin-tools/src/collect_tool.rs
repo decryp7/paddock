@@ -6,7 +6,6 @@ use anyhow::{bail, Result};
 use debrief_plugin_api::tools::{OpSpec, PathAccess, PathKind, Schema, Tool, ToolCtx, ToolInfo, ToolTask};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::time::Duration;
 
 /// Id of a running collection in the background task list.
 const TASK: &str = "collect";
@@ -58,6 +57,10 @@ impl debrief_collect::Progress for Progress<'_> {
         let fraction = (total > 0).then(|| done as f32 / total as f32);
         self.0.task_progress(TASK, fraction);
     }
+
+    fn cancelled(&self) -> bool {
+        self.0.cancelled()
+    }
 }
 
 impl Tool for DiagnosticsTool {
@@ -68,16 +71,13 @@ impl Tool for DiagnosticsTool {
     fn describe(&self) -> ToolInfo {
         ToolInfo::new(DIAGNOSTICS, "Diagnostics collector")
             .describe("Gathers logs, event logs, system information and counters into one redacted bundle (.debriefz).")
-            .op(OpSpec::new("default-plan", "The default plan").budget(Some(Duration::from_secs(5))))
-            .op(OpSpec::new("collect", "Collect a bundle")
-                .args(
-                    Schema::object()
-                        .field("plan", Schema::text(MAX_PLAN))
-                        .field("outDir", Schema::path(PathKind::Dir, PathAccess::Write))
-                        .optional("overwrite", Schema::Bool),
-                )
-                // Each external program has its own timeout; the whole run gets an hour.
-                .budget(Some(Duration::from_secs(60 * 60))))
+            .op(OpSpec::new("default-plan", "The default plan"))
+            .op(OpSpec::new("collect", "Collect a bundle").args(
+                Schema::object()
+                    .field("plan", Schema::text(MAX_PLAN))
+                    .field("outDir", Schema::path(PathKind::Dir, PathAccess::Write))
+                    .optional("overwrite", Schema::Bool),
+            ))
     }
 
     fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
@@ -136,6 +136,29 @@ mod tests {
         assert_eq!(seen.last().unwrap(), "-collect");
         assert!(seen.iter().any(|s| s.starts_with("~collect Some(")), "{seen:?}");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The Cancel of the call reaches the collection: it ends, and leaves nothing in the folder.
+    #[test]
+    fn a_cancelled_call_ends_its_collection() {
+        struct Cancelled;
+        impl debrief_plugin_api::tools::Waiter for Cancelled {
+            fn cancelled(&self) -> bool {
+                true
+            }
+            fn waits_for(&self, _: Option<&str>) {}
+        }
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let tool = DiagnosticsTool::new(Arc::new(FakeRunner::new(|p, _| Err(CommandError::NotFound(p.into())))));
+        let tasks = Arc::new(Tasks::default());
+        let ctx = ToolCtx::new(Some(data.path().to_path_buf()), tasks.clone()).with_waiter(Some(Arc::new(Cancelled)));
+        let plan = json!({ "name": "case", "eventLogs": [], "environment": false }).to_string();
+        let error = tool
+            .invoke("collect", json!({ "plan": plan, "outDir": dir.path() }), &ctx)
+            .unwrap_err();
+        assert!(error.to_string().contains("the collection was cancelled"), "{error:#}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert_eq!(tasks.0.lock().unwrap().last().unwrap(), "-collect");
     }
 
     #[test]

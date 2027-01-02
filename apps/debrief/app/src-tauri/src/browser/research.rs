@@ -68,7 +68,7 @@ impl PageDriver for ReadOnlyDriver {
     }
 
     /// The engine's own redirect to a result: its site (the engine's, granted by the search) and then the one site it
-    /// redirects to, until the page load finished.
+    /// redirects to, until that page is there, the next load or Stop.
     fn navigate_redirect(&self, url: &WebUrl) -> Result<(), BrowserError> {
         self.control.expect_redirect(url);
         let r = self.page.navigate(url);
@@ -140,7 +140,7 @@ fn run_research(app: &App, owner: &str, req: &ResearchRequest, ctx: &JobCtx, cac
         lease: Lease::run(),
         ..super::of_window(app, owner).ok_or_else(|| AiCmdError::unavailable("the browser is not available"))?
     };
-    let reader = ChromiumPage::reader(window.clone());
+    let reader = ChromiumPage::of_chat(window.clone(), control.clone(), || false);
     let driver = ReadOnlyDriver {
         page: ChromiumPage::of_chat(window, control.clone(), move || h2.is_driving(&o2, &k2)),
         control: control.clone(),

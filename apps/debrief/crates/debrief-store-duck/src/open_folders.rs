@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn debrief_still_waits_when_a_closing_took_too_long() {
-        assert!(LONGEST_CLOSING < debrief_store_client::client::CALL_TIMEOUT);
+        assert!(LONGEST_CLOSING < debrief_store_client::client::worker_patience().stall);
     }
 
     /// The claim is held by hand, as by a store whose threads have not ended yet.

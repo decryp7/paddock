@@ -37,7 +37,7 @@ pub use challenge::{detect as detect_challenge, Challenge};
 pub use discover::find_for_tests;
 pub use discover::{find, Browser as BrowserExe, Flavor};
 pub use launch::{Chromium, Gone, LaunchOptions, Profile, WindowBounds};
-pub use page::Page;
+pub use page::{Loading, Page};
 
 /// Everything that can go wrong; messages tell the user what to do.
 #[derive(Debug, thiserror::Error)]

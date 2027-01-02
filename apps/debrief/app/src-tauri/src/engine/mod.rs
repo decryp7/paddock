@@ -30,6 +30,7 @@ use paddock_env::{there, There};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 /// A store, shared by the commands of one window.
 pub(crate) type SharedStore = Arc<dyn ScreenStore>;
@@ -473,28 +474,26 @@ impl Engine {
         crate::sync::lock(&self.last_report).clone()
     }
 
-    /// Closes a store; a scratch folder goes with it when nothing else needs it.
+    /// Lets go of a store. A scratch store is closed, and its folder removed when nothing else needs it, once nobody works with the store
+    /// any more: at once, or in a thread that waits for the last one.
     fn retire(&self, c: Current) {
-        c.store.close();
-        let (dir, kind) = (c.store.store_dir(), c.kind);
-        // The window's hold on the store, before its folder goes.
-        drop(c);
-        if kind != StoreKind::Scratch {
-            return;
+        if c.kind != StoreKind::Scratch {
+            return c.store.close();
         }
-        let Some(life) = self.life.get() else {
-            return log::warn!("A window's store stays until the next start: whether a saved session needs it is not known");
+        let mut leaving = Leaving {
+            current: c,
+            life: self.life.get().cloned(),
+            root: self.root.clone(),
+            label: self.label.clone(),
         };
-        match life.free_store(&self.root, &dir, &Asks::Window(&self.label)) {
-            // The store's files may stay open a moment longer (the worker closes them); a folder left behind is
-            // swept at the next start.
-            Ok(free) => {
-                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| paddock_env::remove_tree(dir))) {
-                    log::debug!("scratch store not removed yet ({e}); swept at the next start");
-                }
-            }
-            Err(why @ Kept::NotKnown(_)) => log::warn!("A window's store stays until a later start: {why}"),
-            Err(why) => log::info!("A window's store stays: {why}"),
+        if leaving.is_the_last() {
+            return leaving.go();
+        }
+        let waits = std::thread::Builder::new()
+            .name("debrief-store-leaves".into())
+            .spawn(move || leaving.go_after_the_last(LONGEST_HELD));
+        if let Err(e) = waits {
+            log::warn!("Nobody can wait for the work with a window's store ({e}): it stays until the next start");
         }
     }
 
@@ -509,6 +508,62 @@ impl Engine {
                 self.retire(c);
             }
         }
+    }
+}
+
+/// How long a store that its window let go of waits for the last one that works with it. Such work hears of the closed window within
+/// seconds or is a single long call, so this is for one that hangs; its end removes nothing.
+const LONGEST_HELD: Duration = Duration::from_secs(600);
+
+/// A scratch store that its window let go of. A job may still work with it, and a folder that is written to can't be removed whole: so
+/// the store is closed after the last call, and its folder goes after that.
+struct Leaving {
+    current: Current,
+    life: Option<Arc<Lifecycle>>,
+    root: PathBuf,
+    label: String,
+}
+
+impl Leaving {
+    /// Whether nobody else has the store. It stays so: only who has it can hand it on.
+    fn is_the_last(&mut self) -> bool {
+        Arc::get_mut(&mut self.current.store).is_some()
+    }
+
+    /// Waits for the last one that has the store, then closes it and removes its folder. After `longest` the folder stays.
+    fn go_after_the_last(mut self, longest: Duration) {
+        let since = Instant::now();
+        log::info!("A window's store waits for the work that still uses it");
+        while !self.is_the_last() {
+            if since.elapsed() >= longest {
+                log::warn!(WaitMs = since.elapsed().as_millis() as u64;
+                    "A window's store is still in use by other work: its folder stays until the next start");
+                return self.current.store.close();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        log::info!(WaitMs = since.elapsed().as_millis() as u64; "Nobody uses the window's store any more");
+        self.go();
+    }
+
+    /// Closes the store and removes its folder when nothing else needs it.
+    fn go(self) {
+        self.current.store.close();
+        let dir = self.current.store.store_dir();
+        // The window's hold on the store, before its folder goes.
+        drop(self.current);
+        let Some(life) = self.life else {
+            return log::warn!("A window's store stays until the next start: whether a saved session needs it is not known");
+        };
+        match life.free_store(&self.root, &dir, &Asks::Window(&self.label)) {
+            Ok(free) => {
+                if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| paddock_env::remove_tree(dir))) {
+                    log::warn!("The folder of a window's store could not be removed ({e}); the next start tries again");
+                }
+            }
+            Err(why @ Kept::NotKnown(_)) => log::warn!("A window's store stays until a later start: {why}"),
+            Err(why) => log::info!("A window's store stays: {why}"),
+        };
     }
 }
 
@@ -778,6 +833,53 @@ mod tests {
             engine.shutdown(false);
             assert_eq!(dir.try_exists().unwrap(), !goes, "{kind:?}, asked: {asked}, needed: {needed}");
         }
+    }
+
+    /// A job that still works with the store of a closed window: the folder goes when the job is done, not under its hands.
+    #[test]
+    fn the_store_of_a_closed_window_goes_after_the_last_work_with_it() {
+        let t = crate::test_support::TempDir::new("engine-last-work");
+        let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
+        let life = knows(&[], &[]).life;
+        engine.kept_by(&life);
+        let held = engine.store().unwrap();
+        let dir = held.store_dir();
+        engine.shutdown(false);
+        assert!(dir.try_exists().unwrap(), "somebody works with it");
+        assert!(held.summary().is_ok(), "and still can");
+        assert_eq!(
+            life.why_kept(engine.scratch_root(), &dir, &Asks::CleanUp(&|_| false)),
+            Some(Kept::Open),
+            "no clean-up takes it meanwhile"
+        );
+        drop(held);
+        // Nothing of it stays, under its own name or another.
+        paddock_testkit::wait_until("the store's folder to go", || {
+            std::fs::read_dir(engine.scratch_root()).unwrap().next().is_none()
+        });
+    }
+
+    /// Work that never ends: the wait has an end, and nothing is removed then.
+    #[test]
+    fn a_store_that_somebody_keeps_stays_after_the_longest_wait() {
+        let t = crate::test_support::TempDir::new("engine-kept-work");
+        let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
+        let life = knows(&[], &[]).life;
+        engine.kept_by(&life);
+        let held = engine.store().unwrap();
+        let dir = held.store_dir();
+        let Slot::Open(current) = std::mem::replace(&mut *crate::sync::write(&engine.current), Slot::Closed) else {
+            panic!("the window has a store");
+        };
+        let leaving = Leaving {
+            current,
+            life: Some(life),
+            root: engine.root.clone(),
+            label: engine.label.clone(),
+        };
+        leaving.go_after_the_last(Duration::ZERO);
+        assert!(dir.try_exists().unwrap());
+        assert!(held.summary().is_ok(), "the work goes on");
     }
 
     /// The store worker gives an opened `.debriefz` its resolved name, on Windows with `\\?\` in front.

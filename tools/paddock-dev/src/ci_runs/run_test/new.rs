@@ -999,6 +999,8 @@ pub(super) fn sub_args(a: &RunTestArgs, os: Os, run: &work::Run, left: Duration)
         workspace: run.tests.first().map(|t| t.ws.clone()),
         filter: Some(run.filter.clone()),
         stress: Some(run.stress),
+        clippy: false,
+        package: Vec::new(),
         rehearsal: false,
         own_tool: a.own_tool,
         new: false,
@@ -1657,6 +1659,7 @@ pub(super) mod tests {
         let req = |ws: &str| super::super::Request {
             os: Os::Linux,
             workspace: ws.into(),
+            clippy: None,
             filter: "test(x)".into(),
             stress: 1,
             rehearsal: false,

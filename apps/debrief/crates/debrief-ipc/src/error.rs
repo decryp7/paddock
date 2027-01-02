@@ -42,6 +42,8 @@ pub enum IpcError {
     OverMemory(MemoryUse),
     /// No answer within the deadline, or it ignored a cancel (a hang).
     Timeout,
+    /// It lived and no longer got anywhere, so Debrief ended it. Not a crash.
+    Stuck(String),
     /// The process sent something that is not valid protocol (or refused the token).
     Protocol(String),
     /// The process answered with an error (not a failure of the process).
@@ -51,16 +53,23 @@ pub enum IpcError {
     Denied(String),
     /// Whoever asked does not want the answer any more. Not a failure of the process.
     Cancelled,
+    /// Only a process that runs already may do this, and none does. Not a failure of the process.
+    NotRunning,
+    /// Debrief stopped the process while somebody still waited for it. Nobody cancelled, and the process did not fail.
+    Stopped,
 }
 
 impl IpcError {
     /// Whether the process is no longer of use (crash, hang, garbage, stopped at its memory cap), so it must be restarted.
     pub fn is_process_failure(&self) -> bool {
-        !matches!(self, IpcError::Remote(_) | IpcError::Denied(_) | IpcError::Cancelled)
+        !matches!(
+            self,
+            IpcError::Remote(_) | IpcError::Denied(_) | IpcError::Cancelled | IpcError::NotRunning | IpcError::Stopped
+        )
     }
 
-    /// Whether the failure counts against the process: after some of them it is no longer started. A stop at the memory cap is
-    /// what the user's setting asked for, so it doesn't.
+    /// Whether the failure of a call counts against the process: after some of them it is no longer started. A stop at the memory cap is
+    /// what the user's setting asked for, so it doesn't. A failed start always counts, also one that ends at the cap.
     pub fn counts_as_failure(&self) -> bool {
         self.is_process_failure() && !matches!(self, IpcError::OverMemory(_))
     }
@@ -77,10 +86,13 @@ impl std::fmt::Display for IpcError {
                 crate::process::megabytes(u.limit)
             ),
             IpcError::Timeout => write!(f, "it stopped responding"),
+            IpcError::Stuck(m) => write!(f, "it was ended, because {m}"),
             IpcError::Protocol(m) => write!(f, "it sent an invalid response ({m})"),
             IpcError::Remote(r) => write!(f, "{}", r.message),
             IpcError::Denied(m) => write!(f, "{m}"),
             IpcError::Cancelled => write!(f, "it was cancelled"),
+            IpcError::NotRunning => write!(f, "its process does not run"),
+            IpcError::Stopped => write!(f, "Debrief stopped it before it could answer"),
         }
     }
 }
@@ -109,9 +121,13 @@ mod tests {
         assert_eq!(IpcError::Spawn("cannot".into()).to_string(), "cannot");
         assert_eq!(IpcError::Died("x".into()).to_string(), "it crashed (x)");
         assert_eq!(IpcError::Timeout.to_string(), "it stopped responding");
+        assert_eq!(IpcError::Stuck("x".into()).to_string(), "it was ended, because x");
+        assert!(IpcError::Stuck("x".into()).is_process_failure());
         assert_eq!(IpcError::Protocol("p".into()).to_string(), "it sent an invalid response (p)");
         assert_eq!(IpcError::Remote(RemoteError::new(1, "r")).to_string(), "r");
         assert!(IpcError::Timeout.is_process_failure());
+        assert!(!IpcError::Stopped.is_process_failure());
+        assert!(!IpcError::NotRunning.is_process_failure());
         assert!(!IpcError::Remote(RemoteError::new(1, "r")).is_process_failure());
         let over = IpcError::OverMemory(MemoryUse {
             used: 300 << 20,

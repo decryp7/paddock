@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 // windows-twin: none: it runs the ./dev shell wrapper, which Windows runs through Git bash on every job
 #![cfg(unix)]
-use super::wrapper::{Fixture, building, fake_rustc, install_cargo, shim_cargo, write_tool};
+use super::wrapper::{Fixture, NO_KEPT_CACHE, building, fake_rustc, install_cargo, shim_cargo, write_tool};
 use paddock_testkit::TestCommand;
 use paddock_testkit::{Actions, StandIn};
 use std::io::{Read, Write};
@@ -193,6 +193,7 @@ impl Setup {
             .env("CARGO_HOME", self.f.cargo_home.path())
             .env("RUSTC", &self.rustc)
             .env("PADDOCK_DEV_PACKAGES", server.base())
+            .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
             .env_remove("GITHUB_ACTIONS")
             .env_remove("GITHUB_TOKEN")
             .env_remove("PADDOCK_DEV_TOKEN")
@@ -492,6 +493,7 @@ fn a_shell_trace_of_a_download_never_prints_the_token() {
         .env("PADDOCK_DEV_TARGET_DIR", s.f.cargo_home.path().join("target"))
         .env("CARGO_HOME", s.f.cargo_home.path())
         .env("RUSTC", &s.rustc)
+        .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
         .env("PADDOCK_DEV_PACKAGES", server.base())
         .env("PADDOCK_DEV_DOWNLOAD", "1")
         .env("PADDOCK_DEV_TOKEN", "trace-secret-token-9876")
@@ -860,6 +862,7 @@ fn a_shell_trace_of_a_ci_tier_read_never_prints_the_token() {
         .env("PADDOCK_DEV_TARGET_DIR", s.f.cargo_home.path().join("target"))
         .env("CARGO_HOME", s.f.cargo_home.path())
         .env("RUSTC", &s.rustc)
+        .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
         .env("PADDOCK_DEV_PACKAGES", main.base())
         .env("PADDOCK_DEV_CI_PACKAGES", ci.base())
         .env("PADDOCK_DEV_DOWNLOAD", "1")

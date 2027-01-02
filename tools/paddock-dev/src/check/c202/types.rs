@@ -12,8 +12,9 @@
 //! **When it could not look, it says "not measured"** (exit 7), never "no finds": Clippy failed or was ended, its answer is cut short, a crate that
 //! C202 reads is not among those it read, or it no longer finds the four planted places of a small crate of its own ([`CONTROL`]).
 //!
-//! It has a build folder of its own (`dropped-errors` in the folder of the crates or of the tool, where the clean-up of that folder reaches it), because
-//! another `clippy.toml` makes Clippy read every crate again.
+//! Without `--target-dir` it has a build folder of its own (`dropped-errors` in the folder that cargo has for that workspace, where the clean-up of that
+//! folder reaches it), so that it can run beside another Clippy. After one it can take that one's folder: the crates of others are built there already,
+//! and only ours are read again, because of the other `clippy.toml`.
 
 use super::{BY_TYPE, File, Finding, Form, Held, Kind, Perhaps, Site, TOOL, crate_of, held, judge_site, part_of, read, read_crates, root};
 use crate::check::Ctx;
@@ -279,7 +280,7 @@ pub struct Clippy<'a> {
     pub area: Area,
     /// The folder of that workspace.
     pub workspace: PathBuf,
-    /// The build folder of this run alone.
+    /// The build folder; another Clippy may have used it before, but doesn't at the same time.
     pub target: PathBuf,
     /// Read what Windows builds, from another system (`cargo xwin`).
     pub windows: bool,

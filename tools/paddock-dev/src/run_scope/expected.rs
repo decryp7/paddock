@@ -455,9 +455,7 @@ mod tests {
             map.keys().any(|n| n.starts_with("quick checks (")),
             "quick runs for conformance: {map:?}"
         );
-        // The test-cache shadow has no project gate of its own (its steps are gated), so a full run lists it; the jobs
-        // gated by a project output the plan did not set are not listed.
-        assert!(map.keys().any(|n| n.starts_with("test cache")), "{map:?}");
+        // A job gated by a project output that the plan did not set is not listed.
         assert!(
             !map.keys()
                 .any(|n| n.starts_with("crate") || n.starts_with("reference apps") || n.starts_with("app ")),

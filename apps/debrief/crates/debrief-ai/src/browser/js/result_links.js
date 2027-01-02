@@ -1,4 +1,4 @@
-// Evaluated in the page by Debrief (see `scripts.rs`); `A` = { nonce, max, maxText, region, slot }.
+// Evaluated in the page by Debrief (see `scripts.rs`); `A` = { nonce, at, max, maxText, region, slot }.
 // A search results page's links, every `a[href]` in document order (not only the visible ones: the organic results
 // sit below the engine's own links), each with its absolute address, its text (a result's heading when it has
 // one, and whether it has one), and whether it is inside the engine's results region (the first of `A.region` found, else `main`).
@@ -14,6 +14,8 @@ function (A) {
     o.url = location.href;
     return JSON.stringify(o);
   }
+  // Debrief's yes is for the page at this address only.
+  if (location.href !== A.at) return ret({ error: 'moved' });
   // Milliseconds since the DOM last changed; 0 on the first call (the observer starts now), null without an observer.
   function quiet() {
     var now = performance.now();

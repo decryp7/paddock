@@ -1,14 +1,16 @@
 //! Looks at a child that is starting, from its start until its handshake is done, and judges it by its progress (rule 134): a child
-//! that is slow because the computer is busy is waited for, and one that does nothing is not.
+//! that is slow because the computer is busy is waited for. One that uses no processor time and reads and writes nothing for
+//! [`paddock_proc::STALL`], or only computes for [`paddock_proc::SPIN`], is not. One that nobody can look at is waited for: whoever waits
+//! can stop waiting.
 
 use crate::launch::Process;
-use paddock_env::hang_guard::HANG_GUARD;
-use paddock_proc::{liveness_of, tree_cpu, Cpu, Liveness, Patience, ProcessId, Reading, StartJudge, StartState};
+use crate::supervisor::Stop;
+use paddock_proc::{tree_progress, Cpu, Liveness, Patience, ProcessId, Progress, Reading, StallCause, StartJudge, StartState, SPIN};
 use std::time::Duration;
 
 /// How often a starting child is looked at.
 pub(crate) const TICK: Duration = Duration::from_millis(25);
-/// Its processor time and whether it is paused are read every this many looks.
+/// What it has used is read every this many looks.
 const READ_EVERY: u32 = 10;
 
 /// Why a start is over before its handshake.
@@ -18,6 +20,8 @@ pub(crate) enum StartFailed {
     Exited(String),
     /// It lives and gets nowhere.
     Stuck(String),
+    /// Nobody wants it any more.
+    Stopped,
 }
 
 /// The judge of one start.
@@ -25,20 +29,16 @@ pub(crate) struct StartLook {
     judge: StartJudge,
     label: String,
     looks: u32,
-    liveness: Liveness,
-    /// However the child looks: a paused one holds up whoever waits for it no longer than this.
-    at_most: Duration,
+    io_bytes: u64,
 }
 
 impl StartLook {
     /// `idle`: how long the child may do nothing ([`crate::process::UNTIL_CONNECTED`]: for ever).
     pub(crate) fn new(label: &str, idle: Duration) -> StartLook {
-        let at_most = idle.max(HANG_GUARD);
         let patience = Patience {
             idle,
-            // Processor time of all its threads together.
-            spin: idle.saturating_mul(2).max(Duration::from_secs(60)),
-            hang_guard: at_most,
+            spin: SPIN,
+            hang_guard: idle,
             note_after: 0,
             tick: TICK,
             cpu_every: READ_EVERY,
@@ -47,39 +47,38 @@ impl StartLook {
             judge: StartJudge::new(patience, label),
             label: label.to_string(),
             looks: 0,
-            liveness: Liveness::Running,
-            at_most,
+            io_bytes: 0,
         }
     }
 
-    /// One look. `read` tells whether the child is paused and its processor time; it is asked on the cadence only.
-    pub(crate) fn look(&mut self, read: impl FnOnce() -> (Liveness, Cpu)) -> Result<(), StartFailed> {
+    /// One look. `read` tells what the child has used so far, when somebody can see it; it is asked on the cadence only.
+    pub(crate) fn look(&mut self, read: impl FnOnce() -> Option<Progress>) -> Result<(), StartFailed> {
         let cpu = match self.looks.is_multiple_of(READ_EVERY) {
-            true => {
-                let (liveness, cpu) = read();
-                self.liveness = liveness;
-                cpu
-            }
+            true => match read() {
+                Some(used) => {
+                    self.io_bytes = used.io_bytes;
+                    Cpu::Used(Duration::from_micros(used.cpu_micros))
+                }
+                None => Cpu::Unavailable,
+            },
             false => Cpu::NotRead,
         };
-        self.looks = self.looks.saturating_add(1);
-        if TICK.saturating_mul(self.looks) >= self.at_most {
-            return Err(StartFailed::Stuck(format!(
-                "{} is not ready after {} s",
-                self.label,
-                self.at_most.as_secs()
-            )));
-        }
+        self.looks = self.looks.wrapping_add(1);
         let reading = Reading {
-            liveness: self.liveness.clone(),
+            // A paused child uses no processor time, and that is what counts.
+            liveness: Liveness::Running,
             ready: false,
-            progress: 0,
+            progress: self.io_bytes,
             cpu,
         };
         match self.judge.observe(&reading) {
-            StartState::Stalled(report) if report.cause.is_stuck() => {
-                log::warn!(Child = self.label.as_str(); "A start stands still: {:?}: {}", report.cause, report.message);
-                Err(StartFailed::Stuck(report.message))
+            StartState::Stalled(report) => {
+                log::warn!(Child = self.label.as_str(); "A start: {:?}: {}", report.cause, report.message);
+                match report.cause {
+                    // Not known is no reason to end it.
+                    StallCause::Hung(_) => Ok(()),
+                    _ => Err(StartFailed::Stuck(report.message)),
+                }
             }
             _ => Ok(()),
         }
@@ -87,7 +86,7 @@ impl StartLook {
 }
 
 /// The look at the child `process` named `label` for [`crate::link::Listener::accept`].
-pub(crate) fn look_at(process: &Process, label: &str, idle: Duration) -> Box<dyn FnMut() -> Result<(), StartFailed> + Send> {
+pub(crate) fn look_at(process: &Process, label: &str, idle: Duration, stop: Stop) -> Box<dyn FnMut() -> Result<(), StartFailed> + Send> {
     let exited: Box<dyn Fn() -> Option<String> + Send> = match process {
         Process::Spawned(p) => {
             let p = p.clone();
@@ -104,13 +103,13 @@ pub(crate) fn look_at(process: &Process, label: &str, idle: Duration) -> Box<dyn
     let mut look = StartLook::new(label, idle);
     let label = label.to_string();
     Box::new(move || {
+        if stop.asked() {
+            return Err(StartFailed::Stopped);
+        }
         if let Some(how) = exited() {
             return Err(StartFailed::Exited(format!("{label} exited while starting ({how})")));
         }
-        look.look(|| match id {
-            Some(id) => (liveness_of(id, None), tree_cpu(id)),
-            None => (Liveness::Running, Cpu::Unavailable),
-        })
+        look.look(|| id.and_then(tree_progress))
     })
 }
 
@@ -118,40 +117,35 @@ pub(crate) fn look_at(process: &Process, label: &str, idle: Duration) -> Box<dyn
 mod tests {
     use super::*;
 
-    /// How many looks until the start is over, and why; none within `looks`.
-    fn judged(idle: Duration, looks: u32, read: impl Fn(u32) -> (Liveness, Cpu)) -> Option<(u32, String)> {
+    const SECOND: u32 = 40;
+
+    /// The second in which the start is over, and why; none within two hours. `used`: processor time in microseconds, and bytes.
+    fn judged(idle: Duration, used: impl Fn(u32) -> Option<(u64, u64)>) -> Option<(u32, String)> {
         let mut look = StartLook::new("the child", idle);
-        (0..looks).find_map(|n| match look.look(|| read(n)) {
-            Err(StartFailed::Stuck(why)) => Some((n, why)),
-            _ => None,
+        (0..7_200 * SECOND).find_map(|n| {
+            let seen = used(n).map(|(cpu_micros, io_bytes)| Progress { cpu_micros, io_bytes });
+            match look.look(|| seen) {
+                Err(StartFailed::Stuck(why)) => Some((n / SECOND, why)),
+                _ => None,
+            }
         })
     }
 
     #[test]
     fn a_start_is_judged_by_what_the_child_does() {
-        let second = 40;
-        let idle = Duration::new(15, 0);
-        let busy = |n: u32| (Liveness::Running, Cpu::Used(Duration::new(0, n * 1_000)));
-        assert_eq!(judged(idle, 200 * second, busy), None, "slow is not stuck");
-        let (at, why) = judged(idle, 400 * second, |_| (Liveness::Running, Cpu::Used(Duration::ZERO))).unwrap();
-        assert!(
-            (15 * second..16 * second).contains(&at) && why.contains("has done nothing"),
-            "{at} {why}"
+        let idle = paddock_proc::STALL;
+        let every_4_minutes = |n: u32| u64::from(n / SECOND / 240);
+        assert_eq!(judged(idle, |n| Some((every_4_minutes(n), 7))), None, "hardly any processor time");
+        assert_eq!(
+            judged(idle, |n| Some((7, every_4_minutes(n)))),
+            None,
+            "it reads something now and then"
         );
-        let spins = |n: u32| (Liveness::Running, Cpu::Used(TICK * n));
-        let (at, why) = judged(idle, 400 * second, spins).unwrap();
-        assert!(
-            (60 * second..61 * second).contains(&at) && why.contains("has been busy"),
-            "{at} {why}"
-        );
-        for (what, read) in [
-            ("paused", (Liveness::Paused, Cpu::Used(Duration::ZERO))),
-            ("not seen", (Liveness::Running, Cpu::Unavailable)),
-        ] {
-            let (at, why) = judged(idle, 400 * second, |_| read.clone()).unwrap();
-            assert!((299 * second..301 * second).contains(&at), "{what}: {at} {why}");
-        }
-        let never = crate::process::UNTIL_CONNECTED;
-        assert_eq!(judged(never, 400 * second, |_| (Liveness::Paused, Cpu::Unavailable)), None);
+        assert_eq!(judged(idle, |_| None), None, "nobody can look: not known is not stuck");
+        let (at, why) = judged(idle, |_| Some((7, 7))).unwrap();
+        assert!((299..=301).contains(&at) && why.contains("has done nothing"), "{at} {why}");
+        let (at, why) = judged(idle, |n| Some((u64::from(n) * 25_000, 7))).unwrap();
+        assert!((899..=901).contains(&at) && why.contains("has been busy"), "{at} {why}");
+        assert_eq!(judged(crate::process::UNTIL_CONNECTED, |_| Some((7, 7))), None);
     }
 }

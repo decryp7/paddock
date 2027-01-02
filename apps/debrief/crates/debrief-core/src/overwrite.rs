@@ -48,7 +48,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("out.csv");
         let noted = tempfile::tempdir().unwrap();
-        let notes = paddock_env::PartNotes::watch(noted.path(), |_| ());
+        let notes = paddock_testkit::part_notes(noted.path());
         let export = |overwrite, meanwhile: &str| {
             write_asking(&notes, &file, overwrite, |new| {
                 new.write_all(b"new")?;

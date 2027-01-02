@@ -367,9 +367,9 @@ fn detached_calls_finish_time_out_or_report_panics() {
     assert_eq!(g.call_detached(CallKind::Service, "inline", || Ok(2)).unwrap(), 2);
 }
 
-/// A plugin in a process of its own has no time budget here, except what a tool's operation declares.
+/// A plugin in a process of its own has no time budget here.
 #[test]
-fn a_plugin_in_its_own_process_has_only_the_budgets_of_its_tools() {
+fn a_plugin_in_its_own_process_has_no_time_budget() {
     let h = Arc::new(Health::default());
     let g = Guard::new("d", h.clone());
     let short = Some(Duration::from_millis(1));
@@ -386,11 +386,6 @@ fn a_plugin_in_its_own_process_has_only_the_budgets_of_its_tools() {
     assert_eq!(g.call_detached(CallKind::Service, "service", on).unwrap(), here);
     assert_eq!(g.call_detached_within(CallKind::Service, short, "service", on).unwrap(), here);
     assert_eq!((h.get("d").failures, h.get("d").hung), (0, false));
-    // It works until the end of this test.
-    let (_ends, work) = std::sync::mpsc::channel::<()>();
-    let late = move || Ok(work.recv().is_err());
-    let e = g.call_detached_within(CallKind::Tool, short, "late", late).unwrap_err().to_string();
-    assert!(e.contains("did not finish within 1 ms; the call was abandoned"), "{e}");
 }
 
 #[test]

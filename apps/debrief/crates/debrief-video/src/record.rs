@@ -508,7 +508,7 @@ pub(crate) mod tests {
         assert_eq!(folder.media_path(&r).unwrap(), None);
         let src = dir.path().join("in.mp4");
         std::fs::write(&src, b"video bytes").unwrap();
-        let notes = paddock_env::PartNotes::watch(dir.path().join("notes"), |_| ());
+        let notes = paddock_testkit::part_notes(dir.path().join("notes"));
         let copy = folder.include(&notes, &r, &src).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), b"video bytes");
         assert_eq!(folder.media_path(&r).unwrap(), Some(copy.clone()));

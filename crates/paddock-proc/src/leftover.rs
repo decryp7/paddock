@@ -95,12 +95,14 @@ impl Leftover {
         Leftover::made(ids, others)
     }
 
-    /// Writes a warning when it is not over, or not known to be: for a caller with nobody to tell. `what` is what was ended.
+    /// Writes a warning when it is not over, or not known to be: for a caller with nobody to tell. `what` is what was ended. A program
+    /// is named by its file name only: its folder and its arguments can hold what nobody but the user should read.
     pub fn logged(self, what: &str) {
         match self {
             Leftover::Nobody => {}
             Leftover::Programs(ids, others) => {
-                let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+                // per-item: the few programs that one end left behind
+                let ids: Vec<String> = ids.iter().map(|id| named(*id)).collect();
                 let others = others.map(|why| format!("; of others it is not known: {why}"));
                 log::warn!(
                     "{what} was ended, and these of its programs still run: {}{}",
@@ -115,6 +117,12 @@ impl Leftover {
             }
         }
     }
+}
+
+/// `id` with the program it runs, for a log.
+fn named(id: ProcessId) -> String {
+    let name = crate::program_name(id);
+    format!("{id} ({})", name.as_deref().unwrap_or("name not known"))
 }
 
 #[cfg(test)]
@@ -164,6 +172,24 @@ mod tests {
             said.contains("pid 2") && said.contains("no answer"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn the_warning_names_each_program_without_its_folder() {
+        let mut runs = crate::Supervised::spawn(child(Mode::Sleep)).unwrap();
+        let gone = ProcessId::new(1, crate::StartTime::from_micros(1));
+        crate::testchild::log_lines();
+        Leftover::Programs(vec![runs.process().unwrap(), gone], None).logged("the step");
+        let said = crate::testchild::log_lines().join("\n");
+        assert_eq!(runs.kill(), Leftover::Nobody);
+        let exe = std::env::current_exe().unwrap();
+        let (folder, name) = (exe.parent().unwrap(), exe.file_name().unwrap());
+        let name = format!("({})", name.to_string_lossy());
+        assert!(
+            said.contains(&name) && said.contains("(name not known)"),
+            "{said}"
+        );
+        assert!(!said.contains(&*folder.to_string_lossy()), "{said}");
     }
 
     #[test]

@@ -51,7 +51,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     defaults:
       run:
         working-directory: .
@@ -83,7 +83,7 @@ jobs:
     if: ${{ !cancelled() && needs.gate.result != 'failure' && needs.gate.result != 'cancelled' && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
+      image: dev.decryptology.net/decryp7/garage:slim-24.04-20270101-r17@sha256:dc6e9bfeb8fbdb74dedf96d2575bc5d3237e43b41b16e92e3022809bb2ec0595
     env:
       # cargo-fuzz needs nightly (-Zsanitizer); see the toolchain step. RUSTUP_TOOLCHAIN is the variable rustup reads: it outranks
       # rust-toolchain.toml (the family's pin) for every step of this job, `./dev` building itself included. Not at workflow level:
@@ -142,10 +142,11 @@ jobs:
       - name: Install cargo-fuzz
         run: command -v cargo-fuzz || ../../dev ci step --name "Install cargo-fuzz" --kind setup -- cargo install cargo-fuzz --locked
 
+      # Its target is named: cargo-fuzz takes the one it was built for itself, and its published program is built for musl (run 15614).
       - name: Build every fuzz target
         working-directory: apps/debrief/fuzz
         run: |
-          ../../../dev ci step --name "Build every fuzz target" --kind compile -- cargo fuzz build
+          ../../../dev ci step --name "Build every fuzz target" --kind compile -- cargo fuzz build --target x86_64-unknown-linux-gnu
 
       # Every target of the shard runs even after one crashes; the step fails at the end if any did.
       - name: Fuzz ${{ join(matrix.targets, ', ') }}
@@ -156,7 +157,7 @@ jobs:
           for target in ${{ join(matrix.targets, ' ') }}; do
             echo "::group::$target"
             mkdir -p "work/$target" "corpus/$target"
-            if ! ../../../dev ci step --name "Fuzz $target" --kind test -- cargo fuzz run "$target" "work/$target" "corpus/$target" -- -max_total_time=$FUZZ_SECONDS -rss_limit_mb=2048 -max_len=131072 -timeout=20; then
+            if ! ../../../dev ci step --name "Fuzz $target" --kind test -- cargo fuzz run --target x86_64-unknown-linux-gnu "$target" "work/$target" "corpus/$target" -- -max_total_time=$FUZZ_SECONDS -rss_limit_mb=2048 -max_len=131072 -timeout=20; then
               failed+=("$target")
             fi
             echo "::endgroup::"

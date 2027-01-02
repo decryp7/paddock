@@ -1,4 +1,4 @@
-// Evaluated in the page by Debrief (see `scripts.rs`); `A` = { nonce, maxBlocks, maxChars }.
+// Evaluated in the page by Debrief (see `scripts.rs`); `A` = { nonce, at, maxBlocks, maxChars }.
 // Lists the visible readable blocks of the page. Scripts, styles, controls and hidden elements are skipped.
 function (A) {
   function ret(o) {
@@ -7,6 +7,8 @@ function (A) {
     o.url = location.href;
     return JSON.stringify(o);
   }
+  // Debrief's yes is for the page at this address only.
+  if (location.href !== A.at) return ret({ error: 'moved' });
   try {
     var SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, SVG: 1, CANVAS: 1, IFRAME: 1, OBJECT: 1, EMBED: 1, HEAD: 1, BUTTON: 1, SELECT: 1, TEXTAREA: 1, INPUT: 1 };
     var KIND = { H1: 'h1', H2: 'h2', H3: 'h3', H4: 'h4', H5: 'h5', H6: 'h6', P: 'p', LI: 'li', PRE: 'pre', BLOCKQUOTE: 'blockquote', TD: 'td', TH: 'th', DT: 'p', DD: 'p', FIGCAPTION: 'p', CAPTION: 'p' };
