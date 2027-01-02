@@ -274,7 +274,7 @@ mod tests {
         make(&["commit", "-q", "-m", "one \u{fc}"]);
         make(&["branch", "second"]);
         make(&["mv", "sub/a.txt", "b.txt"]);
-        // Two files that are moved and also changed: over a limit of one.
+        // Two files that are moved, renamed and also changed: over a limit of one. With their old names git would find them without a search.
         for name in ["c", "d"] {
             let text = name.repeat(20) + "\n";
             std::fs::write(repo.join(name), text.repeat(9)).unwrap();
@@ -282,9 +282,9 @@ mod tests {
         make(&["add", "c", "d"]);
         make(&["commit", "-q", "-m", "two \u{fc}", "--", "c", "d"]);
         for name in ["c", "d"] {
-            make(&["mv", name, &format!("sub/{name}")]);
+            make(&["mv", name, &format!("sub/new-{name}")]);
             let text = name.repeat(20) + "\n";
-            std::fs::write(repo.join("sub").join(name), text.repeat(8) + "new\n").unwrap();
+            std::fs::write(repo.join(format!("sub/new-{name}")), text.repeat(8) + "new\n").unwrap();
         }
         std::fs::write(repo.join("untracked"), "").unwrap();
         let log = ["log", "-1", "--format=%s"];
