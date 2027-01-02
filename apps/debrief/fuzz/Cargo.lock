@@ -1027,6 +1027,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1027f7680c853e056ebcec683615fb6fbbc07dbaa13b4d5d9442b146ded4ecef"
 dependencies = [
  "enumflags2_derive",
+ "serde",
 ]
 
 [[package]]
@@ -2100,6 +2101,7 @@ dependencies = [
  "crossbeam-utils",
  "digest 0.11.3",
  "email_address",
+ "enumflags2",
  "errno",
  "flate2",
  "futures-core",

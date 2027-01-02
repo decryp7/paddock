@@ -6066,6 +6066,7 @@ dependencies = [
  "crossbeam-utils",
  "digest 0.11.3",
  "email_address",
+ "enumflags2",
  "errno",
  "flate2",
  "futures-core",

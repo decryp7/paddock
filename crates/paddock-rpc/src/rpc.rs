@@ -20,6 +20,7 @@ use tonic_prost::ProstCodec;
 
 const ECHO: &str = "/trial.Trial/Echo";
 const COUNT: &str = "/trial.Trial/Count";
+const TOUCH: &str = "/trial.Trial/Touch";
 const LARGE: &str = "/trial.Trial/Large";
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -37,6 +38,17 @@ pub struct Echo {
 pub struct CountTo {
     #[prost(uint64, tag = "1")]
     pub last: u64,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Touch {
+    #[prost(string, tag = "1")]
+    pub path: String,
+    #[prost(bool, tag = "2")]
+    pub write: bool,
+    /// In an answer: it worked.
+    #[prost(bool, tag = "3")]
+    pub could: bool,
 }
 
 /// The service of the trial.
@@ -71,6 +83,17 @@ impl Trial {
             account,
             ..request.into_inner()
         }))
+    }
+
+    /// Reads or writes a file on the thread that serves the call.
+    async fn touch(self, request: Request<Touch>) -> Result<Response<Touch>, Status> {
+        let asked = request.into_inner();
+        let could = if asked.write {
+            std::fs::write(&asked.path, "written").is_ok()
+        } else {
+            std::fs::read(&asked.path).is_ok()
+        };
+        Ok(Response::new(Touch { could, ..asked }))
     }
 
     /// One answer of that many bytes.
@@ -126,6 +149,12 @@ impl tower::Service<http::Request<Body>> for Trial {
                         tower::service_fn(move |r: Request<CountTo>| this.clone().count(r));
                     tonic::server::Grpc::new(ProstCodec::<Echo, CountTo>::default())
                         .server_streaming(method, request)
+                        .await
+                }
+                TOUCH => {
+                    let method = tower::service_fn(move |r: Request<Touch>| this.clone().touch(r));
+                    tonic::server::Grpc::new(ProstCodec::<Touch, Touch>::default())
+                        .unary(method, request)
                         .await
                 }
                 LARGE => {
@@ -210,6 +239,24 @@ impl Calls {
             )
             .await?;
         Ok(answer.into_inner())
+    }
+
+    /// Could the other end read (or write) the file?
+    pub async fn touch(&mut self, path: &std::path::Path, write: bool) -> Result<bool, Status> {
+        self.ready().await?;
+        let asked = Touch {
+            path: path.to_string_lossy().into(),
+            write,
+            could: false,
+        };
+        let codec = ProstCodec::<Touch, Touch>::default();
+        let path = PathAndQuery::from_static(TOUCH);
+        Ok(self
+            .0
+            .unary(Request::new(asked), path, codec)
+            .await?
+            .into_inner()
+            .could)
     }
 
     pub async fn large(&mut self, bytes: u64) -> Result<Echo, Status> {

@@ -111,9 +111,10 @@ fn thousand_calls_and_a_stream(way: Way) {
     r.calling.block_on(async {
         all_at_once(&r.calls, &account).await;
         let mut beside = r.calls.clone();
+        let many = r.calls.clone();
         tokio::join!(
             in_order(&mut r.calls),
-            all_at_once(&beside.clone(), &account),
+            all_at_once(&many, &account),
             in_order(&mut beside)
         );
     });
