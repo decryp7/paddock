@@ -642,6 +642,20 @@ mod tests {
     use std::sync::Condvar;
 
     #[test]
+    fn a_refusal_waits_as_asked_within_the_most_and_at_least_our_own_backoff() {
+        let secs = Duration::from_secs;
+        for (asked, backoff, wait) in [
+            (None, 2, 2),
+            (Some(0), 2, 2),
+            (Some(7), 2, 7),
+            (Some(3600), 2, 30),
+            (Some(3600), 60, 60),
+        ] {
+            assert_eq!(throttle_wait(asked.map(secs), secs(backoff)), secs(wait), "{asked:?} {backoff}");
+        }
+    }
+
+    #[test]
     fn coverage_merges_counts_new_bytes_and_finds_gaps() {
         let mut c = Coverage::default();
         assert_eq!(c.add(10, 20), 10);
