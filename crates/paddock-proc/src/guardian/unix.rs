@@ -1187,6 +1187,10 @@ fn serve(input: impl BufRead) -> i32 {
         ends.log(&format!("its own executable is not known: {e}"));
     }
     #[cfg(test)]
+    if std::env::var_os(CRASH_ENV).is_some() || std::env::var_os(REFUSE_ENV).is_some() {
+        std::thread::sleep(Duration::from_secs(12));
+    }
+    #[cfg(test)]
     if std::env::var_os(CRASH_ENV).is_some() {
         return 3;
     }
