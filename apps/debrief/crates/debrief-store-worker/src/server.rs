@@ -119,9 +119,9 @@ impl Worker {
     }
 
     /// Stops what the worker owns that runs native code, within `budget`, before the process ends: every import session is
-    /// cancelled, each store's background threads (indexer, catalogue builder) are stopped and joined, the sessions are
-    /// waited for, the stores are dropped (closing their databases when nothing else holds them), and the plugin processes
-    /// are stopped together. Blocking joins run on a helper thread, so the bound holds.
+    /// cancelled, each store's background threads (indexer, catalogue builder) are stopped and joined, the sessions whose
+    /// end nobody waits for yet are waited for, the stores are dropped (closing their databases when nothing else holds
+    /// them), and the plugin processes are stopped together. Blocking joins run on a helper thread, so the bound holds.
     ///
     /// **Not stopped (open owners, for the exit phase's ratchet, ADR 0076 amendment WP-X1/X3):** the threads of calls in
     /// flight (`spawn_blocking` work of the peer's handler is not waited for; the peer's close cancels it, but nothing joins
@@ -136,7 +136,7 @@ impl Worker {
         let plugins = self.plugins.clone();
         run_bounded("debrief-worker-stop", budget, move |doing| {
             // Every session is asked to stop first, so an import that holds a store's write lock ends while the threads
-            // that wait for that lock are joined; then the sessions are waited for.
+            // that wait for that lock are joined; then those whose end nobody waits for yet are waited for.
             for session in sessions.values() {
                 session.control.cancel();
             }
@@ -857,11 +857,6 @@ mod tests {
     }
 
     /// The caller asks for the end at once, so the import is waited for when its Cancel comes. Another import has the store by then.
-    #[test]
-    fn planted_a_cancel_reaches_the_import_it_names_also_while_its_end_is_waited_for() {
-        a_cancel_reaches_the_import_it_names_also_while_its_end_is_waited_for();
-    }
-
     #[test]
     fn a_cancel_reaches_the_import_it_names_also_while_its_end_is_waited_for() {
         let w = Worker::default();

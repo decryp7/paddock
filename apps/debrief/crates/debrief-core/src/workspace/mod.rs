@@ -268,15 +268,6 @@ impl ImportProgress {
     /// fails early.
     pub fn begin(&self) -> ProgressRun<'_> {
         use std::sync::atomic::Ordering::SeqCst;
-        if std::env::args().any(|a| {
-            a.ends_with("planted_a_renamed_file_keeps_its_id_after_an_import_that_was_cancelled")
-                || a.ends_with("planted_a_file_is_opened_at_its_end_after_an_import_that_was_cancelled")
-                || a.ends_with("planted_a_cancel_while_a_reload_still_looks_for_files_keeps_what_was_there")
-                || a.ends_with("planted_a_cancel_before_the_first_step_of_an_import_is_heard")
-        }) {
-            println!("PLANTED: cleared");
-            self.cancel.0.store(false, SeqCst);
-        }
         self.reset_counts();
         *self.detail() = ProgressDetail {
             current: None,

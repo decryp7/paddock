@@ -133,9 +133,7 @@ impl Worker {
     }
     /// A Cancel names its import, and one that is over hears nothing. Whoever closes a store names none: whatever import it has is meant.
     fn serve_session_cancel(&self, s: &DuckStore, b: serde_json::Value) -> StoreResult<serde_json::Value> {
-        match body::<Option<Session>>(b)?.filter(|_| {
-            !std::env::args().any(|a| a.ends_with("planted_a_cancel_reaches_the_import_it_names_also_while_its_end_is_waited_for"))
-        }) {
+        match body::<Option<Session>>(b)? {
             Some(id) => {
                 let control = lock(&self.sessions).get(&id.session).map(|f| f.control.clone());
                 if let Some(control) = control {

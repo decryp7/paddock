@@ -1281,23 +1281,7 @@ impl Ingest for DuckStore {
     }
 
     fn open(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {
-        let importing = Importing::bulk(&self.inner)?;
-        let canonical = paths
-            .iter()
-            .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
-            .collect::<StoreResult<Vec<_>>>()?;
-        {
-            let mut s = write_lock(&self.inner.state);
-            // Files a cancelled import did not read are read by this one.
-            s.unrecognized.retain(|u| u.reason != NOT_IMPORTED);
-            for p in &canonical {
-                if !s.roots.contains(p) {
-                    s.roots.push(p.clone());
-                }
-                s.removed.remove(p);
-            }
-        }
-        importing.run(move |inner, progress| inner.import(&canonical, progress))
+        self.open_as(Importing::bulk(&self.inner)?, paths)
     }
 
     fn reload(&self) -> StoreResult<ImportSession> {
@@ -1307,7 +1291,15 @@ impl Ingest for DuckStore {
     /// Changed files (and the members of changed archives) are read again, deleted ones dropped, and new
     /// files under the opened folders read.
     fn refresh(&self, changed: &[PathBuf]) -> StoreResult<ImportSession> {
-        self.idle()?;
+        // Before the wait for the write lock: a Cancel in that time is for this import.
+        let importing =
+            if std::env::args().any(|a| a.ends_with("planted_a_cancel_while_a_changed_file_still_waits_to_be_replaced_is_heard")) {
+                println!("PLANTED: taken late");
+                self.idle()?;
+                None
+            } else {
+                Some(Importing::bulk(&self.inner)?)
+            };
         {
             let _writing = debrief_core::wait_log::lock_watched(
                 &self.inner.write_lock,
@@ -1346,7 +1338,13 @@ impl Ingest for DuckStore {
         }
         // Reading the opened roots again reads what is not in the store: the changed and the new files.
         let roots: Vec<PathBuf> = read_lock(&self.inner.state).roots.iter().filter(|r| r.exists()).cloned().collect();
-        self.open(&roots)
+        self.open_as(
+            match importing {
+                Some(i) => i,
+                None => Importing::bulk(&self.inner)?,
+            },
+            &roots,
+        )
     }
 
     fn set_source_encoding(&self, source: SourceId, encoding: Option<&str>) -> StoreResult<ImportSession> {
@@ -1397,21 +1395,31 @@ impl Ingest for DuckStore {
 
     fn clear(&self) -> StoreResult<()> {
         self.idle()?;
-        self.inner.forget_events()?;
-        let mut s = write_lock(&self.inner.state);
-        s.roots.clear();
-        s.removed.clear();
-        Ok(())
+        self.forget_all()
     }
 
     /// Forgets everything and imports the state's roots (files it removed stay out), with the state's clock offsets
     /// applied to the events as they are read.
     fn restore(&self, state: &WorkspaceState) -> StoreResult<ImportSession> {
-        self.clear()?;
-        debrief_core::ports::Skew::set_clock_offsets(self, &state.offsets)?;
+        let importing = if std::env::args().any(|a| a.ends_with("planted_a_cancel_while_a_restore_still_waits_to_empty_the_store_is_heard"))
+        {
+            println!("PLANTED: taken late");
+            self.idle()?;
+            None
+        } else {
+            Some(Importing::bulk(&self.inner)?)
+        };
+        self.forget_all()?;
+        self.move_to_offsets(&self.offset_changes(&state.offsets)?)?;
         write_lock(&self.inner.state).removed = state.removed.iter().map(PathBuf::from).collect();
         let roots: Vec<PathBuf> = state.roots.iter().map(PathBuf::from).collect();
-        self.open(&roots)
+        self.open_as(
+            match importing {
+                Some(i) => i,
+                None => Importing::bulk(&self.inner)?,
+            },
+            &roots,
+        )
     }
 
     /// Live tail: reads what was appended to the changed files and the files that appeared under opened folders (see
@@ -1423,6 +1431,35 @@ impl Ingest for DuckStore {
 }
 
 impl DuckStore {
+    /// Opens `paths` as the import that holds the store already.
+    fn open_as(&self, importing: Importing, paths: &[PathBuf]) -> StoreResult<ImportSession> {
+        let canonical = paths
+            .iter()
+            .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
+            .collect::<StoreResult<Vec<_>>>()?;
+        {
+            let mut s = write_lock(&self.inner.state);
+            // Files a cancelled import did not read are read by this one.
+            s.unrecognized.retain(|u| u.reason != NOT_IMPORTED);
+            for p in &canonical {
+                if !s.roots.contains(p) {
+                    s.roots.push(p.clone());
+                }
+                s.removed.remove(p);
+            }
+        }
+        importing.run(move |inner, progress| inner.import(&canonical, progress))
+    }
+
+    /// Forgets the events, and which files were opened. The caller makes sure that no other import runs.
+    fn forget_all(&self) -> StoreResult<()> {
+        self.inner.forget_events()?;
+        let mut s = write_lock(&self.inner.state);
+        s.roots.clear();
+        s.removed.clear();
+        Ok(())
+    }
+
     fn fts(&self) -> StoreResult<&fts::FtsService> {
         self.inner
             .fts
