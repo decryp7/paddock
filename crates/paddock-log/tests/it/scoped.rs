@@ -187,6 +187,25 @@ fn file_contents_never_reach_the_file_by_default() {
     assert!(text.len() < 8_000, "a huge message is cut");
 }
 
+/// Debrief's promise, now for every app: in no line, in no entry of what was done before, and in no error that carries those entries.
+#[test]
+fn a_password_inside_a_text_never_reaches_the_file() {
+    let rig = Rig::new();
+    let entries = Logging::new(rig.config()).scoped(|log| {
+        tracing::info!(
+            Operation = "Open",
+            Note = "password=hunter2 rest",
+            "Opened with token=hunter2"
+        );
+        tracing::error!(Window = "main", "Failed: https://me:hunter2@host/x");
+        log.breadcrumbs(None, 10)
+    });
+    assert_eq!(entries[0].param("Note"), Some("password=[redacted] rest"));
+    let text = rig.text();
+    assert!(!text.contains("hunter2"), "{text}");
+    assert!(text.contains("Opened with token=[redacted]") && text.contains("Breadcrumbs"));
+}
+
 #[test]
 fn an_app_hook_can_redact_paths() {
     let rig = Rig::new();
@@ -266,6 +285,7 @@ fn an_error_carries_breadcrumbs_and_repeats_are_summarised() {
         ),
         (Some("OpenFile"), Some("2"))
     );
+    assert_eq!(lines[1]["StepsToReproduce"], "1. Ran OpenFile");
     assert_eq!(lines[2]["Repeats"], 2);
 }
 

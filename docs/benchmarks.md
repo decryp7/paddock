@@ -98,6 +98,26 @@ The rules below still hold. The program that applied them, `scripts/bench/busy-h
 
 ## Results of shared tooling
 
+### 2027-01-02, secrets taken out of each log line (feat/shared-log, roadmap 2044; ADR 0036's WP-10, the scan alone)
+
+- **Commit:** before: 38c2b690ad, where a message is only cut to its length. After: 1ab25da85b, the first rules for the log. "One reader of
+  names": the rules in the change that adds this block.
+- **Machine:** Mac mini M4 Pro, 14 cores, 64 GB, macOS 27.3
+- **Load:** other builds ran on the machine; 1-minute load 53 at the last measurement, not recorded at the first two. So the last column is an
+  upper bound, and the columns can't be compared closely.
+- **Build:** release
+- **Corpus:** two invented lines of about 95 characters, one without a secret and one with `token=...` in it
+- **Command:** a small program of its own around `Redactor::message`, 100,000 calls for each line; it isn't kept
+- **Runs:** one each, mean time of a call
+- **Numbers:**
+
+  | Measure | Before | After | One reader of names | Budget | Verdict |
+  |---|---|---|---|---|---|
+  | A line without a secret | 0.03 µs | 0.13 µs | 0.14 µs | none | the usual case; the quick look decides it |
+  | A line with a secret | 0.04 µs | 1.00 µs | 4.24 µs | none | rare; each word of the line is read |
+
+- **Notes:** not measured: bursts, and the writing to disk.
+
 ### 2027-01-01, Dyno's packages with the profile `dist` (feat/dyno-release-lines, roadmap 1597)
 
 - **Commit:** before: run 14944, which built with `release`. After: runs 15038 (ac9b587901), 15066 (a2f743c8ea) and 15084 (f48541387d),

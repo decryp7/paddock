@@ -17,6 +17,10 @@ paddock-jobs = { workspace = true }
 paddock-log = { workspace = true }
 paddock-settings = { workspace = true }
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
+# The codes for names of files and folders, with a key that stays on the computer.
+getrandom = "0.3"
+hmac = "0.13"
+sha2 = "0.11"
 regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

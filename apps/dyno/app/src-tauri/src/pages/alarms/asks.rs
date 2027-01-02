@@ -4,7 +4,7 @@ use crate::data::{self, Asked, Came, Counts, From, How, Question};
 use dyno_core::alarms::{Alarm, AlarmChange, AlarmFilter, AlarmStats};
 use dyno_core::protocol::{Reply, Request};
 use gpui::number::Region;
-use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription, Task, WeakEntity};
+use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Subscription, Task, WeakEntity};
 use std::time::Duration;
 
 /// So many alarms and changes are listed.
@@ -171,6 +171,15 @@ pub(super) fn hears<V: 'static, Q: Question>(
 ) -> [Subscription; 2] {
     let came = cx.subscribe(follows, move |tab, _, _: &Came, cx| sees(tab, cx));
     [came, cx.observe(follows, |_, _, cx| cx.notify())]
+}
+
+/// What a change of this alarm is of. Its two settings don't wait for each other.
+pub(super) fn acknowledging(id: u64) -> SharedString {
+    format!("acknowledge-{id}").into()
+}
+
+pub(super) fn shelving(id: u64) -> SharedString {
+    format!("shelve-{id}").into()
 }
 
 /// The answer to every request that changes alarms.

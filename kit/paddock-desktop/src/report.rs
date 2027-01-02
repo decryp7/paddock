@@ -3,6 +3,7 @@
 //! `paddock-diag` puts the report together, takes names, folders and secrets out of it and writes the file. Here it is shown.
 
 use crate::app::Program;
+use crate::browser;
 use crate::frame::{Frame, window_options};
 use crate::jobs::JobRegistry;
 use crate::menus::Command;
@@ -35,9 +36,11 @@ use std::time::Duration;
 pub use paddock_diag::{AppInfo, Content, Context as SectionContext, Section, SectionFile, SectionOutput, Setup};
 
 /// What the window shows.
-pub use paddock_diag::{FileKind, Preview, PreviewFile, PreviewReply, RedactionCounts, SaveOutcome, Saved};
+pub use paddock_diag::{FileKind, NameList, Preview, PreviewFile, PreviewReply, RedactionCounts, SaveOutcome, Saved};
 
 const SIZE: Size<Pixels> = size(px(680.0), px(720.0));
+/// The reports have a last folder of their own, so none lands beside other files by chance.
+const KEPT: &str = "report";
 /// So long after the last letter the list is made anew.
 const PAUSE: Duration = Duration::from_millis(300);
 const LEAST: Size<Pixels> = size(px(520.0), px(420.0));
@@ -49,6 +52,8 @@ struct Reports {
     diag: Arc<Diagnostics>,
     place: Place,
     jobs: Arc<JobRegistry>,
+    /// Where the logs lie.
+    logs: PathBuf,
 }
 
 impl Global for Reports {}
@@ -72,12 +77,19 @@ impl SavePicker for Place {
 /// Lets the program make reports of itself, with what `more` adds. The writing is one of its `jobs`.
 pub fn start(app: AppInfo, dirs: AppDirs, more: impl FnOnce(Setup) -> Setup, jobs: Arc<JobRegistry>, cx: &mut App) {
     let place = Place::default();
+    let logs = dirs.logs().to_path_buf();
     let mut setup = more(Setup::new(app.clone(), dirs));
     if let Some(log) = Program::get(cx).and_then(|p| p.log.clone()) {
         setup = setup.log(log);
     }
     let diag = Arc::new(Diagnostics::new(setup, Some(Arc::new(place.clone()))));
-    cx.set_global(Reports { app, diag, place, jobs });
+    cx.set_global(Reports {
+        app,
+        diag,
+        place,
+        jobs,
+        logs,
+    });
 }
 
 fn options(cx: &App) -> WindowOptions {
@@ -102,7 +114,8 @@ pub fn show(cx: &mut App) -> Option<Showing> {
 pub fn pretend(reply: PreviewReply, ended: Option<SaveOutcome>, cx: &mut App) -> Option<Showing> {
     use paddock_env::{AppId, MapVars, Os};
     let id = AppId::new("pretended", "Pretended").ok()?;
-    let nowhere = std::path::absolute("not-there").ok()?;
+    // Below a file nothing can be made: a report writes its key for the codes of names.
+    let nowhere = std::env::current_exe().ok()?.join("not-there");
     let vars = MapVars::new().with("PRETENDED_HOME", &nowhere);
     let dirs = AppDirs::resolve(&id, Os::current(), &vars, None, true).ok()?;
     let app = AppInfo::new("pretended", "Pretended", "1.0.0", "");
@@ -246,7 +259,7 @@ async fn write(
     cx: &mut AsyncApp,
 ) -> SaveOutcome {
     let name = suggested_name(&reports.app, Timestamp::now());
-    let place = match cx.update(|cx| save::ask_where(&name, cx)).await {
+    let place = match cx.update(|cx| save::ask_from(KEPT, &name, cx)).await {
         Ok(place) => place,
         Err(e) => {
             return SaveOutcome::Failed { message: format!("{e:#}") };
@@ -296,6 +309,7 @@ fn removed(c: &RedactionCounts, cx: &App) -> Vec<String> {
         (c.fields, t("report-hidden-value"), t("report-hidden-values")),
         (c.user_names, t("report-user"), t("report-users")),
         (c.home_paths + c.profile_paths, t("report-home"), t("report-homes")),
+        (c.names, t("report-name"), t("report-names")),
         (c.machine_names, t("report-computer"), t("report-computers")),
         (c.emails, t("report-email"), t("report-emails")),
         (c.ip_addresses, t("report-address"), t("report-addresses")),
@@ -376,9 +390,32 @@ fn contents(reply: &PreviewReply, cx: &App) -> Div {
         .children(left_out)
 }
 
+/// Where the list lies that says what the codes of a saved report stand for.
+fn names(list: &NameList, cx: &App) -> Option<Div> {
+    let theme = Theme::get(cx);
+    let column = div().flex().flex_col().gap(theme.space.s1).pt(theme.space.s2);
+    Some(match list {
+        NameList::NotNeeded => return None,
+        NameList::Written { path, missing } => column
+            .child(words(t("report-names-at")))
+            .child(div().font_family(MONO).child(selectable("names-place", path.clone())))
+            .children(match missing {
+                0 => None,
+                1 => Some(words(t("report-names-missing-one"))),
+                n => Some(words(
+                    t("report-names-missing").replace("{n}", &Region::get(cx).number(*n as f64, 0)),
+                )),
+            }),
+        NameList::NotWritten { message } => column
+            .text_color(theme.colors.danger)
+            .child(words(t("report-names-not").replace("{why}", message))),
+    })
+}
+
 impl View {
     /// How the saving stands, above the buttons.
-    fn state(&self, theme: &Theme) -> Option<Div> {
+    fn state(&self, cx: &App) -> Option<Div> {
+        let theme = Theme::get(cx);
         let c = theme.colors;
         let column = |title: SharedString| {
             div()
@@ -393,7 +430,8 @@ impl View {
             (None, None) => return None,
             (None, Some(SaveOutcome::Saved(saved))) => column(t("report-saved"))
                 .child(div().font_family(MONO).child(selectable("saved-place", saved.path.clone())))
-                .child(div().text_color(c.text_muted).child(t("report-attach"))),
+                .child(div().text_color(c.text_muted).child(t("report-attach")))
+                .children(names(&saved.names, cx)),
             (None, Some(SaveOutcome::Dismissed)) => words(t("report-dismissed")).text_color(c.text_muted),
             (None, Some(SaveOutcome::Cancelled)) => words(t("report-stopped")).text_color(c.text_muted),
             (None, Some(SaveOutcome::Failed { message })) => column(t("report-failed"))
@@ -405,16 +443,21 @@ impl View {
     fn buttons(&self, cx: &mut Context<Self>) -> Vec<Button> {
         let click =
             |f: fn(&mut Self, &mut Window, &mut Context<Self>)| cx.listener(move |view, _: &ClickEvent, window, cx| f(view, window, cx));
+        let logs = Button::new("open-logs", Kind::Ordinary, t("report-logs"))
+            .on_click(click(|view, _, cx| browser::open_folder(&view.reports.logs, cx).detach()));
         if matches!(self.ended, Some(SaveOutcome::Saved(_))) {
             let done = Button::new("done", Kind::Main, t("report-done"));
-            return vec![done.on_click(click(|_, window, cx| windows::ask_to_close(window.window_handle(), cx)))];
+            return vec![
+                logs,
+                done.on_click(click(|_, window, cx| windows::ask_to_close(window.window_handle(), cx))),
+            ];
         }
         let save = Button::new("save-report", Kind::Main, t("report-save"))
             .off(self.saving.is_some() || self.report.as_ref().is_none())
             .on_click(click(|view, window, cx| view.save(window, cx)));
         let stop = (self.saving == Some(Saving::Writes))
             .then(|| Button::new("stop-saving", Kind::Ordinary, t("report-stop")).on_click(|_, _, cx| stop(cx)));
-        stop.into_iter().chain([save]).collect()
+        [logs].into_iter().chain(stop).chain([save]).collect()
     }
 }
 
@@ -460,7 +503,7 @@ impl Render for View {
             .flex()
             .items_center()
             .gap(space.s4)
-            .child(div().flex_1().min_w(px(0.0)).children(self.state(&theme)))
+            .child(div().flex_1().min_w(px(0.0)).children(self.state(cx)))
             .child(div().flex().flex_none().gap(space.s2).children(self.buttons(cx)));
         Frame::new(t("report-title")).child(
             div()

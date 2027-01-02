@@ -385,11 +385,16 @@ pub mod builtin {
         }
     }
 
-    /// What the user did just before: the latest breadcrumbs of the log (`breadcrumbs.json`). Entries are what was logged, already
+    /// What the user did just before: the latest breadcrumbs of the log as sentences (`steps.txt`) and with their details
+    /// (`breadcrumbs.json`). Entries are what was logged, already
     /// redacted by the log's rules, and the report's redactor runs over them again like over every file.
     pub struct Trail {
         log: paddock_log::LogHandle,
+        says: Says,
     }
+
+    /// The sentence of an app for an action that it knows ([`paddock_log::steps`]).
+    type Says = Box<dyn Fn(&paddock_log::Breadcrumb) -> Option<String> + Send + Sync>;
 
     impl Trail {
         /// Most entries listed.
@@ -397,7 +402,20 @@ pub mod builtin {
 
         /// The trail of `log`.
         pub fn new(log: paddock_log::LogHandle) -> Self {
-            Trail { log }
+            Trail {
+                log,
+                says: Box::new(|_| None),
+            }
+        }
+
+        /// Uses the app's own sentences in the steps, such as `Opened "/srv/app.log"`, with a file's whole path in quotes ([`paddock_log::steps`]). An app adds such a trail itself
+        /// ([`Setup::section`](crate::Setup::section)), before it gives its log.
+        pub fn says(
+            mut self,
+            says: impl Fn(&paddock_log::Breadcrumb) -> Option<String> + Send + Sync + 'static,
+        ) -> Self {
+            self.says = Box::new(says);
+            self
         }
     }
 
@@ -411,11 +429,22 @@ pub mod builtin {
             if crumbs.is_empty() {
                 return SectionOutput::default();
             }
-            SectionOutput::one(SectionFile::app(
-                "breadcrumbs.json",
-                "What was done just before: the latest actions, oldest first (names and outcomes, never content)",
-                Content::Json(crate::json::value(&crumbs)),
-            ))
+            let steps = paddock_log::steps(&crumbs, &self.says, None).join("\n");
+            SectionOutput {
+                files: vec![
+                    SectionFile::app(
+                        "steps.txt",
+                        "The steps before this report, in words",
+                        Content::Text(steps + "\n"),
+                    ),
+                    SectionFile::app(
+                        "breadcrumbs.json",
+                        "The same steps with their details (names and outcomes, never content)",
+                        Content::Json(crate::json::value(&crumbs)),
+                    ),
+                ],
+                notes: Vec::new(),
+            }
         }
     }
 

@@ -11,7 +11,7 @@ use std::sync::Arc;
 pub fn start(cx: &mut App) -> Result<()> {
     let folder = Program::get(cx).map(|p| p.dirs.data().to_owned());
     let records = Arc::new(RecordStore::new(folder.as_deref()));
-    let facts = About::new(SPEC.name, SPEC.version, records.clone()).changelog(include_str!("../CHANGELOG.md"));
+    let facts = About::new(SPEC.name, SPEC.version);
     let fetched = folder.unwrap_or_default().join("updates");
     updates::start(updates::config(&SPEC, fetched)?, updates::downloader()?, records, facts, cx)
 }

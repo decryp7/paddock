@@ -48,6 +48,15 @@ fn named(name: &str, cx: &TestAppContext) -> Window {
     Window::new(name, window.expect("the window is open"), cx)
 }
 
+/// The person wants the panels as they were at first, and says yes.
+fn resets(page: &Window, cx: &TestAppContext) {
+    page.click("reset-panels");
+    cx.run_until_parked();
+    let question = cx.read(|cx| dialogs::blocking(page.window().window_id(), cx));
+    Window::new("question", question.expect("it asks"), cx).click("reset");
+    cx.run_until_parked();
+}
+
 #[gpui::test(iterations = 20)]
 fn the_sample_changes_its_look(cx: &mut TestAppContext) {
     let main = started(cx);
@@ -76,6 +85,30 @@ fn the_keys_change_the_look_and_close_the_window(cx: &mut TestAppContext) {
     assert_eq!(scheme(), Scheme::Light);
     main.press("secondary-w");
     assert_eq!(cx.windows().len(), 0);
+}
+
+#[gpui::test(iterations = 20)]
+fn the_sample_asks_what_it_means_that_its_last_window_closes(cx: &mut TestAppContext) {
+    let main = started(cx);
+    main.click("dialogs").click("asks-when-closed");
+    cx.update(|cx| windows::ask_to_close(main.window(), cx));
+    cx.run_until_parked();
+    let question = cx
+        .read(|cx| dialogs::blocking(main.window().window_id(), cx))
+        .expect("the question is open");
+    Window::new("dialog", question, cx).click("tray");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0, "the window closed, and the icon is left");
+}
+
+#[gpui::test(iterations = 20)]
+fn a_message_of_the_sample_leads_to_its_place_in_the_list(cx: &mut TestAppContext) {
+    let main = started(cx);
+    cx.update(|cx| ["update", "save"].map(|name| paddock_sample::notices::post(name, cx)));
+    cx.run_until_parked();
+    main.click("notice-lead-2");
+    cx.run_until_parked();
+    assert!(main.shows("list-marked-2") && main.shows("Files (1)") && main.shows("Updates (1)"));
 }
 
 #[gpui::test]
@@ -127,6 +160,20 @@ fn the_page_with_the_tables_works(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_line_is_added_to_the_file_when_nothing_is_wrong_in_it(cx: &mut TestAppContext) {
+    let main = started(cx);
+    main.resize(1000.0, 800.0);
+    main.click("editor").click("new-setting").type_text("color = red");
+    main.click_off("add-setting");
+    assert!(main.shows("new-setting-wrong"));
+    main.press("secondary-a").type_text("level = warn").press("enter");
+    cx.run_until_parked();
+    assert!(!main.shows("new-setting-wrong"));
+    // The line is empty again.
+    main.click_off("add-setting");
+}
+
+#[gpui::test]
 fn the_panels_of_the_workbench_move(cx: &mut TestAppContext) {
     let main = started(cx);
     main.click("workbench").click("hidden-sample.hints");
@@ -134,10 +181,23 @@ fn the_panels_of_the_workbench_move(cx: &mut TestAppContext) {
     main.click("pop-out-sample.hints");
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 2);
-    main.click("reset-panels");
-    cx.run_until_parked();
+    resets(&main, cx);
     assert_eq!(cx.windows().len(), 1);
     assert!(main.shows("hidden-sample.hints"));
+    // The commands of the Window menu stand in the palette too. They lead to the page with the panels from every other one.
+    cx.update(|cx| main.window().update(cx, |_, w, _| w.activate_window())).unwrap();
+    main.click("notices");
+    assert!(!main.shows("hidden-sample.hints"));
+    main.press("secondary-shift-p").type_text("Hints").press("enter");
+    assert!(main.shows("flyout") && main.has_keyboard());
+    // One with a window of its own is seen there, and the main window stays as it is.
+    main.click("pop-out-sample.hints");
+    cx.run_until_parked();
+    main.click("notices");
+    main.press("secondary-shift-p").type_text("Hints").press("enter");
+    cx.run_until_parked();
+    assert!(!main.shows("panel-sample.notes"), "nobody asked for another page");
+    assert_eq!(cx.windows().len(), 2);
 }
 
 /// What somebody typed is in the file before a crash.
@@ -157,6 +217,33 @@ fn what_is_typed_in_the_notes_is_stored_soon(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert!(std::fs::read_to_string(&file).unwrap().contains("Tested "));
+}
+
+/// The sample shows it: a panel that closes asks nothing and loses nothing.
+#[gpui::test]
+fn what_is_typed_in_the_notes_is_there_after_closing_them(cx: &mut TestAppContext) {
+    started(cx).vanish();
+    let folder = paddock_testkit::tempdir();
+    let file = folder.path().join("layout.json");
+    cx.executor().allow_parking();
+    cx.update(|cx| layout::start_with(Some(file.clone()), cx));
+    drop(cx.update(|cx| {
+        windows::show("notes", WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(window, cx))
+        })
+    }));
+    let page = named("notes", cx);
+    page.click("panel-sample.notes").type_text("Tested ");
+    page.click("menu-sample.notes").press("up enter");
+    cx.run_until_parked();
+    assert!(!page.shows("panel-sample.notes"));
+    resets(&page, cx);
+    assert!(page.shows("panel-sample.notes"));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let all: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let dock = all.pointer("/values/panels:main/dock").unwrap().to_string();
+    assert!(dock.contains("Tested "), "{dock}");
 }
 
 #[gpui::test(iterations = 20)]

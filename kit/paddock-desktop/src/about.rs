@@ -1,7 +1,11 @@
-//! What this program is, and what is new in it. `paddock-updater` holds the facts, the licences and the notes; here they are shown.
+//! What this program is. `paddock-updater` holds the facts and the licences; here they are shown. What is new in it stands on the page of its
+//! release, which opens in the browser.
 
+use crate::app::Spec;
 use crate::browser;
 use crate::frame::{Frame, window_options};
+use crate::menus::Command;
+use crate::updates;
 use crate::windows::{self, Showing};
 use gpui::button::{Button, Kind};
 use gpui::component::scroll::ScrollableElement;
@@ -19,7 +23,7 @@ use gpui::{
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub use paddock_updater::{About, AboutInfo, RecordStore, ReleaseNotes, WhatsNewDecision};
+pub use paddock_updater::{About, AboutInfo, RecordStore};
 
 const SIZE: Size<Pixels> = size(px(640.0), px(560.0));
 const LEAST: Size<Pixels> = size(px(520.0), px(400.0));
@@ -28,7 +32,7 @@ struct Facts(Arc<About>);
 
 impl Global for Facts {}
 
-/// Gives the program its facts, to which the licences of the kit's fonts are added. `show` and `show_news` have something to show from now on.
+/// Gives the program its facts, to which the licences of the kit's fonts are added. `show` has something to show from now on.
 pub fn start(about: About, cx: &mut App) -> gpui::Result<()> {
     share(Arc::new(complete(about)?), cx);
     Ok(())
@@ -61,24 +65,13 @@ pub fn show(cx: &mut App) -> Option<Showing> {
     }))
 }
 
-/// Shows what is new in this version. Before [`start`] nothing happens.
-pub fn show_news(cx: &mut App) -> Option<Showing> {
-    let news = cx.try_global::<Facts>()?.0.whats_new();
-    let title = t("news-title").replace("{version}", &news.version);
-    Some(windows::show("news", options(cx), cx, move |window, cx| {
-        window.set_window_title(&title);
-        cx.new(|_| News {
-            title: title.into(),
-            version: news.version,
-            notes: news.release,
-        })
+/// The menu's "What's new": the page of the running version's release, in the browser. None in a build without updates, which no release page
+/// belongs to. Nothing opens by itself after an update.
+pub fn news(spec: &Spec) -> Option<Command> {
+    let page = updates::release_page(spec)?;
+    Some(Command::new("news", t("about-news"), move |cx| {
+        browser::open(&page, cx).detach();
     }))
-}
-
-/// Shows what is new once after an update. Call it when the main window is shown; a start without a window leaves it for the next one.
-pub fn news_after_update(cx: &mut App) -> Option<Showing> {
-    let decision = cx.try_global::<Facts>()?.0.whats_new_on_start();
-    (decision == WhatsNewDecision::Show).then(|| show_news(cx)).flatten()
 }
 
 fn options(cx: &App) -> WindowOptions {
@@ -255,8 +248,7 @@ impl Render for AboutWindow {
             .gap(space.s2)
             .child(copy)
             .children(page("homepage", t("about-homepage"), &self.info.homepage))
-            .children(page("releases", t("about-releases"), &self.info.releases_page))
-            .child(Button::new("news", Kind::Ordinary, t("about-news")).on_click(|_, _, cx| drop(show_news(cx))));
+            .children(page("news", t("about-news"), &self.info.release_page));
         let heading = |size, words: SharedString| text(size).font_weight(FontWeight::SEMIBOLD).child(words);
         Frame::new(self.title.clone()).child(
             div()
@@ -280,50 +272,6 @@ impl Render for AboutWindow {
                 })
                 .children(legal),
         )
-    }
-}
-
-/// The window "What's new".
-struct News {
-    title: SharedString,
-    version: String,
-    notes: Option<ReleaseNotes>,
-}
-
-impl Render for News {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *Theme::get(cx);
-        let space = theme.space;
-        let column = || div().flex().flex_col();
-        let body = match &self.notes {
-            // Never another version's notes.
-            None => {
-                let none = t("news-none").replace("{version}", &self.version);
-                let seen = none.clone();
-                column().child(div().debug_selector(move || seen).child(none))
-            }
-            Some(notes) => {
-                let date = notes.date.as_ref().map(|d| t("news-released").replace("{date}", &day(d, cx)));
-                let groups = notes.groups.iter().map(|g| {
-                    let items = g.items.iter().map(|item| {
-                        let seen = item.clone();
-                        div()
-                            .flex()
-                            .gap(space.s2)
-                            .child("\u{2022}")
-                            .child(div().debug_selector(move || seen).flex_1().min_w(px(0.0)).child(item.clone()))
-                    });
-                    let title = text(theme.text.subtitle).font_weight(FontWeight::SEMIBOLD).child(g.title.clone());
-                    column().gap(space.s2).child(title).children(items)
-                });
-                column()
-                    .gap(space.s4)
-                    .children(date.map(|d| div().text_color(theme.colors.text_muted).child(d)))
-                    .children(groups)
-            }
-        };
-        let page = div().size_full().overflow_y_scrollbar().id("notes");
-        Frame::new(self.title.clone()).child(page.child(text(theme.text.body).p(space.s6).child(body)))
     }
 }
 

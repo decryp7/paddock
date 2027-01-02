@@ -5,7 +5,7 @@ use paddock_desktop::frame::window_options;
 use paddock_desktop::tray::{
     self, Drawn, Event, MAX_ITEMS, Memory, Place, Popover, Program, Rect, SHOW_ID, TrayEntry, TrayView, check, item,
 };
-use paddock_desktop::windows;
+use paddock_desktop::windows::{self, By, Step};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -293,6 +293,70 @@ fn a_program_without_a_window_whose_icon_never_came_shows_one(cx: &mut TestAppCo
     assert_eq!(*app.seen.borrow(), [false]);
 }
 
+/// A system in memory has no front, so this shows only what the system is asked for, and for which click.
+#[gpui::test]
+fn a_window_that_a_person_wants_comes_to_the_front_open_or_not(cx: &mut TestAppContext) {
+    type Way = (By, fn(&App));
+    // It has a popover, and the system doesn't say where the icon is: a click shows the main window then.
+    let app = App::new(cx, Rc::default(), true);
+    let steps = || app.cx.update(windows::steps);
+    assert_eq!(steps(), [], "the one that opens at the start leaves the person alone");
+    let ways: [Way; 3] = [
+        (By::Menu, |app| app.send(Event::Menu(SHOW_ID.into()))),
+        (By::Icon, |app| app.send(Event::Click)),
+        (By::Dock, |app| app.cx.update(tray::reopen)),
+    ];
+    for (by, way) in ways {
+        for open in [true, false] {
+            if !open {
+                app.close("main");
+            }
+            way(&app);
+            assert!(app.window("main").is_some());
+            assert_eq!(steps(), [Step::Asked(by), Step::Ahead(by)], "{by:?}, open: {open}");
+        }
+    }
+    // What the program does by itself afterwards is nobody's wish any more.
+    app.cx.update(|cx| {
+        windows::to_front("main", cx);
+        show("second", cx);
+    });
+    app.cx.run_until_parked();
+    assert_eq!(steps(), []);
+}
+
+/// The person clicks once more while the window still opens.
+#[gpui::test]
+fn a_window_that_still_opens_comes_to_the_front_too(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    app.close("main");
+    app.cx.update(|cx| {
+        show("main", cx);
+        assert_eq!(windows::steps(cx), []);
+        windows::for_a_person(By::Menu, cx, |cx| show("main", cx));
+        assert_eq!(windows::steps(cx), [Step::Asked(By::Menu)]);
+    });
+    app.cx.run_until_parked();
+    assert_eq!(app.cx.update(windows::steps), [Step::Ahead(By::Menu)]);
+}
+
+/// The popover takes the keyboard and leaves the program behind it the active one, and a quiet window leaves everything.
+#[gpui::test]
+fn the_popover_and_a_quiet_window_bring_nothing(cx: &mut TestAppContext) {
+    let app = App::with_popover(cx, true);
+    app.opened();
+    app.cx.update(|cx| {
+        let quiet = gpui::WindowOptions {
+            focus: false,
+            ..window_options()
+        };
+        let build = |_: &mut Window, cx: &mut gpui::App| cx.new(|_| Content);
+        windows::for_a_person(By::Menu, cx, |cx| drop(windows::show("quiet", quiet, cx, build)));
+    });
+    assert!(app.window("quiet").is_some());
+    assert_eq!(app.cx.update(windows::steps), []);
+}
+
 /// macOS doesn't say whether the person or the notch hides the icon.
 #[gpui::test]
 fn a_click_in_the_dock_leads_back(cx: &mut TestAppContext) {
@@ -484,9 +548,9 @@ fn the_popover_stands_at_the_icon(cx: &mut TestAppContext) {
     for at_the_top in [true, false] {
         let app = App::with_popover(cx, at_the_top);
         let popover = app.opened();
-        let (window, card) = (popover.frame(), popover.bounds("popover").unwrap());
+        let (window, card) = (popover.frame(), popover.whole("popover"));
         let icon = app.icon.place.get().unwrap().rect;
-        assert_eq!((window.size.width, card.size.width), (px(300.0), px(300.0)));
+        assert_eq!((window.size.width, card.left(), card.right()), (px(300.0), px(0.0), px(300.0)));
         assert!(card.size.height < px(200.0), "{card:?}");
         let at = |y| f64::from(f32::from(window.top() + y));
         let gap = if at_the_top {
@@ -504,8 +568,8 @@ fn high_content_scrolls_in_the_popover(cx: &mut TestAppContext) {
     for at_the_top in [true, false] {
         let app = App::make(cx, Rc::default(), Some(|cx| cx.new(|_| Tall).into())).at_the_edge(at_the_top);
         let popover = app.opened();
-        let (window, card) = (popover.frame(), popover.bounds("popover").unwrap());
-        assert_eq!(card.size.height, window.size.height);
+        let (window, card) = (popover.frame(), popover.whole("popover"));
+        assert_eq!((card.top(), card.bottom()), (px(0.0), window.size.height));
         popover.scroll("popover", 0.0, -5000.0);
         assert!(popover.bounds("last").unwrap().bottom() <= card.bottom());
     }

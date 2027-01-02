@@ -3,8 +3,10 @@
 use super::parts::{column, heading};
 use gpui::theme::Theme;
 use gpui::{div, px, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window};
-use paddock_desktop::notices::{count_unread, List};
+use paddock_desktop::notices::{self, count_unread, List};
 use paddock_desktop::sidebar::Mark;
+use paddock_desktop::{jobs, updates};
+use paddock_health::notify::centre::NoticeSource;
 
 /// The page's id.
 pub const ID: &str = "messages";
@@ -12,13 +14,34 @@ pub const ID: &str = "messages";
 /// The most that the mark in the sidebar counts.
 const MOST: usize = 99;
 
+/// What Dyno's own messages are about. The list stands in groups by that, and each has words in [`SOURCES`].
+pub const ALARMS: &str = "dy.alarm";
+/// Sleep, shutdown and what was planned for the computer.
+pub const POWER: &str = "dy.power";
+/// What was chosen in the menu of the icon.
+pub const ICON_MENU: &str = "dy.tray-menu";
+/// Dyno itself.
+pub const DYNO: &str = "dyno";
+
+/// Everything that a message here is about, in the order of the groups, with its words. Those below [`DYNO`] are the kit's.
+pub const SOURCES: [(&str, &str); 8] = [
+    (ALARMS, "Alarms"),
+    (POWER, "Power"),
+    (ICON_MENU, "Menu of the icon"),
+    (DYNO, "Dyno"),
+    (NoticeSource::HEALTH, "Parts of Dyno"),
+    (jobs::SOURCE, "Work"),
+    (updates::SOURCE, "Updates"),
+    (notices::PROGRAM, "Windows and files"),
+];
+
 /// The page. What the person saw on it counts as read when they leave.
 pub struct Messages(Entity<List>);
 
 impl Messages {
     /// The page with the list of this run.
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self(cx.new(List::new))
+        Self(cx.new(|cx| List::new(cx).by_source(SOURCES.map(|(source, words)| (source.into(), words.into())))))
     }
 }
 

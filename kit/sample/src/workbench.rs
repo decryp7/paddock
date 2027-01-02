@@ -1,4 +1,4 @@
-//! The workbench of the sample: four panels with invented content.
+//! The workbench of the sample: five panels with invented content.
 
 use crate::card::{column, row, text};
 use gpui::button::{Button, Kind as Press};
@@ -6,17 +6,18 @@ use gpui::component::IconName;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::theme::Theme;
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription,
-    Window, div, px,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Subscription, WeakEntity, Window, div, px,
 };
-use paddock_desktop::dock::{self, Area, Content, Dock, Kind, Start};
-use serde_json::{Value, json};
+use paddock_desktop::dock::{self, Area, Content, Dock, Kind, Start, Typed};
+use paddock_desktop::menus::Entry;
 
 /// The panel to write in.
 pub const NOTES: &str = "sample.notes";
 const FILES: &str = "sample.files";
 const LOG: &str = "sample.log";
 const HINTS: &str = "sample.hints";
+const PROBLEMS: &str = "sample.problems";
 
 const NAMES: [&str; 5] = ["Reports", "archive.zip", "letters.md", "notes.md", "prices.csv"];
 const LINES: [&str; 4] = [
@@ -25,10 +26,11 @@ const LINES: [&str; 4] = [
     "15:04:02  Checked archive.zip",
     "15:04:02  Ready",
 ];
+const WRONG: [&str; 2] = ["prices.csv: row 14 has no price", "archive.zip: one file in it is damaged"];
 const ADVICE: [&str; 3] = [
-    "Drag a tab to another place.",
-    "The menu at the end of the tabs has more places.",
-    "Close a window of its own, and its panel comes back.",
+    "Drag a panel by its title or its tab to another place.",
+    "The menu in the title has more places.",
+    "Close a panel, and \"Reset panels\" brings it back with what was in it.",
 ];
 const FIRST: &str = "Prices go up on 4 January. Write to the suppliers before that.";
 
@@ -43,7 +45,7 @@ pub fn start(cx: &mut App) {
         })
     };
     let notes = Kind::new(NOTES, "Notes", IconName::File, |_, saved, window, cx| {
-        let words = saved["text"].as_str().unwrap_or(FIRST).to_owned();
+        let words = saved.typed.clone().unwrap_or_else(|| FIRST.to_owned());
         let field = cx.new(|cx| TextareaState::new(window, cx).default_value(words));
         cx.new(|cx| {
             // Not at everything that happens in the field: its cursor blinks.
@@ -52,16 +54,37 @@ pub fn start(cx: &mut App) {
                     cx.notify();
                 }
             });
-            Notes { field, _typed: typed }
+            Notes {
+                field,
+                given_up: false,
+                _typed: typed,
+            }
         })
-    });
+    })
+    .document();
     let kinds = vec![
         list(FILES, "Files", IconName::Folder, &NAMES),
         notes,
         list(LOG, "Log", IconName::SquareTerminal, &LINES),
+        list(PROBLEMS, "Problems", IconName::TriangleAlert, &WRONG),
         list(HINTS, "Hints", IconName::Info, &ADVICE),
     ];
     dock::start(kinds, cx);
+}
+
+/// The panels that the Window menu is for.
+struct Open(WeakEntity<Dock>);
+
+impl Global for Open {}
+
+/// The lines of the Window menu, once there are panels.
+pub fn commands(cx: &App) -> Vec<Entry> {
+    cx.try_global::<Open>().map(|open| dock::commands(&open.0, cx)).unwrap_or_default()
+}
+
+/// Calls this when there are panels.
+pub fn on_open(act: impl FnMut(&mut App) + 'static, cx: &mut App) {
+    cx.observe_global::<Open>(act).detach();
 }
 
 /// The page with the panels.
@@ -72,21 +95,21 @@ pub struct Workbench {
 impl Workbench {
     /// The page with its panels where they were the last time.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let part = |area, size, panel, hidden| Start {
+        let part = |area, size, panels: &[&'static str], hidden| Start {
             area,
             size,
-            panels: vec![panel],
+            panels: panels.to_vec(),
             hidden,
         };
         let start = vec![
-            part(Area::Left, 220.0, FILES, false),
-            part(Area::Center, 0.0, NOTES, false),
-            part(Area::Bottom, 170.0, LOG, false),
-            part(Area::Right, 280.0, HINTS, true),
+            part(Area::Left, 220.0, &[FILES], false),
+            part(Area::Center, 0.0, &[NOTES], false),
+            part(Area::Bottom, 170.0, &[LOG, PROBLEMS], false),
+            part(Area::Right, 280.0, &[HINTS], true),
         ];
-        Self {
-            dock: cx.new(|cx| Dock::kept("main", start, window, cx)),
-        }
+        let dock = cx.new(|cx| Dock::kept("main", start, window, cx));
+        cx.set_global(Open(dock.downgrade()));
+        Self { dock }
     }
 
     /// Its panels.
@@ -98,7 +121,7 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
-        let reset = cx.listener(|page, _, window, cx| page.dock.update(cx, |dock, cx| dock.reset(window, cx)));
+        let reset = cx.listener(|page, _, window, cx| page.dock.update(cx, |dock, cx| dock.ask_to_reset(window, cx)));
         column(px(0.0))
             .size_full()
             .bg(t.colors.bg)
@@ -141,11 +164,17 @@ impl Focusable for List {
     }
 }
 
-impl Content for List {}
+impl Content for List {
+    fn typed(&self, _: &App) -> Typed {
+        Typed::Nothing
+    }
+}
 
 /// A text to change.
 struct Notes {
     field: Entity<TextareaState>,
+    /// The person doesn't want the text any more, and the panel closes.
+    given_up: bool,
     _typed: Subscription,
 }
 
@@ -167,7 +196,16 @@ impl Focusable for Notes {
 }
 
 impl Content for Notes {
-    fn save(&self, cx: &App) -> Value {
-        json!({ "text": self.field.read(cx).value().as_ref() })
+    /// The notes are in no file, so the panel keeps them.
+    fn typed(&self, cx: &App) -> Typed {
+        let text = self.field.read(cx).value();
+        if self.given_up || text.as_ref() == FIRST {
+            return Typed::Nothing;
+        }
+        Typed::OnlyHere(text.as_ref().to_owned())
+    }
+
+    fn discard(&mut self, _: &mut Context<Self>) {
+        self.given_up = true;
     }
 }

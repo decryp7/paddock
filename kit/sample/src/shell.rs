@@ -4,21 +4,24 @@ use crate::card::{card, column, row, text};
 use crate::health::{Parts, Work};
 use crate::icons::Icons;
 use crate::opened::Opened;
-use crate::{Charts, NAME, Overview, Page, Tables, Workbench};
+use crate::{Charts, Editor, NAME, Overview, Page, Tables, Workbench};
 use gpui::button::{Button, Kind};
 use gpui::component::IconName;
 use gpui::component::input::{Input, InputState};
 use gpui::number::Region;
 use gpui::theme::Theme;
+use gpui::toggle::Checkbox;
 use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window,
     div,
 };
 use jiff::tz::TimeZone;
 use paddock_desktop::dialogs::{self, Choice, Question, ask, form};
+use paddock_desktop::dock::Called;
 use paddock_desktop::frame::{Activity, Frame};
 use paddock_desktop::notices::List;
 use paddock_desktop::save::save;
+use paddock_desktop::windows::{self, OnClose};
 use paddock_desktop::{health, jobs};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,6 +29,7 @@ enum Place {
     Parts,
     Tables,
     Workbench,
+    Editor,
     Dialogs,
     Notices,
     Past,
@@ -40,11 +44,23 @@ pub struct ShowPast;
 
 impl gpui::Global for ShowPast {}
 
+/// What it means that the main window closes. A real program keeps it in its settings.
+pub struct WhenClosed(pub OnClose);
+
+impl gpui::Global for WhenClosed {}
+
+/// The program goes on with its icon until the person wants to be asked.
+pub(crate) fn start_closing(cx: &mut App) {
+    cx.set_global(WhenClosed(OnClose::Tray));
+    windows::on_last_close(|cx| cx.global::<WhenClosed>().0, |wants, cx| cx.set_global(WhenClosed(wants)), cx);
+}
+
 /// The main window.
 pub struct Main {
     page: Entity<Page>,
     tables: Entity<Tables>,
     workbench: Entity<Workbench>,
+    editor: Entity<Editor>,
     charts: Entity<Charts>,
     icons: Entity<Icons>,
     board: Entity<Overview>,
@@ -68,11 +84,18 @@ impl Main {
         })
         .detach();
         cx.observe_global::<ShowPast>(Self::show_past).detach();
+        windows::main(window, cx);
         let work = Work::get(cx);
-        Self {
+        let workbench = cx.new(|cx| Workbench::new(window, cx));
+        // The Window menu is there on each page, and what it shows is on this one.
+        let dock = workbench.read(cx).dock().clone();
+        cx.subscribe(&dock, |main, _, _: &Called, cx| main.go(Place::Workbench, cx))
+            .detach();
+        let mut main = Self {
             page: cx.new(|cx| Page::new(window, cx)),
             tables: cx.new(Tables::new),
-            workbench: cx.new(|cx| Workbench::new(window, cx)),
+            workbench,
+            editor: cx.new(|cx| Editor::new(window, cx)),
             charts: cx.new(Charts::new),
             icons: cx.new(|_| Icons::default()),
             board: cx.new(|cx| Overview::new(TimeZone::system(), window, cx)),
@@ -82,7 +105,10 @@ impl Main {
             jobs: cx.new(|cx| jobs::Status::new(&work.jobs, cx)),
             place: Place::Parts,
             said: Opened::text(cx),
-        }
+        };
+        // It may have been asked for while there was no window.
+        main.show_past(cx);
+        main
     }
 
     fn show_past(&mut self, cx: &mut Context<Self>) {
@@ -94,7 +120,7 @@ impl Main {
 
     fn go(&mut self, place: Place, cx: &mut Context<Self>) {
         self.place = place;
-        self.past = (place == Place::Past).then(|| cx.new(List::new));
+        self.past = (place == Place::Past).then(|| cx.new(crate::notices::past));
         self.parts = (place == Place::Health).then(|| cx.new(Parts::of_this));
         cx.notify();
     }
@@ -104,6 +130,7 @@ impl Main {
             Place::Parts => ("parts", IconName::Palette, "Parts"),
             Place::Tables => ("tables", IconName::LayoutDashboard, "Tables"),
             Place::Workbench => ("workbench", IconName::PanelLeft, "Workbench"),
+            Place::Editor => ("editor", IconName::File, "Editor"),
             Place::Dialogs => ("dialogs", IconName::Inbox, "Dialogs"),
             Place::Notices => ("notices", IconName::Bell, "Messages"),
             Place::Past => ("past", IconName::BookOpen, "Past messages"),
@@ -189,15 +216,25 @@ impl Main {
 
     fn dialogs(&self, cx: &Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
+        let asks = Checkbox::new("asks-when-closed")
+            .label("Ask what happens when this window closes")
+            .checked(cx.try_global::<WhenClosed>().is_some_and(|when| when.0 == OnClose::Ask))
+            .on_change(cx.listener(|_, on, _, cx| {
+                cx.set_global(WhenClosed(if *on { OnClose::Ask } else { OnClose::Tray }));
+                cx.notify();
+            }));
         let hint = "Each question is a window of its own. This window waits for it, and others don't.";
         let buttons = row(t.space.s2)
             .child(Button::new("rename", Kind::Ordinary, "Rename file...").on_click(cx.listener(|m, _, w, cx| m.rename(w, cx))))
             .child(Button::new("send-file", Kind::Ordinary, "Send file...").on_click(cx.listener(|m, _, w, cx| m.send(w, cx))))
             .child(Button::new("export-file", Kind::Ordinary, "Export report...").on_click(cx.listener(|m, _, w, cx| m.export(w, cx))))
             .child(Button::new("delete-file", Kind::Danger, "Delete file...").on_click(cx.listener(|m, _, w, cx| m.delete(w, cx))));
-        column(t.density.card_gap)
-            .p(t.space.s6)
-            .child(card("Dialogs", cx).child(text(t.text.body).child(hint)).child(buttons))
+        column(t.density.card_gap).p(t.space.s6).child(
+            card("Dialogs", cx)
+                .child(text(t.text.body).child(hint))
+                .child(buttons)
+                .child(div().debug_selector(|| "asks-when-closed".into()).child(asks)),
+        )
     }
 }
 
@@ -207,6 +244,7 @@ impl Render for Main {
             Place::Parts => self.page.clone().into_any_element(),
             Place::Tables => self.tables.clone().into_any_element(),
             Place::Workbench => self.workbench.clone().into_any_element(),
+            Place::Editor => self.editor.clone().into_any_element(),
             Place::Dialogs => self.dialogs(cx).into_any_element(),
             Place::Notices => crate::notices::place(cx).into_any_element(),
             Place::Past => div()
@@ -228,6 +266,7 @@ impl Render for Main {
                     Place::Parts,
                     Place::Tables,
                     Place::Workbench,
+                    Place::Editor,
                     Place::Dialogs,
                     Place::Notices,
                     Place::Past,

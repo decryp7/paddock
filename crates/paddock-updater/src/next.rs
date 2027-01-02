@@ -8,22 +8,22 @@ pub enum Step {
     Again,
     /// Looks for a new version.
     Check,
-    /// Opens the page with the releases.
-    Releases,
+    /// Opens the page of the version that was found, from where a person fetches it.
+    Page,
     /// Ends the program.
     Quit,
 }
 
 impl Step {
     /// Every step.
-    pub const ALL: [Step; 4] = [Step::Again, Step::Check, Step::Releases, Step::Quit];
+    pub const ALL: [Step; 4] = [Step::Again, Step::Check, Step::Page, Step::Quit];
 
     /// Its label where nobody gives another.
     pub fn label(self) -> &'static str {
         match self {
             Step::Again => "Try again",
             Step::Check => "Check now",
-            Step::Releases => "Open releases",
+            Step::Page => "Open the version's page",
             Step::Quit => "Quit",
         }
     }
@@ -33,7 +33,7 @@ impl Step {
         match self {
             Step::Again => "{again}",
             Step::Check => "{check}",
-            Step::Releases => "{releases}",
+            Step::Page => "{page}",
             Step::Quit => "{quit}",
         }
     }
@@ -80,8 +80,8 @@ impl Next {
 
 /// Another way in place of the update.
 pub(crate) const BY_HAND: Next = Next::new(
-    &[Step::Releases],
-    "Download the new version from the releases page, and install it by hand.",
+    &[Step::Page],
+    "Download the new version, and install it by hand.",
 );
 const REPORT: Next = Next::new(
     &[],
@@ -89,8 +89,8 @@ const REPORT: Next = Next::new(
 );
 /// For what may go well the next time.
 pub(crate) const AGAIN_OR_BY_HAND: Next = Next::new(
-    &[Step::Again, Step::Releases],
-    "Click {again}. If that doesn't help, download the new version from the releases page, and install it by hand.",
+    &[Step::Again, Step::Page],
+    "Click {again}. If that doesn't help, download the new version, and install it by hand.",
 );
 /// For a package that isn't the right one.
 pub(crate) const ANEW: Next = Next::new(
