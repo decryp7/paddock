@@ -115,10 +115,13 @@ fn shared_file_runs_per_instance_lane() {
     assert_eq!(first.owner, "profile");
 
     // The same runs are annotations, within the requested range and lane.
-    let anns = ws.annotations(&AnnotationsRequest {
-        time: Some(TimeSpan::since(first.span.from() + 35 * MIN)),
-        instance: Some("2210".into()),
-    });
+    let anns = ws
+        .annotations(&AnnotationsRequest {
+            time: Some(TimeSpan::since(first.span.from() + 35 * MIN)),
+            instance: Some("2210".into()),
+        })
+        .into_parts()
+        .0;
     assert_eq!(anns.len(), 1);
     assert_eq!(anns[0].run.as_ref().unwrap().status, RunStatus::Open);
     // Clicking a run filters its lane and time range.
@@ -355,7 +358,10 @@ fn preview_of_a_draft_with_patterns() {
 }
 
 fn runs_json(ws: &Workspace) -> serde_json::Value {
-    json((ws.runs(&RunsRequest::default()), ws.annotations(&AnnotationsRequest::default())))
+    json((
+        ws.runs(&RunsRequest::default()),
+        ws.annotations(&AnnotationsRequest::default()).into_parts().0,
+    ))
 }
 
 #[test]
@@ -408,7 +414,12 @@ fn removing_a_source_and_changing_the_profile_recompute() {
     assert_eq!(total(&ws.runs(&RunsRequest::default())), 4);
     ws.set_profile(Profile::from_toml("span = []").unwrap()).unwrap();
     assert_eq!(total(&ws.runs(&RunsRequest::default())), 0);
-    assert!(ws.annotations(&AnnotationsRequest::default()).iter().all(|a| a.run.is_none()));
+    assert!(ws
+        .annotations(&AnnotationsRequest::default())
+        .into_parts()
+        .0
+        .iter()
+        .all(|a| a.run.is_none()));
     ws.clear();
     assert_eq!(total(&ws.runs(&RunsRequest::default())), 0);
 }

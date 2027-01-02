@@ -4,7 +4,7 @@
 //! later take it as they are written ([`crate::writer::SegmentSink`]), and changing it rewrites the segments that
 //! hold the file's events with their `ts` moved by the difference. The rewritten segments keep their id blocks (an
 //! event keeps its id when it moves in time; their `segment_blocks` rows move to the new files) and are swapped for
-//! the old ones, with the offset, the sources' time ranges and the histogram, in one catalog transaction: a reader
+//! the old ones, with the offset, the sources' time ranges and the counts, in one catalog transaction: a reader
 //! sees the old times or the new ones. The time-order positions are renumbered afterwards. The full-text index holds
 //! each event's time and orders hits by it (ADR 0062, defect 3), so the rewritten segments are marked unindexed and
 //! their blocks' documents deleted, still under the write lock: the indexer adds them again with the new times.
@@ -12,7 +12,7 @@
 use crate::compact::delete_or_trash;
 use crate::read::minutes;
 use crate::schema::{parquet_from, READY};
-use crate::segments::{Segment, SegmentWriter, SEGMENTS_DIR};
+use crate::segments::{Layout, Segment, SegmentWriter, SEGMENTS_DIR};
 use crate::sql::ident;
 use crate::writer::{self, delete_segment, insert_segment, meta_u64, move_blocks, refresh_view, set_meta};
 use crate::{engine, DuckStore};
@@ -27,7 +27,6 @@ use duckdb::arrow::array::{RecordBatch, StructArray};
 use duckdb::{params, Connection};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::Arc;
 
 fn invalid(e: SkewError) -> StoreError {
     StoreError::Invalid(e.to_string())
@@ -69,16 +68,13 @@ struct Listed {
     indexed: bool,
 }
 
-/// The id blocks of the segments in `listed` that have them, by file.
-fn blocks_of(conn: &Connection, listed: &[Listed]) -> Result<HashMap<String, Vec<(u64, u64)>>> {
-    let mut out: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
+/// The id blocks of the segments in `listed`.
+fn blocks_of(conn: &Connection, listed: &[Listed]) -> Result<Vec<(u64, u64)>> {
+    let mut out = Vec::new();
     let mut stmt = conn.prepare("SELECT first_id, end_id FROM segment_blocks WHERE file = ?")?;
     for l in listed {
         let rows = stmt.query_map(params![l.file], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?)))?;
-        let found = rows.collect::<duckdb::Result<Vec<_>>>()?;
-        if !found.is_empty() {
-            out.insert(l.file.clone(), found);
-        }
+        out.extend(rows.collect::<duckdb::Result<Vec<_>>>()?);
     }
     Ok(out)
 }
@@ -87,7 +83,7 @@ fn blocks_of(conn: &Connection, listed: &[Listed]) -> Result<HashMap<String, Vec
 fn rewrite(
     conn: &Connection,
     seg_dir: &Path,
-    schema: &Arc<EventSchema>,
+    layout: &Layout,
     from: &Listed,
     shifts: &HashMap<u32, i64>,
     generation: u64,
@@ -95,10 +91,10 @@ fn rewrite(
     let file = seg_dir.join(&from.file).to_string_lossy().into_owned();
     let sql = format!(
         "SELECT {} FROM {} WHERE {READY} ORDER BY id",
-        shifted_columns(schema, shifts),
+        shifted_columns(&layout.schema, shifts),
         parquet_from(&[file])
     );
-    let mut w = SegmentWriter::create(seg_dir, schema, from.first_id, from.end_id, generation)?;
+    let mut w = SegmentWriter::create(seg_dir, layout, from.first_id, from.end_id, generation)?;
     let written = (|| -> Result<()> {
         let mut stmt = conn.prepare(&sql)?;
         let _ = stmt.stream_arrow([])?;
@@ -107,7 +103,7 @@ fn rewrite(
             let mut offset = 0;
             while offset < rb.num_rows() {
                 let len = (rb.num_rows() - offset).min(BATCH_ROWS);
-                w.write_existing(&EventBatch::try_new(schema.clone(), rb.slice(offset, len))?)?;
+                w.write_existing(&EventBatch::try_new(layout.schema.clone(), rb.slice(offset, len))?)?;
                 offset += len;
             }
         }
@@ -165,7 +161,7 @@ impl DuckStore {
             shifts.extend(ids.into_iter().map(|id| (id, delta)));
         }
         let seg_dir = inner.dir.join(SEGMENTS_DIR);
-        // The segments holding events of the moved sources: the histogram names each segment's sources.
+        // The segments holding events of the moved sources: the writers name each segment's sources.
         let mut affected: Vec<Listed> = Vec::new();
         if !shifts.is_empty() {
             let list = shifts.keys().map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
@@ -190,11 +186,12 @@ impl DuckStore {
         }
         // The id blocks of each affected segment: their documents are replaced (see the module docs).
         let blocks = blocks_of(&conn, &affected).map_err(|e| engine(format!("{e:#}")))?;
+        let layout = inner.layout();
         let mut generation = meta_u64(&conn, "file_generation");
         let mut written: Vec<Segment> = Vec::new();
         for l in &affected {
             generation += 1;
-            match rewrite(&conn, &seg_dir, &inner.schema, l, &shifts, generation) {
+            match rewrite(&conn, &seg_dir, &layout, l, &shifts, generation) {
                 Ok(seg) => written.push(seg),
                 Err(e) => {
                     for seg in &written {
@@ -209,10 +206,8 @@ impl DuckStore {
             for (l, seg) in affected.iter().zip(&written) {
                 move_blocks(&conn, &l.file, &seg.file)?;
                 delete_segment(&conn, &l.file)?;
-                // Indexed again from the new file, unless its blocks are not known yet (a segment whose range
-                // overlaps another's, from before `segment_blocks`): those keep their documents and old times.
-                let keep = l.indexed && !blocks.contains_key(&l.file);
-                insert_segment(&conn, seg, seg.rows, keep)?;
+                // Indexed again from the new file.
+                insert_segment(&conn, seg, seg.rows, false)?;
             }
             for (id, delta) in &shifts {
                 conn.execute(
@@ -270,25 +265,18 @@ impl DuckStore {
     /// whose documents may already be committed. When the delete fails (it is rolled back), each new file gets its old
     /// segment's flag back: indexed ones keep the documents with the old times (as before ADR 0062) rather than appear
     /// twice.
-    fn reindex_moved(&self, conn: &Connection, affected: &[Listed], written: &[Segment], blocks: &HashMap<String, Vec<(u64, u64)>>) {
+    fn reindex_moved(&self, conn: &Connection, affected: &[Listed], written: &[Segment], blocks: &[(u64, u64)]) {
         let Some(fts) = &self.inner.fts else {
             return;
         };
-        let moved: Vec<(&Listed, &Segment)> = affected
-            .iter()
-            .zip(written)
-            // Also unindexed ones: their documents may already be committed.
-            .filter(|(l, _)| blocks.contains_key(&l.file))
-            .collect();
-        if moved.is_empty() {
+        if blocks.is_empty() {
             return;
         }
-        let ranges: Vec<(u64, u64)> = moved.iter().flat_map(|(l, _)| blocks[&l.file].iter().copied()).collect();
-        match fts.delete_blocks(&ranges) {
+        match fts.delete_blocks(blocks) {
             Ok(()) => fts.wake(),
             Err(e) => {
                 log::warn!("the moved events' search entries keep their old times: {e:#}");
-                for (_, seg) in moved.into_iter().filter(|(l, _)| l.indexed) {
+                for (_, seg) in affected.iter().zip(written).filter(|(l, _)| l.indexed) {
                     if let Err(e) = conn.execute("UPDATE segments SET indexed = TRUE WHERE file = ?", params![seg.file]) {
                         log::warn!("a moved segment could not be marked indexed: {e:#}");
                     }

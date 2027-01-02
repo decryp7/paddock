@@ -1283,8 +1283,8 @@ mod tests {
         };
         conn.execute(
             &format!(
-                "INSERT INTO events_empty (id, ts, ts_state, level, source, line, byte_offset, message, markers, raw, extra)
-                 VALUES (?, ?, 0, 0, ?, 0, 0, ?, 0, '', {map})"
+                "INSERT INTO events_empty (id, ts, ts_state, level, source, line, ordinal, byte_offset, message, markers, raw, extra)
+                 VALUES (?, ?, 0, 0, ?, 0, 0, 0, ?, 0, '', {map})"
             ),
             params![id, 1_000 + id as i64, source, message],
         )
@@ -1344,8 +1344,8 @@ mod tests {
         add_source(conn, source);
         for (i, m) in events.iter().enumerate() {
             conn.execute(
-                "INSERT INTO events_empty (id, ts, ts_state, level, source, line, byte_offset, message, markers, raw, extra)
-                 VALUES (?, 1000, 0, 0, ?, 0, 0, ?, 0, '', map([]::VARCHAR[], []::VARCHAR[]))",
+                "INSERT INTO events_empty (id, ts, ts_state, level, source, line, ordinal, byte_offset, message, markers, raw, extra)
+                 VALUES (?, 1000, 0, 0, ?, 0, 0, 0, ?, 0, '', map([]::VARCHAR[], []::VARCHAR[]))",
                 params![i as u64 + 1, source, m],
             )
             .unwrap();

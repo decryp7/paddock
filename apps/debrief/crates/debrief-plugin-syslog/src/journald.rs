@@ -12,6 +12,9 @@ impl TextImporter for JournaldImporter {
     fn id(&self) -> &'static str {
         "journald"
     }
+    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
+        debrief_plugin_api::importer::OrdinalKind::Line
+    }
 
     /// The journal fields mapped to the syslog names: host, identifier and process id.
     fn identity_fields(&self) -> Vec<String> {

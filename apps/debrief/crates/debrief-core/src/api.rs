@@ -110,7 +110,7 @@ pub struct TimestampSuggestion {
     pub checked_samples: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnrecognizedFile {
     pub path: String,
@@ -122,6 +122,10 @@ pub struct UnrecognizedFile {
     /// The limit that stopped its importer ([`crate::limits::REGISTRY`] knows the setting that raises it).
     #[serde(default)]
     pub limit: Option<paddock_limits::LimitExceeded>,
+    /// A folder that could not be listed, or an entry that could not be looked at: nobody knows what it holds, and the next import
+    /// looks again.
+    #[serde(default)]
+    pub unlisted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,6 +256,36 @@ pub struct SourceContext {
 pub struct QueryRequest {
     #[serde(default)]
     pub query: Query,
+}
+
+/// Where to look for the ends of programs ([`crate::ports::Analysis::last_words`]): many logs in one question.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LastWordsRequest {
+    /// A file belongs to one of them at most.
+    pub logs: Vec<LogLook>,
+}
+
+/// Which lines of one log to read. Each log is looked at by itself: the times of two logs say nothing of each other.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LogLook {
+    pub span: TimeSpan,
+    /// The files of the log. None: nothing is read.
+    pub sources: Vec<u32>,
+    /// Only the lines of these instances. Empty: of all.
+    pub instances: Vec<String>,
+}
+
+impl LastWordsRequest {
+    /// Refuses a file that stands in two logs: an end in it would be told twice.
+    pub fn check(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        match self.logs.iter().flat_map(|log| &log.sources).find(|id| !seen.insert(**id)) {
+            Some(twice) => Err(format!("the file {twice} stands twice in the logs to look at")),
+            None => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
@@ -624,6 +658,8 @@ pub struct RecordView<'a> {
     pub source: u32,
     pub source_name: &'a str,
     pub line: u32,
+    /// The event's number in its source, by which the order of events goes.
+    pub ordinal: u64,
     pub group: String,
     pub markers: Vec<&'a str>,
     /// Clock-skew offset applied to `ts` (the original is `ts - skewMs`); absent when none.

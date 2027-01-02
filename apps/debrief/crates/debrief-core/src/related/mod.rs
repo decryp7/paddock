@@ -15,10 +15,11 @@ mod port;
 pub mod rank;
 pub mod time;
 
-pub use port::{LogStoreSource, QuerySource, RelatedSource};
+pub use port::{QuerySource, RelatedSource};
 
+use crate::limits::{highest, FieldPath, RELATED_FOUND, RELATED_LINKS, RELATED_NEAR, RELATED_WORDS};
 use crate::model::Level;
-use crate::ports::{Filter, StoreResult};
+use crate::ports::{Bounded, Cut, Filter, StoreResult};
 use crate::query::Times;
 use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
@@ -27,16 +28,11 @@ use std::collections::BTreeMap;
 
 /// Default and largest number of links returned.
 pub const DEFAULT_LIMIT: usize = 20;
-pub const MAX_LIMIT: usize = 100;
+pub const MAX_LIMIT: usize = RELATED_LINKS.limit() as usize;
 /// Default time window around the image's time.
 pub const DEFAULT_WINDOW_MS: i64 = 120_000;
 /// Largest window accepted.
 pub const MAX_WINDOW_MS: i64 = 6 * 3_600_000;
-/// Events read around the image's time, and per searched clue.
-const WINDOW_EVENTS: usize = 2_000;
-const CLUE_EVENTS: usize = 200;
-/// Clues searched one by one (the strongest first).
-const MAX_SEARCHES: usize = 12;
 /// Most items per clue list and characters per clue.
 const MAX_CLUES: usize = 16;
 const MAX_CLUE_CHARS: usize = 300;
@@ -280,7 +276,8 @@ pub enum RelatedNote {
 #[serde(rename_all = "camelCase")]
 pub struct RelatedResult {
     pub time: Option<ImageTime>,
-    pub links: Vec<RelatedLink>,
+    /// The best matches among the events that were examined; the cuts say which events weren't.
+    pub links: Bounded<Vec<RelatedLink>>,
     pub notes: Vec<RelatedNote>,
     /// Distinct events examined.
     pub examined: usize,
@@ -320,15 +317,23 @@ pub fn find_related(src: &dyn RelatedSource, req: &RelatedRequest) -> StoreResul
         notes.push(RelatedNote::NothingToSearch);
         return Ok(RelatedResult {
             time: None,
-            links: vec![],
+            links: Bounded::complete(vec![]),
             notes,
             examined: 0,
         });
     }
     let mut candidates: BTreeMap<u64, RelatedEvent> = BTreeMap::new();
-    let mut add = |events: Vec<RelatedEvent>| {
+    // What was not examined: of each kind the first one, so the strongest word of a screenshot.
+    let mut cuts: Vec<Cut> = Vec::new();
+    let mut add = |events: Bounded<Vec<RelatedEvent>>| {
+        let (events, more) = events.into_parts();
         for e in events {
             candidates.entry(e.id).or_insert(e);
+        }
+        for cut in more {
+            if cuts.iter().all(|c| c.limit() != cut.limit()) {
+                cuts.push(cut);
+            }
         }
     };
     if let Some(t) = &image_time {
@@ -338,16 +343,18 @@ pub fn find_related(src: &dyn RelatedSource, req: &RelatedRequest) -> StoreResul
                 time: Times::During(TimeSpan::holding(t.at_ms.saturating_sub(slack), t.at_ms.saturating_add(slack))),
                 ..Filter::default()
             },
-            WINDOW_EVENTS,
+            &RELATED_NEAR,
         )?);
     }
-    for term in rank::search_terms(&clues).into_iter().take(MAX_SEARCHES) {
+    let words = Bounded::first(rank::search_terms(&clues), &RELATED_WORDS, FieldPath::lit("words"));
+    let (words, more_words) = words.into_parts();
+    for term in words {
         add(src.events(
             &Filter {
                 ql: ql_phrase(&term),
                 ..Filter::default()
             },
-            CLUE_EVENTS,
+            &RELATED_FOUND,
         )?);
     }
     // No time: the warnings and errors of the sources the title names.
@@ -359,7 +366,7 @@ pub fn find_related(src: &dyn RelatedSource, req: &RelatedRequest) -> StoreResul
                 levels: vec![Level::Warning, Level::Error, Level::Fatal],
                 ..Filter::default()
             },
-            CLUE_EVENTS,
+            &RELATED_FOUND,
         )?);
     }
     let examined = candidates.len();
@@ -388,7 +395,20 @@ pub fn find_related(src: &dyn RelatedSource, req: &RelatedRequest) -> StoreResul
         }
     }
     let mut links = ranked;
+    let all = links.len() as u64;
     links.truncate(limit);
+    let cut = Cut::counted_top(
+        &RELATED_LINKS,
+        FieldPath::lit("links"),
+        links.len() as u64,
+        all,
+        highest("score"),
+        0,
+    );
+    let links = cuts
+        .into_iter()
+        .chain(more_words)
+        .fold(Bounded::with(links, cut), |links, cut| links.and(Some(cut)));
     Ok(RelatedResult {
         time: image_time,
         links,

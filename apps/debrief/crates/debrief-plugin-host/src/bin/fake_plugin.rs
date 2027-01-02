@@ -50,6 +50,9 @@ impl TextImporter for Fake {
     fn id(&self) -> &str {
         "fake"
     }
+    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
+        debrief_plugin_api::importer::OrdinalKind::Line
+    }
 
     fn identity_fields(&self) -> Vec<String> {
         vec!["Host".into(), "App".into()]

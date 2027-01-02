@@ -156,12 +156,13 @@ fn a_store_that_knows_its_files_keeps_them() {
     let (logs, _dir, store, _path) = store_with_profile("", "app.clef", &line(0, "Information", "m1", "a"));
     let own = OpenedFiles {
         roots: vec![std::fs::canonicalize(&logs.0).unwrap()],
-        removed: vec![],
+        ..OpenedFiles::default()
     };
     assert_eq!(store.opened_files(), own);
     let others = OpenedFiles {
-        roots: vec![],
         removed: vec![logs.0.join("app.clef")],
+        window: debrief_core::ingest::ImportWindow::new(Some(1), None).unwrap().unwrap(),
+        ..OpenedFiles::default()
     };
     store.give_back_files(others.clone());
     assert_eq!(store.opened_files(), own);

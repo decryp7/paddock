@@ -17,7 +17,7 @@ use super::source::ImportEnv;
 use super::{json, text, ProblemKind};
 use crate::api::FileKind;
 use crate::batch::SourceId;
-use crate::importers::ImportCtx;
+use crate::importers::{ImportCtx, OrdinalKind};
 use crate::parser::set::{Candidate, SCORE_CHARS};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -416,6 +416,7 @@ pub fn begin_at_end(env: &ImportEnv, path: &Path, src: &NewSource, sink: &mut dy
         importer: p.plan.importer.clone(),
         parser: p.profile_ctx.1.clone(),
         file_kind: FileKind::Text,
+        ordinal: OrdinalKind::Line,
         events: 0,
         skipped: 0,
         dropped: 0,
@@ -423,7 +424,7 @@ pub fn begin_at_end(env: &ImportEnv, path: &Path, src: &NewSource, sink: &mut dy
         from: None,
         to: None,
         bytes: p.size,
-        problems: Vec::new(),
+        problems: super::problems::stood_before(end.saturating_sub(data)).into_iter().collect(),
         encoding: p.plan.encoding_info.clone(),
     };
     sink.finish_source(&report)?;
@@ -858,6 +859,9 @@ mod tests {
     impl crate::importers::BinaryImporter for Magic {
         fn id(&self) -> &str {
             "magic"
+        }
+        fn ordinal(&self) -> crate::importers::OrdinalKind {
+            crate::importers::OrdinalKind::Position
         }
         fn sniff(&self, _ctx: &ImportCtx, head: &[u8]) -> u8 {
             if head.starts_with(b"MAGIC") {

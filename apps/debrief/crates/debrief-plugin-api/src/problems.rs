@@ -48,10 +48,14 @@ pub enum ProblemKind {
     /// Events whose `[[route]]` label would have made more logical sources than a file may have; they stay
     /// in the file's own source (ADR 0020).
     RouteLimit,
+    /// A part of the file that was left out because somebody wanted it so: events outside the time window of the import, or what
+    /// stood in the file before it was opened at its end. Not a fault. Only the engine says it, with the reason in
+    /// [`Problem::detail`].
+    LeftOut,
 }
 
 /// Every kind.
-const ALL_KINDS: [ProblemKind; 11] = [
+const ALL_KINDS: [ProblemKind; 12] = [
     ProblemKind::LineTooLong,
     ProblemKind::EventTooLarge,
     ProblemKind::LineNotParsed,
@@ -63,9 +67,27 @@ const ALL_KINDS: [ProblemKind; 11] = [
     ProblemKind::EventSplit,
     ProblemKind::UnmatchedLine,
     ProblemKind::RouteLimit,
+    ProblemKind::LeftOut,
 ];
 
 impl ProblemKind {
+    fn loses_text(self) -> bool {
+        match self {
+            ProblemKind::LineTooLong
+            | ProblemKind::EventTooLarge
+            | ProblemKind::LineNotParsed
+            | ProblemKind::Encoding
+            | ProblemKind::UnknownFormat
+            | ProblemKind::TruncatedArchive
+            | ProblemKind::LeftOut => true,
+            ProblemKind::TimestampUnparsed
+            | ProblemKind::FieldInvalid
+            | ProblemKind::EventSplit
+            | ProblemKind::UnmatchedLine
+            | ProblemKind::RouteLimit => false,
+        }
+    }
+
     /// Stable id, as stored in the `diagnostics` table.
     pub fn id(self) -> &'static str {
         match self {
@@ -80,6 +102,7 @@ impl ProblemKind {
             ProblemKind::EventSplit => "eventSplit",
             ProblemKind::UnmatchedLine => "unmatchedLine",
             ProblemKind::RouteLimit => "routeLimit",
+            ProblemKind::LeftOut => "leftOut",
         }
     }
 
@@ -101,7 +124,8 @@ impl ProblemKind {
             | ProblemKind::FieldInvalid
             | ProblemKind::Encoding
             | ProblemKind::EventSplit
-            | ProblemKind::RouteLimit => Severity::Info,
+            | ProblemKind::RouteLimit
+            | ProblemKind::LeftOut => Severity::Info,
         }
     }
 }
@@ -112,10 +136,31 @@ impl ProblemKind {
 pub struct Problem {
     /// What went wrong.
     pub kind: ProblemKind,
-    /// How many times it happened.
+    /// How many times it happened. Of a part that was left out: how many events, and 0 when nobody counted them.
     pub count: u64,
     /// 1-based line numbers of the first occurrences (at most [`MAX_SAMPLES`]).
     pub sample_lines: Vec<u32>,
+    /// What the count can't say: which part was left out, and why.
+    // Never `skip_serializing_if`: a plugin sends this as postcard, which has no field names.
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+impl Problem {
+    /// A part of the file that was left out on purpose. `events`: how many are known to be in it.
+    pub fn left_out(events: u64, which: String) -> Problem {
+        Problem {
+            kind: ProblemKind::LeftOut,
+            count: events,
+            sample_lines: Vec::new(),
+            detail: Some(which),
+        }
+    }
+
+    /// Something that stands in the file is missing from the events, or stands there changed.
+    pub fn lost_text(&self) -> bool {
+        self.kind.loses_text() && (self.count > 0 || self.kind == ProblemKind::LeftOut)
+    }
 }
 
 /// Problems of one source, collected while it is read.
@@ -131,11 +176,17 @@ impl Problems {
             kind,
             count: 0,
             sample_lines: Vec::new(),
+            detail: None,
         });
         p.count += 1;
         if p.sample_lines.len() < MAX_SAMPLES {
             p.sample_lines.push(line);
         }
+    }
+
+    /// Records a whole entry, in place of an earlier one of its kind.
+    pub fn push(&mut self, problem: Problem) {
+        self.by_kind.insert(problem.kind, problem);
     }
 
     /// Occurrences of `kind` recorded so far.
@@ -156,6 +207,7 @@ impl Problems {
                 kind,
                 count: 0,
                 sample_lines: Vec::new(),
+                detail: None,
             });
             mine.count += p.count;
             mine.sample_lines.extend(p.sample_lines);
@@ -170,11 +222,13 @@ impl Problems {
         self.by_kind.into_values().collect()
     }
 
-    /// Problems sent as a list (from another process): counts add up, samples stay bounded.
+    /// Problems sent as a list (from another process): counts add up, samples stay bounded. What an importer writes as a detail is
+    /// not taken over.
     pub fn from_vec(list: Vec<Problem>) -> Problems {
         let mut out = Problems::default();
         for mut p in list {
             p.sample_lines.truncate(MAX_SAMPLES);
+            p.detail = None;
             let mut one = Problems::default();
             one.by_kind.insert(p.kind, p);
             out.merge(one);
@@ -223,10 +277,12 @@ mod tests {
             kind: ProblemKind::LineNotParsed,
             count: 5,
             sample_lines: (1..=40).collect(),
+            detail: Some("words of an importer".into()),
         });
         let back = Problems::from_vec(list);
         assert_eq!(back.count(ProblemKind::LineNotParsed), 7);
-        assert_eq!(back.into_vec()[0].sample_lines.len(), MAX_SAMPLES);
+        let back = back.into_vec();
+        assert_eq!((back[0].sample_lines.len(), &back[0].detail), (MAX_SAMPLES, &None));
         assert!(Problems::from_vec(Vec::new()).is_empty());
     }
 }

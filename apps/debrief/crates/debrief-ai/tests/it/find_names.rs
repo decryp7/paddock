@@ -10,17 +10,28 @@ use debrief_core::{Profile, Workspace};
 use serde_json::{json, Value};
 
 fn store() -> WorkspaceStore {
-    let dir = crate::scratch::scratch_dir("ai-find");
-    let rows = [
-        ("Started CompanyA.Graphic.Builder.exe pid 4242", "agent.exe"),
-        ("Render queue drained", "CompanyA.Graphic.Builder.exe"),
-        ("Render queue drained", "CompanyA.Graphic.Builder.exe"),
-        ("Heartbeat", "agent.exe"),
-    ];
+    store_of(
+        "ai-find",
+        &[
+            ("Started CompanyA.Graphic.Builder.exe pid 4242", "agent.exe"),
+            ("Render queue drained", "CompanyA.Graphic.Builder.exe"),
+            ("Render queue drained", "CompanyA.Graphic.Builder.exe"),
+            ("Heartbeat", "agent.exe"),
+        ],
+    )
+}
+
+fn store_of(name: &str, rows: &[(&str, &str)]) -> WorkspaceStore {
+    let dir = crate::scratch::scratch_dir(name);
     let text: String = rows
         .iter()
         .enumerate()
-        .map(|(i, (m, p))| format!("{{\"@t\":\"2026-10-14T09:0{i}:00.000Z\",\"@m\":\"{m}\",\"ProcessName\":\"{p}\"}}\n"))
+        .map(|(i, (m, p))| {
+            format!(
+                "{{\"@t\":\"2026-10-14T09:{:02}:00.000Z\",\"@m\":\"{m}\",\"ProcessName\":\"{p}\"}}\n",
+                i % 60
+            )
+        })
         .collect();
     std::fs::write(dir.join("host-agent.log"), text).unwrap();
     let mut ws = Workspace::new(Profile::default_profile()).unwrap();
@@ -68,6 +79,17 @@ fn find_values_resolves_the_words_to_the_process_value() {
         (Some("ProcessName"), Some("CompanyA.Graphic.Builder.exe"))
     );
     assert_eq!((first["count"].as_u64(), first["via"].as_str()), (Some(2), Some("parts")));
+}
+
+/// 2598: an empty answer of a search that did not look at everything is not "there is none".
+#[test]
+fn find_values_says_what_was_not_searched() {
+    let many: Vec<String> = (0..2_100).map(|i| format!("Started srv{i:04}.worker.exe")).collect();
+    let many: Vec<(&str, &str)> = many.iter().map(|m| (m.as_str(), "agent")).collect();
+    let v = call(&store_of("ai-find-many", &many), "find_values", json!({"text": "worker"}));
+    assert_eq!(v["notSearched"], json!(["Only the 2000 names most like it were compared."]), "{v}");
+    let v = call(&store(), "find_values", json!({"text": "zebrafish"}));
+    assert_eq!((v["values"].as_array().unwrap().len(), v.get("notSearched")), (0, None), "{v}");
 }
 
 #[test]

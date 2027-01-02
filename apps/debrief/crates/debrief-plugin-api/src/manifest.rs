@@ -7,6 +7,7 @@ use crate::tools::ToolInfo;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+pub use crate::importer::OrdinalKind;
 pub use crate::protocol::{ProtocolVersion, PROTOCOL};
 /// Largest memory a plugin may ask for (4 GiB).
 pub const MAX_MEMORY_LIMIT: u64 = 4 << 30;
@@ -63,6 +64,8 @@ pub struct ImporterCap {
     pub tail: bool,
     /// A record may span several lines.
     pub multiline: bool,
+    /// What the number of an event in its file is.
+    pub ordinal: OrdinalKind,
     /// Fields that identify who wrote an event, widest first (ADR 0020; see
     /// [`crate::importer::TextImporter::identity_fields`]).
     #[serde(default)]
@@ -184,6 +187,12 @@ impl Manifest {
             }
         }
         for i in &self.importers {
+            if i.binary && i.ordinal == OrdinalKind::Line {
+                return Err(format!(
+                    "importer \"{}\" reads files that have no lines, and says that its events are numbered by line; it has to say recordNumber or position",
+                    i.id
+                ));
+            }
             let bad = |f: &String| f.is_empty() || f.len() > 64 || f.chars().any(char::is_control);
             if i.identity_fields.len() > MAX_IDENTITY_FIELDS || i.identity_fields.iter().any(bad) {
                 return Err(format!(
@@ -229,6 +238,7 @@ mod tests {
                 binary: false,
                 tail: true,
                 multiline: false,
+                ordinal: OrdinalKind::Line,
                 identity_fields: vec!["Host".into()],
             }],
             config_parsers: Vec::new(),
@@ -260,6 +270,11 @@ mod tests {
         let mut new = m.clone();
         new.protocol = ProtocolVersion::new(PROTOCOL.major, PROTOCOL.minor + 1);
         assert!(new.check().unwrap_err().contains("needs a newer Debrief"));
+        let mut numbers = m.clone();
+        numbers.importers[0].binary = true;
+        assert!(numbers.check().unwrap_err().contains("no lines"));
+        numbers.importers[0].ordinal = OrdinalKind::Position;
+        numbers.check().unwrap();
         let mut identity = m.clone();
         identity.importers[0].identity_fields = vec!["".into()];
         assert!(identity.check().unwrap_err().contains("identity fields"));

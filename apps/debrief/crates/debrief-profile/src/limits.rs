@@ -77,6 +77,30 @@ pub mod query {
     pub const TREE_CACHE: usize = 6;
 }
 
+/// The limits that cut a list of an answer (family ADR 0065); the answer names the row.
+pub mod lists {
+    use paddock_limits::{CutRow, LimitId, LimitRow, Quantity, Remedy, RowKind, RowValue, SelectionKind, TopBy, Unit};
+
+    /// Callers of a function; a question says how many.
+    pub const CALLERS: CutRow<TopBy> = CutRow::of(&row("profile.callers"));
+    /// Functions that a function calls; a question says how many.
+    pub const CALLEES: CutRow<TopBy> = CutRow::of(&row("profile.callees"));
+
+    const fn row(id: &'static str) -> LimitRow {
+        LimitRow {
+            id: LimitId::new(id),
+            unit: Unit::Count,
+            default: Quantity::Count(super::query::MAX_PAGE as u64),
+            min: Quantity::Count(1),
+            max: Quantity::Count(super::query::MAX_PAGE as u64),
+            value: RowValue::ByRequest,
+            kind: RowKind::Cut,
+            selections: &[SelectionKind::TopBy],
+            remedy: Remedy::Narrow,
+        }
+    }
+}
+
 /// Truncates `s` to at most `max` characters (on a char boundary).
 pub fn clip(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {

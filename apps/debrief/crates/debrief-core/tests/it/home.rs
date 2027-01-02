@@ -42,15 +42,18 @@ fn counts_agree_with_the_store_queries() {
     assert_eq!((home.from, home.to), (summary.from, summary.to));
     let all = QueryRequest { query: Query::default() };
     let anomalies = s.anomalies(&all).unwrap().result.into_parts().0;
-    assert_eq!(home.anomaly_count, anomalies.len());
-    assert_eq!(home.anomalies.len(), anomalies.len().min(MAX_HOME_MARKS));
+    let exact = |n: usize| Total::Exact { n: n as u64 };
+    assert_eq!(home.found_anomalies(), exact(anomalies.len()));
+    let (marks, cuts) = home.anomalies.parts();
+    assert_eq!(marks.len(), anomalies.len().min(MAX_HOME_MARKS));
+    assert_eq!(cuts.is_empty(), anomalies.len() <= MAX_HOME_MARKS);
     assert!(
-        home.anomalies.windows(2).all(|w| w[0].span.from() <= w[1].span.from()),
+        marks.windows(2).all(|w| w[0].span.from() <= w[1].span.from()),
         "anomalies by start time"
     );
     let groups = s.exception_groups(&all).unwrap().result.into_parts().0;
-    assert_eq!(home.exception_groups, groups.len());
-    assert_eq!(home.exception_events, groups.iter().map(|g| g.count).sum::<usize>());
+    assert_eq!(home.found_exception_groups(), exact(groups.len()));
+    assert_eq!(home.found_exception_events(), exact(groups.iter().map(|g| g.count).sum()));
 }
 
 #[test]
@@ -108,7 +111,9 @@ fn bucket_counts_are_clamped() {
 fn an_empty_store_has_no_history() {
     let s = WorkspaceStore::new(Workspace::new(Profile::default_profile()).unwrap());
     let home = home_summary(&s, &HomeRequest::default()).unwrap();
-    assert_eq!((home.sources, home.events, home.anomaly_count, home.exception_groups), (0, 0, 0, 0));
+    assert_eq!((home.sources, home.events), (0, 0));
+    let none = Total::Exact { n: 0 };
+    assert_eq!((home.found_anomalies(), home.found_exception_groups()), (none, none));
     assert_eq!((home.from, home.to), (None, None));
     assert_eq!(home.history, None);
 }
@@ -139,11 +144,10 @@ fn without_analyses_the_counts_and_history_come_back_and_the_slow_parts_are_skip
         },
     )
     .unwrap();
-    assert!(full.analysed && !fast.analysed);
+    assert!(full.found.is_some() && fast.found.is_none());
     assert_eq!((fast.events, fast.errors, fast.warnings), (full.events, full.errors, full.warnings));
     assert_eq!(fast.history, full.history);
-    assert_eq!((fast.anomaly_count, fast.exception_groups, fast.exception_events), (0, 0, 0));
-    assert!(fast.anomalies.is_empty());
+    assert!(fast.anomalies.parts().0.is_empty());
     assert_eq!(fast.found_anomalies(), Total::Unknown, "nobody looked");
     assert_eq!(fast.found_of(AnomalyKind::Crash), Total::Unknown);
     assert_eq!(
@@ -177,7 +181,16 @@ fn each_kind_of_anomaly_is_counted_over_all_of_them() {
         let exact = |n: usize| Total::Exact { n: n as u64 };
         assert_eq!(home.found_of(AnomalyKind::Crash), exact(crashes));
         assert_eq!(home.found_of(AnomalyKind::PossibleCrash), exact(possible));
-        assert_eq!(home.found_anomalies(), exact(crashes + possible + others));
+        let all = crashes + possible + others;
+        assert_eq!(home.found_anomalies(), exact(all));
+        let cuts: Vec<String> = home.anomalies.parts().1.iter().map(|cut| cut.describe()).collect();
+        match all {
+            300 | 307 => {
+                let said = format!("anomalies: showing the top 200 by score descending of {all} (home.anomalies)");
+                assert_eq!(cuts, [said]);
+            }
+            _ => assert_eq!(cuts, [""; 0]),
+        }
     }
 }
 
@@ -185,7 +198,9 @@ fn each_kind_of_anomaly_is_counted_over_all_of_them() {
 fn what_was_left_out_makes_only_the_numbers_of_its_own_list_uncertain() {
     let cut = || Cut::maybe(&PATTERNS, FieldPath::root(), 1, Selection::First { from: 0 });
     let whole = home_summary(store(), &HomeRequest::default()).unwrap();
-    let (groups, events) = (whole.exception_groups as u64, whole.exception_events as u64);
+    let (Total::Exact { n: groups }, Total::Exact { n: events }) = (whole.found_exception_groups(), whole.found_exception_events()) else {
+        panic!("{:?}", whole.found)
+    };
     let number = |n: u64, cut: bool| if cut { Total::AtLeast { n } } else { Total::Exact { n } };
     for (of_anomalies, of_exceptions) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut s = Delegating::new(store());
@@ -198,5 +213,9 @@ fn what_was_left_out_makes_only_the_numbers_of_its_own_list_uncertain() {
         assert_eq!(home.found_exception_groups(), number(groups, of_exceptions));
         assert_eq!(home.found_exception_events(), number(events, of_exceptions));
         assert!(home.history.unwrap().markers.is_complete());
+        assert_eq!(home.anomalies.is_complete(), !of_anomalies, "marks that nobody looked for");
+        let found = home.found.unwrap();
+        assert_eq!(found.anomalies_left_out().is_empty(), !of_anomalies);
+        assert_eq!(found.exceptions_left_out().is_empty(), !of_exceptions);
     }
 }

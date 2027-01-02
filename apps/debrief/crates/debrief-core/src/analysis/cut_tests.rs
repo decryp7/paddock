@@ -186,6 +186,10 @@ fn the_lists_of_a_comparison() {
 
 #[test]
 fn the_instances_of_an_exception() {
+    let named = |key: &String| crate::query::Instance {
+        key: key.clone(),
+        ..Default::default()
+    };
     let groups = |instances: u32| {
         let all: Vec<(Record, String)> = (0..instances)
             .map(|i| {
@@ -194,7 +198,7 @@ fn the_instances_of_an_exception() {
                 (r, format!("WEB{i:03}"))
             })
             .collect();
-        crate::exceptions::group(all.iter().map(|(r, key)| (r, key.as_str())))
+        crate::exceptions::group(all.iter().map(|(r, key)| (r, named(key))), &[])
     };
     let hundred = groups(100);
     assert!(hundred[0].instances.is_complete());

@@ -214,6 +214,7 @@ fn group(type_name: &str, message: &str, top: Option<&str>, count: usize) -> cra
         top_frame: top.map(Into::into),
         count,
         instances: crate::ports::Bounded::complete(vec![]),
+        instance_fields: Vec::new(),
         first_ts: None,
         last_ts: None,
         sample_ids: vec![crate::batch::EventId::from(7), crate::batch::EventId::from(9)],

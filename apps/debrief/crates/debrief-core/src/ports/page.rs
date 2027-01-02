@@ -9,6 +9,7 @@
 //!
 //! [`ScreenPages`] isn't part of [`Store`](super::Store), so a reader that holds a `&dyn Store` can't ask the first question.
 
+use super::lanes::Part;
 use super::{EventView, StoreError, StoreResult, MAX_PAGE_ROWS};
 use crate::batch::{EventId, SourceId};
 use crate::query::Query;
@@ -210,11 +211,28 @@ impl Cutout {
 /// A page as a store found it: [`ReadReply`] and [`PageReply`] are made from it.
 pub struct Look {
     pub rows: Vec<EventView>,
-    pub cut: Cutout,
+    pub place: Placed,
     pub matches: Total,
     /// Logs were being read in meanwhile.
     pub reading_in: bool,
     pub version: DataVersion,
+}
+
+/// How a store found the rows of a page.
+pub enum Placed {
+    /// It knows the place of each event that matches.
+    Cut(Cutout),
+    /// It read from the anchor on, in the order of the events.
+    Walked(Walked),
+}
+
+pub struct Walked {
+    /// How many rows the page has.
+    pub rows: u64,
+    pub anchor: Option<Anchored>,
+    pub stopped: Stopped,
+    /// How many events were looked at so far to count all that match. `None`: nobody counts them.
+    pub counting: Option<Part>,
 }
 
 impl Look {
@@ -222,41 +240,62 @@ impl Look {
     ///
     /// # Errors
     /// [`StoreError::Busy`] when rows of the page are missing: the logs changed between counting and reading.
+    /// [`StoreError::Engine`] when the store stopped before it had them.
     pub fn read(self) -> StoreResult<ReadReply> {
-        let rows = self.cut.to.saturating_sub(self.cut.from) - u64::from(self.cut.skip.is_some());
+        let (rows, anchor) = match &self.place {
+            Placed::Cut(cut) => (cut.to.saturating_sub(cut.from) - u64::from(cut.skip.is_some()), cut.anchor),
+            Placed::Walked(walked) if walked.stopped.nowhere() => (walked.rows, walked.anchor),
+            Placed::Walked(_) => return Err(StoreError::Engine("the events were not read to the end of the page".into())),
+        };
         if rows != self.rows.len() as u64 {
             return Err(StoreError::Busy("the logs changed while they were read; ask again".into()));
         }
         Ok(ReadReply {
             rows: self.rows,
-            anchor: self.cut.anchor,
+            anchor,
             matches: self.matches,
             reading_in: self.reading_in,
             version: self.version,
         })
     }
 
-    /// The answer to [`ScreenPages::page`]. `span` is the time of all logs, which the bar goes by while they are read in.
+    /// Whether the bar of the list goes by the time of all logs, because not every place is known.
+    pub fn by_time(&self) -> bool {
+        self.reading_in || !matches!((&self.place, self.matches), (Placed::Cut(_), Total::Exact { .. }))
+    }
+
+    /// The answer to [`ScreenPages::page`]. `span` is the time of all logs, for a bar that goes [by time](Self::by_time).
     pub fn screen(self, span: Option<TimeSpan>) -> PageReply {
-        let (first, scroll) = match self.matches {
-            Total::Exact { n } if !self.reading_in => (
-                Some(self.cut.from + u64::from(self.cut.skip == Some(self.cut.from))),
-                ScrollModel::Position { total: n },
-            ),
-            Total::Exact { n } => (
-                None,
-                ScrollModel::Time {
-                    span,
-                    total: Total::AtLeast { n },
-                },
-            ),
-            total @ (Total::AtLeast { .. } | Total::Unknown) => (None, ScrollModel::Time { span, total }),
+        let at_least = |total| match total {
+            Total::Exact { n } => Total::AtLeast { n },
+            other => other,
+        };
+        let found = |total| match total {
+            Total::Exact { n } | Total::AtLeast { n } => n,
+            Total::Unknown => 0,
+        };
+        let scroll = match (&self.place, self.matches) {
+            (Placed::Cut(_), Total::Exact { n }) if !self.reading_in => ScrollModel::Position { total: n },
+            (Placed::Walked(Walked { counting: Some(part), .. }), total) if !self.reading_in => ScrollModel::Counting {
+                span,
+                found: found(total),
+                looked: part.looked,
+                of: part.of,
+            },
+            (_, total) => ScrollModel::Time {
+                span,
+                total: at_least(total),
+            },
+        };
+        let (first, anchor, stopped) = match self.place {
+            Placed::Cut(cut) => (Some(cut.from + u64::from(cut.skip == Some(cut.from))), cut.anchor, Stopped::NOWHERE),
+            Placed::Walked(walked) => (None, walked.anchor, walked.stopped),
         };
         PageReply {
-            first: first.filter(|_| !self.rows.is_empty()),
+            first: first.filter(|_| matches!(scroll, ScrollModel::Position { .. }) && !self.rows.is_empty()),
             rows: self.rows,
-            anchor: self.cut.anchor,
-            stopped: Stopped { above: None, below: None },
+            anchor,
+            stopped,
             scroll,
             version: self.version,
         }
@@ -311,12 +350,12 @@ pub struct PageReply {
 impl PageReply {
     /// Whether the reading ended by itself on both sides, not because the time was over.
     pub fn finished(&self) -> bool {
-        self.stopped.above.is_none() && self.stopped.below.is_none()
+        self.stopped.nowhere()
     }
 }
 
-/// Where reading ended before that side of the page was full, because the time was over: the key of the **last event that was
-/// looked at**, whether it fits the filter or not. To go on, ask with [`PageAnchor::Key`] of it; the answer begins with the
+/// Where reading ended before that side of the page was full, because the time was over: a place **right behind the last event
+/// that was looked at**, whether that fits the filter or not. No event needs to stand there. To go on, ask with [`PageAnchor::Key`] of it; the answer begins with the
 /// next event. `None`: that side is as full as it can be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -325,6 +364,15 @@ pub struct Stopped {
     pub above: Option<PageKey>,
     #[serde(deserialize_with = "required")]
     pub below: Option<PageKey>,
+}
+
+impl Stopped {
+    pub const NOWHERE: Stopped = Stopped { above: None, below: None };
+
+    /// Whether both sides are as full as they can be.
+    pub fn nowhere(&self) -> bool {
+        *self == Stopped::NOWHERE
+    }
 }
 
 /// What the scroll bar can show.
@@ -581,18 +629,56 @@ mod tests {
     fn a_page_with_missing_rows_is_an_error_for_a_reader() {
         let look = |to| Look {
             rows: Vec::new(),
-            cut: Cutout {
+            place: Placed::Cut(Cutout {
                 from: 3,
                 to,
                 skip: Some(3),
                 anchor: None,
-            },
+            }),
             matches: Total::Exact { n: 9 },
             reading_in: false,
             version: DataVersion::new(1),
         };
         assert!(look(4).read().is_ok(), "the row at 3 isn't sent");
         assert!(matches!(look(5).read(), Err(StoreError::Busy(_))));
+    }
+
+    fn walked(stopped: Stopped, counting: Option<Part>, matches: Total) -> Look {
+        Look {
+            rows: Vec::new(),
+            place: Placed::Walked(Walked {
+                rows: 0,
+                anchor: None,
+                stopped,
+                counting,
+            }),
+            matches,
+            reading_in: false,
+            version: DataVersion::new(1),
+        }
+    }
+
+    #[test]
+    fn a_reading_that_stopped_is_an_error_for_a_reader_and_goes_on_for_the_screen() {
+        let below = Stopped {
+            below: Some(key(Some(1), 1, 1, 1)),
+            ..Stopped::NOWHERE
+        };
+        assert!(matches!(walked(below, None, Total::Unknown).read(), Err(StoreError::Engine(_))));
+        assert!(walked(Stopped::NOWHERE, None, Total::Unknown).read().is_ok());
+        let page = walked(below, Some(Part { looked: 30, of: 90 }), Total::AtLeast { n: 2 }).screen(None);
+        assert!(!page.finished() && page.first.is_none());
+        let counting = ScrollModel::Counting {
+            span: None,
+            found: 2,
+            looked: 30,
+            of: 90,
+        };
+        assert_eq!(page.scroll, counting);
+        // Whoever read only a page doesn't know how many there are.
+        let page = walked(Stopped::NOWHERE, None, Total::Exact { n: 2 }).screen(None);
+        let total = Total::AtLeast { n: 2 };
+        assert_eq!(page.scroll, ScrollModel::Time { span: None, total });
     }
 
     #[test]

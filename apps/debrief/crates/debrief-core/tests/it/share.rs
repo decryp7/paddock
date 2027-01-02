@@ -5,12 +5,13 @@ use debrief_core::api::{ContextRequest, ExportRequest, FacetRequest, PageRequest
 use debrief_core::batch::EventId;
 use debrief_core::bundle::{self, BundleContent, BundleOptions};
 use debrief_core::dashboard::{TileCfg, TileData, TileRequest};
+use debrief_core::ports::Bounded;
 use debrief_core::project::ProjectFile;
 use debrief_core::query::Query;
 use debrief_core::query::Times;
 use debrief_core::report::Report;
 use debrief_core::time_span::TimeSpan;
-use debrief_core::workspace::{RedactionPreviewRequest, RedactionSummaryRequest};
+use debrief_core::workspace::{RedactionPreviewRequest, RedactionSummaryRequest, WorkspaceStore};
 use debrief_core::{LogStore, Profile, Workspace};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -272,15 +273,18 @@ fn sample_workspace() -> Workspace {
 fn every_tile_of_the_sample_dashboard_evaluates() {
     let ws = sample_workspace();
     let dashboards = ws.summary().dashboards;
+    let ws = WorkspaceStore::new(ws);
     let health = dashboards.iter().find(|d| d.id == "orderservice-health").expect("sample dashboard");
     assert_eq!(health.title, "OrderService health");
     for tile in &health.tile {
-        let data = ws
-            .dashboard_tile(&TileRequest {
+        let data = evaluate(
+            &ws,
+            TileRequest {
                 tile: tile.clone(),
                 query: Query::default(),
-            })
-            .unwrap_or_else(|e| panic!("tile {}: {e:#}", tile.id));
+            },
+        )
+        .unwrap_or_else(|e| panic!("tile {}: {e:#}", tile.id));
         match (tile.id.as_str(), data) {
             (
                 "errors",
@@ -299,12 +303,17 @@ fn every_tile_of_the_sample_dashboard_evaluates() {
             ("noisy-sources", TileData::Top { facet }) => assert!(!facet.values.parts().0.is_empty()),
             ("slow-endpoints", TileData::Table { columns, rows, .. }) => {
                 assert_eq!(columns, ["RequestPath", "requests", "p95"]);
-                assert!(!rows.is_empty() && rows.len() <= 10);
+                assert!((1..=10).contains(&rows.parts().0.len()));
             }
             ("alerts", TileData::Alerts { .. }) | ("warnings" | "backlog", TileData::Stat { .. }) => {}
             (id, other) => panic!("unexpected data for {id}: {other:?}"),
         }
     }
+}
+
+/// A tile over the store in memory; no plugin runs.
+fn evaluate(store: &WorkspaceStore, req: TileRequest) -> debrief_core::ports::StoreResult<TileData> {
+    debrief_core::tiles::evaluate(store, &|_| Bounded::complete(Vec::new()), &req)
 }
 
 fn tile(toml: &str) -> TileCfg {
@@ -313,8 +322,8 @@ fn tile(toml: &str) -> TileCfg {
 
 #[test]
 fn tiles_of_every_kind_and_their_errors() {
-    let ws = sample_workspace();
-    let eval = |t: &str, q: Query| ws.dashboard_tile(&TileRequest { tile: tile(t), query: q });
+    let ws = WorkspaceStore::new(sample_workspace());
+    let eval = |t: &str, q: Query| evaluate(&ws, TileRequest { tile: tile(t), query: q });
     let inline = eval(
         "id='c'\ntype='chart'\nvalue='count()'\nby=['@level']\nstyle='bar'\nquery='level >= warning'",
         Query::default(),
@@ -333,10 +342,8 @@ fn tiles_of_every_kind_and_their_errors() {
         .all(|s| s.key == "Warning" || s.key == "Error" || s.key == "Fatal"));
 
     let events = eval("id='t'\ntype='table'\nquery='level = error'\nlimit=3", Query::default()).unwrap();
-    let TileData::Table { columns, rows, truncated } = events else {
-        panic!()
-    };
-    assert_eq!((columns.len(), rows.len(), truncated), (3, 3, true));
+    let TileData::Table { columns, rows } = events else { panic!() };
+    assert_eq!((columns.len(), rows.parts().0.len(), rows.is_complete()), (3, 3, false));
 
     // The tile's own window, relative to the newest event.
     let recent = eval("id='s'\ntype='stat'\nquery='| stats count()'\nwindow='1m'", Query::default()).unwrap();
@@ -377,14 +384,7 @@ fn tiles_of_every_kind_and_their_errors() {
         .contains("unknown chart"));
     assert!(eval("id='x'\ntype='table'\nquery='| sort'", Query::default()).is_err());
 
-    // Through the store abstraction; a profile with a broken dashboard is refused.
-    let store: &dyn LogStore = &ws;
-    assert!(store
-        .dashboard_tile(&TileRequest {
-            tile: tile("id='a'\ntype='annotations'"),
-            query: Query::default()
-        })
-        .is_ok());
+    // A profile with a broken dashboard is refused.
     let bad = Profile::from_toml("[[dashboard]]\nid='d'\ntitle='D'\n[[dashboard.tile]]\nid='t'\ntype='stat'").unwrap();
     assert!(format!("{:#}", Workspace::new(bad).err().unwrap()).contains("needs a query"));
 }
@@ -650,7 +650,7 @@ fn everything_works_through_the_store_trait() {
         time: Times::During(TimeSpan::holding(1_791_972_000_000, 1_791_972_001_500)),
         ..Default::default()
     };
-    let TileData::Stat { value, sparkline, .. } = store.dashboard_tile(&TileRequest { tile, query: ranged }).unwrap() else {
+    let TileData::Stat { value, sparkline, .. } = evaluate(&WorkspaceStore::new(ws), TileRequest { tile, query: ranged }).unwrap() else {
         panic!()
     };
     assert_eq!(value, Some(2.0));

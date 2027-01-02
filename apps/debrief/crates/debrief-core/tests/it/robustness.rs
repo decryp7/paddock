@@ -35,6 +35,9 @@ impl Importer for BadImporter {
     fn id(&self) -> &'static str {
         "bad"
     }
+    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
+        debrief_core::importers::OrdinalKind::Line
+    }
     fn sniff(&self, _: &ImportCtx, head: &str) -> u8 {
         if head.starts_with("SNIFF-PANIC") {
             panic!("sniff exploded");
@@ -53,6 +56,9 @@ struct BadBinary;
 impl BinaryImporter for BadBinary {
     fn id(&self) -> &'static str {
         "bad-bin"
+    }
+    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
+        debrief_core::importers::OrdinalKind::Position
     }
     fn sniff(&self, _: &ImportCtx, head: &[u8]) -> u8 {
         if head.starts_with(b"\x00BIN") {
@@ -188,6 +194,9 @@ struct QuarantinesWhilePlanning {
 impl BinaryImporter for QuarantinesWhilePlanning {
     fn id(&self) -> &'static str {
         "bad-bin"
+    }
+    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
+        debrief_core::importers::OrdinalKind::Position
     }
     fn sniff(&self, ctx: &ImportCtx, head: &[u8]) -> u8 {
         let score = BadBinary.sniff(ctx, head);

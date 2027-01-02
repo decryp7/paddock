@@ -30,6 +30,18 @@ impl ImportWindow {
         self.span.is_none_or(|span| ts.is_some_and(|ts| span.contains(ts)))
     }
 
+    /// The window in words, in UTC.
+    pub fn words(&self) -> String {
+        let text = |ms: i64| debrief_plugin_api::time::utc_text(ms, false);
+        // An open end has no date that can be written.
+        match self.span.map(|span| (text(span.from()), text(span.last()))) {
+            Some((Some(from), Some(last))) => format!("from {from} to {last} UTC"),
+            Some((Some(from), None)) => format!("from {from} UTC on"),
+            Some((None, Some(last))) => format!("up to {last} UTC"),
+            _ => "of all times".into(),
+        }
+    }
+
     /// Whether a file last modified at `mtime_ms` cannot hold an event of the window (it stopped growing before
     /// the window began, allowing for [`MTIME_SLACK_MS`]).
     pub fn rules_out_file(&self, mtime_ms: i64) -> bool {

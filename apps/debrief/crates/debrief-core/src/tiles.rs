@@ -5,9 +5,10 @@
 use crate::api::{ChartRequest, FacetRequest, QueryRequest};
 use crate::chart::ChartDef;
 use crate::dashboard::{TileCfg, TileData, TileKind, TileRequest, MAX_TABLE_ROWS, SPARKLINE_POINTS};
+use crate::limits::{shorter, FieldPath, TILE_ITEMS, TILE_ROWS};
 use crate::model::value_number;
 use crate::plugin::annotate::{AnnotationDto, AnnotationsRequest};
-use crate::ports::{Analysis, EventsRequest, Query as QueryPort, StoreError, StoreResult};
+use crate::ports::{Analysis, Bounded, EventsRequest, Query as QueryPort, StoreError, StoreResult};
 use crate::ql::QlResult;
 use crate::query::{Query, Times};
 use crate::time_span::TimeSpan;
@@ -22,7 +23,7 @@ impl<T: QueryPort + Analysis + ?Sized> TileStore for T {}
 /// plugin annotators).
 pub fn evaluate<S: TileStore + ?Sized>(
     store: &S,
-    annotations: &dyn Fn(&AnnotationsRequest) -> Vec<AnnotationDto>,
+    annotations: &dyn Fn(&AnnotationsRequest) -> Bounded<Vec<AnnotationDto>>,
     req: &TileRequest,
 ) -> StoreResult<TileData> {
     let tile = &req.tile;
@@ -46,24 +47,31 @@ pub fn evaluate<S: TileStore + ?Sized>(
             })?,
         }),
         TileKind::Alerts => {
-            let mut items = store
-                .anomalies(&QueryRequest {
-                    query: with_ql(base, tile.query.as_deref()),
-                })?
-                .result
-                .into_without_cuts("a tile shows the first few, as its limit says");
-            items.truncate(tile.limit_or(20, 200));
-            Ok(TileData::Alerts { items })
+            let found = store.anomalies(&QueryRequest {
+                query: with_ql(base, tile.query.as_deref()),
+            })?;
+            Ok(TileData::Alerts {
+                items: items(tile, found.result),
+            })
         }
         TileKind::Annotations => {
-            let mut items = annotations(&AnnotationsRequest {
+            let found = annotations(&AnnotationsRequest {
                 time: base.time.span(),
                 instance: None,
             });
-            items.truncate(tile.limit_or(20, 200));
-            Ok(TileData::Annotations { items })
+            Ok(TileData::Annotations { items: items(tile, found) })
         }
     }
+}
+
+/// As many as the tile asks for.
+fn items<T>(tile: &TileCfg, found: Bounded<Vec<T>>) -> Bounded<Vec<T>> {
+    shorter(
+        found,
+        tile.limit_or(20, TILE_ITEMS.limit() as usize),
+        &TILE_ITEMS,
+        FieldPath::lit("items"),
+    )
 }
 
 /// A live window ("the last 15 minutes") as a time range ending at the newest event, or now when no event has a time.
@@ -159,13 +167,11 @@ fn stat_tile<S: TileStore + ?Sized>(store: &S, tile: &TileCfg, base: Query) -> S
 fn table_tile<S: TileStore + ?Sized>(store: &S, tile: &TileCfg, base: Query) -> StoreResult<TileData> {
     let limit = tile.limit_or(MAX_TABLE_ROWS, MAX_TABLE_ROWS);
     match ql(store, with_ql(base, tile.query.as_deref()))? {
-        QlResult::Table { columns, mut rows } => {
-            let truncated = rows.len() > limit;
-            rows.truncate(limit);
-            Ok(TileData::Table { columns, rows, truncated })
-        }
+        QlResult::Table { columns, rows } => Ok(TileData::Table {
+            columns,
+            rows: shorter(Bounded::complete(rows), limit, &TILE_ROWS, FieldPath::lit("rows")),
+        }),
         QlResult::Events { ids, .. } => {
-            let truncated = ids.len() > limit;
             let events = store.events(&EventsRequest {
                 ids: ids.iter().take(limit).copied().collect(),
                 group_by: Vec::new(),
@@ -183,8 +189,7 @@ fn table_tile<S: TileStore + ?Sized>(store: &S, tile: &TileCfg, base: Query) -> 
                 .collect();
             Ok(TileData::Table {
                 columns: vec!["@t".into(), "@level".into(), "@message".into()],
-                rows,
-                truncated,
+                rows: Bounded::counted(rows, ids.len() as u64, &TILE_ROWS, FieldPath::lit("rows")),
             })
         }
     }

@@ -209,6 +209,7 @@ pub fn import_files_parallel(
                 reason: NOT_IMPORTED.into(),
                 crashed: false,
                 limit: None,
+                unlisted: false,
             })]
         } else {
             progress.reading(path);

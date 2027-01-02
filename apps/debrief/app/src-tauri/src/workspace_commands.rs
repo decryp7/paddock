@@ -120,10 +120,10 @@ fn report_not_imported(app: &App, label: &str, files: &[debrief_core::api::Unrec
     use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeLink, NoticeScope, NoticeSeverity, NoticeSource};
     let new: Vec<_> = files
         .iter()
-        .filter(|u| !u.crashed && u.limit.is_none() && u.reason != debrief_core::workspace::NOT_IMPORTED)
+        .filter(|u| !u.crashed && u.limit.is_none() && !u.unlisted && u.reason != debrief_core::workspace::NOT_IMPORTED)
         .collect();
-    // A limit stopped these: their format is known, and the reason says what raises it.
-    for u in files.iter().filter(|u| u.limit.is_some()).take(MAX_LIMIT_NOTICES) {
+    // No format helps here: a limit stopped these, or they could not be looked into. The reason says more.
+    for u in files.iter().filter(|u| u.limit.is_some() || u.unlisted).take(MAX_LIMIT_NOTICES) {
         let notice = NewNotice::new(
             format!("import:over-limit:{}", u.path),
             NoticeSource::Import,
@@ -452,9 +452,17 @@ pub async fn import_progress(state: CurrentWindow) -> debrief_core::workspace::P
 }
 
 /// The automatic health check: findings, most severe first, with how much of the data it covered.
-pub async fn overview(app: App, state: CurrentWindow, request: debrief_core::api::QueryRequest) -> CmdResult<Bounded<Vec<Finding>>> {
+pub async fn overview(
+    app: App,
+    state: CurrentWindow,
+    request: debrief_core::api::QueryRequest,
+    announce: impl FnOnce(crate::jobs::JobId),
+) -> CmdResult<Bounded<Vec<Finding>>> {
     let ql = request.query.ql.clone();
-    crate::insights::analysis(&app, &state, "Check the data", "overview", &ql, move |s| s.overview(&request)).await
+    crate::insights::analysis(&app, &state, "Check the data", "overview", &ql, announce, move |s| {
+        s.overview(&request)
+    })
+    .await
 }
 
 /// The Home dashboard's summary: counts, the history by level with its markers and anomalies, exception groups.
@@ -463,9 +471,10 @@ pub async fn home_summary(
     app: App,
     state: CurrentWindow,
     request: debrief_core::home::HomeRequest,
+    announce: impl FnOnce(crate::jobs::JobId),
 ) -> CmdResult<debrief_core::home::HomeSummary> {
     let ql = request.query.ql.clone();
-    crate::insights::analysis(&app, &state, "Summarise the data", "home", &ql, move |s| {
+    crate::insights::analysis(&app, &state, "Summarise the data", "home", &ql, announce, move |s| {
         debrief_core::home::home_summary(s, &request)
     })
     .await
@@ -473,7 +482,7 @@ pub async fn home_summary(
 
 /// Ranges and points found by plugin annotators (reboots, service uptime, ...) overlapping the request, by
 /// start time: what they found when they last ran over the store (after each import, see `engine::annotate`).
-pub async fn annotations(state: CurrentWindow, request: AnnotationsRequest) -> CmdResult<Vec<AnnotationDto>> {
+pub async fn annotations(state: CurrentWindow, request: AnnotationsRequest) -> CmdResult<Bounded<Vec<AnnotationDto>>> {
     Ok(state.host.registry.annotations(&request))
 }
 
@@ -1230,6 +1239,8 @@ mod tests {
         // Annotators do not run over the store yet: nothing is stored, nothing fails.
         assert!(block(annotations(main_window(&app), AnnotationsRequest::default()))
             .unwrap()
+            .parts()
+            .0
             .is_empty());
     }
 
@@ -1747,6 +1758,7 @@ mod tests {
                 reason: "not a recognised format".into(),
                 crashed: false,
                 limit: None,
+                unlisted: false,
             },
             debrief_core::api::UnrecognizedFile {
                 path: "/secret/b.log".into(),
@@ -1754,6 +1766,7 @@ mod tests {
                 reason: "importer x failed: index out of bounds".into(),
                 crashed: true,
                 limit: None,
+                unlisted: false,
             },
         ];
         log_unrecognized(&files);
@@ -1778,6 +1791,7 @@ mod tests {
                 reason: "r".into(),
                 crashed: false,
                 limit: None,
+                unlisted: false,
             })
             .collect();
         log_unrecognized(&many);

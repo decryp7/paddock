@@ -81,7 +81,7 @@ the **plugin protocol** your SDK speaks, `debrief_plugin_api::PROTOCOL`:
 |---|---|---|
 | 1.0 | first public SDK (handshake frame version 2) | the release after 2026-10-21 |
 | 1.1 | an elevated process streams its output files to the host (`ToolCtx::outputs()`) and forwards its standard error; a 1.0 plugin keeps working | the release after 2026-10-22 |
-| 2.0 | the plugin says for which call of Debrief it starts work, asks for an elevated operation or saves a file (the SDK does it: what a tool starts on the thread of its call belongs to that call). A plugin built for 1.x is refused and needs a new build | the release after 2027-01-02 |
+| 2.0 | the plugin says for which call of Debrief it starts work, asks for an elevated operation or saves a file (the SDK does it: what a tool starts on the thread of its call belongs to that call); each importer says by what the events of a file are ordered (`ordinal`). A plugin built for 1.x is refused and needs a new build | the release after 2027-01-02 |
 
 Debrief runs a plugin built for the same major version and a minor version it knows. Otherwise it refuses the plugin,
 at install and at start, with a message saying what to update ("is too old … needs an update built for protocol

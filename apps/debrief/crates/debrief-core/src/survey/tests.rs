@@ -635,6 +635,7 @@ fn unrecognised_files_are_grouped_with_their_first_lines() {
             reason: "no importer recognises this format".into(),
             crashed: false,
             limit: None,
+            unlisted: false,
         },
         crate::api::UnrecognizedFile {
             path: "x.zip!/inner.bin".into(),
@@ -642,6 +643,7 @@ fn unrecognised_files_are_grouped_with_their_first_lines() {
             reason: "binary file".into(),
             crashed: false,
             limit: None,
+            unlisted: false,
         },
     ];
     let g = unrecognised::groups(&files);
@@ -1536,4 +1538,40 @@ fn sampling_more_groups_than_the_limit_keeps_the_largest_and_says_it_was_cut() {
     .unwrap();
     assert!(!all.truncated && !all.groups.is_empty());
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// 1115
+#[test]
+fn a_group_with_more_files_than_one_question_can_name_is_read_over_all_of_them() {
+    paddock_testkit::only_on_ci!("cleans up folders");
+    let dir = crate::test_dirs::scratch_dir("tests");
+    std::fs::create_dir_all(&dir).unwrap();
+    for day in 1..=7 {
+        let lines: String = (0..day)
+            .map(|i| format!("2026-10-0{day} 09:00:0{i}.000 +00:00 [INF] line {i} of day {day}\n"))
+            .collect();
+        std::fs::write(dir.join(format!("app-2026100{day}.log")), lines).unwrap();
+    }
+    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
+    ws.open(std::slice::from_ref(&dir)).unwrap();
+    let ws = crate::workspace::WorkspaceStore::new(ws);
+    let summary = crate::ports::Query::summary(&ws).unwrap();
+    let messages = |files_at_once| {
+        let limits = SurveyLimits {
+            files_at_once,
+            ..SurveyLimits::from_request(&SurveyRequest::default())
+        };
+        let sampled = sample::collect(&ws, &summary, &limits, &SurveyControl::new(), Instant::now()).unwrap();
+        let [group] = &sampled.groups[..] else {
+            panic!("{:?}", sampled.groups)
+        };
+        assert_eq!((group.files, group.events, group.sampled, sampled.truncated), (7, 28, 28, false));
+        sampled.events.iter().map(|e| e.rec.message.clone()).collect::<Vec<_>>()
+    };
+    let at_once = messages(7);
+    assert_eq!(at_once.last().unwrap(), "line 6 of day 7");
+    for files in [1, 2, 3, 6] {
+        assert_eq!(messages(files), at_once, "{files} files in one question");
+    }
+    paddock_env::remove_tree(&dir).unwrap();
 }

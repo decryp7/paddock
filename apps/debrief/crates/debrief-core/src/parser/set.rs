@@ -228,6 +228,11 @@ impl ParserSet {
         self.overrides.get(source).map(String::as_str).filter(|id| self.entry(id).is_some())
     }
 
+    /// The identity fields of every parser.
+    pub fn identities(&self) -> impl Iterator<Item = &String> {
+        self.entries.iter().flat_map(|e| &e.parser.format.identity)
+    }
+
     /// Identity fields of the parser with this id (they join the instance candidates).
     pub fn identity_of(&self, id: &str) -> &[String] {
         self.entry(id).map_or(&[], |e| &e.parser.format.identity)
@@ -599,6 +604,9 @@ mod tests {
     impl crate::importers::BinaryImporter for Magic {
         fn id(&self) -> &str {
             "magic"
+        }
+        fn ordinal(&self) -> crate::importers::OrdinalKind {
+            crate::importers::OrdinalKind::Position
         }
         fn sniff(&self, _ctx: &ImportCtx, head: &[u8]) -> u8 {
             if head.starts_with(b"MAGIC") {

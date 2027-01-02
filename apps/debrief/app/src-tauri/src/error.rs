@@ -20,6 +20,8 @@ pub enum ErrorCode {
     Invalid,
     /// What the request names does not exist (any more).
     NotFound,
+    /// What an answer pointed to is no longer there: an event, a kept result, the rule of the lanes. Asking anew brings what is there now.
+    Gone,
     /// A path the user did not choose: choose it again in a dialog ([`crate::paths`]).
     NotGranted,
     /// Something of the same kind is already running.
@@ -91,7 +93,20 @@ impl ErrorCode {
         use ErrorCode::*;
         matches!(
             self,
-            Failed | Busy | Io | Network | Offline | Timeout | HttpStatus | Unreachable | Proxy | Engine | Browser | Memory | Internal
+            Failed
+                | Gone
+                | Busy
+                | Io
+                | Network
+                | Offline
+                | Timeout
+                | HttpStatus
+                | Unreachable
+                | Proxy
+                | Engine
+                | Browser
+                | Memory
+                | Internal
         )
     }
 }

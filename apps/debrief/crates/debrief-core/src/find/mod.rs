@@ -3,7 +3,7 @@
 //!
 //! Two operations:
 //!
-//! - [`resolve_terms`] turns a user's words into concrete values the logs hold: field values and source names that
+//! - [`resolve_names`] turns a user's words into concrete values the logs hold: field values and source names that
 //!   match exactly, by their parts (`graphic builder` is in `CompanyA.Graphic.Builder.exe`), as prefixes, or
 //!   approximately (trigrams: `grafic bilder`), each with the field and the number of events.
 //! - [`find`] looks for events and never ends at zero without trying more: a defined ladder of steps, widest last
@@ -16,11 +16,11 @@
 
 use crate::api::FacetRequest;
 use crate::catalogue::{CatalogueRequest, Scope};
-use crate::limits::KEPT_NAMES;
+use crate::limits::{FieldPath, FOUND_VALUES, KEPT_NAMES, NAMES_ALIKE};
 use crate::names::group::Spelling;
 use crate::names::resolve::{Clarification, How, Resolver};
 use crate::names::{NameBook, NameSettings, SearchContext, Vocabulary};
-use crate::ports::{EventView, Filter, ReadQuery, StoreResult};
+use crate::ports::{Bounded, Cut, EventView, Filter, ReadQuery, StoreResult};
 use crate::query::{FieldFilter, TextMode};
 use crate::search_all::{unlisted_fields, unsearched_values, SearchSource, MAX_DISTINCT_VALUES, MAX_VALUE_FIELDS, READING_IN};
 use crate::words::{phrase_in, WordQuery};
@@ -215,7 +215,7 @@ pub struct FindReply {
     pub offset: usize,
     pub hits: Vec<FindHit>,
     /// Values the words refer to, best first.
-    pub values: Vec<ValueMatch>,
+    pub values: Bounded<Vec<ValueMatch>>,
     /// The name the events mention, as written in the logs (`CompanyA.Graphic.Builder.exe`).
     pub mention: Option<String>,
     /// A question to ask the user when two entities match about equally.
@@ -252,7 +252,7 @@ pub fn find_with(
         total: 0,
         offset,
         hits: Vec::new(),
-        values: Vec::new(),
+        values: Bounded::complete(Vec::new()),
         mention: None,
         clarify: None,
         not_searched: Vec::new(),
@@ -298,6 +298,9 @@ pub fn find_with(
     reply.values = resolved.values;
     reply.clarify = resolved.clarify;
     reply.not_searched = resolved.not_searched;
+    let values = reply
+        .values
+        .without_cuts("only the best one is used here, and the answer carries them all with their cuts");
     let mut found = None;
     let mut reading_in = false;
     for (step, req) in steps {
@@ -310,7 +313,7 @@ pub fn find_with(
         }
     }
     if found.is_none() && reply.clarify.is_none() {
-        if let Some(best) = reply.values.first().filter(|v| v.via != Via::Fuzzy) {
+        if let Some(best) = values.first().filter(|v| v.via != Via::Fuzzy) {
             let p = store.read(&page(value_filter(best)))?;
             reading_in |= p.reading_in;
             let total = p.counted()?;
@@ -328,7 +331,7 @@ pub fn find_with(
         } else {
             "No events contain"
         };
-        reply.note = match (&reply.clarify, reply.values.first()) {
+        reply.note = match (&reply.clarify, values.first()) {
             (Some(c), _) => format!("{none} '{text}'. {}", c.question),
             (None, Some(v)) => format!("{none} '{text}'. Did you mean {} ({})?{}", v.value, v.label(), explain(v)),
             (None, None) if reply.not_searched.is_empty() => {
@@ -345,7 +348,7 @@ pub fn find_with(
         .hits
         .iter()
         .find_map(|h| mention(&h.message, &all))
-        .or_else(|| reply.values.first().filter(|v| v.via != Via::Fuzzy).map(|v| v.value.clone()));
+        .or_else(|| values.first().filter(|v| v.via != Via::Fuzzy).map(|v| v.value.clone()));
     let about = reply.mention.as_ref().map(|m| format!(" mentioning {m}")).unwrap_or_default();
     reply.note = match step {
         FindStep::Phrase => format!("{total} events contain '{text}'{about}."),
@@ -353,18 +356,17 @@ pub fn find_with(
         FindStep::Partial => format!("No exact match for '{text}'; found {total} events where its words are part of longer words{about}."),
         FindStep::Value => format!(
             "No event text matches '{text}'; found {total} events with {}.",
-            reply.values.first().map(|v| v.describe()).unwrap_or_default()
+            values.first().map(|v| v.describe()).unwrap_or_default()
         ),
     };
     if let Some(c) = &reply.clarify {
         reply.note.push(' ');
         reply.note.push_str(&c.question);
-    } else if let Some(v) = reply.values.first().filter(|v| v.group.is_some()) {
+    } else if let Some(v) = values.first().filter(|v| v.group.is_some()) {
         reply.note.push_str(&explain(v));
     }
     if step != FindStep::Value {
-        let also: Vec<String> = reply
-            .values
+        let also: Vec<String> = values
             .iter()
             .filter(|v| v.via != Via::Fuzzy)
             .take(3)
@@ -505,10 +507,23 @@ fn prefix_parts(words: &WordQuery, value: &str) -> bool {
         .all(|t| have.iter().any(|h| h.starts_with(t.as_str())))
 }
 
-/// The values of fields (and the names of sources) the words refer to, best match first, then most events;
-/// approximate matches only when nothing matches better. At most `limit` (and [`MAX_VALUES`]).
-pub fn resolve_terms(store: &(impl SearchSource + ?Sized), text: &str, limit: usize) -> StoreResult<Vec<ValueMatch>> {
-    Ok(resolve_names(store, text, limit, None)?.values)
+/// How many values an answer holds when `limit` are asked for.
+fn shown(limit: usize) -> usize {
+    limit.clamp(1, MAX_VALUES)
+}
+
+/// The first of the `found` values, which stand in their order, best first. Their number is the exact one only when
+/// everything was searched.
+fn best(mut found: Vec<ValueMatch>, limit: usize, not_searched: &[String]) -> Bounded<Vec<ValueMatch>> {
+    let all = found.len() as u64;
+    found.truncate(shown(limit));
+    let (of, shown) = (FieldPath::lit("values"), found.len() as u64);
+    let cut = if not_searched.is_empty() {
+        Cut::counted_first(&FOUND_VALUES, of, shown, all, 0)
+    } else {
+        Cut::at_least(&FOUND_VALUES, of, shown, all)
+    };
+    Bounded::with(found, cut)
 }
 
 /// The name matcher's inputs: the workspace's name book and what the user is looking at.
@@ -520,10 +535,10 @@ pub struct NameLayer<'a> {
 }
 
 /// What [`resolve_names`] found: the values, and a question when two entities tie.
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Resolved {
-    pub values: Vec<ValueMatch>,
+    pub values: Bounded<Vec<ValueMatch>>,
     /// Set when two different entities match about equally: ask this instead of guessing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clarify: Option<Clarification>,
@@ -538,7 +553,8 @@ const COOCCURRENCE_SAMPLE: usize = 30;
 const EVIDENCE_EVENTS: usize = 3;
 const EVIDENCE_MATCHES: usize = 3;
 
-/// Like [`resolve_terms`], and with a name layer also the entities (groups of spellings) the words mean, each saying
+/// The values of fields (and the names of sources) the words refer to, best match first, then most events; approximate matches only
+/// when nothing matches better. At most `limit` (and [`MAX_VALUES`]). With a name layer also the entities (groups of spellings) the words mean, each saying
 /// how it matched and why, ranked by the user's context, and a clarifying question on a true tie. Fails only when the
 /// store does.
 pub fn resolve_names(
@@ -547,10 +563,10 @@ pub fn resolve_names(
     limit: usize,
     layer: Option<&NameLayer<'_>>,
 ) -> StoreResult<Resolved> {
-    let (plain, not_searched) = resolve_plain(store, text, limit)?;
+    let (plain, not_searched) = resolve_plain(store, text)?;
     let Some(layer) = layer.filter(|l| !l.book.groups().is_empty()) else {
         return Ok(Resolved {
-            values: plain,
+            values: best(plain, limit, &not_searched),
             clarify: None,
             not_searched,
         });
@@ -562,10 +578,10 @@ pub fn resolve_names(
         ctx: layer.ctx,
         settings: layer.settings,
     };
-    let mut res = resolver.resolve(&text, limit, None);
+    let mut res = resolver.resolve(&text, None);
     if res.clarify.is_some() && layer.settings.context && !layer.ctx.anchors.is_empty() {
         let cooc = sample_cooccurrence(store, &res, &layer.ctx.anchors)?;
-        res = resolver.resolve(&text, limit, Some(&cooc));
+        res = resolver.resolve(&text, Some(&cooc));
     }
     let mut scored: Vec<(f64, ValueMatch)> = Vec::new();
     let mut covered: HashSet<String> = HashSet::new();
@@ -604,13 +620,12 @@ pub fn resolve_names(
             .then_with(|| a.1.value.cmp(&b.1.value))
     });
     let mut values: Vec<ValueMatch> = scored.into_iter().map(|s| s.1).collect();
-    values.truncate(limit.clamp(1, MAX_VALUES));
-    for v in values.iter_mut().take(EVIDENCE_MATCHES) {
+    for v in values.iter_mut().take(EVIDENCE_MATCHES.min(shown(limit))) {
         let found = store.read(&ReadQuery::first(value_filter(v), EVIDENCE_EVENTS).rows_only())?;
         v.evidence = found.rows.iter().map(|e| e.id.get()).collect();
     }
     Ok(Resolved {
-        values,
+        values: best(values, limit, &not_searched),
         clarify: res.clarify,
         not_searched,
     })
@@ -670,7 +685,7 @@ fn sample_cooccurrence(
 }
 
 /// The values the words refer to, and what was not searched for them.
-fn resolve_plain(store: &(impl SearchSource + ?Sized), text: &str, limit: usize) -> StoreResult<(Vec<ValueMatch>, Vec<String>)> {
+fn resolve_plain(store: &(impl SearchSource + ?Sized), text: &str) -> StoreResult<(Vec<ValueMatch>, Vec<String>)> {
     let text = clip(text.trim(), MAX_TEXT_CHARS);
     let words = WordQuery::parse(&text);
     let mut not_searched = Vec::new();
@@ -709,6 +724,9 @@ fn resolve_plain(store: &(impl SearchSource + ?Sized), text: &str, limit: usize)
         if cuts.iter().any(|cut| cut.limit() == KEPT_NAMES.row().id) {
             not_searched.push("The list of names in the logs is not complete.".into());
         }
+        if cuts.iter().any(|cut| cut.limit() == NAMES_ALIKE.row().id) {
+            not_searched.push(format!("Only the {} names most like it were compared.", names.len()));
+        }
         for c in names {
             let (field, kind) = match &c.scope {
                 Scope::Entity(k) => (ENTITY_FIELD.to_string(), Some(*k)),
@@ -734,11 +752,11 @@ fn resolve_plain(store: &(impl SearchSource + ?Sized), text: &str, limit: usize)
         }
     } else {
         not_searched = facet_values(store, &summary, &text, &words, &wanted, &mut out)?;
+        not_searched.push("The names in the texts of the logs were not searched.".into());
     }
     let best = out.iter().map(|m| m.via).min();
     out.retain(|m| m.via != Via::Fuzzy || best == Some(Via::Fuzzy));
     out.sort_by(|a, b| a.via.cmp(&b.via).then(b.count.cmp(&a.count)).then_with(|| a.value.cmp(&b.value)));
-    out.truncate(limit.clamp(1, MAX_VALUES));
     Ok((out, not_searched))
 }
 

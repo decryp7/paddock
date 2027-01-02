@@ -90,7 +90,7 @@ two",
     let mut ws = workspace(&b);
     ws.open(&[file(dir.path(), "many.log", "many 20000")]).unwrap();
     assert_eq!(ws.records().len(), 20_000);
-    let notes = ws.annotations(&AnnotationsRequest::default());
+    let notes = ws.annotations(&AnnotationsRequest::default()).into_parts().0;
     let seen = notes.iter().find(|a| a.kind == "test.fake/seen").expect("the annotator ran");
     assert!(seen.label.starts_with("1000 events"), "{}", seen.label);
 }

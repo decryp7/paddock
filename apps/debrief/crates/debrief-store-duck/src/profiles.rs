@@ -67,7 +67,7 @@ impl Inner {
                 let s = read_lock(&self.state);
                 (s.profile.clone(), s.removed.clone())
             };
-            debrief_core::ingest::discover(&roots, &profile, &removed, &std::collections::HashSet::new(), progress, 8)
+            debrief_core::ingest::discover(&roots, &profile, &removed, &std::collections::HashSet::new(), progress, 8).files
         })?;
         let notices = reuse.notices;
         let result = self.import_keeping(&roots, progress, reuse.keep).map(|mut r| {
@@ -96,6 +96,7 @@ impl Inner {
         drop(s);
         // The field list and instance key depend on the profile.
         *crate::lock(&self.derived) = None;
+        *crate::lock(&self.rule) = None;
     }
 }
 

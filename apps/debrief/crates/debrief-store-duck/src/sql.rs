@@ -142,10 +142,10 @@ pub fn rows_sql(schema: &EventSchema) -> String {
 /// Sort key of time order: untimed events last.
 pub const TIME_KEY: &str = "coalesce(e.ts, 9223372036854775807)";
 
-/// `ORDER BY` of time order (ties by source, line, id), or its reverse.
+/// `ORDER BY` of time order (ties by source, ordinal, id), or its reverse.
 pub fn order_by(descending: bool) -> String {
     let d = if descending { " DESC" } else { "" };
-    format!("ORDER BY {TIME_KEY}{d}, e.source{d}, e.line{d}, e.id{d}")
+    format!("ORDER BY {TIME_KEY}{d}, e.source{d}, e.ordinal{d}, e.id{d}")
 }
 
 /// A SQL string literal, or `None` for text that cannot be one (a NUL character).
@@ -176,6 +176,18 @@ fn contains_pattern(text: &str) -> String {
     p
 }
 
+/// Finds `text` anywhere in the value of a field: in the columns of the declared fields, and in the map of all others.
+fn field_values_sql(text: &str, case_sensitive: bool, schema: &EventSchema) -> Option<String> {
+    let p = lit(&contains_pattern(text))?;
+    let op = if case_sensitive { "LIKE" } else { "ILIKE" };
+    let declared = schema.declared().iter().map(|c| format!("CAST(e.{} AS VARCHAR)", ident(&c.column)));
+    let mut parts: Vec<String> = declared.map(|v| format!("coalesce({v} {op} {p} ESCAPE '\\', FALSE)")).collect();
+    parts.push(format!(
+        "coalesce(len(list_filter(map_values(e.extra), lambda v: v {op} {p} ESCAPE '\\')) > 0, FALSE)"
+    ));
+    Some(format!("({})", parts.join(" OR ")))
+}
+
 /// Finds `text` anywhere in the message, exception or template.
 fn substring_sql(text: &str, case_sensitive: bool) -> Option<String> {
     let p = lit(&contains_pattern(text))?;
@@ -190,6 +202,9 @@ fn substring_sql(text: &str, case_sensitive: bool) -> Option<String> {
 /// scan checks the words exactly.
 fn search_superset(e: &Expr) -> Option<String> {
     let Expr::Search(s) = e else { return None };
+    if s.fields {
+        return None;
+    }
     let words = s.words.as_ref()?;
     let parts = words
         .terms
@@ -441,8 +456,21 @@ pub fn expr_sql(e: &Expr, schema: &dyn FieldSource, group_by: &[String]) -> Opti
             }
         }
         Expr::Search(s) => {
-            let text = substring_sql(s.literal.as_deref()?, s.case_sensitive)?;
-            let Some(words) = &s.words else { return Some(text) };
+            let literal = s.literal.as_deref()?;
+            let text = substring_sql(literal, s.case_sensitive)?;
+            let Some(words) = &s.words else {
+                return match s.fields {
+                    true => Some(format!(
+                        "({text} OR {})",
+                        field_values_sql(literal, s.case_sensitive, schema.events())?
+                    )),
+                    false => Some(text),
+                };
+            };
+            // The index holds no fields.
+            if s.fields {
+                return None;
+            }
             // Word hits from the index (else not expressible: see `search_superset`). Phrases ignore separators
             // and case boundaries, which SQL cannot say: a search with phrases is checked by the scan.
             if !words.phrases.is_empty() {
@@ -596,7 +624,7 @@ mod tests {
         assert_eq!(contains_pattern("50%_off\\"), "%50\\%\\_off\\\\%");
         assert_eq!(
             order_by(true),
-            "ORDER BY coalesce(e.ts, 9223372036854775807) DESC, e.source DESC, e.line DESC, e.id DESC"
+            "ORDER BY coalesce(e.ts, 9223372036854775807) DESC, e.source DESC, e.ordinal DESC, e.id DESC"
         );
         assert_eq!(double(f64::NAN), None);
         assert_eq!(double(2.5).unwrap(), "CAST('2.5' AS DOUBLE)");

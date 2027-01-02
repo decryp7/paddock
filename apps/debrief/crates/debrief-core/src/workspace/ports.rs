@@ -10,8 +10,9 @@ use super::Workspace;
 use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
-    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RecordView, RequestsRequest, SourceContext, TraceRequest, WorkspaceState, WorkspaceSummary,
+    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, LastWordsRequest, MomentRequest, MomentSummary,
+    ParsePreview, ParsePreviewRequest, QueryRequest, RecordView, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
+    WorkspaceSummary,
 };
 use crate::batch::{EventBatch, EventId, SourceId, TsState};
 use crate::exceptions::ExceptionGroup;
@@ -84,7 +85,7 @@ impl WorkspaceStore {
         crate::ports::mark_search_matches(&mut rows, &req.query);
         Ok(page::Look {
             rows,
-            cut,
+            place: page::Placed::Cut(cut),
             matches: Total::Exact { n: total },
             // An import holds the workspace until it is over.
             reading_in: false,
@@ -151,7 +152,7 @@ pub fn event_view(r: &RecordView<'_>) -> EventView {
         source: SourceId(r.source),
         source_name: r.source_name.to_string(),
         line: r.line,
-        ordinal: u64::from(r.line),
+        ordinal: r.ordinal,
         byte_offset: 0,
         group: r.group.clone(),
         markers: r.markers.iter().map(|m| m.to_string()).collect(),
@@ -244,7 +245,7 @@ impl Query for WorkspaceStore {
                 source: SourceId(r.source),
                 source_name: source_name.to_string(),
                 line: r.line,
-                ordinal: u64::from(r.line),
+                ordinal: r.number_in_source(),
                 byte_offset: 0,
                 group: cq.group_key(r, source_name),
                 markers: Vec::new(),
@@ -308,10 +309,23 @@ impl Analysis for WorkspaceStore {
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
         self.listed(&req.query, |ws| ws.anomalies(req))
     }
-    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
+    fn last_words(&self, req: &LastWordsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
+        req.check().map_err(StoreError::Invalid)?;
         self.run(|| {
-            let found = self.read().last_words(req).map_err(invalid)?;
-            Ok(found.and(self.unread(&req.query, "events")?))
+            let (mut all, mut cuts) = (Vec::new(), Vec::new());
+            for log in req.logs.iter().filter(|log| !log.sources.is_empty()) {
+                let query = crate::query::Query {
+                    time: crate::query::Times::During(log.span),
+                    sources: log.sources.clone(),
+                    groups: log.instances.clone(),
+                    ..Default::default()
+                };
+                let (found, cut) = self.read().last_words(&query).map_err(invalid)?.into_parts();
+                all.extend(found);
+                cuts.extend(cut);
+                cuts.extend(self.unread(&query, "events")?);
+            }
+            Ok(cuts.into_iter().fold(Bounded::with(all, None), |all, cut| all.and(Some(cut))))
         })
     }
     fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>> {
@@ -458,7 +472,16 @@ impl Profiles for WorkspaceStore {
 
 impl Diagnostics for WorkspaceStore {
     fn problems(&self) -> StoreResult<Bounded<Vec<DiagnosticRow>>> {
-        Ok(Bounded::complete(Vec::new()))
+        let s = self.read().summary();
+        let logs = s.sources.into_iter().flat_map(|log| {
+            let (id, name, path) = (SourceId(log.id), log.name, log.path);
+            log.problems
+                .into_iter()
+                .map(move |p| DiagnosticRow::new(id, name.clone(), path.clone(), p))
+        });
+        Ok(Bounded::complete(
+            logs.chain(s.unrecognized.into_iter().map(DiagnosticRow::not_read)).collect(),
+        ))
     }
     fn evaluate_fix(&self, _fix: &QuickFix) -> StoreResult<FixEvaluation> {
         Err(unsupported("quick-fix evaluation"))

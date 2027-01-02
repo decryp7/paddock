@@ -798,7 +798,7 @@ impl PluginRegistry {
     }
 
     /// Stored annotations of available plugins overlapping the request.
-    pub fn annotations(&self, req: &annotate::AnnotationsRequest) -> Vec<annotate::AnnotationDto> {
+    pub fn annotations(&self, req: &annotate::AnnotationsRequest) -> crate::ports::Bounded<Vec<annotate::AnnotationDto>> {
         self.annotations.query(req, &|owner| self.runtime.available(owner).is_ok())
     }
 

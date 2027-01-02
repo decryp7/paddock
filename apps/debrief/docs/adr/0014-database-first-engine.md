@@ -231,7 +231,8 @@ Phase R2a ("foundations") adds the new engine next to `Workspace`; the app keeps
   escaped literals; text containing NUL never enters SQL). Regex text, field filters, instance selection and the
   query language scan the SQL-prefiltered events in time order through the existing `CompiledQuery`. Timeline
   (lanes, density, histogram, first sources, marker clusters) and facets are SQL aggregates on the SQL path and the
-  in-memory algorithm on the scan path. Time order is `coalesce(ts, i64::MAX), source, line, id`.
+  in-memory algorithm on the scan path. Time order is `coalesce(ts, i64::MAX), source, line, id`; since store format 4
+  `ordinal` stands there instead of `line` (ADR 0062, amendment of 2 January 2027).
 - **Tests**: differential tests against `Workspace` on `/samples` with the default and the sample profile (page
   totals and rows in both directions and at deep offsets, anchors, the source filter, timelines at 10 and 400
   buckets, facets including `@group`, the field list, the instance key, unrecognised files); a peak-RSS test of
@@ -331,6 +332,12 @@ See also [research/2026-10-29-duckdb-write-paths.md](../research/2026-10-29-duck
   lookup by id prunes to one file. A segment is registered (manifest row + catalog rows + view refresh, one
   transaction) when full, when 2 s old, or at the end of the import; catalog writes are batched because a DuckDB
   commit costs tens of milliseconds on this VM.
+- **Store format 4 (Proposed, 2 January 2027, roadmap 2047)** replaces `histogram` and `lane_units`, `lane_sources` and
+  `lane_marks`, here and in the sections below: `writers(file, number, source, who, n, first, last)` and `counts(file, step,
+  writer, time, level, n)` hold the events of each segment by second and writer (`counts.rs`), with the coarser steps
+  (10 s, 1 min, 10 min, 1 h, all together) that have at most half the rows of the one before. A writer is a log with the values of all
+  fields that could name an instance, so another rule for lanes changes no count. `analysis_runs` and `analysis_rows`
+  replace `analysis_cache`. An older store is refused; nothing is converted.
 - **Catalog tables**: `segments(file, first_id, end_id, rows, live, indexed, promoted)`, `segment_fields(file, key,
   rows, numeric_rows, distinct_est, top_values)` (exact up to 256 distinct values per field, then HyperLogLog; ten top
   values as JSON), `histogram(file, minute, level, source, n)` (minute = `ts div 60000`, NULL for untimed),
@@ -588,7 +595,12 @@ Phase R2c ("read side") gives the DuckDB store the rest of the read ports; the a
   counted in one SQL statement below `PREAGGREGATE_ABOVE` events, else the segments' estimates summed).
 - **Pages**: unfiltered pages and anchors use `ord` positions; filtered pages stay two-phase (ids by the time
   key, then `rows_by_id`, which prunes to the segment files holding the ids).
-- **Timeline**: from 1M events (`PREAGGREGATE_ABOVE`, `set_preaggregate_above` for tests) a timeline of
+- **Timeline since store format 4 (Proposed, 2 January 2027)**: the kept counts answer every step from a second on, at
+  every size of a store, for a question about logs, instances and levels. What a filter matches, and lanes by a field
+  that the segments don't count, is counted once in each segment and kept in memory in the same form (`tallies.rs`: at
+  most 8 questions and 64 MB; an answer that isn't complete after 300 ms says "counting x of y", and the next one goes
+  on). The events themselves are read for a range of time, for steps below a second, and when the counts don't fit.
+- **Timeline before**: from 1M events (`PREAGGREGATE_ABOVE`) a timeline of
   minute-or-longer buckets that filters only sources, time and levels, where each source belongs to one lane,
   comes from the minute histogram: counts per whole minute (a bucket edge inside a minute takes the whole
   minute), lane bounds from the sources' first and last events (exact without a time range), markers from
@@ -846,7 +858,7 @@ Measured on the shared Windows VM, release builds, a store of 10,137,960 events 
 - **Moment**: anomalies come from the per-version cache; the window before is two SQL aggregates; the window reads at
   most `MOMENT_EVENTS` (250k) events in time order (the coverage says so). Open: answer the window's counts in SQL
   too and mine patterns from a sample, so a dense hour is complete and under the 0.5 s budget.
-- **Timelines with instance lanes** (`lanes.rs`): the first timeline of a data version and instance key materialises
+- **Timelines with instance lanes** (`lanes.rs`; gone with store format 4, see above): the first timeline of a data version and instance key materialises
   `lane_units` (lane × unit × level, the store's span in at most 2,000 units), `lane_sources` and `lane_marks` (the
   marked events with their lane); later timelines read them. Open: build them when an import ends, and the
   word-search timeline (6.9 s, not structural).
@@ -890,6 +902,8 @@ duckdb-rs `=1.20001.0`. The research is
   DuckDB 1.5. 2.0 keeps the version of a 1.x file it opens (tested with a catalog written by the 1.5.6 CLI). DuckDB's "version
   number N" error for a catalog written by something newer becomes the existing "saved by a newer Debrief" message. The pin is
   lifted by a `FORMAT_VERSION` bump that rebuilds the catalog.
+  **Amendment (Proposed, 2 January 2027, roadmap 2047):** store format 4 lifts it. New catalogs are written in `v2.0.0`, which
+  DuckDB 1.5 can't read. Nothing is rebuilt: a store of an older format is refused and its file stays as it is.
 - **`async_threads`** (DuckDB 2.0's I/O pool for Parquet and CSV, four per core by default, independent of `threads`) is set to
   the Performance threads setting for the store and for the console sandbox.
 - **macOS is Apple silicon only** (DuckDB 2.1 drops Intel; user decision 2026-10-27): the fetch scripts refuse Intel Macs and the
@@ -924,7 +938,7 @@ cover. The duckdb-rs `CHANGELOG.md` path returned 404; the release notes were us
 | Zone maps and Bloom filters for more types, `IN` and function predicates | id lookups, source filters over many segments | Automatic |
 | Lazy column metadata | Wide `events_wide` views, many segments | Automatic |
 | Aggregations spill to disk (#24499) | Old out-of-memory work-arounds in ADR 0014 (distinct counts, lanes) | **Now, re-tested** (below): the all-keys distinct count no longer runs out of memory but peaks 70 to 100 MB higher, so the one-key-per-statement work-around stays; the window-operator and lane work-arounds were not re-tested |
-| `DICT_FSST` string compression, compact deletes, storage v2.0.0 | Only the small catalog is DuckDB storage | **Later**: lifting the `v1.5.0` pin with a `FORMAT_VERSION` bump; the catalog is too small to gain |
+| `DICT_FSST` string compression, compact deletes, storage v2.0.0 | Only the small catalog is DuckDB storage | Lifted with store format 4 (see the amendment above); the catalog is too small to gain |
 | Non-blocking checkpoints (1.5) | Catalog checkpoints are tiny | Not relevant |
 | Native time zones instead of ICU (2.2x on `AT TIME ZONE`) | Few time-zone expressions | Automatic |
 | `VARIANT` with shredding, `variant_*` functions, VARIANT in Parquet | `extra` is a `MAP(VARCHAR, VARCHAR)` | **Later**: research whether typed shredded extras beat promoted columns |

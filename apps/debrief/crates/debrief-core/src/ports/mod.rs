@@ -14,6 +14,7 @@
 mod console;
 mod console_views;
 mod dto;
+pub mod in_logs;
 mod inspect;
 pub mod lanes;
 mod live;
@@ -51,8 +52,8 @@ pub use paddock_limits::{Bounded, Cut, Page, Total};
 use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
-    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
+    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, LastWordsRequest, MomentRequest, MomentSummary,
+    ParsePreview, ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
 };
 use crate::batch::{EventBatch, EventId, SourceId};
 use crate::exceptions::ExceptionGroup;
@@ -104,7 +105,7 @@ pub enum StoreError {
     #[error("event {0} is not in the logs any more; its file was removed or read again")]
     EventGone(EventId),
     /// The page should begin at a place, and the store doesn't know the places now.
-    #[error("the places of the events aren't known yet; try again when the logs are read in")]
+    #[error("the places of the events aren't known yet; try again in a moment")]
     PlaceNotKnown,
     /// More rows of a kept result were asked for, and it isn't kept any more: the data changed, or newer results took its place.
     #[error("this result is not kept any more; run it again")]
@@ -251,7 +252,8 @@ pub trait Analysis: Send + Sync {
     fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>>;
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>>;
     /// The instances whose last events hold a fatal event or an exception, whatever came of them: live tail judges that itself.
-    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>>;
+    /// Each end names the file it stands in.
+    fn last_words(&self, req: &LastWordsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>>;
     fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>>;
     /// Every event (whatever the query) whose field equals the value, in time order.
     fn correlate(&self, req: &CorrelateRequest) -> StoreResult<AnalysisRun<Bounded<Vec<EventId>>>>;

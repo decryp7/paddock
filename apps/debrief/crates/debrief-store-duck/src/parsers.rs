@@ -135,6 +135,7 @@ impl Inner {
         s.profile = set.base().clone();
         drop(s);
         *crate::lock(&self.derived) = None;
+        *crate::lock(&self.rule) = None;
         Ok(set)
     }
 
