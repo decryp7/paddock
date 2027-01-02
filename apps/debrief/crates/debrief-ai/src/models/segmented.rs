@@ -614,7 +614,9 @@ pub(super) fn run(
                     sh.worker(id);
                 });
                 if ended.is_err() {
-                    sh.fail(AiError::Engine("a connection stopped unexpectedly".into()));
+                    sh.fail(AiError::Io(
+                        "a connection of the download stopped unexpectedly; try again, it goes on where it stopped".into(),
+                    ));
                 }
                 alive.fetch_sub(1, Ordering::AcqRel);
             });
@@ -647,7 +649,7 @@ pub(super) fn run(
             "the connections ended before the download finished; run it again to resume".into(),
         ));
     }
-    digest.map_err(|_| AiError::Engine("the checksum thread stopped unexpectedly".into()))?
+    digest.map_err(|_| AiError::Io("the check of the downloaded file stopped unexpectedly; try again".into()))?
 }
 
 #[cfg(test)]
@@ -926,9 +928,9 @@ mod tests {
                 ended.send(result.unwrap_err().to_string()).unwrap();
             });
             let error = end.recv_timeout(paddock_testkit::HANG_GUARD).expect("the download never ended");
-            assert!(
-                error.contains("a connection stopped unexpectedly"),
-                "cancelled: {cancelled}: {error}"
+            assert_eq!(
+                error, "i/o error: a connection of the download stopped unexpectedly; try again, it goes on where it stopped",
+                "cancelled: {cancelled}"
             );
         }
     }
