@@ -31,5 +31,5 @@ pub fn caught<T>(work: impl FnOnce() -> T) -> Result<T, Box<dyn Any + Send>> {
 /// A second one before the first has arrived there counts as one that ends the program, because a fault while another one is on its way
 /// does that. So does every fault in a program that is built to end at the first.
 pub fn is_caught() -> bool {
-    cfg!(panic = "unwind") && WAITED_FOR.replace(false)
+    cfg!(panic = "unwind") && WAITED_FOR.get()
 }
