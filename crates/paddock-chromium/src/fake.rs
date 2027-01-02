@@ -105,11 +105,14 @@ pub enum UserAction {
     FloodAfterDownload,
     /// `Browser.setDownloadBehavior` fails. Written before the page is attached.
     RefuseDownloadBehavior,
+    /// Planted: `Browser.getHistograms` is answered 6 s late.
+    LateNumbers,
 }
 
 impl UserAction {
     fn word(self) -> &'static str {
         match self {
+            UserAction::LateNumbers => "late-numbers",
             UserAction::CloseWindow => "close-window",
             UserAction::Quit => "quit",
             UserAction::DropConnection => "drop-connection",
@@ -369,6 +372,7 @@ pub fn serve_if_requested() {
 }
 
 /// The user's actions so far (the fake is its own process, so process-wide flags are its state).
+static LATE_NUMBERS: AtomicBool = AtomicBool::new(false);
 static WINDOW_CLOSED: AtomicBool = AtomicBool::new(false);
 static CONNECTION_DROPPED: AtomicBool = AtomicBool::new(false);
 static LOADS_STALLED: AtomicBool = AtomicBool::new(false);
@@ -470,6 +474,7 @@ fn apply_control() {
     PAGE_DOWNLOADS.store(page_downloads, Ordering::SeqCst);
     for w in words.get(start..).unwrap_or("").lines() {
         match w.trim() {
+            "late-numbers" => LATE_NUMBERS.store(true, Ordering::SeqCst),
             "close-window" => WINDOW_CLOSED.store(true, Ordering::SeqCst),
             "drop-connection" => CONNECTION_DROPPED.store(true, Ordering::SeqCst),
             "stall-loads" => LOADS_STALLED.store(true, Ordering::SeqCst),
@@ -621,6 +626,10 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
             continue;
         };
         let method = req["method"].as_str().unwrap_or("");
+        if method == "Browser.getHistograms" && LATE_NUMBERS.load(Ordering::SeqCst) {
+            record_call("planted: the numbers come 6 s late");
+            std::thread::sleep(Duration::from_secs(6));
+        }
         record_call(method);
         if method == "Debug.hang" {
             // Never answered (a reply nobody waits for is sent instead): the caller's time limit ends the wait.

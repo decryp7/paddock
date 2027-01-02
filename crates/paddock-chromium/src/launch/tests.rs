@@ -2214,3 +2214,97 @@ fn the_browser_gets_a_fresh_temp_folder_inside_its_profile() {
     assert_eq!(Path::new(&temp), kept.join(BROWSER_TEMP));
     assert!(!kept.join(BROWSER_TEMP).join("old").try_exists().unwrap());
 }
+
+#[test]
+fn planted_old_limit_late_numbers() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::LateNumbers).unwrap();
+    assert!(
+        f.fake.args().contains(&NO_TESTING_FIELD_TRIALS.to_string()),
+        "a Chromium build starts without its testing config"
+    );
+    assert_eq!(
+        b.helper_starts().unwrap(),
+        None,
+        "a reply without histograms"
+    );
+    f.fake.histograms(None).unwrap();
+    assert_eq!(
+        b.helper_starts().unwrap(),
+        None,
+        "a browser without the method"
+    );
+    f.fake
+        .histograms(Some(&json!({"histograms": [
+            {"name": "ChildProcess.Launched.UtilityProcessHash", "count": 2},
+            {"name": "ChildProcess.LaunchFailed.UtilityProcessErrorCode", "count": 1}
+        ]})))
+        .unwrap();
+    assert_eq!(
+        b.helper_starts().unwrap(),
+        Some(HelperStarts {
+            started: 2,
+            failed: 1,
+            ..HelperStarts::default()
+        })
+    );
+    // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    // The browser notes the close before it exits and has exited: the note is there now or never, so nothing waits for it. Whether its
+    // answer was heard in the two seconds that the call allows depends on the machine (`close_answered_of` has the table of that).
+    assert!(f.fake.calls().contains(&"Browser.close".to_string()));
+    eprintln!("the fake noted {:?}", f.fake.calls());
+    assert!(b.close_answered().is_some(), "a close was sent");
+    assert!(
+        matches!(b.helper_starts(), Err(Error::Closed)),
+        "a closed browser is an error"
+    );
+}
+
+#[test]
+fn planted_late_numbers() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::LateNumbers).unwrap();
+    assert!(
+        f.fake.args().contains(&NO_TESTING_FIELD_TRIALS.to_string()),
+        "a Chromium build starts without its testing config"
+    );
+    assert_eq!(
+        b.helper_starts().unwrap(),
+        None,
+        "a reply without histograms"
+    );
+    f.fake.histograms(None).unwrap();
+    assert_eq!(
+        b.helper_starts().unwrap(),
+        None,
+        "a browser without the method"
+    );
+    f.fake
+        .histograms(Some(&json!({"histograms": [
+            {"name": "ChildProcess.Launched.UtilityProcessHash", "count": 2},
+            {"name": "ChildProcess.LaunchFailed.UtilityProcessErrorCode", "count": 1}
+        ]})))
+        .unwrap();
+    assert_eq!(
+        b.helper_starts().unwrap(),
+        Some(HelperStarts {
+            started: 2,
+            failed: 1,
+            ..HelperStarts::default()
+        })
+    );
+    // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    // The browser notes the close before it exits and has exited: the note is there now or never, so nothing waits for it. Whether its
+    // answer was heard in the two seconds that the call allows depends on the machine (`close_answered_of` has the table of that).
+    assert!(f.fake.calls().contains(&"Browser.close".to_string()));
+    eprintln!("the fake noted {:?}", f.fake.calls());
+    assert!(b.close_answered().is_some(), "a close was sent");
+    assert!(
+        matches!(b.helper_starts(), Err(Error::Closed)),
+        "a closed browser is an error"
+    );
+}
