@@ -336,10 +336,11 @@ fn nothing_found_while_logs_are_read_in_says_what_was_not_searched() {
         "reading",
         &[("Started Acme.Render.Worker.exe", "Acme.Render.Worker.exe")],
     ));
-    let unseen = " Logs are still being read in. Your logs have more fields than the 1 that were searched.";
+    let unseen = " Logs are still being read in. Your logs have more fields than the 1 that were searched. \
+                  The names in the texts of the logs were not searched.";
     let none = find(&s, "zebrafish", 0, 0).unwrap();
     assert_eq!(none.note, format!("Nothing that was searched matches 'zebrafish'.{unseen}"));
-    assert_eq!(none.not_searched.len(), 2);
+    assert_eq!(none.not_searched.len(), 3);
     let like = find(&s, "render worker", 0, 0).unwrap();
     assert!(
         like.note.starts_with("No event so far contains 'render worker'. Did you mean Acme"),

@@ -270,7 +270,7 @@ impl Inspect for DuckStore {
             return Ok(page(Vec::new()));
         }
         let files: Vec<String> = listed.iter().map(|l| l.0.clone()).collect();
-        // Time range (to the minute) and sources, from the histogram the writer kept.
+        // Time range and sources, from the writers of each segment.
         let sql = minutes::sql(&minutes::Ask::PerFile {
             files: &quoted(&files),
             most: SEGMENT_LOGS.limit() as usize,
@@ -310,8 +310,8 @@ impl Inspect for DuckStore {
                     compression: codecs.get(&file).cloned().unwrap_or_else(|| "?".into()),
                     pending_compaction: pending.contains(&file),
                     promoted: Promotion::decode(&promoted).keys.into_iter().map(|(k, _)| k).collect(),
-                    from: from.map(|m| m.saturating_mul(60_000)),
-                    to: to.map(|m| m.saturating_mul(60_000)),
+                    from,
+                    to,
                     file,
                     first_id,
                     end_id,
@@ -413,7 +413,7 @@ impl Maintain for DuckStore {
                 let c = {
                     let _writing = lock(&self.inner.write_lock);
                     let conn = self.inner.conn()?;
-                    let c = crate::compact::compact_with(&conn, &self.inner.dir, &self.inner.schema, true).map_err(|e| {
+                    let c = crate::compact::compact_with(&conn, &self.inner.dir, &self.inner.layout(), true).map_err(|e| {
                         if e.is::<crate::compact::CompactCancelled>() {
                             StoreError::Cancelled
                         } else {
@@ -460,7 +460,6 @@ impl Maintain for DuckStore {
             MaintenanceAction::ClearCachedAnalyses => {
                 let conn = self.inner.conn()?;
                 let n = conn.execute("DELETE FROM analysis_cache", []).map_err(engine)?;
-                conn.execute_batch(&crate::lanes::prune_sql(u64::MAX)).map_err(engine)?;
                 *lock(&self.inner.derived) = None;
                 format!("Cleared {n} cached analyses; they are computed again when next used.")
             }

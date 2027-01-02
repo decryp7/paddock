@@ -5,13 +5,14 @@
 //! handed out again. A segment rewritten by compaction keeps its rows' ids and spans the blocks it merged.
 //!
 //! While writing, a segment decides its promoted fields from its first batch ([`crate::promote`]) and
-//! collects its field catalog and minute histogram ([`crate::stats`]).
+//! collects its field catalog and its counts ([`crate::stats`]).
 //!
 //! A segment is written to `<name>.tmp` and renamed when complete, so a crash leaves no half-written file
 //! that a query could read; files that are not in the manifest are deleted when the store is opened.
 
+use crate::counts::{Counted, Instances};
 use crate::promote::Promotion;
-use crate::stats::{Bucket, FieldStat, SegmentStats};
+use crate::stats::{FieldStat, SegmentStats};
 use anyhow::{Context, Result};
 use debrief_core::batch::{EventBatch, EventSchema};
 use parquet::arrow::ArrowWriter;
@@ -62,7 +63,15 @@ pub struct Segment {
     pub sources: BTreeSet<u32>,
     pub promotion: Promotion,
     pub fields: Vec<FieldStat>,
-    pub histogram: Vec<(Bucket, u64)>,
+    pub counted: Counted,
+}
+
+/// What every segment of a store is written by.
+#[derive(Debug, Clone)]
+pub struct Layout {
+    pub schema: Arc<EventSchema>,
+    /// The fields by which its events are counted apart.
+    pub instances: Instances,
 }
 
 /// A segment being written (by one parse thread, or by compaction).
@@ -83,21 +92,21 @@ pub struct SegmentWriter {
 
 impl SegmentWriter {
     /// Starts a segment in `dir` for the ids `first_id .. end_id`.
-    pub fn create(dir: &Path, schema: &Arc<EventSchema>, first_id: u64, end_id: u64, generation: u64) -> Result<SegmentWriter> {
+    pub fn create(dir: &Path, layout: &Layout, first_id: u64, end_id: u64, generation: u64) -> Result<SegmentWriter> {
         let file = file_name(first_id, generation);
         let tmp = dir.join(&file).with_extension(TMP);
         File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
         Ok(SegmentWriter {
             dir: dir.to_path_buf(),
             file,
-            schema: schema.clone(),
+            schema: layout.schema.clone(),
             writer: None,
             first_id,
             next_id: first_id,
             end_id,
             rows: 0,
             sources: BTreeSet::new(),
-            stats: SegmentStats::default(),
+            stats: SegmentStats::new(layout.instances.clone()),
             opened: Instant::now(),
         })
     }
@@ -189,7 +198,7 @@ impl SegmentWriter {
         std::fs::rename(&tmp, self.dir.join(&self.file)).with_context(|| format!("moving {} into place", tmp.display()))?;
         Ok(Segment {
             fields: self.stats.fields(),
-            histogram: self.stats.histogram(),
+            counted: self.stats.counted(),
             file: self.file,
             first_id: self.first_id,
             end_id: self.end_id,
@@ -307,7 +316,11 @@ mod tests {
         let dir = store.join(SEGMENTS_DIR);
         std::fs::create_dir_all(&dir).unwrap();
         let schema = Arc::new(EventSchema::plain());
-        let mut w = SegmentWriter::create(&dir, &schema, 100, 110, 0).unwrap();
+        let layout = Layout {
+            schema: schema.clone(),
+            instances: Instances::default(),
+        };
+        let mut w = SegmentWriter::create(&dir, &layout, 100, 110, 0).unwrap();
         assert_eq!(w.write(&batch(&schema, 3, 4, 100)).unwrap(), [3]);
         assert_eq!(w.write(&batch(&schema, 3, 2, 104)).unwrap(), Vec::<u32>::new());
         assert_eq!((w.next_id(), w.remaining(), w.rows()), (106, 4, 6));
@@ -318,12 +331,12 @@ mod tests {
         assert_eq!((seg.first_id, seg.end_id, seg.rows), (100, 110, 6));
         assert_eq!(seg.promotion.keys, [("K".to_string(), crate::promote::PType::Text)]);
         assert_eq!(seg.fields.len(), 1);
-        assert_eq!(seg.histogram.iter().map(|(_, n)| n).sum::<u64>(), 6);
+        assert_eq!(seg.counted.rows.iter().map(|r| r.n).sum::<u64>(), 6);
         assert!(dir.join(&seg.file).is_file());
         // An empty segment is a valid file; a discarded one leaves nothing; files not listed are swept.
-        let empty = SegmentWriter::create(&dir, &schema, 300, 310, 0).unwrap().close().unwrap();
+        let empty = SegmentWriter::create(&dir, &layout, 300, 310, 0).unwrap().close().unwrap();
         assert_eq!(empty.rows, 0);
-        SegmentWriter::create(&dir, &schema, 200, 210, 0).unwrap().discard();
+        SegmentWriter::create(&dir, &layout, 200, 210, 0).unwrap().discard();
         std::fs::write(dir.join("stray.tmp"), b"x").unwrap();
         assert!(sweep(store, &[seg.file.clone()].into()).is_empty());
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();

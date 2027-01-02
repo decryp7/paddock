@@ -7,12 +7,13 @@
 //! changing events means writing new segments and swapping them in the manifest. `events_empty` has the
 //! same columns and stands in while there is no segment. `ord` maps time-order positions to ids.
 
+use crate::counts::DDL as COUNTS;
 use crate::sql::ident;
 use debrief_core::batch::{ColumnType, EventSchema};
 
 /// Version of the database layout this build writes and reads.
-/// 3: sources record their parser (ADR 0026 preparation) and the `parsers` table embeds each parser's TOML.
-pub const FORMAT_VERSION: u32 = 3;
+/// 4: the events of a segment are counted by second and writer ([`crate::counts`]).
+pub const FORMAT_VERSION: u32 = 4;
 
 /// The analysis cache (engine review finding 18): results per data version, analysis kind and
 /// canonical query (its FNV-1a hash and text).
@@ -106,9 +107,9 @@ CREATE TABLE sources (
 CREATE TABLE parsers (hash VARCHAR PRIMARY KEY, id VARCHAR NOT NULL, version VARCHAR NOT NULL, toml VARCHAR NOT NULL);
 CREATE TABLE diagnostics (source UINTEGER NOT NULL, kind VARCHAR NOT NULL, severity VARCHAR NOT NULL, count UBIGINT NOT NULL, samples VARCHAR NOT NULL);
 CREATE TABLE marker_kinds (generation UBIGINT NOT NULL, bit UTINYINT NOT NULL, kind VARCHAR NOT NULL, owner VARCHAR NOT NULL);
-CREATE TABLE segments (file VARCHAR PRIMARY KEY, first_id UBIGINT NOT NULL, end_id UBIGINT NOT NULL, rows UBIGINT NOT NULL, live UBIGINT NOT NULL, indexed BOOLEAN NOT NULL DEFAULT FALSE, promoted VARCHAR NOT NULL DEFAULT '[]');
+CREATE TABLE segments (file VARCHAR PRIMARY KEY, first_id UBIGINT NOT NULL, end_id UBIGINT NOT NULL, rows UBIGINT NOT NULL, live UBIGINT NOT NULL, indexed BOOLEAN NOT NULL DEFAULT FALSE, promoted VARCHAR NOT NULL DEFAULT '[]', instances VARCHAR NOT NULL, steps UTINYINT NOT NULL);
 CREATE TABLE segment_fields (file VARCHAR NOT NULL, key VARCHAR NOT NULL, rows UBIGINT NOT NULL, numeric_rows UBIGINT NOT NULL, distinct_est UBIGINT NOT NULL, top_values VARCHAR NOT NULL);
-CREATE TABLE histogram (file VARCHAR NOT NULL, minute BIGINT, level UTINYINT NOT NULL, source UINTEGER NOT NULL, n UBIGINT NOT NULL);
+{COUNTS}
 CREATE TABLE trash (path VARCHAR PRIMARY KEY);
 CREATE TABLE ord (pos UBIGINT NOT NULL, id UBIGINT NOT NULL);
 CREATE TABLE events_empty (

@@ -119,7 +119,7 @@ fn removal_hides_at_once_and_compaction_reclaims() {
     assert_eq!(store.summary().unwrap().total, 78);
     assert_eq!(store.positioned().unwrap(), 78);
     assert_eq!(files(&dir).len(), before - 1);
-    // A source that is a small part of a merged segment is rewritten out of it (exact catalog and histogram).
+    // A source that is a small part of a merged segment is rewritten out of it (exact catalog and counts).
     let src = store
         .summary()
         .unwrap()
@@ -143,11 +143,16 @@ fn removal_hides_at_once_and_compaction_reclaims() {
     );
     assert_eq!(
         store
-            .bench_sql(&format!("SELECT 1 FROM histogram WHERE source = {}", src.id))
+            .bench_sql(&format!("SELECT 1 FROM writers WHERE source = {}", src.id))
             .unwrap(),
         0
     );
-    assert_eq!(store.bench_sql("SELECT sum(n) FROM histogram HAVING sum(n) = 76").unwrap(), 1);
+    assert_eq!(
+        store
+            .bench_sql("SELECT sum(n) FROM counts WHERE step = 1 HAVING sum(n) = 76")
+            .unwrap(),
+        1
+    );
     // Removing everything leaves no file behind.
     store.clear().unwrap();
     assert_eq!(store.summary().unwrap().total, 0);

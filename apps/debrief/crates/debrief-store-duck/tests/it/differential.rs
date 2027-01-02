@@ -421,12 +421,10 @@ fn check_lane_pages(p: &Pair, name: &str, query: Filter) {
     }
 }
 
-/// Large stores answer timelines from counts that they keep: the same lanes, bars and marks as from the events.
-fn check_histogram_timelines(p: &Pair) {
-    p.duck.set_preaggregate_above(0);
+/// The store answers timelines from counts that it keeps: the same lanes, bars and marks as from the events.
+fn check_counted_timelines(p: &Pair) {
     check_lane_pages(p, "from the kept counts", Filter::default());
-    // One lane per source (the minute histogram), and instance lanes (several in some sources: the per-lane
-    // minute counts, materialised on first use).
+    // One lane per source, and instance lanes, several in some sources.
     let by_source = Filter {
         group_by: vec!["@source".into()],
         ..Filter::default()
@@ -467,7 +465,6 @@ fn check_histogram_timelines(p: &Pair) {
         // Steps that the counts are too coarse for.
         drop(same_timeline(p, name, &q, &[TIMELINE_BUCKETS * 10]));
     }
-    p.duck.set_preaggregate_above(debrief_store_duck::PREAGGREGATE_ABOVE);
 }
 
 /// Facet fields compared with every query: a built-in one and an extracted one.
@@ -720,7 +717,7 @@ fn answers_like_the_workspace_with_the_default_profile() {
     check_anchor(&p);
     check_facets(&p);
     check_timelines(&p);
-    check_histogram_timelines(&p);
+    check_counted_timelines(&p);
 }
 
 #[test]

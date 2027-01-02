@@ -4,7 +4,7 @@
 //! later take it as they are written ([`crate::writer::SegmentSink`]), and changing it rewrites the segments that
 //! hold the file's events with their `ts` moved by the difference. The rewritten segments keep their id blocks (an
 //! event keeps its id when it moves in time; their `segment_blocks` rows move to the new files) and are swapped for
-//! the old ones, with the offset, the sources' time ranges and the histogram, in one catalog transaction: a reader
+//! the old ones, with the offset, the sources' time ranges and the counts, in one catalog transaction: a reader
 //! sees the old times or the new ones. The time-order positions are renumbered afterwards. The full-text index holds
 //! each event's time and orders hits by it (ADR 0062, defect 3), so the rewritten segments are marked unindexed and
 //! their blocks' documents deleted, still under the write lock: the indexer adds them again with the new times.
@@ -12,7 +12,7 @@
 use crate::compact::delete_or_trash;
 use crate::read::minutes;
 use crate::schema::{parquet_from, READY};
-use crate::segments::{Segment, SegmentWriter, SEGMENTS_DIR};
+use crate::segments::{Layout, Segment, SegmentWriter, SEGMENTS_DIR};
 use crate::sql::ident;
 use crate::writer::{self, delete_segment, insert_segment, meta_u64, move_blocks, refresh_view, set_meta};
 use crate::{engine, lock, DuckStore};
@@ -27,7 +27,6 @@ use duckdb::arrow::array::{RecordBatch, StructArray};
 use duckdb::{params, Connection};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::Arc;
 
 fn invalid(e: SkewError) -> StoreError {
     StoreError::Invalid(e.to_string())
@@ -87,7 +86,7 @@ fn blocks_of(conn: &Connection, listed: &[Listed]) -> Result<HashMap<String, Vec
 fn rewrite(
     conn: &Connection,
     seg_dir: &Path,
-    schema: &Arc<EventSchema>,
+    layout: &Layout,
     from: &Listed,
     shifts: &HashMap<u32, i64>,
     generation: u64,
@@ -95,10 +94,10 @@ fn rewrite(
     let file = seg_dir.join(&from.file).to_string_lossy().into_owned();
     let sql = format!(
         "SELECT {} FROM {} WHERE {READY} ORDER BY id",
-        shifted_columns(schema, shifts),
+        shifted_columns(&layout.schema, shifts),
         parquet_from(&[file])
     );
-    let mut w = SegmentWriter::create(seg_dir, schema, from.first_id, from.end_id, generation)?;
+    let mut w = SegmentWriter::create(seg_dir, layout, from.first_id, from.end_id, generation)?;
     let written = (|| -> Result<()> {
         let mut stmt = conn.prepare(&sql)?;
         let _ = stmt.stream_arrow([])?;
@@ -107,7 +106,7 @@ fn rewrite(
             let mut offset = 0;
             while offset < rb.num_rows() {
                 let len = (rb.num_rows() - offset).min(BATCH_ROWS);
-                w.write_existing(&EventBatch::try_new(schema.clone(), rb.slice(offset, len))?)?;
+                w.write_existing(&EventBatch::try_new(layout.schema.clone(), rb.slice(offset, len))?)?;
                 offset += len;
             }
         }
@@ -145,7 +144,7 @@ impl DuckStore {
             shifts.extend(ids.into_iter().map(|id| (id, delta)));
         }
         let seg_dir = inner.dir.join(SEGMENTS_DIR);
-        // The segments holding events of the moved sources: the histogram names each segment's sources.
+        // The segments holding events of the moved sources: the writers name each segment's sources.
         let mut affected: Vec<Listed> = Vec::new();
         if !shifts.is_empty() {
             let list = shifts.keys().map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
@@ -170,11 +169,12 @@ impl DuckStore {
         }
         // The id blocks of each affected segment: their documents are replaced (see the module docs).
         let blocks = blocks_of(&conn, &affected).map_err(|e| engine(format!("{e:#}")))?;
+        let layout = inner.layout();
         let mut generation = meta_u64(&conn, "file_generation");
         let mut written: Vec<Segment> = Vec::new();
         for l in &affected {
             generation += 1;
-            match rewrite(&conn, &seg_dir, &inner.schema, l, &shifts, generation) {
+            match rewrite(&conn, &seg_dir, &layout, l, &shifts, generation) {
                 Ok(seg) => written.push(seg),
                 Err(e) => {
                     for seg in &written {

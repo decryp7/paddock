@@ -17,15 +17,14 @@
 //! offers Rebuild search index; there is no exemption here.
 
 use crate::schema::{canonical_columns, parquet_from, READY};
-use crate::segments::{self, Removal, Segment, SegmentWriter, SEGMENTS_DIR, SEGMENT_ROWS};
+use crate::segments::{self, Layout, Removal, Segment, SegmentWriter, SEGMENTS_DIR, SEGMENT_ROWS};
 use crate::writer::{delete_segment, insert_segment, meta_u64, move_blocks, refresh_view, segment_files, set_meta};
 use anyhow::Result;
-use debrief_core::batch::{EventBatch, EventSchema, BATCH_ROWS};
+use debrief_core::batch::{EventBatch, BATCH_ROWS};
 use duckdb::arrow::array::{RecordBatch, StructArray};
 use duckdb::{params, Connection};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 
 /// Small segments (under half full) tolerated before they are merged.
 pub const MAX_SMALL_SEGMENTS: usize = 32;
@@ -104,8 +103,9 @@ pub(crate) fn delete_or_trash(conn: &Connection, dir: &Path, name: &str) -> Resu
 }
 
 /// Writes the live rows of `group` (in id order) into one new segment, through the segment writer, so its
-/// promoted fields, field catalog and histogram are computed as for an import.
-fn rewrite(conn: &Connection, seg_dir: &Path, schema: &Arc<EventSchema>, group: &[&Listed], generation: u64) -> Result<Segment> {
+/// promoted fields, field catalog and counts are computed as for an import.
+fn rewrite(conn: &Connection, seg_dir: &Path, layout: &Layout, group: &[&Listed], generation: u64) -> Result<Segment> {
+    let schema = &layout.schema;
     let first_id = group.iter().map(|l| l.first_id).min().unwrap_or(0);
     let end_id = group.iter().map(|l| l.end_id).max().unwrap_or(0);
     let files: Vec<String> = group.iter().map(|l| seg_dir.join(&l.file).to_string_lossy().into_owned()).collect();
@@ -114,7 +114,7 @@ fn rewrite(conn: &Connection, seg_dir: &Path, schema: &Arc<EventSchema>, group: 
         canonical_columns(schema),
         parquet_from(&files)
     );
-    let mut w = SegmentWriter::create(seg_dir, schema, first_id, end_id, generation)?;
+    let mut w = SegmentWriter::create(seg_dir, layout, first_id, end_id, generation)?;
     let written = (|| -> Result<()> {
         let mut stmt = conn.prepare(&sql)?;
         let _ = stmt.stream_arrow([])?;
@@ -151,8 +151,8 @@ impl std::fmt::Display for CompactCancelled {
 impl std::error::Error for CompactCancelled {}
 
 /// Compacts the segments of the store in `dir`. Run while nothing writes (the store's write lock).
-pub(crate) fn compact(conn: &Connection, dir: &Path, schema: &Arc<EventSchema>) -> Result<Compaction> {
-    compact_with(conn, dir, schema, false)
+pub(crate) fn compact(conn: &Connection, dir: &Path, layout: &Layout) -> Result<Compaction> {
+    compact_with(conn, dir, layout, false)
 }
 
 /// What compaction may take (see the module docs), as SQL over `segments`.
@@ -175,7 +175,7 @@ pub(crate) fn pending(conn: &Connection) -> Result<std::collections::HashSet<Str
 }
 
 /// [`compact`]; `force` merges small segments however few there are ("Compact now" in the Store pane).
-pub(crate) fn compact_with(conn: &Connection, dir: &Path, schema: &Arc<EventSchema>, force: bool) -> Result<Compaction> {
+pub(crate) fn compact_with(conn: &Connection, dir: &Path, layout: &Layout, force: bool) -> Result<Compaction> {
     empty_trash(conn, dir)?;
     let live = live_rows(conn, dir)?;
     let listed: Vec<Listed> = {
@@ -204,7 +204,7 @@ pub(crate) fn compact_with(conn: &Connection, dir: &Path, schema: &Arc<EventSche
     for l in &listed {
         conn.execute("UPDATE segments SET live = ? WHERE file = ?", params![l.live, l.file])?;
     }
-    // Rows of removed or aborted sources: rewritten, so the catalog and histograms stay exact.
+    // Rows of removed or aborted sources: rewritten, so the catalog and the counts stay exact.
     let garbage = |l: &Listed| l.live < l.rows;
     let small = |l: &Listed| l.rows < SEGMENT_ROWS / 2;
     // Unindexed segments and segments without known blocks wait (see the module docs).
@@ -246,7 +246,7 @@ pub(crate) fn compact_with(conn: &Connection, dir: &Path, schema: &Arc<EventSche
         let generation = meta_u64(conn, "file_generation") + 1;
         set_meta(conn, "file_generation", generation)?;
         let new = if live > 0 {
-            Some(rewrite(conn, &seg_dir, schema, &group, generation)?)
+            Some(rewrite(conn, &seg_dir, layout, &group, generation)?)
         } else {
             None
         };
@@ -263,7 +263,7 @@ pub(crate) fn compact_with(conn: &Connection, dir: &Path, schema: &Arc<EventSche
             if let Some(seg) = &new {
                 insert_segment(conn, seg, seg.rows, true)?;
             }
-            refresh_view(conn, dir, schema)
+            refresh_view(conn, dir, &layout.schema)
         })();
         match swapped {
             Ok(()) => conn.execute_batch("COMMIT")?,

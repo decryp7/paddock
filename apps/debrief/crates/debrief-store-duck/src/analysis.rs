@@ -90,7 +90,7 @@ struct Chunks<'c> {
     descending: bool,
 }
 
-/// Events per window of a time-ordered stream (from the minute histogram: whole minutes, a busy minute
+/// Events per window of a time-ordered stream (from the kept counts: whole minutes, a busy minute
 /// split into equal parts), so DuckDB sorts a window within its memory limit.
 const WINDOW_EVENTS: u64 = 100_000;
 
