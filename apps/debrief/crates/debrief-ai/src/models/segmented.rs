@@ -845,4 +845,68 @@ mod tests {
         assert_eq!(arrived, 1024, "what the older connection brought is kept");
         assert!(refused > 48, "{refused}");
     }
+
+    /// A host whose connection for the first block panics, after the download was cancelled if `cancel` says so.
+    struct Broken {
+        cancel: Option<Arc<AtomicBool>>,
+    }
+
+    impl ModelSource for Broken {
+        fn describe(&self, _: &str, _: &str) -> Result<RemoteFile> {
+            unreachable!("the test has the description")
+        }
+
+        fn fetch(&self, _: &RemoteFile, _: u64, _: &mut dyn FnMut(&[u8]) -> Result<()>, _: &AtomicBool) -> Result<()> {
+            unreachable!("only ranges are asked for")
+        }
+
+        fn fetch_range(
+            &self,
+            _: &RemoteFile,
+            start: u64,
+            end: u64,
+            sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+            _: &AtomicBool,
+        ) -> Result<()> {
+            if start == 0 {
+                if let Some(cancel) = &self.cancel {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                panic!("planted: a connection that panics");
+            }
+            sink(&vec![7; (end - start) as usize])
+        }
+    }
+
+    #[test]
+    fn a_connection_that_panics_ends_the_download_with_an_error_cancelled_or_not() {
+        for cancelled in [false, true] {
+            let (ended, end) = std::sync::mpsc::channel();
+            // A thread of its own, which nobody waits for: a download that never ends turns the test red instead of holding it.
+            std::thread::spawn(move || {
+                const BLOCK: u64 = 1024;
+                let dir = tempfile::tempdir().unwrap();
+                let progress = Progress::new();
+                let source = Broken {
+                    cancel: cancelled.then(|| progress.cancel_flag()),
+                };
+                let tuning = Tuning {
+                    connections: 2,
+                    min_block: BLOCK,
+                    attempts: 3,
+                    // clock: data — the step between two tries
+                    backoff: Duration::from_millis(1),
+                    gate: None,
+                };
+                let part = dir.path().join("f.bin.part");
+                let result = run(&source, &remote(2 * BLOCK), &part, Coverage::default(), &tuning, &progress);
+                ended.send(result.unwrap_err().to_string()).unwrap();
+            });
+            let error = end.recv_timeout(paddock_testkit::HANG_GUARD).expect("the download never ended");
+            assert!(
+                error.contains("a connection stopped unexpectedly"),
+                "cancelled: {cancelled}: {error}"
+            );
+        }
+    }
 }
