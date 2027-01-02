@@ -146,7 +146,10 @@ fn without_analyses_the_counts_and_history_come_back_and_the_slow_parts_are_skip
     assert!(fast.anomalies.is_empty());
     assert_eq!(fast.found_anomalies(), Total::Unknown, "nobody looked");
     assert_eq!(fast.found_of(AnomalyKind::Crash), Total::Unknown);
-    assert_eq!(fast.found_exception_groups(), Total::Unknown);
+    assert_eq!(
+        (fast.found_exception_groups(), fast.found_exception_events()),
+        (Total::Unknown, Total::Unknown)
+    );
 }
 
 /// `crashes` sure crashes, `possible` ones and `others`, all at the same score.
@@ -181,7 +184,8 @@ fn each_kind_of_anomaly_is_counted_over_all_of_them() {
 #[test]
 fn what_was_left_out_makes_only_the_numbers_of_its_own_list_uncertain() {
     let cut = || Cut::maybe(&PATTERNS, FieldPath::root(), 1, Selection::First { from: 0 });
-    let groups = home_summary(store(), &HomeRequest::default()).unwrap().exception_groups as u64;
+    let whole = home_summary(store(), &HomeRequest::default()).unwrap();
+    let (groups, events) = (whole.exception_groups as u64, whole.exception_events as u64);
     let number = |n: u64, cut: bool| if cut { Total::AtLeast { n } } else { Total::Exact { n } };
     for (of_anomalies, of_exceptions) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut s = Delegating::new(store());
@@ -192,6 +196,7 @@ fn what_was_left_out_makes_only_the_numbers_of_its_own_list_uncertain() {
         assert_eq!(home.found_of(AnomalyKind::PossibleCrash), number(0, of_anomalies));
         assert_eq!(home.found_anomalies(), number(3, of_anomalies));
         assert_eq!(home.found_exception_groups(), number(groups, of_exceptions));
+        assert_eq!(home.found_exception_events(), number(events, of_exceptions));
         assert!(home.history.unwrap().markers.is_complete());
     }
 }
