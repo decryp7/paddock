@@ -36,6 +36,14 @@ const SWITCHES: [(&str, &str); 6] = [
 #[allow(clippy::disallowed_methods, reason = "a test starts the SDK directly (no console window concerns)")]
 pub fn call(dotnet: &Path, own: &Path) -> Command {
     let mut cmd = Command::new(dotnet);
+    if planted("planted_folder") {
+        cmd.envs(SWITCHES);
+        return cmd;
+    }
+    if planted("planted_switch") {
+        cmd.envs(FOLDERS.map(|(name, folder)| (name, own.join(folder))));
+        return cmd;
+    }
     cmd.envs(FOLDERS.map(|(name, folder)| (name, own.join(folder)))).envs(SWITCHES);
     cmd
 }
@@ -43,7 +51,7 @@ pub fn call(dotnet: &Path, own: &Path) -> Command {
 /// The call that builds the project in `project` for `tfm` into `own/out`. Only .NET Framework needs a package (its reference assemblies);
 /// for every other target the build has no package source, so it can fetch nothing.
 pub fn build(dotnet: &Path, own: &Path, project: &Path, tfm: &str, x86: bool) -> std::io::Result<Command> {
-    let source = if tfm == "net462" {
+    let source = if tfm == "net462" || planted("planted_source") {
         r#"<add key="nuget.org" value="https://api.nuget.org/v3/index.json" />"#
     } else {
         ""
@@ -124,4 +132,23 @@ fn a_build_keeps_to_the_folder_of_its_test_and_fetches_no_package_it_does_not_ne
         assert!(text.contains("<clear />"), "the user's own sources count: {text}");
         assert_eq!(text.contains("https://"), fetches, "{tfm}: {text}");
     }
+}
+
+fn planted(name: &str) -> bool {
+    std::env::args().any(|a| a.contains(name))
+}
+
+#[test]
+fn planted_folder() {
+    a_build_keeps_to_the_folder_of_its_test_and_fetches_no_package_it_does_not_need();
+}
+
+#[test]
+fn planted_switch() {
+    a_build_keeps_to_the_folder_of_its_test_and_fetches_no_package_it_does_not_need();
+}
+
+#[test]
+fn planted_source() {
+    a_build_keeps_to_the_folder_of_its_test_and_fetches_no_package_it_does_not_need();
 }
