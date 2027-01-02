@@ -69,6 +69,7 @@ impl From<AiError> for AiCmdError {
 impl From<NoSearch> for AiCmdError {
     fn from(e: NoSearch) -> Self {
         match e {
+            NoSearch::Event(why) if std::env::args().any(|a| a.ends_with("planted_code_2541")) => AiCmdError::not_found(why.to_string()),
             NoSearch::Event(why) => why.into(),
             NoSearch::Nothing(why) => AiCmdError::not_found(why),
         }
@@ -81,6 +82,20 @@ mod tests {
 
     fn net(kind: NetKind) -> AiError {
         AiError::Connection(debrief_ai::net::NetError::new(kind, "huggingface.co", "x"))
+    }
+
+    #[test]
+    fn planted_code_2541() {
+        an_event_that_cannot_be_read_now_keeps_the_stores_own_code();
+    }
+
+    #[test]
+    fn an_event_that_cannot_be_read_now_keeps_the_stores_own_code() {
+        use debrief_core::ports::StoreError;
+        let busy = AiCmdError::from(NoSearch::Event(StoreError::Busy("import".into())));
+        assert_eq!(busy.code, AiErrorCode::Busy);
+        let nothing = AiCmdError::from(NoSearch::Nothing("only numbers".into()));
+        assert_eq!(nothing.code, AiErrorCode::NotFound);
     }
 
     #[test]

@@ -122,7 +122,6 @@ pub struct GroupsReply {
     /// The page, and which part of the list it is.
     pub groups: Bounded<Vec<ExceptionGroup>>,
     /// The answer to [`GroupsPage::Holding`]. `None`: no group was sought.
-    #[serde(deserialize_with = "required")]
     pub sought: Option<Sought>,
 }
 

@@ -137,11 +137,6 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
 }
 
 #[test]
-fn planted_span_back() {
-    the_last_event_of_a_log_is_inside_its_whole_time();
-}
-
-#[test]
 fn the_last_event_of_a_log_is_inside_its_whole_time() {
     let store = opened(&[samples().join("serilog-clef")]);
     let summary = store.summary().unwrap();

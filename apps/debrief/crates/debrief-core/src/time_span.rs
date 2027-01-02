@@ -231,6 +231,11 @@ mod tests {
     }
 
     #[test]
+    fn planted_span_back() {
+        the_time_before_is_as_long_and_shares_nothing();
+    }
+
+    #[test]
     fn the_time_before_is_as_long_and_shares_nothing() {
         let span = TimeSpan::holding(10, 14);
         let before = span.before().unwrap();

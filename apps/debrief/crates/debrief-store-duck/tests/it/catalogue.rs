@@ -229,11 +229,6 @@ fn a_source_whose_build_failed_counts_as_done_and_is_reported() {
 
 /// A field with 250 values keeps 200 of them, and one with 501 keeps none. Without a word, "no such name" would be wrong.
 #[test]
-fn planted_names() {
-    a_catalogue_that_did_not_keep_every_name_says_so();
-}
-
-#[test]
 fn a_catalogue_that_did_not_keep_every_name_says_so() {
     for (values, kept) in [(3, 3), (250, 200), (501, 0)] {
         let (logs, _dir, store) = setup(&format!("not-kept-{values}"));
@@ -254,6 +249,34 @@ fn a_catalogue_that_did_not_keep_every_name_says_so() {
         let expected = if kept == values { vec![] } else { vec![Total::Unknown] };
         assert_eq!((users, totals), (kept, expected), "{values} values");
     }
+}
+
+#[test]
+fn planted_names() {
+    more_names_alike_than_an_answer_holds_are_named_as_a_cut();
+}
+
+#[test]
+fn more_names_alike_than_an_answer_holds_are_named_as_a_cut() {
+    let (logs, _dir, store) = setup("alike");
+    // 200 names are kept of each field, so 11 fields have 2,200; an answer holds 2,000.
+    let event = |i: usize| {
+        let fields: String = (0..11).map(|f| format!(",\"User{f}\":\"user{i}x\"")).collect();
+        format!(
+            "{{\"@t\":\"2026-10-14T10:{:02}:{:02}Z\",\"@m\":\"login\"{fields}}}\n",
+            i / 60,
+            i % 60
+        )
+    };
+    std::fs::write(logs.0.join("a.clef"), (0..200).map(event).collect::<String>()).unwrap();
+    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
+    built(&store);
+    let asked = CatalogueRequest {
+        text: "user".into(),
+        ..Default::default()
+    };
+    let names = store.catalogue(&asked).unwrap().candidates;
+    assert_eq!((names.parts().0.len(), names.cuts().len()), (2_000, 1), "{:?}", names.cuts());
 }
 
 #[test]

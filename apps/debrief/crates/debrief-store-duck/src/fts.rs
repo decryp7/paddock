@@ -1380,7 +1380,8 @@ mod tests {
                 },
             })
             .unwrap();
-        let hits = t.hits();
+        let (hits, cuts) = t.search().into_parts();
+        assert_eq!(cuts.len(), 1, "the segments wait for the index: {cuts:?}");
         assert!(
             moved.iter().all(|id| !hits.contains(id)),
             "old documents of the moved events: {hits:?}"

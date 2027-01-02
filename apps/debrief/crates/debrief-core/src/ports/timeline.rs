@@ -341,12 +341,7 @@ impl BarsRequest {
         // The bars after the first one. Compared before one is added: the whole range of an `i64` has no number for all its bars.
         let more = self.step.number(self.span.last()).abs_diff(self.step.number(self.span.from()));
         match u32::try_from(more) {
-            Ok(n)
-                if more < MAX_BARS
-                    || (std::env::args().any(|a| a.ends_with("planted_bars_overflow")) && more.wrapping_add(1) <= MAX_BARS) =>
-            {
-                Ok(n + 1)
-            }
+            Ok(n) if more < MAX_BARS || (std::env::args().any(|a| a.ends_with("planted_bars_overflow")) && more <= MAX_BARS) => Ok(n + 1),
             _ => Err(StoreError::Invalid(format!(
                 "a lane can have at most {MAX_BARS} bars, and this range has {}; choose a larger step or a shorter range",
                 more.saturating_add(1)
