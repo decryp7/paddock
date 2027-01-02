@@ -5596,6 +5596,8 @@ Whether a push gets slower when git shows gitleaks everything (`--text`, no rena
 - **Found in the history:** 18 places before, 24 now, none lost. The new ones are made-up values in tests whose files were moved, and one more line of a place that was known.
 - **`--tree` through a commit of its own** (30 December 2026, roadmap 1786, today's tree with 16,347 files, 3 rounds in turns, 1-minute load 44): 4.8, 8.8, 11.4 s; before, as a folder, 10.0, 11.3, 9.3 s.
   At that load the difference is within the spread: it is no slower.
+- **The finished files at a push** (2 January 2027, roadmap 2170, a branch of 35 commits, 3 rounds in turns, 1-minute load 20): only the commits 2.7, 0.7, 0.7 s (0.8 s of processor time); with
+  the files that they changed (`--changed-files`) 1.5, 1.3, 1.3 s (1.8 s); with every file (`--tree`) 5.1, 5.0, 5.8 s (24 s). So a push reads the changed files whole, and CI reads all.
 
 ## What a build waits for while the clean removes its folder (2026-12-25, disk-daily-clean)
 

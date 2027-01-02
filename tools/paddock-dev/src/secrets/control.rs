@@ -1,7 +1,7 @@
 //! The positive control of the search for secrets (ER-33). CI's job runs it before its search, on the system and with the gitleaks of that
 //! job: in a repository of its own a made-up value stands in every place where a search has missed one, and each has to be found.
 
-use super::{ACTION, report};
+use super::{ACTION, Files, report};
 use paddock_cli::{Exit, Report};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -68,8 +68,8 @@ impl Own<'_> {
         self.git(&["checkout", "-q", "main"]).map(drop)
     }
 
-    fn search(&self, tree: bool, range: Option<&str>, env: &HashMap<String, String>) -> Result<Report, String> {
-        report(self.0, tree, range, env).map_err(|e| format!("the control: {}", e.message))
+    fn search(&self, files: Files, range: Option<&str>, env: &HashMap<String, String>) -> Result<Report, String> {
+        report(self.0, files, range, env).map_err(|e| format!("the control: {}", e.message))
     }
 }
 
@@ -132,7 +132,7 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<String, Str
         env.insert(crate::places::DEV_TARGETS_ENV.into(), kept.display().to_string());
     }
     // To the exit code, on the path of the command: a search that finds and a command that ends well would be a green job with a secret.
-    let in_the_tree = found(&own.search(true, None, &env)?, false)?;
+    let in_the_tree = found(&own.search(Files::All, None, &env)?, false)?;
     let of_others = || others.iter().map(|(name, _)| name.to_string());
     let in_all: BTreeSet<String> = of_others().chain(["plain.txt".to_string()]).collect();
     if in_the_tree != in_all {
@@ -204,7 +204,7 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<String, Str
     let three = own.git(&three)?.trim().to_string();
     replace("HEAD:plain.txt", "HEAD:.gitattributes")?;
     replace(&three, "HEAD~1")?;
-    let in_commits = found(&own.search(false, Some("HEAD"), &env)?, true)?;
+    let in_commits = found(&own.search(Files::No, Some("HEAD"), &env)?, true)?;
     let planted: BTreeSet<String> = of_others().chain(planted.map(str::to_string)).collect();
     if in_commits != planted {
         return Err(format!(
@@ -216,7 +216,7 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<String, Str
     let unread = [of_three.as_str(), "no-such-branch..HEAD"];
     for range in unread {
         // per-item: two ranges that cannot be read whole.
-        match report(own.0, false, Some(range), &env) {
+        match report(own.0, Files::No, Some(range), &env) {
             Err(e) if e.exit == Exit::NotMeasured => {}
             _ => return Err(format!("the control's range {range} was not said to be unsearched")),
         }

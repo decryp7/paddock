@@ -884,7 +884,7 @@ fn the_self_check_rows_run_with_the_trees_own_tool_when_one_is_named() {
     );
 }
 
-/// Roadmap 703: the commits of a push are searched for secrets before they leave this machine, and a change the plan marks `c99` runs that
+/// Roadmap 703 and 2170: the commits of a push and the finished files that it changed are searched for secrets before they leave this machine, and a change the plan marks `c99` runs that
 /// check, which the `conformance` row leaves out. Each is skipped with its reason where it has nothing to look at.
 #[test]
 fn a_push_plans_the_secret_search_and_c99() {
@@ -899,7 +899,10 @@ fn a_push_plans_the_secret_search_and_c99() {
     };
     let skipped = |planned: &[Planned], id: &str| planned.iter().any(|p| matches!(p, Planned::Skip { id: got, .. } if got == id));
     let planned = plan_gates(&with_c99, &change(&["apps/dyno/app/src-tauri/Cargo.toml"]), &facts());
-    assert_eq!(row(&planned, "secrets").args, ["check", "secrets", "--range", "abc..HEAD"]);
+    assert_eq!(
+        row(&planned, "secrets").args,
+        ["check", "secrets", "--changed-files", "--range", "abc..HEAD"]
+    );
     let keychain = row(&planned, "keychain");
     assert_eq!(keychain.program, facts().dev_exe.unwrap(), "no node");
     assert_eq!(keychain.args, ["conformance", "--app", "paddock", "--root", ".", "--only", "C99"]);
