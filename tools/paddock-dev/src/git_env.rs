@@ -68,7 +68,7 @@ pub fn program(program: &str) -> Command {
 /// no reader at all. Measured with git 2.98 over the forms in the test below; each of these changed at least one of them.
 ///
 /// `diff.external` has no neutral value, so a `git diff` whose lines are read says `--no-ext-diff --no-textconv` ([`crate::git_diff::DIFF_FLAGS`]).
-pub const PLAIN: [&str; 26] = [
+pub const PLAIN: [&str; 27] = [
     // `grep -l`, `diff`, `branch`, `status --short` with `always`: escape codes in the names and lines. No file has such a name, so the
     // planner found no reader of anything. `color.ui` alone is not enough, because the narrower key wins.
     "color.ui=false",
@@ -111,8 +111,10 @@ pub const PLAIN: [&str; 26] = [
     // `diff --name-status` and `log --name-only` with `false` or `copies`: a moved file is a deleted and a new one, or a copy.
     "diff.renames=true",
     // `diff -M` with a number, or git's own 1000, over more moved and changed files than that: git looks only for the files that were moved
-    // whole, warns, and calls the others deleted and new. 0 is no limit. A merge keeps its own limit: git reads 0 there as if it were not set.
+    // whole, warns, and calls the others deleted and new. 0 is no limit.
     "diff.renameLimit=0",
+    // `merge-tree` and `merge` with a number: the same for a file that one side moved and the other one changed. 0 is git's own, 7000.
+    "merge.renameLimit=0",
     // `diff --name-status` in a subfolder with `true`: only that folder, and names without it.
     "diff.relative=false",
     // `diff` and `log -p`: the names in the patch without `a/` and `b/`, or with other letters.
@@ -331,7 +333,8 @@ mod tests {
         let tried: std::collections::BTreeSet<&str> = table.iter().map(|row| row.0).collect();
         let left: Vec<_> = told
             .symmetric_difference(&tried)
-            .filter(|k| !k.starts_with("core.") && !k.starts_with("sparse.") && (cfg!(unix) || **k != "log.showSignature"))
+            .filter(|k| !k.starts_with("core.") && !k.starts_with("sparse.") && **k != "merge.renameLimit")
+            .filter(|k| cfg!(unix) || **k != "log.showSignature")
             .collect();
         assert!(left.is_empty(), "each has a row, or a test of its own: {left:?}");
         for (n, (key, value, folder, args)) in table.into_iter().enumerate() {
@@ -351,6 +354,47 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    /// One side moves and renames two files, the other one changes them. With a person's limit of one a plain git loses the change.
+    #[test]
+    fn a_merge_finds_every_moved_file() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |args: &[&str]| {
+            paddock_testkit::TestCommand::new_in("git", &d.path().join("home"))
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let make = |args: &[&str]| assert!(run(args).status.success(), "{args:?}");
+        let write = |name: &str, first: &str, last: &str| {
+            let lines = name[name.len() - 1..].repeat(20) + "\n";
+            std::fs::write(repo.join(name), format!("{first}\n{}{last}\n", lines.repeat(9))).unwrap();
+        };
+        make(&["init", "-q", "-b", "main"]);
+        write("a", "first", "last");
+        write("b", "first", "last");
+        make(&["add", "."]);
+        make(&["commit", "-q", "-m", "one"]);
+        make(&["switch", "-q", "-c", "moved"]);
+        for name in ["a", "b"] {
+            make(&["mv", name, &format!("new-{name}")]);
+            write(&format!("new-{name}"), "first", "other");
+        }
+        make(&["commit", "-q", "-a", "-m", "moved"]);
+        make(&["switch", "-q", "main"]);
+        write("a", "changed", "last");
+        write("b", "changed", "last");
+        make(&["commit", "-q", "-a", "-m", "changed"]);
+        make(&["config", "merge.renameLimit", "1"]);
+        let merge = ["merge-tree", "--write-tree", "main", "moved"];
+        assert!(!run(&merge).status.success(), "the control: a plain git finds no moved file");
+        let ours: Vec<&str> = plain_args().chain(merge).collect();
+        let out = run(&ours);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
     }
 
     /// A file monitor that always says "nothing changed" hides a changed file from a plain git. Ours looks by itself.
