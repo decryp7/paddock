@@ -1889,7 +1889,9 @@ mod tests {
             assert!(timing.queued >= 1.0, "it waited a second for room: {timing:?}");
         }
 
-        /// The row cap counts from the start of the command: what the row waited for room is not taken from it.
+        /// The row cap counts from the start of the command: what the row waited for room is not taken from it. So the time it was ended
+        /// after and the wait fit beside each other into the whole time. Counted from before the wait, they would not: the wait of 5 s is in
+        /// both then. A slow machine only makes the whole time longer.
         #[test]
         fn the_row_cap_does_not_count_the_wait_for_room() {
             let d = tempfile::tempdir().unwrap();
@@ -1897,20 +1899,20 @@ mod tests {
             for (name, value) in [
                 (paddock_run::room::PASSED_VAR, ""),
                 ("DEVKIT_RUN_WAIT_IDLE", "101"),
-                ("DEVKIT_RUN_WAIT_MAX", "3"),
+                ("DEVKIT_RUN_WAIT_MAX", "5"),
             ] {
                 ex.env.insert(name.into(), value.into());
             }
-            // clock: expires — the wait of 3 s spends the cap; the command after it takes a third of the cap.
-            ex.row_cap = Duration::from_secs(3);
+            ex.row_cap = Duration::from_secs(1);
             let program = d.path().join("vitest");
-            paddock_testkit::exe::write_program(&program, "#!/bin/sh\nsleep 1\n").unwrap();
+            paddock_testkit::exe::write_program(&program, "#!/bin/sh\nexec sleep 300\n").unwrap();
             let g = Gate {
                 program: program.to_string_lossy().into_owned(),
                 args: Vec::new(),
                 heavy: false,
                 ..gate("tests crates", "")
             };
+            let begun = Instant::now();
             let done = ex
                 .run(
                     &g,
@@ -1919,7 +1921,19 @@ mod tests {
                     },
                 )
                 .expect("the row ran");
-            assert!(done.success, "{}", done.how);
+            let whole = begun.elapsed().as_secs_f64();
+            assert_eq!(done.ending, Ending::RowCap, "{}", done.how);
+            let waited = done.timing.expect("the row is timed").queued;
+            assert!(waited >= 4.0, "it waited for room: {waited} s");
+            let ran: f64 = done
+                .how
+                .strip_prefix("timed out after ")
+                .and_then(|rest| rest.split(' ').next()?.parse().ok())
+                .expect(&done.how);
+            assert!(
+                waited + ran <= whole,
+                "{waited} s of waiting and {ran} s of running in {whole} s: the wait was counted twice"
+            );
         }
 
         /// A green row says nothing but its warnings; one whose log is gone says that they are not known.
