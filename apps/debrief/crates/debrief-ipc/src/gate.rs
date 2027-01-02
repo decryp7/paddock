@@ -225,7 +225,7 @@ impl Shut {
         loop {
             // First the look: who ends leaves no trace of what it has started.
             let who = look(&mut below);
-            if others_ended && who.is_empty() {
+            if others_ended {
                 return Ok(());
             }
             if !others_ended {
