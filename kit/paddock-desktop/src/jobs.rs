@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 
 /// How many jobs that ended are kept, the newest.
 const ENDED: usize = 50;
+/// What a message about a job that failed is about. See [`notices::List::by_source`].
+pub const SOURCE: &str = "jobs";
 /// How often the time of a running job is drawn again.
 const TICK: Duration = Duration::from_secs(1);
 
@@ -299,7 +301,7 @@ impl Jobs {
             | JobState::Running { .. } => return,
         };
         let title = text.replace("{title}", title);
-        let new = NewNotice::new(format!("job:{}:{}", key.run, key.id.0), "jobs", severity, title, NoticeScope::App);
+        let new = NewNotice::new(format!("job:{}:{}", key.run, key.id.0), SOURCE, severity, title, NoticeScope::App);
         let (new, window) = (new.body(more.unwrap_or_default()), known.window);
         if let Some(known) = self.known.get_mut(&key) {
             known.unseen = true;

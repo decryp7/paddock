@@ -244,7 +244,7 @@ impl Cache {
                 return Started {
                     cache: None,
                     note: Some(format!(
-                        "Saved disk maps are off for this run: the file in the cache folder can't be used ({e}). Maps that are in it are kept."
+                        "Saved disk maps are off for this run: the file in the cache folder can't be used ({e}). Maps that are in it are kept. Check that Dyno may read and write this folder and that the disk has room, then start Dyno again."
                     )),
                 };
             }
@@ -825,7 +825,8 @@ mod tests {
         );
     }
 
-    /// The table is away for a moment, as for a disk that doesn't answer: nothing in the file is damaged.
+    /// A column that only the reading needs is away for a moment, as for a disk that doesn't answer: nothing in the file is damaged, and the
+    /// map could be deleted.
     #[test]
     fn a_map_that_cannot_be_read_now_stays_and_the_list_is_not_known() {
         let d = paddock_testkit::private_tempdir().unwrap();
@@ -836,14 +837,13 @@ mod tests {
             panic!()
         };
         let raw = rusqlite::Connection::open(c.path()).unwrap();
-        raw.execute_batch("ALTER TABLE disk_chunks RENAME TO away").unwrap();
-        assert!(c.load(id).is_err_and(|e| !e.is_damage()));
-        c.flush();
-        assert_eq!(c.list().unwrap().len(), 1, "it is kept");
-        raw.execute_batch("ALTER TABLE away RENAME TO disk_chunks; ALTER TABLE disk_saved RENAME TO gone")
-            .unwrap();
+        raw.execute_batch("ALTER TABLE disk_saved RENAME COLUMN nodes TO away").unwrap();
+        let why = c.load(id).err().unwrap();
+        assert!(!why.is_damage() && why.to_string().contains("no such column"), "{why}");
         assert!(c.list().is_err(), "not known is not none");
-        raw.execute_batch("ALTER TABLE gone RENAME TO disk_saved").unwrap();
+        c.flush();
+        raw.execute_batch("ALTER TABLE disk_saved RENAME COLUMN away TO nodes").unwrap();
+        assert_eq!(c.list().unwrap().len(), 1, "it is kept");
         assert!(c.load(id).is_ok());
     }
 

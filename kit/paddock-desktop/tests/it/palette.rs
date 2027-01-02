@@ -322,7 +322,7 @@ fn a_command_from_elsewhere_closes_it_and_runs(cx: &mut TestAppContext) {
 fn a_long_text_stays_in_the_window(cx: &mut TestAppContext) {
     let app = App::new(cx, false, None);
     app.page.press("secondary-shift-p").type_text(&"zq ".repeat(1500));
-    assert!(app.page.bounds("palette-says").unwrap().size.height <= px(80.0));
+    assert!(app.page.whole("palette-says").size.height <= px(80.0));
     assert!(app.page.bounds("palette").unwrap().bottom() <= px(600.0));
 }
 

@@ -58,7 +58,7 @@ What goes on measuring depends on how you leave Dyno.
 The menu of the icon says in its own words what Quit does: "Quit Dyno (keeps measuring)" or "Quit Dyno (stops measuring)".
 
 - **On Linux without panel icons** (and whenever no icon can be shown) there is nowhere for Dyno to stay. Closing the main window
-  then quits Dyno, also when the settings are open. On a Mac, Dyno also stays in the Dock.
+  then quits Dyno, also when the settings are open. That is so on a Mac too: its place in the Dock doesn't keep Dyno running.
 - **The AppImage** measures only while it is open, also with "Start at login" on. When you quit it, everything stops. After you moved or
   renamed the file, open Dyno once: then "Start at login" knows the new place.
 - **If you switched the start off in the system's own settings,** Dyno leaves it off and says so. On Windows switch it on again in the

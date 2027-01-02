@@ -15,7 +15,7 @@ pub(crate) fn tell(not: &[NotOpened], cx: &mut App) {
     let Some((title, body)) = message(not) else { return };
     // What an earlier start was asked for is over: it isn't counted into this one.
     notices::resolve(CAUSE, cx);
-    let new = NewNotice::new(CAUSE, "app", NoticeSeverity::Error, title, NoticeScope::App);
+    let new = NewNotice::new(CAUSE, notices::PROGRAM, NoticeSeverity::Error, title, NoticeScope::App);
     notices::post(new.body(body), cx);
 }
 

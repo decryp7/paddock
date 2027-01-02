@@ -6,8 +6,9 @@ use super::page::{find_in, missing};
 use super::shown;
 use crate::theme::Look;
 use gpui::{
-    AnyWindowHandle, App, AssetSource, Bounds, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    Pixels, PlatformInput, Render, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, App, AssetSource, Bounds, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Render, TestAppContext, VisualTestContext, Window, WindowBounds,
+    WindowOptions, point, px, size,
 };
 use gpui_kit::test::TestWindowExt;
 use image::RgbaImage;
@@ -141,7 +142,6 @@ impl Studio {
     }
 
     /// As [`Self::click`], with this button.
-    #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
     pub fn click_with(&mut self, button: MouseButton, window: AnyWindowHandle, name: &str) {
         self.draws(window);
         let (at, is_off) = self.find(window, name).unwrap_or_else(|| self.misses(window, name));
@@ -161,13 +161,60 @@ impl Studio {
             click_count: 1,
         };
         for event in [PlatformInput::MouseDown(down), PlatformInput::MouseUp(up)] {
-            self.cx
-                .update_window(window, |_, w, cx| {
-                    w.dispatch_event(event, cx);
-                })
-                .expect("the window is open");
-            self.cx.run_until_parked();
+            self.sends(window, event);
         }
+    }
+
+    /// Puts the button down on an element and keeps it down; then come [`Self::drags_to`] and [`Self::lets_go`].
+    pub fn holds(&mut self, window: AnyWindowHandle, name: &str) {
+        let position = self.middle_of(window, name);
+        let down = MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        self.sends(window, PlatformInput::MouseDown(down));
+    }
+
+    /// Moves the pointer to the middle of an element, with the button down. A picture after that shows what a person sees meanwhile.
+    pub fn drags_to(&mut self, window: AnyWindowHandle, name: &str) {
+        let position = self.middle_of(window, name);
+        let goes = MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        };
+        self.sends(window, PlatformInput::MouseMove(goes));
+    }
+
+    /// Lets the button go over an element.
+    pub fn lets_go(&mut self, window: AnyWindowHandle, name: &str) {
+        let position = self.middle_of(window, name);
+        let up = MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        };
+        self.sends(window, PlatformInput::MouseUp(up));
+    }
+
+    fn middle_of(&mut self, window: AnyWindowHandle, name: &str) -> Point<Pixels> {
+        self.draws(window);
+        let (at, _) = self.find(window, name).unwrap_or_else(|| self.misses(window, name));
+        at.center()
+    }
+
+    #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
+    fn sends(&mut self, window: AnyWindowHandle, event: PlatformInput) {
+        self.cx
+            .update_window(window, |_, w, cx| {
+                w.dispatch_event(event, cx);
+            })
+            .expect("the window is open");
+        self.cx.run_until_parked();
     }
 
     /// Presses keys in a window that was drawn, one after the other, as `Page::press` does.

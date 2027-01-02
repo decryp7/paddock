@@ -501,7 +501,9 @@ fn a_narrow_window_has_one_column_and_says_why_nothing_can_be_arranged(cx: &mut 
     app.page.resize(500.0, 600.0);
     assert!(!app.page.shows("board-done") && app.page.shows("board-too-narrow"));
     let (load, memory) = (app.at("load"), app.at("memory"));
-    assert!(memory.top() >= load.bottom() && load.size.width == memory.size.width);
+    assert!(memory.top() >= load.bottom(), "{load:?} {memory:?}");
+    assert_eq!((load.left(), load.right()), (memory.left(), memory.right()));
+    assert!(load.left() >= px(0.0) && load.right() <= px(500.0), "{load:?}");
     app.page.click_off("board-edit");
     assert!(!app.page.shows("board-done"));
     app.page.resize(1000.0, 600.0);
@@ -1377,6 +1379,7 @@ fn a_title_that_is_cut_off_is_whole_beside_the_pointer(cx: &mut TestAppContext) 
     };
     let hint = points().expect("the whole title");
     assert!(hint.size.height > title.size.height * 1.5, "{hint:?}");
+    assert_eq!(app.page.whole("whole-text"), hint);
     app.edit();
     assert_eq!(points(), None, "nothing stands over a widget that can be moved");
 }

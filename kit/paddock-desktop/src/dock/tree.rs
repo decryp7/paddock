@@ -1,8 +1,9 @@
 //! Where a panel stood in the dock, so that it can go back there.
 
-use gpui::Axis;
+use super::divider::Arranged;
 use gpui::component::Placement;
-use gpui::component::dock::{DockArea, DockPlacement, NodeId, PaneNode, PaneRef, PanelId, PanelInfo, PanelState};
+use gpui::component::dock::{DockArea, DockAreaState, DockPlacement, DockState, NodeId, PaneNode, PaneRef, PanelId, PanelInfo, PanelState};
+use gpui::{Axis, px};
 use serde::{Deserialize, Serialize};
 
 /// A part of the dock.
@@ -49,6 +50,25 @@ pub(super) enum Side {
 }
 
 impl Side {
+    /// The part at this edge of the dock. Above the middle there is none of its own.
+    pub(super) fn area(self) -> Area {
+        match self {
+            Self::Left => Area::Left,
+            Self::Right => Area::Right,
+            Self::Top => Area::Center,
+            Self::Bottom => Area::Bottom,
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+
     pub(super) fn placement(self) -> Placement {
         match self {
             Self::Left => Placement::Left,
@@ -78,7 +98,7 @@ pub(super) struct Anchor {
 }
 
 /// Notes where `panel` is. `name` gives a panel's id, as it is saved.
-pub(super) fn anchor(panel: PanelId, dock: &DockArea, cx: &gpui::App, name: impl Fn(PanelId) -> Option<String>) -> Anchor {
+pub(super) fn anchor(panel: PanelId, dock: &DockArea, arranged: &Arranged, name: impl Fn(PanelId) -> Option<String>) -> Anchor {
     let mut anchor = Anchor {
         area: Area::of(panel, dock).unwrap_or_default(),
         ..Default::default()
@@ -92,7 +112,13 @@ pub(super) fn anchor(panel: PanelId, dock: &DockArea, cx: &gpui::App, name: impl
         anchor.active = active_ix == anchor.index;
         anchor.tabs = names(panels.iter().copied().filter(|p| *p != panel).collect());
     }
-    let size = dock.dock_size(placement).map(f32::from);
+    let saved = arranged.state();
+    let (root, size) = match anchor.area {
+        Area::Center => (Some(&saved.center), None),
+        Area::Left => of(saved.left_dock.as_ref()),
+        Area::Right => of(saved.right_dock.as_ref()),
+        Area::Bottom => of(saved.bottom_dock.as_ref()),
+    };
     if matches!(anchor.area, Area::Left | Area::Right) {
         anchor.width = size;
     }
@@ -101,14 +127,6 @@ pub(super) fn anchor(panel: PanelId, dock: &DockArea, cx: &gpui::App, name: impl
             anchor.sizes = size.into_iter().collect();
         }
         return anchor;
-    };
-    // What is saved has the sizes on the screen; the tree only those of the last drag.
-    let saved = dock.dump(cx);
-    let root = match anchor.area {
-        Area::Center => Some(&saved.center),
-        Area::Left => saved.left_dock.as_ref().map(|d| d.panel()),
-        Area::Right => saved.right_dock.as_ref().map(|d| d.panel()),
-        Area::Bottom => saved.bottom_dock.as_ref().map(|d| d.panel()),
     };
     let sizes = root.zip(name(panel)).and_then(|(root, name)| sizes_around(root, &name));
     let sizes = sizes.unwrap_or_default();
@@ -121,6 +139,10 @@ pub(super) fn anchor(panel: PanelId, dock: &DockArea, cx: &gpui::App, name: impl
         anchor.sizes = sizes;
     }
     anchor
+}
+
+fn of(part: Option<&DockState>) -> (Option<&PanelState>, Option<f32>) {
+    (part.map(DockState::panel), part.map(|d| d.size().into()))
 }
 
 /// The panels of the part next to the group `node`, the place of the group in their split, and the side of that part it is on.
@@ -187,6 +209,19 @@ pub(super) fn split_around(dock: &DockArea, panel: PanelId, count: usize) -> Opt
     })
 }
 
+/// The split of which this node is a part.
+pub(super) fn around(dock: &DockArea, node: NodeId) -> Option<NodeId> {
+    Area::ALL.iter().find_map(|area| {
+        let mut found = None;
+        dock.layout(area.placement())?.root().walk(&mut |n| {
+            if children(n).contains(&node) {
+                found = Some(n.id());
+            }
+        });
+        found
+    })
+}
+
 /// The sizes of the split around the group of the panel with this id, from a saved layout.
 fn sizes_around(state: &PanelState, id: &str) -> Option<Vec<f32>> {
     let is_it = |p: &PanelState| matches!(&p.info, PanelInfo::Panel(v) if v["id"] == id);
@@ -196,4 +231,79 @@ fn sizes_around(state: &PanelState, id: &str) -> Option<Vec<f32>> {
         return Some(sizes.iter().map(|s| f32::from(*s)).collect());
     }
     state.children.iter().find_map(|c| sizes_around(c, id))
+}
+
+/// The split or the group with this number. `None`: the dock has none any more.
+pub(super) fn find(dock: &DockArea, node: NodeId) -> Option<&PaneNode> {
+    Area::ALL.iter().find_map(|area| dock.layout(area.placement())?.find_node(node))
+}
+
+/// The parts of a split. A group has none.
+pub(super) fn children(node: &PaneNode) -> Vec<NodeId> {
+    match node.kind() {
+        PaneRef::Split { children, .. } => children.iter().map(PaneNode::id).collect(),
+        PaneRef::Tabs { .. } => Vec::new(),
+    }
+}
+
+/// The sizes of the parts of this split in `saved`, which comes from `DockArea::dump`: those on the screen. The tree only has those of the last
+/// drag.
+pub(super) fn on_screen(dock: &DockArea, saved: &DockAreaState, node: NodeId) -> Option<Vec<f32>> {
+    let parts = [
+        (Area::Center, Some(&saved.center)),
+        (Area::Left, saved.left_dock.as_ref().map(|d| d.panel())),
+        (Area::Right, saved.right_dock.as_ref().map(|d| d.panel())),
+        (Area::Bottom, saved.bottom_dock.as_ref().map(|d| d.panel())),
+    ];
+    parts.into_iter().find_map(|(area, state)| {
+        let root = dock.layout(area.placement())?.root();
+        sizes_at(root, state?, node)
+    })
+}
+
+/// The same place in the tree and in what was saved of it.
+fn sizes_at(tree: &PaneNode, saved: &PanelState, node: NodeId) -> Option<Vec<f32>> {
+    if tree.id() == node {
+        return Some(saved.info.sizes()?.iter().map(|s| f32::from(*s)).collect());
+    }
+    let PaneRef::Split { children, .. } = tree.kind() else {
+        return None;
+    };
+    children
+        .iter()
+        .zip(&saved.children)
+        .find_map(|(child, saved)| sizes_at(child, saved, node))
+}
+
+/// Writes these sizes of a split into what is saved of the dock.
+pub(super) fn save_sizes(dock: &DockArea, saved: &mut DockAreaState, node: NodeId, sizes: &[f32]) {
+    fn write(tree: &PaneNode, saved: &mut PanelState, node: NodeId, new: &[f32]) {
+        if tree.id() == node {
+            if let PanelInfo::Stack { sizes, .. } = &mut saved.info {
+                *sizes = new.iter().copied().map(px).collect();
+            }
+        } else if let PaneRef::Split { children, .. } = tree.kind() {
+            for (child, saved) in children.iter().zip(&mut saved.children) {
+                write(child, saved, node, new);
+            }
+        }
+    }
+    for area in Area::ALL {
+        let Some(tree) = dock.layout(area.placement()) else { continue };
+        // GPUI Kit's `DockState` gives its panels only to read, so a changed part is made anew.
+        let outer = match area {
+            Area::Center => {
+                write(tree.root(), &mut saved.center, node, sizes);
+                continue;
+            }
+            Area::Left => &mut saved.left_dock,
+            Area::Right => &mut saved.right_dock,
+            Area::Bottom => &mut saved.bottom_dock,
+        };
+        if let Some(part) = outer {
+            let mut panel = part.panel().clone();
+            write(tree.root(), &mut panel, node, sizes);
+            *part = DockState::new(panel, part.placement(), part.size(), part.open());
+        }
+    }
 }

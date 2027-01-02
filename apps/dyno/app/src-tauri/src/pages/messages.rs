@@ -3,8 +3,9 @@
 use super::parts::{column, heading};
 use gpui::theme::Theme;
 use gpui::{div, px, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window};
-use paddock_desktop::notices::{count_unread, List};
+use paddock_desktop::notices::{self, count_unread, List};
 use paddock_desktop::sidebar::Mark;
+use paddock_desktop::{jobs, updates};
 use paddock_health::notify::centre::NoticeSource;
 
 /// The page's id.
@@ -29,9 +30,9 @@ pub const SOURCES: [(&str, &str); 8] = [
     (ICON_MENU, "Menu of the icon"),
     (DYNO, "Dyno"),
     (NoticeSource::HEALTH, "Parts of Dyno"),
-    ("jobs", "Work"),
-    ("updates", "Updates"),
-    ("app", "Windows and files"),
+    (jobs::SOURCE, "Work"),
+    (updates::SOURCE, "Updates"),
+    (notices::PROGRAM, "Windows and files"),
 ];
 
 /// The page. What the person saw on it counts as read when they leave.

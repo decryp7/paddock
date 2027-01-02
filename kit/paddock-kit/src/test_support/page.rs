@@ -158,6 +158,22 @@ impl Page {
         self.find(name).map(|(at, _)| at)
     }
 
+    /// Where the element is that a person sees whole. Whoever measures a size asks here: what has no room often keeps its size, and stands
+    /// beyond the window's edge. Of one that is scrolled out of sight, [`Page::bounds`] says the place.
+    #[track_caller]
+    pub fn whole(&self, name: &str) -> Bounds<Pixels> {
+        let at = self.bounds(name).unwrap_or_else(|| self.missing(name));
+        let window = self.drawn().update(|w, _| w.viewport_size());
+        let is_inside =
+            at.left() >= px(-1.0) && at.top() >= px(-1.0) && at.right() <= window.width + px(1.0) && at.bottom() <= window.height + px(1.0);
+        assert!(
+            is_inside,
+            "{name:?} in the {} stands beyond the window's edge: {at:?} in {window:?}",
+            self.name
+        );
+        at
+    }
+
     /// Outside of a wait nothing is on its way at a look for something that an answer can change.
     #[track_caller]
     fn rests_first(&self) {

@@ -28,8 +28,9 @@ pub(crate) fn start(toaster: Arc<dyn Toaster>, cx: &mut App) {
 
 /// The past messages in groups, by what they are about.
 pub fn past(cx: &mut Context<List>) -> List {
-    List::new(cx)
-        .by_source([("files", "Files"), ("updates", "Updates"), ("disk", "Disk")].map(|(source, words)| (source.into(), words.into())))
+    List::new(cx).by_source(
+        [("files", "Files"), (updates::SOURCE, "Updates"), ("disk", "Disk")].map(|(source, words)| (source.into(), words.into())),
+    )
 }
 
 /// What the messages need from this program.
@@ -52,7 +53,7 @@ pub fn program() -> Program {
 fn message(name: &str) -> NewNotice {
     let (source, severity, title) = match name {
         "copied" => ("files", NoticeSeverity::Success, "Copied 3 files"),
-        "update" => ("updates", NoticeSeverity::Info, "Version 1.4 is ready"),
+        "update" => (updates::SOURCE, NoticeSeverity::Info, "Version 1.4 is ready"),
         "space" => ("disk", NoticeSeverity::Warning, "Only 2 GB are free"),
         _ => ("files", NoticeSeverity::Error, "summary.json was not saved"),
     };

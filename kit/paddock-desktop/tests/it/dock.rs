@@ -1,6 +1,7 @@
 //! The workbench's panels: where they go, that what is in them goes along, and what a saved arrangement gives back.
 
 use gpui::component::IconName;
+use gpui::test::TestWindowExt;
 use gpui::test_support::{Page, news, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
@@ -8,7 +9,7 @@ use gpui::{
     ParentElement, Render, Styled, Task, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
 };
 use paddock_desktop::beside::beside;
-use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Start, Typed};
+use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Sizes, Start, Typed};
 use paddock_desktop::{dialogs, notices, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -186,6 +187,8 @@ const COUNTER: &str = "sample.counter";
 const TWO: &str = "sample.counter#two";
 
 const MEMO: &str = "sample.memo";
+/// It says how much room it wants and needs.
+const WIDE: &str = "sample.wide";
 
 fn draft(id: &'static str, in_file: bool) -> Kind {
     Kind::new(id, "Draft", IconName::File, move |key, saved, _, cx| {
@@ -219,6 +222,10 @@ fn kinds() -> Vec<Kind> {
         text("sample.files", "Files"),
         text("sample.log", "Log"),
         text("sample.hints", "Hints"),
+        text(WIDE, "Wide").sizes(Sizes {
+            wanted: Some((300.0, 200.0)),
+            least: (180.0, 250.0),
+        }),
     ]
 }
 
@@ -246,16 +253,23 @@ struct Bench {
     changes: Rc<Cell<u32>>,
 }
 
-fn bench_with(cx: &TestAppContext, saved: Option<Value>) -> Bench {
-    let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
+fn started(cx: &TestAppContext) -> TestAppContext {
+    start(cx, Look::new(Accent::GRAPHITE), |cx| {
         cx.set_global(Disk::default());
         dock::start(kinds(), cx);
-    });
-    open(&cx, saved)
+    })
+}
+
+fn bench_with(cx: &TestAppContext, saved: Option<Value>) -> Bench {
+    open(&started(cx), saved)
 }
 
 /// A second dock of the same program.
 fn open(cx: &TestAppContext, saved: Option<Value>) -> Bench {
+    open_with(cx, parts(), saved)
+}
+
+fn open_with(cx: &TestAppContext, parts: Vec<Start>, saved: Option<Value>) -> Bench {
     let cx = cx.clone();
     let name = format!("main-{}", cx.windows().len());
     let shown = name.clone();
@@ -263,7 +277,7 @@ fn open(cx: &TestAppContext, saved: Option<Value>) -> Bench {
     let made = dock.clone();
     drop(cx.update(|cx| {
         windows::show(shown, WindowOptions::default(), cx, move |window, cx| {
-            let dock = cx.new(|cx| Dock::new(parts(), saved.as_ref(), window, cx));
+            let dock = cx.new(|cx| Dock::new(parts, saved.as_ref(), window, cx));
             made.set(Some(dock.downgrade()));
             dock
         })
@@ -350,7 +364,7 @@ impl Bench {
     }
 
     fn width(&self, name: &str) -> f32 {
-        self.page.bounds(name).unwrap().size.width.into()
+        size_of(self, name).0
     }
 }
 
@@ -1082,7 +1096,8 @@ fn a_tool_has_its_title_above_and_the_tabs_of_several_below(cx: &mut TestAppCont
         "tab-sample.counter#two",
     );
     assert_eq!(gap(&b.page, title, "panel-sample.counter").1, 0.0);
-    assert_eq!(b.width(title), b.width("panel-sample.counter"), "over the whole width");
+    let sides = |name| b.page.bounds(name).map(|at| (at.left(), at.right())).unwrap();
+    assert_eq!(sides(title), sides("panel-sample.counter"), "over the whole width");
     assert!(!b.page.shows("tabs-below"), "one tool has no tab");
     b.show(TWO);
     assert!(b.page.shows(title_two) && !b.page.shows(title), "the title of the one in front");
@@ -1102,7 +1117,7 @@ fn a_tool_has_its_title_above_and_the_tabs_of_several_below(cx: &mut TestAppCont
 fn the_buttons_of_a_tool_are_as_big_as_those_of_a_document(cx: &mut TestAppContext) {
     let b = bench(cx);
     b.show(CLEAN);
-    let size = |name| b.page.bounds(name).unwrap().size;
+    let size = |name| b.page.whole(name).size;
     for own in ["larger-sample.log", "menu-sample.log"] {
         assert_eq!(size(own), size("dock-tab-bar-zoom-control"), "{own}");
     }
@@ -1165,7 +1180,7 @@ fn a_panel_is_dragged_by_its_title_and_by_its_tab(cx: &mut TestAppContext) {
         b.page.drag(what, (to.x - from.x).into(), (to.y - from.y).into());
     };
     b.show(TWO);
-    drags("title-sample.counter#two", "title-sample.files");
+    drags("tab-sample.counter#two", "title-sample.files");
     assert!(
         b.page.shows("title-sample.counter") && b.page.shows("title-sample.counter#two"),
         "the one left behind is there too"
@@ -1187,7 +1202,7 @@ fn the_last_tool_of_an_edge_is_dragged_away_and_that_of_the_middle_is_not(cx: &m
         let [from, to] = [what, to].map(|name| b.page.bounds(name).unwrap().center());
         b.page.drag(what, (to.x - from.x).into(), (to.y - from.y).into());
     };
-    let wide = |name: &str| f32::from(b.page.bounds(name).unwrap().size.width);
+    let wide = |name: &str| b.width(name);
     let before = wide("panel-sample.counter");
     drags("title-sample.counter", "title-sample.files");
     assert!(!b.page.shows("tabs-below"), "the middle has its panel still");
@@ -1214,7 +1229,7 @@ fn a_long_title_leaves_room_for_the_other_tabs(cx: &mut TestAppContext) {
     let long = format!("sample.draft#clean-{}", "long-name-".repeat(20));
     b.show(&long);
     assert!(b.width(&format!("tab-{long}")) <= 200.0);
-    assert!(b.page.bounds(&format!("tab-{COUNTER}")).is_some());
+    assert!(b.width(&format!("tab-{COUNTER}")) > 20.0);
 }
 
 /// The numbers of xorshift: the same ones in every run.
@@ -1611,6 +1626,643 @@ fn nothing_is_left_after_20_rounds(cx: &mut TestAppContext) {
         bench.close();
         assert_eq!(cx.windows(), []);
     });
+}
+
+/// A dock whose left side has a panel that says how much room it wants and needs.
+fn measured(cx: &TestAppContext, named: f32, saved: Option<Value>) -> Bench {
+    let cx = started(cx);
+    let mut parts = parts();
+    (parts[0].size, parts[0].panels) = (named, vec![WIDE]);
+    open_with(&cx, parts, saved)
+}
+
+fn size_of(b: &Bench, name: &str) -> (f32, f32) {
+    let size = b.page.whole(name).size;
+    (size.width.into(), size.height.into())
+}
+
+fn is_near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 2.0
+}
+
+#[gpui::test]
+fn a_side_opens_as_wide_as_its_panel_wants(cx: &mut TestAppContext) {
+    for (named, wide) in [(0.0, 300.0), (220.0, 220.0), (60.0, 180.0)] {
+        let b = measured(cx, named, None);
+        let (width, _) = size_of(&b, "panel-sample.wide");
+        assert!(is_near(width, wide), "{named}: {width}");
+        b.close();
+    }
+}
+
+#[gpui::test]
+fn the_divider_of_a_side_stops_at_the_least_size_of_its_panel(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    b.page.drag("divider-left", 50.0, 0.0);
+    assert!(is_near(size_of(&b, "panel-sample.wide").0, 350.0), "it goes with the pointer");
+    b.page.hold("divider-left", -300.0, 0.0);
+    assert!(is_near(size_of(&b, "panel-sample.wide").0, 180.0), "also while it is dragged");
+    b.page.release();
+    assert!(is_near(size_of(&b, "panel-sample.wide").0, 180.0));
+    b.page.drag("divider-left", 2000.0, 0.0);
+    assert!(size_of(&b, "panel-sample.counter").0 > 98.0, "the middle keeps its least size too");
+}
+
+#[gpui::test]
+fn the_dividers_at_the_right_and_at_the_bottom_stop_too(cx: &mut TestAppContext) {
+    // The least height is meant for the whole part, its title included.
+    for (area, divider, by, least) in [
+        (Area::Right, "divider-right", (900.0, 0.0), 180.0),
+        (Area::Bottom, "divider-bottom", (0.0, 100.0), 250.0),
+    ] {
+        let of = |b: &Bench| {
+            let (wide, high) = size_of(b, "panel-sample.wide");
+            if area == Area::Right { wide } else { high }
+        };
+        let mut parts = parts();
+        parts.retain(|part| part.area == Area::Center);
+        parts.push(Start {
+            area,
+            size: 300.0,
+            panels: vec![WIDE],
+            hidden: false,
+        });
+        let b = open_with(&started(cx), parts, None);
+        let before = of(&b);
+        let (dx, dy) = if area == Area::Right { (-40.0, 0.0) } else { (0.0, -40.0) };
+        b.page.drag(divider, dx, dy);
+        assert!(
+            is_near(of(&b), before + 40.0),
+            "{divider} goes with the pointer: {before} {}",
+            of(&b)
+        );
+        b.page.hold(divider, by.0, by.1);
+        let held = of(&b);
+        assert!(
+            (least - 30.0..=least + 1.0).contains(&held),
+            "{divider} while it is dragged: {held}"
+        );
+        b.page.release();
+        let after = of(&b);
+        assert!((least - 30.0..=least + 1.0).contains(&after), "{divider} after that: {after}");
+        b.close();
+    }
+}
+
+/// Holds a title or a tab over the middle of a panel, and then over this guide.
+fn holds_over(b: &Bench, what: &str, over: &str, guide: &str) {
+    let [from, to] = [what, over].map(|name| b.page.bounds(name).unwrap().center());
+    b.page.hold(what, (to.x - from.x).into(), (to.y - from.y).into());
+    let guide = b.page.bounds(guide).unwrap_or_else(|| panic!("{guide} is shown"));
+    let way = guide.center() - to;
+    moves_on(b, way.x.into(), way.y.into());
+}
+
+fn docks(b: &Bench, what: &str, over: &str, guide: &str) {
+    holds_over(b, what, over, guide);
+    b.page.release();
+}
+
+/// Both have their least width.
+fn side_and_middle_fit(b: &Bench) {
+    let (side, middle) = (size_of(b, "panel-sample.wide").0, size_of(b, "panel-sample.counter").0);
+    assert!(side >= 178.0 && middle >= 98.0, "{side} {middle}");
+}
+
+/// Puts the log below the wide panel, as a group of its own.
+fn log_below_wide(b: &Bench) {
+    docks(b, "title-sample.log", "panel-sample.wide", "guide-bottom");
+}
+
+fn heights(b: &Bench) -> (f32, f32) {
+    (size_of(b, "panel-sample.wide").1, size_of(b, "panel-sample.log").1)
+}
+
+#[gpui::test]
+fn the_divider_between_two_groups_stops_at_the_least_size_of_each(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    let heights = || heights(&b);
+    let before = heights();
+    b.page.drag("divider-below", 0.0, 40.0);
+    let after = heights();
+    assert!(
+        is_near(after.0, before.0 + 40.0) && is_near(after.1, before.1 - 40.0),
+        "{before:?} {after:?}"
+    );
+    for (by, what) in [(2000.0, "the lower one"), (-2000.0, "the upper one")] {
+        let stops = |when: &str| {
+            let (upper, lower) = heights();
+            // A title stands above each panel.
+            let (least, whole) = if by > 0.0 { (100.0, lower) } else { (250.0, upper) };
+            assert!((least - 30.0..=least + 1.0).contains(&whole), "{what}, {when}: {upper} {lower}");
+        };
+        b.page.hold("divider-below", 0.0, by);
+        stops("while it is dragged");
+        b.page.release();
+        stops("after that");
+    }
+}
+
+#[gpui::test]
+fn sizes_come_back_and_a_window_that_was_small_forgets_none(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    b.page.drag("divider-left", 100.0, 0.0);
+    b.page.resize(360.0, 500.0);
+    side_and_middle_fit(&b);
+    let saved = b.save();
+    b.page.resize(1100.0, 760.0);
+    assert!(
+        is_near(size_of(&b, "panel-sample.wide").0, 400.0),
+        "the larger window has room again"
+    );
+    b.close();
+    let b = measured(cx, 0.0, Some(saved));
+    assert!(is_near(size_of(&b, "panel-sample.wide").0, 400.0), "and so has the next start");
+    b.page.resize(150.0, 300.0);
+    assert!(b.page.shows("panel-sample.wide"), "the side is still there");
+}
+
+#[gpui::test]
+fn two_groups_keep_their_proportion_through_a_window_that_was_small(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.page.drag("divider-below", 0.0, -60.0);
+    let before = heights(&b);
+    b.page.resize(1100.0, 400.0);
+    let small = heights(&b);
+    assert!(
+        small.0 >= 220.0 && small.0 < before.0,
+        "the upper one has its least size: {small:?}"
+    );
+    let saved = b.save();
+    b.page.resize(1100.0, 760.0);
+    let after = heights(&b);
+    assert!(is_near(after.0, before.0) && is_near(after.1, before.1), "{before:?} {after:?}");
+    b.close();
+    let after = heights(&measured(cx, 0.0, Some(saved)));
+    assert!(is_near(after.0, before.0) && is_near(after.1, before.1), "{before:?} {after:?}");
+}
+
+#[gpui::test]
+fn a_side_that_comes_into_a_small_window_leaves_the_middle_its_room(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    b.put(WIDE, Place::Hidden);
+    b.page.resize(360.0, 500.0);
+    b.put(WIDE, Place::Docked);
+    side_and_middle_fit(&b);
+}
+
+/// The group that comes back brings its old height along, and in a small window that leaves the other one too little.
+#[gpui::test]
+fn a_group_that_comes_back_into_a_small_window_leaves_the_other_its_room(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.page.drag("divider-below", 0.0, -400.0);
+    b.put("sample.log", Place::Hidden);
+    b.page.resize(1100.0, 400.0);
+    b.put("sample.log", Place::Docked);
+    let (upper, lower) = heights(&b);
+    assert!(upper >= 220.0 && lower > 40.0, "{upper} {lower}");
+}
+
+/// A dock with the middle and these sides, each with its panels.
+fn with_sides(cx: &TestAppContext, sides: &[(Area, f32, &[&'static str])]) -> Bench {
+    let mut parts = parts();
+    parts.retain(|part| part.area == Area::Center);
+    parts.extend(sides.iter().map(|(area, size, panels)| Start {
+        area: *area,
+        size: *size,
+        panels: panels.to_vec(),
+        hidden: false,
+    }));
+    open_with(&started(cx), parts, None)
+}
+
+/// Moves the pointer on by this much. The button stays down.
+fn moves_on(b: &Bench, dx: f32, dy: f32) {
+    let mut cx = VisualTestContext::from_window(b.page.window(), &b.cx);
+    let at = cx.update(|window, _| window.mouse_position());
+    cx.simulate_mouse_move(at + gpui::point(px(dx), px(dy)), MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.render_frame(cx));
+    b.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_divider_lets_go_when_a_panel_beside_it_closes(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.show("sample.files");
+    docks(&b, "tab-sample.files", "panel-sample.log", "guide-bottom");
+    let heights = || [WIDE, "sample.log"].map(|id| size_of(&b, &format!("panel-{id}")).1);
+    let tops = [WIDE, "sample.log", "sample.files"].map(|id| b.page.bounds(&format!("panel-{id}")).unwrap().top());
+    assert!(tops[0] < tops[1] && tops[1] < tops[2], "three below each other: {tops:?}");
+    b.page.hold("divider-below", 0.0, 10.0);
+    b.act(|dock, window, cx| dock.close(&["sample.files".into()], window, cx));
+    let closed = heights();
+    for by in [40.0, 400.0, -700.0] {
+        moves_on(&b, 0.0, by);
+        assert_eq!(heights(), closed, "nobody holds it any more");
+    }
+    b.page.release();
+    b.show("sample.files");
+    b.page.hold("divider-below", 0.0, 10.0);
+    b.act(|dock, window, cx| dock.close(&["sample.files".into()], window, cx));
+    b.show("sample.files");
+    let back = heights();
+    moves_on(&b, 0.0, 40.0);
+    assert_eq!(heights(), back, "three again, but not the same ones");
+    b.page.release();
+    b.act(|dock, window, cx| dock.close(&["sample.files".into()], window, cx));
+    let before = heights();
+    b.page.drag("divider-below", 0.0, 30.0);
+    assert!(is_near(heights()[0], before[0] + 30.0), "it can be taken again");
+}
+
+/// The side goes with its last panel. The one that comes back is another, though it stands at the same place.
+#[gpui::test]
+fn the_divider_of_a_side_lets_go_when_the_side_is_gone(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.page.hold("divider-left", 10.0, 0.0);
+    b.act(|dock, window, cx| dock.close(&["sample.files".into()], window, cx));
+    assert!(!b.page.shows("divider-left"));
+    moves_on(&b, 20.0, 0.0);
+    b.show("sample.files");
+    let back = b.width("panel-sample.files");
+    moves_on(&b, 60.0, 0.0);
+    assert!(is_near(b.width("panel-sample.files"), back), "nobody holds it any more");
+    b.page.release();
+    b.page.drag("divider-left", 40.0, 0.0);
+    assert!(is_near(b.width("panel-sample.files"), back + 40.0), "it can be taken again");
+}
+
+/// Panels that ask for no size stand where the arrangement puts them: the left part 220 wide, the lower one 160 high, and the middle has the rest.
+#[gpui::test]
+fn panels_without_sizes_stand_where_the_arrangement_says(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let at = |id: &str| {
+        let at = group_of(&b, id);
+        [at.left(), at.top(), at.size.width, at.size.height].map(f32::from)
+    };
+    assert_eq!(at("sample.files"), [0.0, 0.0, 220.0, 760.0]);
+    assert_eq!(at("sample.counter"), [220.0, 0.0, 846.0, 600.0]);
+    assert_eq!(at("sample.log"), [220.0, 600.0, 846.0, 160.0]);
+}
+
+/// "Larger" covers the other groups, and the window gets another size meanwhile.
+#[gpui::test]
+fn smaller_again_gives_each_group_its_least_size(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.page.drag("divider-below", 0.0, -60.0);
+    let before = heights(&b);
+    b.page.click("larger-sample.wide");
+    b.page.resize(1100.0, 400.0);
+    b.page.click("smaller-sample.wide");
+    let small = heights(&b);
+    assert!(small.0 >= 220.0, "the upper one has its least size: {small:?}");
+    b.page.click("larger-sample.wide");
+    b.page.resize(1100.0, 760.0);
+    b.page.click("smaller-sample.wide");
+    let after = heights(&b);
+    assert!(is_near(after.0, before.0) && is_near(after.1, before.1), "{before:?} {after:?}");
+}
+
+#[gpui::test]
+fn a_side_that_is_folded_in_a_small_window_forgets_nothing(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.page.drag("divider-below", 0.0, -60.0);
+    b.page.drag("divider-left", 100.0, 0.0);
+    let (wide, before) = (size_of(&b, "panel-sample.wide").0, heights(&b));
+    b.page.resize(360.0, 400.0);
+    b.page.click("fold-left");
+    assert!(!b.page.shows("panel-sample.wide"));
+    b.page.resize(370.0, 410.0);
+    b.page.click("fold-left");
+    let saved = b.save();
+    b.page.resize(1100.0, 760.0);
+    let same = |b: &Bench, when: &str| {
+        let after = heights(b);
+        assert!(is_near(size_of(b, "panel-sample.wide").0, wide), "{when}");
+        assert!(
+            is_near(after.0, before.0) && is_near(after.1, before.1),
+            "{when}: {before:?} {after:?}"
+        );
+    };
+    same(&b, "in the large window");
+    b.close();
+    same(&measured(cx, 0.0, Some(saved)), "after the next start");
+}
+
+#[gpui::test]
+fn a_panel_that_leaves_in_a_small_window_comes_back_with_its_size(cx: &mut TestAppContext) {
+    for to in [Place::Hidden, Place::PoppedOut, Place::Closed] {
+        let b = measured(cx, 0.0, None);
+        b.page.drag("divider-left", 100.0, 0.0);
+        b.page.resize(360.0, 500.0);
+        assert!(size_of(&b, "panel-sample.wide").0 < 300.0);
+        b.put(WIDE, to);
+        b.page.resize(1100.0, 760.0);
+        if to == Place::Closed {
+            b.show(WIDE);
+        } else {
+            b.put(WIDE, Place::Docked);
+        }
+        let now = size_of(&b, "panel-sample.wide").0;
+        assert!(is_near(now, 400.0), "a side, {to:?}: {now}");
+        b.close();
+        let b = measured(cx, 0.0, None);
+        log_below_wide(&b);
+        b.page.drag("divider-below", 0.0, -60.0);
+        let before = heights(&b);
+        b.page.resize(1100.0, 400.0);
+        b.put("sample.log", to);
+        b.page.resize(1100.0, 760.0);
+        if to == Place::Closed {
+            b.show("sample.log");
+        } else {
+            b.put("sample.log", Place::Docked);
+        }
+        let after = heights(&b);
+        assert!(
+            is_near(after.0, before.0) && is_near(after.1, before.1),
+            "a group, {to:?}: {before:?} {after:?}"
+        );
+        b.close();
+    }
+}
+
+#[gpui::test]
+fn the_divider_between_two_groups_beside_each_other_stops_too(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    let mut saved = with_split(&first.save(), [500.0, 300.0]);
+    let text = saved["dock"]["center"]["children"][1].to_string().replace(TWO, WIDE);
+    saved["dock"]["center"]["children"][1] = serde_json::from_str(&text).unwrap();
+    let b = open(&first.cx, Some(saved));
+    let widths = || [COUNTER, WIDE].map(|id| size_of(&b, &format!("panel-{id}")).0);
+    let before = widths();
+    b.page.drag("divider-beside", -40.0, 0.0);
+    let after = widths();
+    assert!(
+        is_near(after[0], before[0] - 40.0) && is_near(after[1], before[1] + 40.0),
+        "{before:?} {after:?}"
+    );
+    b.page.drag("divider-beside", 2000.0, 0.0);
+    assert!(is_near(widths()[1], 180.0), "{:?}", widths());
+    b.page.drag("divider-beside", -2000.0, 0.0);
+    assert!(is_near(widths()[0], 100.0), "{:?}", widths());
+}
+
+/// Nobody sees the one behind, but a click on its tab shows it.
+#[gpui::test]
+fn a_side_has_room_for_the_panel_behind_too(cx: &mut TestAppContext) {
+    let b = with_sides(cx, &[(Area::Left, 300.0, &["sample.files", WIDE])]);
+    assert!(b.page.shows("panel-sample.files") && !b.page.shows("panel-sample.wide"));
+    b.page.drag("divider-left", -900.0, 0.0);
+    assert!(is_near(size_of(&b, "panel-sample.files").0, 180.0));
+}
+
+#[gpui::test]
+fn two_sides_share_a_small_window_as_they_shared_the_large_one(cx: &mut TestAppContext) {
+    let b = with_sides(
+        cx,
+        &[(Area::Left, 400.0, &["sample.files"]), (Area::Right, 200.0, &["sample.hints"])],
+    );
+    let widths = || ["sample.files", "sample.hints"].map(|id| size_of(&b, &format!("panel-{id}")).0);
+    let before = widths();
+    assert!(is_near(before[0], 400.0) && is_near(before[1], 200.0), "{before:?}");
+    b.page.resize(460.0, 500.0);
+    let [left, right] = widths();
+    let middle = size_of(&b, "panel-sample.counter").0;
+    assert!(left > right + 40.0 && right >= 98.0 && middle >= 98.0, "{left} {right} {middle}");
+    b.page.resize(1100.0, 760.0);
+    assert_eq!(widths(), before);
+}
+
+/// Far below its least height it closes. Its strip follows the pointer, and only then it opens.
+#[gpui::test]
+fn the_part_at_the_bottom_closes_and_opens_with_its_divider(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let middle = || size_of(&b, "panel-sample.counter").1;
+    let open = middle();
+    b.page.drag("divider-bottom", 0.0, 155.0);
+    assert!(!b.page.shows("panel-sample.log"), "it is closed");
+    let closed = middle();
+    assert!(closed > open + 100.0, "{open} {closed}");
+    b.page.drag("divider-bottom", 0.0, -2.0);
+    assert!(
+        !b.page.shows("panel-sample.log") && (middle() - closed).abs() < 4.0,
+        "a small step doesn't open it"
+    );
+    b.page.drag("divider-bottom", 0.0, -120.0);
+    assert!(b.page.shows("panel-sample.log"));
+    let now = middle();
+    assert!(
+        (closed - 130.0..closed - 110.0).contains(&now),
+        "it goes with the pointer: {closed} {now}"
+    );
+}
+
+#[gpui::test]
+fn a_file_with_a_damaged_size_still_opens(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    for sizes in [[0.0, 300.0], [-40.0, 300.0], [1e30, 1.0]] {
+        let b = open(&first.cx, Some(with_split(&first.save(), sizes)));
+        for id in [COUNTER, TWO] {
+            let wide = size_of(&b, &format!("panel-{id}")).0;
+            assert!((98.0..1100.0).contains(&wide), "{sizes:?} {id}: {wide}");
+        }
+        b.close();
+    }
+}
+
+/// The place of a whole group, its title included.
+fn group_of(b: &Bench, id: &str) -> gpui::Bounds<gpui::Pixels> {
+    let [title, panel] = ["title", "panel"].map(|part| b.page.bounds(&format!("{part}-{id}")).unwrap());
+    title.union(&panel)
+}
+
+fn is_there(a: gpui::Bounds<gpui::Pixels>, b: gpui::Bounds<gpui::Pixels>) -> bool {
+    let near = |a: gpui::Pixels, b: gpui::Pixels| (a - b).abs() < px(3.0);
+    near(a.left(), b.left()) && near(a.right(), b.right()) && near(a.top(), b.top()) && near(a.bottom(), b.bottom())
+}
+
+/// The shade is the place that the panel takes, for each guide.
+#[gpui::test]
+fn a_panel_docks_where_the_shade_was(cx: &mut TestAppContext) {
+    for guide in [
+        "guide-left",
+        "guide-right",
+        "guide-top",
+        "guide-bottom",
+        "guide-edge-left",
+        "guide-edge-right",
+        "guide-edge-top",
+        "guide-edge-bottom",
+    ] {
+        // The group from which it comes stays, so the others keep their places.
+        let b = with_sides(cx, &[(Area::Right, 300.0, &["sample.hints", "sample.files"])]);
+        holds_over(&b, "tab-sample.files", "panel-sample.counter", guide);
+        let shade = b.page.bounds("shade").unwrap();
+        assert!(b.page.shows("dragged"), "{guide}");
+        b.page.release();
+        assert!(!b.page.shows("shade") && !b.page.shows("dragged"), "{guide}");
+        let now = group_of(&b, "sample.files");
+        assert!(is_there(now, shade), "{guide}: {shade:?} {now:?}");
+        b.close();
+    }
+}
+
+/// A part that is folded opens when something is let go at its edge, and there the shade was.
+#[gpui::test]
+fn a_panel_docks_in_a_folded_part_where_the_shade_was(cx: &mut TestAppContext) {
+    for (area, edge) in [(Area::Left, "left"), (Area::Bottom, "bottom")] {
+        let b = with_sides(
+            cx,
+            &[
+                (area, 300.0, &["sample.log"]),
+                (Area::Right, 300.0, &["sample.hints", "sample.files"]),
+            ],
+        );
+        b.page.click(&format!("fold-{edge}"));
+        assert!(!b.page.shows("panel-sample.log"), "{edge}");
+        holds_over(&b, "tab-sample.files", "panel-sample.counter", &format!("guide-edge-{edge}"));
+        let shade = b.page.bounds("shade").unwrap();
+        b.page.release();
+        let now = group_of(&b, "sample.files");
+        assert!(is_there(now, shade), "{edge}: {shade:?} {now:?}");
+        assert!(b.page.shows("panel-sample.log"), "{edge}");
+        b.close();
+    }
+}
+
+/// The program closes the other document while this one is dragged. The middle keeps its last panel then too.
+#[gpui::test]
+fn what_changed_during_the_drag_is_asked_again(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let [one, two] = ["sample.draft#clean1", "sample.draft#clean2"];
+    b.show(one).show(two);
+    b.act(|dock, window, cx| dock.close(&["sample.counter".into(), one.into()], window, cx));
+    b.show(one);
+    holds_over(&b, &format!("tab-{one}"), &format!("panel-{one}"), "guide-right");
+    b.act(|dock, window, cx| dock.close(&[two.into()], window, cx));
+    // Beside every guide: it would get a window.
+    moves_on(&b, 60.0, 60.0);
+    b.page.release();
+    assert_eq!(b.place(one), Place::Docked);
+}
+
+#[gpui::test]
+fn a_title_takes_all_its_tabs_along_and_a_tab_goes_alone(cx: &mut TestAppContext) {
+    let b = with_sides(cx, &[(Area::Left, 300.0, &["sample.files", "sample.log", "sample.hints"])]);
+    b.page.click("tab-sample.log");
+    // One window holds one panel, so all three stay when they are let go beside the guides.
+    b.page.drag("title-sample.log", 400.0, 300.0);
+    assert_eq!(b.place("sample.log"), Place::Docked);
+    docks(&b, "title-sample.log", "panel-sample.counter", "guide-right");
+    assert!(!b.page.shows("fold-left"), "nothing is left at the left");
+    assert!(b.page.shows("panel-sample.log"), "the one in front stays in front");
+    let left = |id: &str| b.page.bounds(&format!("tab-{id}")).unwrap().left();
+    assert!(left("sample.files") < left("sample.log") && left("sample.log") < left("sample.hints"));
+    docks(&b, "tab-sample.files", "panel-sample.counter", "guide-edge-left");
+    assert!(b.page.shows("panel-sample.files") && b.page.shows("fold-left"));
+    assert!(
+        b.page.shows("tab-sample.log") && b.page.shows("tab-sample.hints"),
+        "the others stay"
+    );
+}
+
+/// Documents stand in the middle only. Their tabs change their order along the row.
+#[gpui::test]
+fn a_document_docks_in_the_middle_only(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let [one, two] = ["sample.draft#clean1", "sample.draft#clean2"];
+    b.show(one).show(two);
+    let left = |id: &str| b.page.bounds(&format!("tab-{id}")).unwrap().left();
+    assert!(left(one) < left(two));
+    b.page.drag(&format!("tab-{two}"), f32::from(left(one) - left(two)), 4.0);
+    assert!(left(two) < left(one), "along the row");
+    let tab = format!("tab-{two}");
+    let [from, to] = [&tab, "panel-sample.files"].map(|name| b.page.bounds(name).unwrap().center());
+    b.page.hold(&tab, (to.x - from.x).into(), (to.y - from.y).into());
+    assert!(!b.page.shows("guide-join") && !b.page.shows("guide-edge-left"), "not over a tool");
+    b.page.press("escape").release();
+    assert_eq!(b.place(two), Place::Docked);
+    docks(&b, &tab, &format!("panel-{two}"), "guide-right");
+    assert!(b.page.shows(&format!("panel-{one}")) && b.page.shows(&format!("panel-{two}")));
+}
+
+#[gpui::test]
+fn escape_and_a_lost_button_change_nothing(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    for way in ["escape", "lost"] {
+        let before = b.save();
+        holds_over(&b, "title-sample.files", "panel-sample.counter", "guide-left");
+        if way == "escape" {
+            b.page.press("escape");
+        } else {
+            let mut cx = VisualTestContext::from_window(b.page.window(), &b.cx);
+            let at = cx.update(|window, _| window.mouse_position());
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+        }
+        assert!(!b.page.shows("shade") && !b.page.shows("dragged"), "{way}");
+        b.page.release();
+        assert_eq!(b.save(), before, "{way}");
+    }
+}
+
+/// Beside the guides, and with the key also on one of them.
+#[gpui::test]
+fn a_panel_let_go_beside_the_guides_gets_a_window_there(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let main = b.page.frame();
+    b.page.drag("title-sample.files", 250.0, 200.0);
+    assert_eq!(b.place("sample.files"), Place::PoppedOut);
+    let own = Page::new("own", b.window_of("sample.files").unwrap(), &b.cx).frame();
+    assert!(
+        own.left() > main.left() + px(200.0) && own.top() > main.top() + px(150.0),
+        "{main:?} {own:?}"
+    );
+    b.put("sample.files", Place::Docked);
+    holds_over(&b, "title-sample.files", "panel-sample.counter", "guide-left");
+    let mut cx = VisualTestContext::from_window(b.page.window(), &b.cx);
+    let key = b.cx.read(Modifiers::secondary_key);
+    cx.simulate_modifiers_change(key);
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(!b.page.shows("guide-left") && !b.page.shows("shade"));
+    let at = cx.update(|window, _| window.mouse_position());
+    cx.simulate_mouse_up(at, MouseButton::Left, key);
+    b.cx.run_until_parked();
+    assert_eq!(b.place("sample.files"), Place::PoppedOut);
+}
+
+#[gpui::test]
+fn a_double_click_with_the_key_gives_a_panel_its_window(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let twice = |key: Modifiers| {
+        let at = b.page.bounds("name-sample.files").unwrap().center();
+        let mut cx = VisualTestContext::from_window(b.page.window(), &b.cx);
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: key,
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: key,
+                click_count,
+            });
+        }
+        b.cx.run_until_parked();
+        b.place("sample.files")
+    };
+    assert_eq!(twice(Modifiers::default()), Place::Docked, "a plain one does nothing");
+    assert_eq!(twice(b.cx.read(Modifiers::secondary_key)), Place::PoppedOut);
 }
 
 /// The person works in the window of a panel. A message for the window of its dock is seen from there, and one for another window isn't.

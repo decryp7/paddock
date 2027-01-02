@@ -58,6 +58,6 @@ fn tell(problem: Option<&str>, cx: &mut App) {
         return notices::resolve(CAUSE, cx);
     };
     let title = t("log-not-written-title").to_string();
-    let new = NewNotice::new(CAUSE, "app", NoticeSeverity::Warning, title, NoticeScope::App);
+    let new = NewNotice::new(CAUSE, notices::PROGRAM, NoticeSeverity::Warning, title, NoticeScope::App);
     notices::post(new.until_over().body(t("log-not-written").replace("{why}", why)), cx);
 }
