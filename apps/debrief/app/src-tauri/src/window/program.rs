@@ -204,7 +204,7 @@ pub(super) fn last_work(follows: Follows, cx: &App) -> LastWork {
         })),
         if_ends: Some(Box::new(move |out, cx| {
             // Nothing starts any more from files that are being replaced, until this process has gone.
-            std::mem::forget(shut);
+            drop(shut);
             match out {
                 // Each start finds the same, so each way out leaves the same.
                 Out::Quit | Out::Restart | Out::RestartToUpdate | Out::RestartForSafeMode | Out::SystemEnds => {
