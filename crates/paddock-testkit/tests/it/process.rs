@@ -500,6 +500,23 @@ fn a_childs_git_reads_the_gitconfig_of_the_home_it_is_given() {
     );
 }
 
+/// A program that a test starts is younger than the folders which the test made for it. So the kit tells it when the test started.
+#[test]
+fn a_child_knows_when_its_test_started() {
+    use paddock_env::test_own::{STARTED_VAR, TestStart};
+    let command = TestCommand::new("git");
+    let told = command
+        .get_envs()
+        .find(|(name, _)| *name == STARTED_VAR)
+        .and_then(|(_, value)| value?.to_str().map(str::to_string));
+    assert!(told.is_some());
+    assert_eq!(
+        told,
+        TestStart::of(None).handed_on(),
+        "the start of this very program"
+    );
+}
+
 /// `GIT_CONFIG_NOSYSTEM` hides the system config, where the CI image and the local Linux container name `safe.directory`; the
 /// private config names it, so a child's git still works in a checkout another user owns (a mounted worktree in the container).
 #[test]

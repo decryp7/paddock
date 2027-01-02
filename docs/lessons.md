@@ -368,7 +368,7 @@ that enforces it ([conformance-proposal.md](conformance-proposal.md)).
   order, never durations. Promptness is counted in work (items after the cancel, `CANCEL_CHECK_ITEMS`), not in
   milliseconds; "gone" is waited for on an event (exit status, a closed pipe), not polled against a stopwatch. A real
   wall-clock limit in a test is only a hang guard (seconds to minutes, failing with a message), never the assertion. The
-  conformance check C30 (plan shared-next, "Wall-clock assertions") flags the pattern.
+  conformance check C201 refuses clock reads in the folders it names.
 
 ## IPC (Paddock X13, 2026-10-25)
 - Fuzz every decoder, also for round trips: a minute of fuzzing the frame codec found that a JSON number carried as text

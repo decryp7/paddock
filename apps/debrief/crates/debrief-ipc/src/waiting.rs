@@ -22,7 +22,42 @@ pub struct Patience {
     pub tell: Duration,
     /// Threads of the child look around all the time, so a little processor time is no sign of work ([`moved`]).
     pub ticks: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub sooner: Option<Sooner>,
 }
+
+/// For tests: a shorter [`Patience::stall`] that begins when the test has seen that the child hangs, in the call that goes on too. Until then,
+/// and for what comes afterwards, the real one holds, so a slow start on a busy computer is no hang.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Copy)]
+pub struct Sooner(&'static std::sync::Mutex<Option<Duration>>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl Sooner {
+    #[allow(clippy::new_without_default)] // each one is a switch of its own
+    pub fn new() -> Sooner {
+        Sooner(Box::leak(Box::default()))
+    }
+
+    /// From now on the child may stand still for `stall` only; `None`: as long as it really may.
+    pub fn set(self, stall: Option<Duration>) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = stall;
+    }
+
+    fn get(self) -> Option<Duration> {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl PartialEq for Sooner {
+    fn eq(&self, other: &Sooner) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Eq for Sooner {}
 
 impl Default for Patience {
     fn default() -> Patience {
@@ -31,6 +66,8 @@ impl Default for Patience {
             spin: SPIN,
             tell: Duration::from_secs(10),
             ticks: false,
+            #[cfg(any(test, feature = "test-support"))]
+            sooner: None,
         }
     }
 }
@@ -168,6 +205,9 @@ pub struct Working {
     /// What came from the plugin for this call: pieces of its answer, and questions of its own.
     came: u64,
     last: Instant,
+    /// The switch, until it was used.
+    #[cfg(any(test, feature = "test-support"))]
+    sooner: Option<(Sooner, Duration)>,
 }
 
 impl Working {
@@ -181,6 +221,8 @@ impl Working {
             looked: Instant::now(),
             came: 0,
             last: Instant::now(),
+            #[cfg(any(test, feature = "test-support"))]
+            sooner: patience.sooner.map(|sooner| (sooner, patience.spin)),
         }
     }
 
@@ -201,6 +243,8 @@ impl Working {
 
     /// Looks at the process when it is time to, and says why the call should be given up.
     pub fn stuck(&mut self) -> Option<Stuck> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.becomes_impatient();
         let (passed, gap) = (self.looked.elapsed(), self.watch.sample_interval());
         if passed < gap {
             return None;
@@ -208,6 +252,16 @@ impl Working {
         self.looked = Instant::now();
         // A computer that slept was not watched for that long.
         self.look(passed.min(gap * 2), self.process.and_then(paddock_proc::tree_progress))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn becomes_impatient(&mut self) {
+        let Some((stall, spin)) = self.sooner.and_then(|(sooner, spin)| Some((sooner.get()?, spin))) else {
+            return;
+        };
+        self.sooner = None;
+        self.watch = HangWatch::new(stall, 0).spinning_processor(spin);
+        self.looked = Instant::now();
     }
 
     fn look(&mut self, passed: Duration, seen: Option<Progress>) -> Option<Stuck> {
@@ -281,6 +335,31 @@ mod tests {
             None,
             "it can be seen every 4 minutes, and works"
         );
+    }
+
+    /// A test shortens the patience of a call that goes on, and that of the next call is the real one again.
+    #[test]
+    fn a_test_becomes_impatient_when_it_has_seen_the_hang() {
+        let sooner = Sooner::new();
+        let patience = Patience {
+            sooner: Some(sooner),
+            ..Patience::default()
+        };
+        let still = |working: &mut Working, seconds: u64| {
+            working.becomes_impatient();
+            let sight = Progress {
+                cpu_micros: 7,
+                io_bytes: 7,
+            };
+            (1..=seconds).find_map(|_| working.look(SECOND, Some(sight)))
+        };
+        let mut working = Working::on(std::process::id(), patience);
+        assert_eq!(still(&mut working, 200), None, "nobody has seen a hang");
+        sooner.set(Some(2 * SECOND));
+        assert_eq!(still(&mut working, 10), Some(Stuck::Still(2 * SECOND)), "in the same call");
+        sooner.set(None);
+        let mut next = Working::on(std::process::id(), patience);
+        assert_eq!(still(&mut next, 200), None, "the next call");
     }
 
     /// A child with threads that only look around: what they use is not taken for work, and nothing that is work is missed.

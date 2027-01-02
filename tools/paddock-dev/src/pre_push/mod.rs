@@ -20,7 +20,7 @@
 //!
 //! One table at the end: what ran, what was skipped and why, what could not be measured (ER-33: never a pass), and for each
 //! failure one line with its cause and the next step. Exit 0 all passed, accepted or skipped; 5 something failed; 6 only "not
-//! measured" (a gate that could not run, was ended by its watchdog as stuck, or cut off by the row cap or by a timeout blocks the push); 7 a check is broken
+//! measured" (a gate that could not run, was ended as hung, or cut off by the row cap or by a timeout blocks the push); 7 a check is broken
 //! (beats 5 and 6); 130 the person stopped it (a second Ctrl+C stops at once). The gates the table does not run but CI does are
 //! listed under it ([`gates::NOT_RUN`]). One named override exists so nobody reaches for `LEFTHOOK=0`:
 //! `PADDOCK_ACCEPT_NOT_MEASURED=<full row ids>` (or `--accept-not-measured`) lets those not-measured rows pass the push; it is
@@ -32,10 +32,8 @@
 
 pub mod agent_guard;
 pub mod budget;
-pub mod history;
 pub mod progress;
 pub mod stacks;
-pub mod stall;
 pub mod watchdog;
 pub mod xwin_env;
 
@@ -70,9 +68,7 @@ use crate::worktree::git::{Folder, Repo};
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, run_all_detailed};
 use gates::{Change, Facts};
-use paddock_ci_config::settings::{
-    PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_BASE_REF, PADDOCK_GATE_WATCHDOG, PADDOCK_PLAN_SELECTION, PADDOCK_PREPUSH_WORKTREES,
-};
+use paddock_ci_config::settings::{PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_BASE_REF, PADDOCK_PLAN_SELECTION, PADDOCK_PREPUSH_WORKTREES};
 use paddock_cli::{CliError, Exit, Outcome, Report};
 use paddock_env::{There, there, winpath};
 use paddock_repo_graph::GitHistory;
@@ -687,9 +683,6 @@ fn command_in(
             root.clone()
         }
     };
-    // A value of PADDOCK_GATE_WATCHDOG that is not one of the choices is an error before anything runs (a typo must not read as report-only).
-    let watchdog_mode = stall::Mode::from_env(env.get(PADDOCK_GATE_WATCHDOG.name).map(String::as_str))
-        .map_err(|why| CliError::usage(why).with_hint("Set it to `enforce` or `report`, or unset it."))?;
     let real = RealExec {
         root: work.clone(),
         env: env.clone(),
@@ -706,11 +699,6 @@ fn command_in(
         },
         stop: Arc::clone(&stop),
         wrapper,
-        watchdog: Arc::new(stall::StallWatchdog::new(
-            watchdog_mode,
-            stall::GAP,
-            Some(Arc::new(history::History::new(state.join("step-history.jsonl")))),
-        )),
         row_cap: ROW_CAP,
         folder_limit: ROW_CAP + crate::run_step::CAP_GRACE,
         state: state.clone(),
@@ -861,7 +849,7 @@ fn command_in(
     // Every row starts at once (user decisions 606, 652): the operating system shares the machine, the load is logged.
     let n = crate::fan_out::one_per_item(planned.len());
     let head = format!(
-        "pre-push: base {} ({}), {} commit(s) beyond it; {} changed file(s); {} gate(s), all started at once (1-minute load {} at the start); no total budget: each row has a cap of {} min on its own run time, counted from when it starts running, stacks logged before a step is ended; watchdog: {} (waiting for a build folder that another push uses is reported apart and never run time); logs in {}\n{}",
+        "pre-push: base {} ({}), {} commit(s) beyond it; {} changed file(s); {} gate(s), all started at once (1-minute load {} at the start); no total budget: each row has a cap of {} min on its own run time, counted from when it starts running, stacks logged before a step is ended (waiting for a build folder that another push uses is reported apart and never run time); logs in {}\n{}",
         base,
         base_why,
         commit_count(&root, &base, pushed.first().map_or("HEAD", String::as_str)),
@@ -869,7 +857,6 @@ fn command_in(
         n,
         load.map_or("unknown".to_string(), |l| format!("{l:.1}")),
         ROW_CAP.as_secs() / 60,
-        real.watchdog.name(),
         real.logs.display(),
         notes.iter().map(|n| format!("pre-push: {n}")).collect::<Vec<_>>().join("\n")
     );
@@ -1859,7 +1846,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
     }
     // Which guard ended a step, in the summary (ER-27): a row that is not measured because its step was stopped says by what.
     text.push_str(&if ended.is_empty() {
-        "guards: no step was ended by the watchdog or the row cap\n".to_string()
+        "guards: no step was ended by the hang detector or the row cap\n".to_string()
     } else {
         format!("guards: {} step(s) ended by a guard: {}\n", ended.len(), ended.join("; "))
     });

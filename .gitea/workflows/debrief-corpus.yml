@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # The paddock-ci image: ./dev (the schedule-skip step) runs there.
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     outputs:
       run: ${{ steps.plan.outputs.run }}
     defaults:
@@ -158,7 +158,7 @@ jobs:
 
       - name: EVTX-ATTACK-SAMPLES through the EVTX importer
         run: |
-          ../../dev ci step --name "EVTX samples through the importer" --kind test -- cargo nextest run --profile bench -p debrief-plugins --run-ignored only -E 'test(every_real_world_evtx_file_imports)' --no-tests=fail
+          ../../dev ci step --name "EVTX samples through the importer" --kind test -- cargo nextest run --locked --profile bench -p debrief-plugins --run-ignored only -E 'test(every_real_world_evtx_file_imports)' --no-tests=fail
 
       # The programs of the steps above, for `./dev runs log --program`: the last step, always.
       - uses: ./.gitea/actions/job-record

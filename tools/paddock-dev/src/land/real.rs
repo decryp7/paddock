@@ -18,6 +18,7 @@ use super::{
     CiState, Faults, Front, Gates, Held, Merge, NoRun, Numbering, Ports, RecordStart, Released, Rule54, RunWait, Until, preflight,
 };
 use crate::ci_runs::client::{Client, RunInfo};
+use crate::ci_runs::nightly_hold::{Change, Hold, Nightly, Unread};
 use crate::ci_runs::{rule54, verdict};
 use crate::ci_tool::build_limits;
 use crate::git_ask;
@@ -636,6 +637,18 @@ impl Real {
         self.tree = Some((head, bin.clone(), hash.clone()));
         self.used(format!("the merged tree's tool {hash} ({})", bin.display()));
         Ok(bin)
+    }
+
+    /// What the newest `night` says to the landing of `head`.
+    fn held_by(&mut self, night: Result<Option<Nightly>, Unread>, main: &str, head: &str) -> Held {
+        match crate::ci_runs::nightly_hold_of(night, &self.root, Some(&Change { main, head })) {
+            Hold::Clear(seen) => {
+                self.notes.push(format!("nightly hold: {seen}"));
+                Held::Landable
+            }
+            hold @ Hold::Held { .. } => Held::Refused(hold.line()),
+            hold @ Hold::NotMeasured(_) => Held::NotHeld(hold.line()),
+        }
     }
 
     /// Runs the merged tree's own tool (decision 766 a).
@@ -1450,16 +1463,9 @@ impl Ports for Real {
         held_of(ran.code, ran.why("ci landing-held"))
     }
 
-    fn nightly_hold(&mut self) -> Held {
-        use crate::ci_runs::nightly_hold::Hold;
-        match crate::ci_runs::landing_nightly_hold(&self.server, &self.repo, &self.root) {
-            Hold::Clear(seen) => {
-                self.notes.push(format!("nightly hold: {seen}"));
-                Held::Landable
-            }
-            hold @ Hold::Held { .. } => Held::Refused(hold.line()),
-            hold @ Hold::NotMeasured(_) => Held::NotHeld(hold.line()),
-        }
+    fn nightly_hold(&mut self, main: &str, head: &str) -> Held {
+        let night = crate::ci_runs::landing_night(&self.server, &self.repo, &self.root);
+        self.held_by(night, main, head)
     }
 
     fn push_main(&mut self, head: &str, _old_main: &str) -> Result<(), String> {
@@ -1917,6 +1923,33 @@ mod tests {
         );
         assert!(slot_dir.join("saved-during-the-wait.txt").try_exists().unwrap());
         assert!(p.slot.is_none(), "the lock is let go");
+    }
+
+    /// Main never loses a commit to a landing: whoever landed in between stays, and the landing says why it stopped.
+    #[test]
+    fn a_push_that_would_take_a_commit_off_main_is_refused() {
+        let d = repo();
+        let (dir, logs) = (d.path(), tempfile::tempdir().unwrap());
+        let origin = tempfile::tempdir().unwrap();
+        git_in(origin.path(), &["init", "--quiet", "--bare"]);
+        git_in(dir, &["config", "remote.origin.url", origin.path().to_str().unwrap()]);
+        let main_is = || git_in(origin.path(), &["rev-parse", "refs/heads/main"]);
+        let mut p = ports_at(dir, logs.path());
+        let (base, moved) = (git_in(dir, &["rev-parse", "main~1"]), git_in(dir, &["rev-parse", "main"]));
+        // Premise: what only moves main on goes through.
+        assert_eq!((p.push_main(&base, ""), main_is()), (Ok(()), base.clone()));
+        assert_eq!((p.push_main(&moved, &base), main_is()), (Ok(()), moved.clone()));
+        let branch = git_in(dir, &["rev-parse", "fix/x"]);
+        let why = p.push_main(&branch, &moved).unwrap_err();
+        assert!(why.contains(&format!("the server has {moved}")), "{why}");
+        // Refused for this reason, and not because the server wasn't there: git's own word, in the log that the message names.
+        let logged: Vec<String> = std::fs::read_dir(logs.path())
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .filter(|text| text.contains("non-fast-forward"))
+            .collect();
+        assert_eq!(logged.len(), 1, "{why}");
+        assert_eq!(main_is(), moved);
     }
 
     #[cfg(unix)]
@@ -2520,6 +2553,18 @@ mod tests {
         // A commit that cannot be read is an error, never "no apps".
         let bare = repo();
         assert!(apps_on_main(bare.path()).unwrap_err().contains("origin/main"));
+    }
+
+    /// Debrief is red in the night: the branch that changes Debrief is refused, and the foundation's may land.
+    #[test]
+    fn an_apps_red_night_refuses_only_the_branches_that_change_it() {
+        let (dir, night) = crate::ci_runs::nightly_hold::tests::debrief_is_red();
+        let logs = tempfile::tempdir().unwrap();
+        let mut p = ports_at(dir.path(), logs.path());
+        let mut of = |head: &str| p.held_by(Ok(Some(night.clone())), "main", head);
+        assert!(matches!(of("debrief"), Held::Refused(why) if why.contains("app debrief")));
+        assert_eq!(of("foundation"), Held::Landable);
+        assert_eq!(of("merged"), Held::Landable);
     }
 
     /// Item 3 through the real path: the numbers another branch took are read live from the real remote with the existing bulk reader, so a

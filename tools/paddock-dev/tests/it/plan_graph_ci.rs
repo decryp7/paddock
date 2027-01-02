@@ -212,6 +212,55 @@ fn the_plan_job_log_and_outputs_under_the_graph_planner() {
     );
 }
 
+/// A tag asks for real Windows (roadmap 2144). This fixture has no `hostTests`, so nothing narrows the Mac: only the missing Windows jobs say that
+/// a whole run by hand isn't full.
+#[test]
+fn a_whole_run_without_windows_is_complete_but_not_full_for_a_tag() {
+    let scope = |more: &[(&str, &str)]| {
+        let more = [&[("PLAN_BASE", "")], more].concat();
+        let (got, said) = plan_job_with(&[("docs/readme.md", "# readme, edited\n")], &more);
+        let declared = paddock_dev::run_scope::read(&said).expect(&said).unwrap();
+        let windows = got["outputs"]["crate_legs"].as_str().unwrap().contains("windows-latest");
+        assert!(declared.need_whole && declared.complete().is_ok(), "{said}");
+        (windows, declared.ran.os_full)
+    };
+    assert_eq!(scope(&[]), (false, false), "by day");
+    assert_eq!(scope(&[("PLAN_FULL_OS", "true")]), (true, true), "the same run with every system");
+}
+
+/// The run on real Windows after a landing (roadmap 2144) has legs there only, and its line names Windows: nobody takes it for a complete run. The
+/// server knows no run of main yet, so the run tests everything on it.
+#[test]
+fn a_run_after_a_landing_has_windows_only_and_is_never_complete() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        crate::ci_dispatch_landing::serve(listener, |_, _| {
+            ("200 OK", json!({"total_count": 0, "workflow_runs": []}).to_string())
+        });
+    });
+    let more = [
+        ("PLAN_BASE", ""),
+        ("PLAN_WINDOWS", "true"),
+        ("PLAN_TOKEN", "none"),
+        ("GITHUB_SERVER_URL", &server),
+        ("GITHUB_REPOSITORY", "t/r"),
+    ];
+    let (got, said) = plan_job_with(&[("docs/readme.md", "# readme, edited\n")], &more);
+    let declared = paddock_dev::run_scope::read(&said).expect(&said).unwrap();
+    assert_eq!(declared.os.as_deref(), Some("windows"), "{said}");
+    let refused = declared.complete().unwrap_err();
+    assert!(refused.contains("(windows)") && declared.lands().is_err(), "{said}");
+    assert!(!declared.ran.os_full && !declared.need.os_full, "{said}");
+    let legs: Vec<Value> = serde_json::from_str(got["outputs"]["crate_legs"].as_str().unwrap()).unwrap();
+    assert!(!legs.is_empty() && legs.iter().all(|l| l["os"] == "windows-latest"), "{legs:?}");
+    assert_eq!(got["outputs"]["rerun_jobs"], r#"["crate","paddock-dev"]"#, "{said}");
+    assert!(
+        said.contains("no green run on real Windows among main's newest runs: everything"),
+        "{said}"
+    );
+}
+
 /// The plan job itself reads which tests failed in the run that it is given, and a leg gets them in a field of its own (roadmap 1994). All else
 /// is as without that run, the declared scope too: a run is judged by the whole leg, never by what went first.
 #[test]
@@ -290,6 +339,79 @@ fn the_plan_job_puts_the_tests_that_failed_last_into_their_leg_and_changes_nothi
     assert_eq!((&lost["code"], &lost["outputs"]), (&json!(0), &plain["outputs"]));
     let said = lost["log"].to_string();
     assert!(said.contains("which tests failed last is not known"), "{said}");
+}
+
+/// A project or an app that no job tests made the run green and "complete". The plan job refuses it now and names it, also when it can't
+/// read the graph and plans everything.
+#[test]
+fn the_plan_job_is_red_for_a_project_or_an_app_that_nobody_tests() {
+    let inputs =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/rules/extra/docs/repo-graph.toml")).unwrap();
+    let more = |line: &str| format!("{inputs}\n[[project]]\nid = \"pictures\"\n{line}\n");
+    let (silent, said, half) = (
+        more("folder = \"pictures\""),
+        more("folder = \"pictures\"\nno_job = \"nobody builds them\""),
+        more(""),
+    );
+    let declared = |text: &'static str| ("docs/repo-graph.toml", text);
+    let (silent, said, half) = (leak(silent), leak(said), leak(half));
+    // An unknown field of `graph`: the contract is read, the graph of the repository is not.
+    let no_graph = (
+        "apps/x/paddock.ci.json",
+        r#"{"cargo": ".", "checks": ["true"], "graph": {"wrong": 1}}"#,
+    );
+    let bare = ("apps/y/paddock.ci.json", r#"{"$comment": "docs only"}"#);
+    let both = ("apps/y/paddock.ci.json", r#"{"noJob": "docs only", "checks": ["true"]}"#);
+    for (what, edit, word) in [
+        (
+            "a project",
+            vec![declared(silent)],
+            Some("the project pictures of docs/repo-graph.toml has no CI job"),
+        ),
+        ("a project with its reason", vec![declared(said)], None),
+        (
+            "a project, and no graph",
+            vec![declared(silent), no_graph],
+            Some("the project pictures of docs/repo-graph.toml has no CI job"),
+        ),
+        ("no graph", vec![no_graph], None),
+        (
+            "projects that can't be read",
+            vec![declared(half)],
+            Some("docs/repo-graph.toml: project \"pictures\" has no folder"),
+        ),
+        (
+            "a ci.yml that can't be read",
+            vec![(".gitea/workflows/ci.yml", "jobs:\n")],
+            Some("which projects a CI job tests is not known"),
+        ),
+        ("an app with a comment only", vec![bare], Some("the app y gives CI nothing to run")),
+        ("an app with a reason and with CI", vec![both], Some("the app y has CI, so noJob")),
+    ] {
+        let (got, all) = plan_job_with(&edit, &[]);
+        assert_eq!(got["code"] == json!(0), word.is_none(), "{what}: {all}");
+        assert!(all.contains(word.unwrap_or("planner: graph")), "{what}: {all}");
+        if edit.contains(&no_graph) && word.is_none() {
+            assert!(all.contains("the repository graph could not be read"), "{what}: {all}");
+        }
+    }
+}
+
+fn leak(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+/// The push of a branch is planned with main's tool, which doesn't know a job that the branch adds: that plan stays as it is.
+#[test]
+fn the_plan_of_a_push_says_nothing_of_a_project_without_a_job() {
+    let (_keep, root) = fixture();
+    let inputs = root.join("docs/repo-graph.toml");
+    let text = std::fs::read_to_string(&inputs).unwrap();
+    std::fs::write(&inputs, format!("{text}\n[[project]]\nid = \"pictures\"\nfolder = \"pictures\"\n")).unwrap();
+    crate::golden::git(&root, &["commit", "-qam", "a project that this tool doesn't know"]);
+    let mut program = crate::dev_bin::command();
+    let out = program.args(["plan", "HEAD~1"]).current_dir(&root).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
 }
 
 /// What `./dev plan --files <file>` (the plain plan, not the plan job) answers for one uncommitted new file of the fixture.

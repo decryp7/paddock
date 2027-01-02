@@ -345,7 +345,7 @@ pub(crate) struct Inner {
     /// The time window later imports read (ADR 0047).
     pub(crate) import_window: RwLock<debrief_core::ingest::ImportWindow>,
     /// Held by whatever rewrites the catalog (an import, compaction, positions, removal).
-    pub(crate) write_lock: Arc<Mutex<()>>,
+    pub(crate) write_lock: Arc<turns::WriteLock>,
     /// Held by the heavy DuckDB work that must not share the memory limit: an import's compaction and ordering, and the
     /// catalogue's per-source aggregate, so the catalogue never starves the ordering of the memory limit.
     pub(crate) heavy: Arc<Mutex<()>>,
@@ -646,10 +646,7 @@ impl Inner {
     /// `aside_*` tables and the old segment files on disk, so [`Inner::restore_aside`] can bring them back.
     pub(crate) fn set_aside_events(&self) -> StoreResult<Aside> {
         let conn = self.conn()?;
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.write_lock.hold();
         let files = writer::segment_names(&conn).map_err(|e| engine(format!("{e:#}")))?;
         let mut sql = String::from("BEGIN TRANSACTION;");
         for t in ASIDE_TABLES {
@@ -695,10 +692,7 @@ impl Inner {
     /// The new import did not complete: removes what it wrote and puts the kept rows and files back.
     pub(crate) fn restore_aside(&self, aside: Aside) -> StoreResult<()> {
         let conn = self.conn()?;
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.write_lock.hold();
         let new_files = writer::segment_names(&conn).map_err(|e| engine(format!("{e:#}")))?;
         let mut sql = String::from("BEGIN TRANSACTION;");
         for t in ASIDE_TABLES {
@@ -728,10 +722,7 @@ impl Inner {
     /// refreshed and the segment files deleted (or moved to `trash` while a reader holds them).
     pub(crate) fn forget_events(&self) -> StoreResult<()> {
         let conn = self.conn()?;
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.write_lock.hold();
         let files = writer::segment_names(&conn).map_err(|e| engine(format!("{e:#}")))?;
         conn.execute_batch(
             "BEGIN TRANSACTION; DELETE FROM segments; DELETE FROM segment_fields; DELETE FROM segment_blocks; DELETE FROM writers; DELETE FROM counts; DELETE FROM ord; DELETE FROM diagnostics; DELETE FROM tail_offsets; DELETE FROM source_encodings; DELETE FROM source_fingerprints; DELETE FROM sources; COMMIT;",
@@ -817,10 +808,7 @@ impl Inner {
             jitter: Some(self.import_jitter.load(Ordering::Relaxed)).filter(|s| *s != 0),
             ..StreamOptions::default()
         };
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.write_lock.hold();
         let sink = writer::SegmentSink::new(
             conn.try_clone().map_err(engine)?,
             &self.dir,
@@ -1104,7 +1092,7 @@ impl DuckStore {
             }
         };
         let parsers = Arc::new(parsers);
-        let write_lock = Arc::new(Mutex::new(()));
+        let write_lock = Arc::new(turns::WriteLock::default());
         let heavy = Arc::new(Mutex::new(()));
         let bulk_import = Arc::new(AtomicBool::new(false));
         // Bumped by every change of the data; the background loops look at the database only when it moved.
@@ -1220,10 +1208,7 @@ impl DuckStore {
     /// events again through the one guarded path when segments were rewritten (as the Store pane's Compact does).
     pub fn compact(&self) -> StoreResult<Compaction> {
         self.idle()?;
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.inner.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.inner.write_lock.hold();
         let conn = self.inner.conn()?;
         let c = compact::compact(&conn, &self.inner.dir, &self.inner.layout()).map_err(|e| engine(format!("{e:#}")))?;
         let notice = if c.replaced > 0 { self.inner.reorder(&conn) } else { None };
@@ -1375,10 +1360,7 @@ impl Ingest for DuckStore {
         let Some(path) = path else {
             return Err(StoreError::NotFound(format!("source {id}")));
         };
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.inner.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.inner.write_lock.hold();
         // The view hides the source's rows at once; compaction rewrites its segments.
         for sql in [
             "DELETE FROM diagnostics WHERE source = ?",
@@ -1459,10 +1441,7 @@ impl DuckStore {
     /// that time is for this import.
     pub(crate) fn refresh_as(&self, importing: Importing, changed: &[PathBuf]) -> StoreResult<ImportSession> {
         {
-            let _writing = debrief_core::wait_log::lock_watched(
-                &self.inner.write_lock,
-                "store write lock (held by the catalogue, the indexer or another write)",
-            );
+            let _writing = self.inner.write_lock.hold();
             let conn = self.inner.conn()?;
             let mut gone = Vec::new();
             for p in changed {

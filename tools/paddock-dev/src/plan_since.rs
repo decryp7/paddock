@@ -27,7 +27,7 @@ use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::plan_gitea::workflow_jobs;
 use crate::run_scope::ExpectedMap;
-use paddock_ci_config::jobs::{PROJECT_OUTPUTS, WORKSPACE_JOBS};
+use paddock_ci_config::jobs::{PROJECT_OUTPUTS, SETUP_WINDOWS_JOB, SETUP_WINDOWS_OUTPUT, WORKSPACE_JOBS};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,8 +51,7 @@ pub const FIRST_STEP: &str = "Failed last time";
 /// coverage floor) ran after them and passed; otherwise the job is not measured (run 9001: the floor never ran after the FLAKY
 /// test, ER-33). `composite`: the step is a composite action that runs
 /// several commands and names each failed one in an `::error::failed (exit N): <command>` line (app-gates), so every such line
-/// must be a nextest run. Debrief's `Memory budget` is `continue-on-error` (it never fails the job, but the API may list it as
-/// failed). A failed `No temp folders left behind` check is not listed: the leaked folder may be
+/// must be a nextest run. A failed `No temp folders left behind` check is not listed: the leaked folder may be
 /// any test's, not only a failed one's, so the whole job reruns (run 7961 failed both steps and reruns whole).
 pub const TEST_STEPS: &[(&str, &str, &[&str], bool, StepFilter)] = &[
     (
@@ -816,6 +815,8 @@ impl SincePlan {
                 (output.to_string(), on.to_string())
             })
             .collect();
+        // Switched on by hand here: how much a rerun tests says nothing about whether this job failed.
+        out.push((SETUP_WINDOWS_OUTPUT.into(), keys.contains(SETUP_WINDOWS_JOB).to_string()));
         let mut app_legs: Vec<Value> = Vec::new();
         for r in self.reruns.iter().filter(|r| r.key.as_deref() == Some("app")) {
             let matches = |l: &Value| {
@@ -1511,6 +1512,45 @@ mod tests {
         );
     }
 
+    /// Its switch says that the run tests everything; a rerun of failures is none, so the plan switches it on for itself.
+    #[test]
+    fn the_failed_tests_of_the_windows_set_up_program_run_again_and_else_they_stay_off() {
+        let expected = ExpectedMap::from([
+            ("paddock-setup Windows tests".to_string(), {
+                crate::run_scope::Expected {
+                    job: SETUP_WINDOWS_JOB.into(),
+                    projects: ["crates".to_string()].into(),
+                    ..Default::default()
+                }
+            }),
+            ("crate (macos-latest)".to_string(), {
+                crate::run_scope::Expected {
+                    job: "crate".into(),
+                    projects: ["crates".to_string()].into(),
+                    ..Default::default()
+                }
+            }),
+        ]);
+        let again = |name: &str| -> BTreeMap<String, String> {
+            let failed = RunJob {
+                id: 7,
+                name: name.into(),
+                outcome: JobOutcome::Failed,
+                failed_steps: vec![],
+            };
+            let plan = SincePlan {
+                expected: expected.clone(),
+                ..plan_of(vec![classify(&failed, Ok("no header\n"), "ci.yml", &expected)])
+            };
+            plan.ci_outputs(&[], &mut |_| {}).into_iter().collect()
+        };
+        let out = again("paddock-setup Windows tests");
+        assert_eq!(out["rerun_jobs"], "[\"setup-windows-tests\"]");
+        assert_eq!((out["crates"].as_str(), out[SETUP_WINDOWS_OUTPUT].as_str()), ("true", "true"));
+        let other = again("crate (macos-latest)");
+        assert_eq!((other["crates"].as_str(), other[SETUP_WINDOWS_OUTPUT].as_str()), ("true", "false"));
+    }
+
     #[test]
     fn a_failed_paddock_dev_linux_partition_reruns_only_that_partition() {
         // The same scope-line path as the crate job's: `paddock-dev (ubuntu-latest, 2/3)` keeps its os, label and extras; the other two
@@ -1579,7 +1619,15 @@ mod tests {
         };
         let names: Vec<&str> = apps.iter().map(|(a, _)| *a).collect();
         let kinds: BTreeMap<&str, Vec<&str>> = names.iter().map(|a| (*a, vec!["rust"])).collect();
-        crate::plan_ci::matrix(&json!({"all": true, "apps": names, "kinds": kinds}), &graph, Default::default()).unwrap()
+        crate::plan_ci::matrix(
+            &json!({"all": true, "apps": names, "kinds": kinds}),
+            &graph,
+            crate::plan_ci::MatrixOpts {
+                systems: crate::plan_ci::Systems::All,
+                ..Default::default()
+            },
+        )
+        .unwrap()
     }
 
     #[test]

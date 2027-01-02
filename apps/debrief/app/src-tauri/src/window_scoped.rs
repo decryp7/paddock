@@ -5,7 +5,7 @@
 //! clean up after itself.
 //!
 //! Window operations themselves (closing a window's pop-outs and browser) stay in
-//! [`crate::windows::destroyed`]: they run on the main thread before the state hooks.
+//! [`crate::window_manager::gone`]: they run on the main thread before the state hooks.
 
 use crate::app::App;
 use std::sync::{Arc, RwLock};

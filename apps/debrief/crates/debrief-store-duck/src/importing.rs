@@ -126,7 +126,7 @@ mod tests {
         let (store, logs) = with_two_logs(&dir);
         let before = ids(&store);
         std::fs::rename(logs.join("b.log"), logs.join("renamed.log")).unwrap();
-        let writing = lock(&store.inner.write_lock);
+        let writing = store.inner.write_lock.hold();
         let session = store.reload().unwrap();
         session.cancel();
         drop(writing);
@@ -139,7 +139,7 @@ mod tests {
     #[track_caller]
     fn cancelled_while_it_waits_to_write(store: &DuckStore, begin: impl FnOnce() -> StoreResult<ImportSession> + Send) -> ImportReport {
         std::thread::scope(|s| {
-            let writing = lock(&store.inner.write_lock);
+            let writing = store.inner.write_lock.hold();
             let begun = s.spawn(begin);
             let taken = paddock_testkit::poll_for(paddock_testkit::HANG_GUARD, || store.inner.is_importing().then_some(()));
             store.progress().cancel();

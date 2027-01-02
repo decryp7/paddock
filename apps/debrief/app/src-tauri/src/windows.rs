@@ -9,6 +9,7 @@
 //! worker) and stops its live tail.
 
 use crate::app::App;
+use crate::desk::Gone;
 use crate::engine::{Engine, Host};
 use crate::live::LiveSlot;
 use crate::profile::ProfileDoc;
@@ -236,9 +237,9 @@ impl Windows {
         Ok(state)
     }
 
-    /// Forgets a window (it was destroyed). Its workspace is freed once no
-    /// command still runs on it.
-    pub fn remove(&self, label: &str) -> Option<Arc<WindowState>> {
+    /// Forgets a window that is gone. Its workspace is freed once no command still runs on it. Where its session stays, its scratch store
+    /// stays too, because the session names it: while Debrief quits, and when the window could not be made.
+    pub fn remove(&self, label: &str, why: Gone) -> Option<Arc<WindowState>> {
         crate::sync::lock(&self.closed).insert(label.to_string());
         let mut focused = crate::sync::lock(&self.focused);
         if focused.as_deref() == Some(label) {
@@ -246,8 +247,7 @@ impl Windows {
         }
         let removed = crate::sync::write(&self.map).remove(label);
         if let Some(w) = &removed {
-            // Quitting keeps scratch stores for the session; closing a window deletes them.
-            w.shutdown(self.exiting());
+            w.shutdown(self.exiting() || why == Gone::NotMade);
             log::info!("Window workspace freed");
         }
         removed
@@ -450,11 +450,11 @@ pub(crate) mod tests {
         // Closing frees the state (no other owner), and the label stays closed.
         let weak = Arc::downgrade(&second);
         drop(second);
-        assert!(windows.remove("w-2").is_some());
+        assert!(windows.remove("w-2", Gone::Closed).is_some());
         assert!(weak.upgrade().is_none(), "the workspace was freed");
         assert!(windows.last_focused().is_none());
         assert!(windows.get_or_create("w-2").err().unwrap().to_string().contains("closed"));
-        assert!(windows.remove("w-2").is_none());
+        assert!(windows.remove("w-2", Gone::Closed).is_none());
         assert_eq!(windows.any().unwrap().label(), MAIN);
         assert!(!windows.exiting());
         windows.set_exiting();
@@ -523,7 +523,7 @@ pub(crate) mod tests {
         }));
         windows.get_or_create(MAIN).unwrap();
         windows.get_or_create("w-2").unwrap();
-        windows.remove("w-2");
+        windows.remove("w-2", Gone::Closed);
         assert_eq!(count.load(Ordering::SeqCst), 1, "closing a window deactivates its plugins");
         windows.shutdown_plugins();
         assert_eq!(count.load(Ordering::SeqCst), 2);

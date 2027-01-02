@@ -20,7 +20,6 @@ fn re(pattern: &str) -> Regex {
 /// What each job of ci.yml runs for: the plan project(s) that make the job run (`apps` = every app leg).
 pub const CI_JOBS: &[(&str, &[&str])] = &[
     ("plan", &["everything"]),
-    ("dev-tool-prebuild", &["paddock-dev"]),
     ("paddock-dev", &["paddock-dev"]),
     ("conformance", &["conformance"]),
     ("tools", &["tools"]),
@@ -28,6 +27,7 @@ pub const CI_JOBS: &[(&str, &[&str])] = &[
     ("crate", &["crates"]),
     ("kit", &["kit"]),
     ("app", &["apps"]),
+    ("setup-windows-tests", &["crates"]),
     ("gitleaks", &["conformance"]),
     // The short checks in one job (C99, audit). The job itself runs on every change (the audit step); its C99 step runs for `c99`, so an edit
     // of it marks that and conformance, as every plan does.

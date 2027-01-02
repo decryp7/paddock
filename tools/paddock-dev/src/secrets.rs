@@ -4,7 +4,8 @@
 //!
 //! gitleaks is only ever given commits, because it reads those whole: the files of a tree, and texts from elsewhere, are put into one first.
 //!
-//! CI searches the whole tree and the branch's commits. A push searches the commits, also what a merge commit adds itself.
+//! CI and a push search the branch's commits, also what a merge commit adds itself, and the finished files: CI all of them, a push those that its
+//! commits changed. Two commits can each add a half that only the finished file shows whole (landing run 15924, roadmap 2170).
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{Ran, ToolCall};
@@ -100,6 +101,17 @@ pub fn parse(report: &str) -> Result<Vec<Found>, String> {
             },
         })
         .collect())
+}
+
+/// Which finished files are searched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Files {
+    /// None, only commits.
+    No,
+    /// Those that the commits of the range changed.
+    Changed,
+    /// Every one: of the range's last commit, or of the commit that is checked out.
+    All,
 }
 
 /// What is searched.
@@ -218,7 +230,7 @@ fn search(
     };
     if let Part::Commits(range) = part {
         shown_whole(root, range)?;
-        no_ignore_file(root, range.rsplit("..").next().filter(|tip| !tip.is_empty()).unwrap_or("HEAD"))?;
+        no_ignore_file(root, tip_of(range))?;
     }
     let action = std::fs::read_to_string(root.join(ACTION)).map_err(|e| format!("{ACTION} could not be read: {e}"))?;
     let version = pinned(&action).ok_or_else(|| format!("{ACTION} names no VERSION="))?;
@@ -309,14 +321,77 @@ fn in_a_folder<T>(look: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, St
     })
 }
 
-/// The findings in the files of the commit that is checked out at `root`.
-fn in_tree(root: &Path, env: &HashMap<String, String>) -> Result<Vec<Found>, String> {
-    no_ignore_file(root, "HEAD")?;
-    let git = crate::worktree::git::git_at(root);
-    let ask = |args: &[&str]| git.text(args).map_err(|e| format!("the tree could not be read: {e}"));
-    let tree = ask(&[REAL, "rev-parse", "--verify", "HEAD^{tree}"])?;
-    let objects = ask(&["rev-parse", "--path-format=absolute", "--git-path", "objects"])?;
-    let files = format!("M 040000 {} \n", tree.trim());
+/// The last commit of `<base>..<tip>`; as for git, no tip is `HEAD`.
+fn tip_of(range: &str) -> &str {
+    range.rsplit("..").next().filter(|tip| !tip.is_empty()).unwrap_or("HEAD")
+}
+
+/// The two ends of `<base>..<tip>`, for whoever compares them. A lone commit is no range: it would be both ends, and nothing would differ.
+fn ends_of(range: &str) -> Result<(&str, &str), CliError> {
+    match range.split_once("..") {
+        Some((base, tip)) if !base.is_empty() && !tip.starts_with('.') => Ok((base, tip_of(range))),
+        _ => Err(CliError::usage(format!("`{range}` is no range; write <base>..<tip>."))),
+    }
+}
+
+/// What a search of finished files found, and in how many of them it looked.
+#[derive(Debug, PartialEq, Eq)]
+struct Looked {
+    found: Vec<Found>,
+    files: usize,
+    /// Every file of the commit, not only those that changed.
+    all: bool,
+}
+
+/// The findings in the files of the commit `tip` of the repository at `root`.
+fn in_tree(root: &Path, tip: &str, env: &HashMap<String, String>) -> Result<Looked, String> {
+    no_ignore_file(root, tip)?;
+    let tree = ask(root, &[REAL, "rev-parse", "--verify", &format!("{tip}^{{tree}}")])?;
+    let names = ask(root, &[REAL, "ls-tree", "-r", "-z", "--name-only", tree.trim()])?;
+    Ok(Looked {
+        found: in_files(root, &format!("M 040000 {} \n", tree.trim()), env)?,
+        files: names.split_terminator('\0').count(),
+        all: true,
+    })
+}
+
+/// The findings in the files that differ between `base` and `tip`, each whole, as `tip` holds it. All files instead where the range changes the rules
+/// or the version of gitleaks: they decide about every file.
+fn in_changed(root: &Path, (base, tip): (&str, &str), env: &HashMap<String, String>) -> Result<Looked, String> {
+    no_ignore_file(root, tip)?;
+    let changes = ask(root, &[REAL, "diff-tree", "-r", "-z", "--no-renames", "--diff-filter=d", base, tip])?;
+    // `:<old mode> <new mode> <old id> <new id> <status>`, then the path.
+    let mut words = changes.split_terminator('\0');
+    let (mut files, mut count) = (String::new(), 0);
+    while let Some(change) = words.next() {
+        let of = change.split(' ').collect::<Vec<_>>();
+        let (&[_, mode, _, id, _], Some(path)) = (of.as_slice(), words.next()) else {
+            return Err(format!(
+                "git names the changed files of {base}..{tip} in a form that is not known: {change:?}"
+            ));
+        };
+        if [RULES, ACTION].contains(&path) {
+            return in_tree(root, tip, env);
+        }
+        let path = path.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+        files.push_str(&format!("M {mode} {id} \"{path}\"\n"));
+        count += 1;
+    }
+    Ok(Looked {
+        found: if count == 0 { Vec::new() } else { in_files(root, &files, env)? },
+        files: count,
+        all: false,
+    })
+}
+
+fn ask(root: &Path, args: &[&str]) -> Result<String, String> {
+    let said = crate::worktree::git::git_at(root).text(args);
+    said.map_err(|e| format!("the files could not be read: {e}"))
+}
+
+/// The findings in `files`, lines of `git fast-import` that name objects of the repository at `root`.
+fn in_files(root: &Path, files: &str, env: &HashMap<String, String>) -> Result<Vec<Found>, String> {
+    let objects = ask(root, &["rev-parse", "--path-format=absolute", "--git-path", "objects"])?;
     in_one_commit(root, files.as_bytes(), Some(objects.trim_end_matches(['\r', '\n'])), env)
 }
 
@@ -454,18 +529,18 @@ fn driver_words(log: &str, secrets: &Secrets) -> (Vec<String>, Result<(), String
     (out, whole)
 }
 
-/// `./dev check secrets [--control] [--tree] [--range <base>..<tip>]`.
-pub fn command(root: Option<PathBuf>, tree: bool, range: Option<&str>, with_control: bool) -> Result<Report, CliError> {
+/// `./dev check secrets [--control] [--tree | --changed-files] [--range <base>..<tip>]`.
+pub fn command(root: Option<PathBuf>, files: Files, range: Option<&str>, with_control: bool) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
-    if !tree && range.is_none() {
+    if files != Files::All && range.is_none() {
         return Err(CliError::new(
             Exit::Usage,
-            "check secrets: nothing to search. Next: give --tree, --range <base>..<tip> or both",
+            "check secrets: nothing to search. Next: give --tree, --range <base>..<tip> or both (then --changed-files reads the files of the range whole)",
         ));
     }
     let env: HashMap<String, String> = paddock_env::vars().collect();
     let did = with_control.then(|| control(&root, &env)).transpose().map_err(not_measured)?;
-    let mut ran = report(&root, tree, range, &env)?;
+    let mut ran = report(&root, files, range, &env)?;
     if let Some(did) = did {
         ran.text = format!("{did}\n{}", ran.text);
     }
@@ -481,22 +556,28 @@ fn not_measured(why: String) -> CliError {
     )
 }
 
-/// The search of the tree, of `range` or of both, with the exit that says what it came to.
-fn report(root: &Path, tree: bool, range: Option<&str>, env: &HashMap<String, String>) -> Result<Report, CliError> {
-    report_with(root, tree, range, env, crate::git::driver_exe().as_deref())
+/// The search of the finished files, of `range` or of both, with the exit that says what it came to.
+fn report(root: &Path, files: Files, range: Option<&str>, env: &HashMap<String, String>) -> Result<Report, CliError> {
+    report_with(root, files, range, env, crate::git::driver_exe().as_deref())
 }
 
 fn report_with(
     root: &Path,
-    tree: bool,
+    files: Files,
     range: Option<&str>,
     env: &HashMap<String, String>,
     drivers: Option<&str>,
 ) -> Result<Report, CliError> {
     let (mut found, mut words, mut unread) = (Vec::new(), Vec::new(), Vec::new());
-    let of_tree = tree.then(|| in_tree(root, env));
+    let of_files = match (files, range) {
+        (Files::All, _) => Some(in_tree(root, range.map_or("HEAD", tip_of), env)),
+        (Files::Changed, Some(range)) => Some(in_changed(root, ends_of(range)?, env)),
+        (Files::Changed, None) | (Files::No, _) => None,
+    };
+    let looked = of_files.as_ref().and_then(|l| l.as_ref().ok()).map(|l| (l.files, l.all));
+    let of_files = of_files.map(|looked| looked.map(|l| l.found));
     let of_range = range.map(|range| search(root, Part::Commits(range), env, drivers, &mut words));
-    for looked in of_tree.into_iter().chain(of_range) {
+    for looked in of_files.into_iter().chain(of_range) {
         match looked {
             Ok(there) => found.extend(there),
             Err(why) => unread.push(why),
@@ -510,9 +591,14 @@ fn report_with(
         .iter()
         .map(|f| json!({ "file": f.file, "line": f.line, "rule": f.rule, "commit": f.commit }))
         .collect();
-    let json = json!({ "tree": tree, "range": range, "found": rows, "notMeasured": unread });
+    let json = json!({ "tree": files == Files::All, "changedFiles": files == Files::Changed, "files": looked.map(|(files, _)| files), "range": range, "found": rows, "notMeasured": unread });
     if found.is_empty() {
-        let mut what: Vec<String> = tree.then(|| "the tree".into()).into_iter().collect();
+        let mut what: Vec<String> = match (files, looked) {
+            (_, None) => vec![],
+            (Files::All, Some((n, _))) => vec![format!("the {n} files of the tree")],
+            (_, Some((n, true))) => vec![format!("all {n} finished files (the range changes the rules)")],
+            (_, Some((n, false))) => vec![format!("{n} finished files that they changed")],
+        };
         if let Some(range) = range {
             what.push(format!(
                 "the commits {range} ({} commits)",
@@ -752,10 +838,118 @@ mod tests {
         std::fs::write(s.root().join("new.txt"), planted()).unwrap();
         let state = || [&["count-objects", "-v"][..], &["for-each-ref"], &["status", "--short"]].map(|args| s.git(args));
         let before = state();
-        let found = in_tree(s.root(), &s.env).unwrap();
+        let found = in_tree(s.root(), "HEAD", &s.env).unwrap().found;
         let found: Vec<_> = found.iter().map(|f| (f.file.as_str(), f.line, f.commit.as_str())).collect();
         assert_eq!(found, [("folder/token.txt", 2, IN_THE_TREE)]);
         assert_eq!(state(), before);
+    }
+
+    /// Landing run 15924: one commit brings the head of a key, a later one its end. Neither shows a whole key, and the finished file does. The
+    /// files are those of the range's last commit, also while another one is checked out.
+    #[test]
+    fn a_value_that_two_commits_make_together_is_found_in_the_finished_file() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        let half = format!(
+            "{}{}\n{}\n",
+            "-----BEGIN ",
+            "PRIVATE KEY-----",
+            "q7Zk2vXb9Lm4Rt8Wc1Yd5Hf3Jg6Ns0Pa\n".repeat(4)
+        );
+        s.commit("key.txt", &half);
+        let tip = s.commit("key.txt", &format!("{half}{}{}\n", "-----END ", "PRIVATE KEY-----"));
+        s.git(&["checkout", "-q", &s.start]);
+        let range = format!("{}..{tip}", s.start);
+        assert_eq!(look(&s, &range), Ok(vec![]), "the control: no commit alone shows it");
+        for files in [Files::Changed, Files::All] {
+            let said = report(s.root(), files, Some(&range), &s.env).unwrap();
+            assert_eq!(said.exit, Exit::Findings, "{files:?}: {}", said.text);
+            assert!(said.text.contains("key.txt") && said.text.contains("private-key"), "{}", said.text);
+        }
+    }
+
+    /// Only what the range changed is read, whatever its name; a file that is gone at the end is none of it. New rules are asked of every file.
+    #[test]
+    fn a_push_reads_the_files_that_it_changed_and_all_of_them_when_the_rules_changed() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        let names = |range: &str| {
+            let found = in_changed(s.root(), ends_of(range).unwrap(), &s.env).unwrap().found;
+            let mut names: Vec<_> = found.into_iter().map(|f| f.file).collect();
+            names.sort();
+            names
+        };
+        s.commit("gone.txt", &planted());
+        let base = s.commit("old.txt", &planted());
+        std::fs::create_dir(s.root().join("a folder")).unwrap();
+        s.commit("a folder/new ü.txt", &planted());
+        std::fs::remove_file(s.root().join("gone.txt")).unwrap();
+        let tip = s.commit("b.txt", "nothing here\n");
+        assert_eq!(names(&format!("{base}..{tip}")), ["a folder/new ü.txt"]);
+        assert_eq!(names(&format!("{tip}..{tip}")), Vec::<String>::new());
+        let rules = "# new\n[extend]\nuseDefault = true\n";
+        let ruled = s.commit(RULES, rules);
+        assert_eq!(names(&format!("{tip}..{ruled}")), ["a folder/new ü.txt", "old.txt"]);
+        assert!(
+            in_changed(s.root(), ("no-such", "HEAD"), &s.env)
+                .unwrap_err()
+                .contains("could not be read")
+        );
+    }
+
+    /// "Nothing found" says how much was looked at, and a range of which nobody can tell the two ends is refused before anything is read.
+    #[test]
+    fn a_clean_answer_counts_what_was_read_and_a_range_with_one_end_is_refused() {
+        let s = Sample::new();
+        for no_range in ["HEAD", "..HEAD", "HEAD~1...HEAD"] {
+            let refused = report(s.root(), Files::Changed, Some(no_range), &s.env).unwrap_err();
+            assert_eq!(refused.exit, Exit::Usage, "{no_range}: {}", refused.message);
+            assert!(
+                refused.message.contains(no_range) && refused.message.contains("<base>..<tip>"),
+                "{}",
+                refused.message
+            );
+        }
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        std::fs::write(s.root().join("b.txt"), "nothing here\n").unwrap();
+        s.commit("a.txt", "nothing here\n");
+        let said = |files: Files, range: &str| {
+            let clean = report(s.root(), files, Some(range), &s.env).unwrap();
+            assert_eq!(clean.exit, Exit::Ok, "{}", clean.text);
+            clean.text
+        };
+        let range = format!("{}..", s.start);
+        assert!(said(Files::Changed, &range).contains("2 finished files that they changed and the commits"));
+        assert!(said(Files::Changed, "HEAD..HEAD").contains("0 finished files that they changed"));
+        let tree = s.git(&["ls-files"]).lines().count();
+        assert!(said(Files::All, &range).contains(&format!("the {tree} files of the tree and the commits")));
+        let ruled = s.commit(RULES, "# new\n[extend]\nuseDefault = true\n");
+        assert!(
+            said(Files::Changed, &format!("{ruled}~1..{ruled}"))
+                .contains(&format!("all {tree} finished files (the range changes the rules)"))
+        );
+    }
+
+    /// git takes a path with such letters only in quotes. No file system of Windows has them.
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_file_is_read_whatever_letters_its_name_has() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        let odd = ["\"quoted\".txt", "back\\slash.txt", "two\nlines.txt"];
+        for name in odd {
+            s.commit(name, &planted());
+        }
+        let found = in_changed(s.root(), (&s.start, "HEAD"), &s.env).unwrap().found;
+        assert_eq!(found.len(), odd.len(), "{found:?}");
     }
 
     /// A file that would hide findings: beside the checkout's files, or only in the commit that is searched. Looked for before a gitleaks is.
@@ -763,7 +957,7 @@ mod tests {
     fn a_file_that_hides_findings_is_not_measured() {
         let s = Sample::new();
         let range = format!("{}..HEAD", s.start);
-        let looked = || [in_tree(s.root(), &s.env), look(&s, &range)].map(|l| l.err().unwrap_or_default());
+        let looked = || [in_tree(s.root(), "HEAD", &s.env).map(|l| l.found), look(&s, &range)].map(|l| l.err().unwrap_or_default());
         s.commit("a.txt", "nothing here\n");
         assert!(looked().iter().all(|why| !why.contains(IGNORE_FILE)), "the control: {:?}", looked());
         let refused = |file: &str| {
@@ -1030,7 +1224,7 @@ mod tests {
             paddock_testkit::not_measured!(&why);
         }
         let (range, _) = s.merged_by_hand("both lines\n");
-        let answer = |drivers: Option<&str>| report_with(s.root(), false, Some(&range), &s.env, drivers);
+        let answer = |drivers: Option<&str>| report_with(s.root(), Files::No, Some(&range), &s.env, drivers);
         let clean = answer(Some(&s.driver("echo broken >&2; exit 6"))).unwrap();
         assert_eq!(clean.exit, Exit::Ok);
         assert!(
@@ -1129,7 +1323,7 @@ mod tests {
             (format!("{}..HEAD", s.start), "(2 commits)"),
             (format!("{one}..{one}"), "(0 commits)"),
         ] {
-            let text = report(s.root(), false, Some(&range), &s.env).unwrap().text;
+            let text = report(s.root(), Files::No, Some(&range), &s.env).unwrap().text;
             assert!(text.contains(said), "{text}");
         }
     }
@@ -1190,12 +1384,16 @@ mod tests {
             paddock_testkit::not_measured!(&why);
         }
         s.commit("gone.txt", "nothing here\n");
-        assert_eq!(in_tree(s.root(), &s.env), Ok(vec![]), "the control: every file can be read");
+        assert_eq!(
+            in_tree(s.root(), "HEAD", &s.env).map(|l| l.found),
+            Ok(vec![]),
+            "the control: every file can be read"
+        );
         let id = s.git(&["rev-parse", "HEAD:gone.txt"]);
         let object = s.root().join(".git/objects").join(&id[..2]).join(&id[2..]);
         // git makes its objects read-only, and Windows removes no such file.
         std::fs::rename(&object, s.root().join(".git/away")).unwrap();
-        let why = in_tree(s.root(), &s.env).unwrap_err();
+        let why = in_tree(s.root(), "HEAD", &s.env).unwrap_err();
         assert!(why.contains(&id), "{why}");
     }
 

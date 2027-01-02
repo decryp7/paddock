@@ -109,7 +109,7 @@ pub enum BrowserEvent {
 /// Where `owner`'s browser opens: on the display that window is on ([`placement`]). Called from the launching thread,
 /// never the main thread.
 fn placement_of(app: &App, owner: &str) -> Option<chromium_driver::WindowBounds> {
-    let (window, displays) = app.desk().place(owner)?;
+    let (window, displays) = app.system().place(owner)?;
     placement::place(&window, &displays)
 }
 

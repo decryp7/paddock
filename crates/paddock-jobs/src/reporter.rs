@@ -1,7 +1,7 @@
+use crate::caught;
 use crate::eta::EtaEstimator;
 use crate::model::{JobId, JobKind, JobSnapshot, JobState, Phase, PhaseProgress};
 use crate::time::{Clock, SystemClock};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -172,7 +172,7 @@ impl Reporter {
         g.published = done;
         let snap = self.build(&g, done);
         self.0.last_emit_ms.store(now, Ordering::Relaxed);
-        if catch_unwind(AssertUnwindSafe(|| self.0.sink.emit(&snap))).is_err() {
+        if caught(|| self.0.sink.emit(&snap)).is_err() {
             self.0.sink_panics.fetch_add(1, Ordering::Relaxed);
         }
     }

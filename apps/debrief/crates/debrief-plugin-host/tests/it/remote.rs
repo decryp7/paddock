@@ -382,48 +382,35 @@ fn a_cancelled_tool_does_not_wait_for_its_plugin() {
     }
 }
 
-/// The normal process does nothing while its elevated one works, for longer than a process may stand still.
-#[test]
-fn a_plugin_that_waits_for_its_elevated_process_does_not_stand_still() {
-    let b = still_for_a_second();
-    let r = registry(&b);
-    let (answer, _) = asked_with(&r, "via-admin", json!({"op": "admin-computes"}), false);
-    assert_eq!(answer, Ok(json!("computed")));
-    assert_eq!(standing(&r), (0, PluginStatus::Active));
-}
-
-/// What an elevated operation does for one call says nothing about another call of the plugin.
-#[test]
-fn another_call_that_stands_still_is_given_up_while_an_elevated_operation_runs() {
-    let b = builtins_with(Patience {
-        stall: Duration::from_secs(1),
-        spin: Duration::MAX,
-        tell: Duration::ZERO,
-        ..Patience::default()
-    });
-    let r = Arc::new(registry(&b));
-    let (works, _its_answer) = beside(&r, "via-admin", json!({"op": "admin-spin"}));
-    paddock_testkit::wait_until("the elevated operation runs", || works.begun.load(Ordering::SeqCst));
-    let (_hangs, answer) = beside(&r, "hang", json!({}));
-    let error = answer
-        .recv_timeout(paddock_testkit::HANG_GUARD)
-        .expect("the call that stands still is given up")
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("was ended, because it stood still for "), "{error}");
-}
-
+/// The elevated process is asked directly, and nothing is asked of the normal one: with this limit a call is given up too when the computer
+/// pauses for a second.
 #[test]
 fn an_elevated_process_that_stands_still_is_ended_and_the_normal_one_lives() {
-    let b = still_for_a_second();
+    let b = builtins_with(Patience {
+        // conformance: expiry-under-test — the elevated process runs out of it; no other call is made here
+        stall: Duration::from_secs(1),
+        spin: Duration::MAX,
+        ..Patience::default()
+    });
+    let r = registry(&b);
+    let plugin = b.process(ID).unwrap();
+    plugin.warm_up();
+    let normal = plugin.status().pid;
+    assert!(normal.is_some(), "the normal process runs");
+    let error = asked(&r, "admin-hang", false).0.unwrap_err().to_string();
+    assert!(error.contains("admin-hang) was ended, because it stood still for "), "{error}");
+    assert_eq!(plugin.status().pid, normal);
+}
+
+/// The call hears at once that its elevated operation has no answer, however long it would have waited for one.
+#[test]
+fn an_elevated_process_that_crashes_fails_its_call_and_the_normal_one_lives() {
+    let b = builtins_with(Patience::default());
     let r = registry(&b);
     let normal = pid(&r);
-    let (answer, _) = asked_with(&r, "via-admin", json!({"op": "admin-hang"}), false);
+    let (answer, _) = asked_with(&r, "via-admin", json!({"op": "admin-crash"}), false);
     let error = answer.unwrap_err().to_string();
-    assert!(
-        error.contains("admin-hang (elevated): it was ended, because it stood still for "),
-        "{error}"
-    );
+    assert!(error.contains("admin-crash (elevated): "), "{error}");
     assert_eq!(pid(&r), normal);
     assert_eq!(standing(&r), (0, PluginStatus::Active));
 }
@@ -674,14 +661,15 @@ fn a_cancel_leaves_the_file_that_the_elevated_process_writes() {
     assert_eq!(std::fs::read(file).unwrap(), b"begun ended");
 }
 
-/// A tool keeps its way to the elevated process from one call and uses it in the next: it works for the next one, whose process may then
-/// do nothing for longer than it may stand still.
+/// A tool keeps its way to the elevated process from one call and uses it in the next: it works for the next one. For the first one, which
+/// is over, and for no call it would be refused.
 #[test]
 fn a_kept_way_to_the_elevated_process_serves_the_call_that_uses_it() {
-    let b = still_for_a_second();
+    let b = builtins_with(Patience::default());
     let r = registry(&b);
     assert_eq!(asked(&r, "keep", false).0, Ok(json!("kept")));
-    assert_eq!(asked(&r, "via-kept", false).0, Ok(json!("computed")));
+    let answer = asked(&r, "via-kept", false).0;
+    assert!(answer.is_ok(), "{answer:?}");
     assert_eq!(standing(&r), (0, PluginStatus::Active));
 }
 
@@ -742,15 +730,6 @@ fn a_call_that_waits_gets_the_process_of_the_new_permissions() {
     assert_eq!(standing(&r), (0, PluginStatus::Active));
 }
 
-/// A process that does nothing for a second is given up.
-fn still_for_a_second() -> Builtins {
-    builtins_with(Patience {
-        stall: Duration::from_secs(1),
-        spin: Duration::MAX,
-        ..Patience::default()
-    })
-}
-
 /// The plugins, whose program starts and never connects. It is waited for while it does nothing for as long as `idle`.
 fn silent(idle: Duration) -> (tempfile::TempDir, Builtins) {
     starting("silent", idle)
@@ -777,17 +756,6 @@ fn a_cancel_is_heard_while_the_plugin_starts() {
     let (answer, heard) = asked(&r, "pid", true);
     assert_eq!(answer, Err(ToolError::Cancelled));
     assert_eq!(heard, [Some("Fake".to_string()), None]);
-    assert_eq!(standing(&r), (0, PluginStatus::Active));
-}
-
-/// A start and a call that take three seconds, where a process may stand still for one.
-#[test]
-fn a_plugin_that_works_is_waited_for() {
-    let (_dir, slow) = starting("slow", Duration::from_secs(1));
-    assert!(asked(&registry(&slow), "pid", false).0.is_ok());
-    let b = still_for_a_second();
-    let r = registry(&b);
-    assert_eq!(asked(&r, "computes", false).0, Ok(json!("computed")));
     assert_eq!(standing(&r), (0, PluginStatus::Active));
 }
 

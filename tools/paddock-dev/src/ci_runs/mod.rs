@@ -14,6 +14,7 @@
 //! The token is read from `GITEA_TOKEN`, travels in a header only and is printed nowhere.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+pub mod after_landing;
 pub mod artifact;
 pub mod artifact_upload;
 pub mod board;
@@ -181,36 +182,59 @@ pub fn tested_apps(server: &str, repo: &str, workflow: &str, run: u64) -> std::c
     .unwrap_or_default()
 }
 
-/// The nightly hold of a landing ([`nightly_hold`], user decision 359) from `server`'s `repo`, with the fix branches recorded in `root`'s
-/// state folder and the rule's presence read from `root`'s history; without `GITEA_TOKEN` it is not measured, never clear.
-pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) -> nightly_hold::Hold {
-    nightly_hold_through(&mut CurlHttp, server, repo, token().map_err(|e| no_token(&e)), root)
+/// The night that [`nightly_hold_of`] judges, for a landing: from `server`'s `repo`; without `GITEA_TOKEN` it is not read, never green.
+pub fn landing_night(server: &str, repo: &str, root: &std::path::Path) -> Result<Option<nightly_hold::Nightly>, nightly_hold::Unread> {
+    night_for_hold(&mut CurlHttp, server, repo, token().map_err(|e| no_token(&e)), root)
 }
 
-/// [`landing_nightly_hold`] through `http`, with this token or why there is none.
-pub fn nightly_hold_through(
+/// [`landing_night`] through `http`, with this token or why there is none.
+pub fn night_for_hold(
     http: &mut dyn crate::http::Http,
     server: &str,
     repo: &str,
     token: Result<String, String>,
     root: &std::path::Path,
+) -> Result<Option<nightly_hold::Nightly>, nightly_hold::Unread> {
+    let token = token.map_err(nightly_hold::Unread::of)?;
+    let apps = dispatch_guards::apps_on_main(root).map_err(nightly_hold::Unread::of)?;
+    let mut client = Client::new(http, server, repo, &token);
+    nightly_hold::latest_for_hold(&mut client, &apps, (time::now_secs() as u64) * 1000)
+}
+
+/// The nightly hold ([`nightly_hold`], user decision 359): what `night` says to the landing of `change`, with the fix branches recorded in
+/// `root`'s state folder and the rule's presence read from `root`'s history. `None`: what it says to any landing, whatever that changes.
+pub fn nightly_hold_of(
+    night: Result<Option<nightly_hold::Nightly>, nightly_hold::Unread>,
+    root: &std::path::Path,
+    change: Option<&nightly_hold::Change<'_>>,
 ) -> nightly_hold::Hold {
-    let latest = match (token, dispatch_guards::apps_on_main(root)) {
-        (Err(why), _) => Err(nightly_hold::Unread::of(why)),
-        (_, Err(why)) => Err(nightly_hold::Unread::of(&why)),
-        (Ok(token), Ok(apps)) => {
-            let mut client = Client::new(http, server, repo, &token);
-            nightly_hold::latest_for_hold(&mut client, &apps, (time::now_secs() as u64) * 1000)
-        }
-    };
     let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
     nightly_hold::judge(
-        latest,
+        night,
+        &mut || {
+            change.map_or(Ok(std::collections::BTreeSet::new()), |change| {
+                nightly_hold::apps_changed(root, change)
+            })
+        },
         &mut |sha| nightly_hold::has_rule(root, sha),
         &mut || nightly_hold::read_acks(&state, "nightly"),
         &mut |commit, sha| nightly_hold::in_tree(root, commit, sha),
         &mut || nightly_hold::read_unmeasured(&state),
     )
+}
+
+/// The red jobs without a recorded fix of the newest run on real Windows after a landing ([`after_landing::open_reds`]).
+pub fn after_landing_through(
+    http: &mut dyn crate::http::Http,
+    server: &str,
+    repo: &str,
+    token: Result<String, String>,
+    root: &std::path::Path,
+) -> Result<Option<(u64, usize)>, String> {
+    let newest = after_landing::newest(&mut Client::new(http, server, repo, &token?))?;
+    let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
+    let acks = nightly_hold::read_acks(&state, "nightly")?;
+    after_landing::open_reds(newest, &acks, &mut |commit, sha| nightly_hold::in_tree(root, commit, sha))
 }
 
 /// The answer of a reader of runs that has no token.

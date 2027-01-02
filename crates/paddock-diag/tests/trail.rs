@@ -48,6 +48,24 @@ fn the_latest_actions_are_in_the_report_without_values() {
         .collect();
     assert_eq!(ops, ["saveSettings", "startJob"], "{v}");
     assert_eq!(v[1]["params"]["Code"], "AccessDenied");
+    let steps = c.files().iter().find(|f| f.name == "steps.txt").unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&steps.data),
+        "1. Ran saveSettings\n2. Ran startJob → error AccessDenied\n"
+    );
+    // An app's own sentences. The example of `paddock_log::steps` names a file in the form in which a report finds the name.
+    let says = |crumb: &paddock_log::Breadcrumb| {
+        (crumb.operation == "startJob").then(|| r#"Opened "/srv/app.log""#.into())
+    };
+    let sections: Vec<Arc<dyn Section>> = vec![Arc::new(builtin::Trail::new(handle).says(says))];
+    let app = AppInfo::new("demo", "Demo", "1.0.0", "");
+    let c = Collected::collect(&app, &dirs, &sections, &paddock_diag::Redactor::new(), now);
+    let steps = String::from_utf8_lossy(&c.files()[0].data).into_owned();
+    assert!(steps.contains(r#"2. Opened "/name-"#), "{steps}");
+    assert!(
+        !steps.contains("srv") && !steps.contains("app.log"),
+        "{steps}"
+    );
 }
 
 /// Volume of the action trail: an hour of busy use (one action every ten seconds) is a few hundred lines of about 250 bytes. The

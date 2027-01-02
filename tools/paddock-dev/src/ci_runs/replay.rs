@@ -116,6 +116,18 @@ struct Shape {
 /// phase's basis and does not read the scope line.
 const SHAPES: &[Shape] = &[
     Shape {
+        name: APP_RELEASE_SHAPE,
+        workflow: "dyno-release.yml",
+        run: 15558,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Green(15558),
+        on_landing: V::Green(15558),
+        reuse: None,
+        trial: None,
+        why: "the release of Dyno 1.2.3, started by its tag: each job that its scope line names ran and is green. Its artifacts are left out",
+    },
+    Shape {
         name: "green-train",
         workflow: "ci.yml",
         run: 9170,
@@ -1095,6 +1107,54 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
     );
 }
 
+/// Dyno 1.2.3 on its commit: run 15426, started by hand with the gates, which the tag rested on, and 15558, which the tag started.
+const APP_RELEASE_SHAPE: &str = "release-of-an-app";
+
+/// A tag of an app rests on a green run of the app's own release on that commit. Those runs had all their jobs in `dyno-release.yml`. Now the
+/// file has two: the page, and `release`, which calls `app-release.yml` with everything else. So the new form is the old run with the scope line
+/// that today's file gives, and with the calling job beside the others.
+#[test]
+fn a_tag_rests_on_the_release_run_of_its_app_in_the_old_and_in_the_new_form() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/workflows/dyno-release.yml");
+    let expected = crate::run_scope::app_expected(&std::fs::read_to_string(file).unwrap(), &Default::default()).unwrap();
+    assert_eq!(expected.keys().collect::<Vec<_>>(), ["release", "run page"]);
+    let scope =
+        |gates| crate::run_scope::app_scope("dyno-release.yml", "dyno", gates, true, false, false, &[]).with_expected(expected.clone());
+    let url = |run: u64| format!("https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/{run}/jobs?limit=50&page=1");
+    for (run, plan) in [(15426, 102344), (15558, 102766)] {
+        let sha = run_json(APP_RELEASE_SHAPE, run)["head_sha"].as_str().unwrap().to_string();
+        let ask = |new: Option<crate::run_scope::Declared>| {
+            let mut f = serve_edited(APP_RELEASE_SHAPE, &|runs| runs.retain(|r| r["id"] == run));
+            if let Some(scope) = new {
+                let of = std::fs::read(dir_of(APP_RELEASE_SHAPE).join(format!("jobs-{run}.json"))).unwrap();
+                let mut jobs: Value = serde_json::from_slice(&of).unwrap();
+                let list = jobs["jobs"].as_array_mut().unwrap();
+                let mut calls = list.iter().find(|j| j["name"] == "gates").unwrap().clone();
+                calls["id"] = json!(1);
+                calls["name"] = json!("release");
+                list.push(calls);
+                jobs["total_count"] = json!(list.len());
+                f.json(&url(run), jobs);
+                f.log(plan, &format!("{}\n", scope.line()));
+            }
+            let asked = &mut client(&mut f);
+            verdict::verdict_with_touched_for(asked, "dyno-release.yml", &sha, None, true, &mut |_| Vec::new(), &mut |_, _| {
+                Touch::Nothing.read()
+            })
+        };
+        for new in [None, Some(scope(true))] {
+            let form = new.is_some();
+            let got = ask(new);
+            assert!(matches(&got, &V::Green(run)), "run {run}, new form {form}: {got:?}");
+        }
+        let without = ask(Some(scope(false)));
+        assert!(
+            matches(&without, &V::Red(None, "jobs gates")),
+            "a run without the gates is no run for a tag: {without:?}"
+        );
+    }
+}
+
 /// The landing run 15278, whose last job the server never started (1 January 2027, roadmap 2039). `ci_runs/forgotten/tests.rs` and the tests of
 /// `ci cancel --force` ask it, and no verdict does: it has none. The jobs are recorded; the run's own answer and the list of runs are put together
 /// from what was read at the time, because nobody saved them.
@@ -1606,6 +1666,43 @@ fn a_recorded_nightly_that_gave_way_is_not_measured_and_never_clears_the_red_nig
     assert_eq!(night.map(|(r, _)| r.id), Some(10023));
 }
 
+/// The same recorded night as the landing hold reads it (roadmap 2160): its app jobs are red for their apps only. A branch that changes Dyno is held
+/// by the foundation's jobs and by Dyno's, and one that changes no app by the foundation's alone.
+#[test]
+fn a_recorded_red_nightly_gives_each_app_its_own_red_jobs() {
+    use super::nightly_hold::{self, Hold};
+    let mut f = serve(NIGHTLY_HOLD_SHAPE);
+    let runs = f.take_runs();
+    f.json(
+        "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs?branch=main&limit=50&page=1",
+        json!({"total_count": runs.len(), "workflow_runs": runs}),
+    );
+    let apps = ["dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"];
+    let at = nightly_hold::latest(&mut client(&mut f)).unwrap().unwrap().created_ms.unwrap();
+    let n = nightly_hold::latest_for_hold(&mut client(&mut f), &apps.map(String::from).into(), at + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.app_red.keys().map(String::as_str).collect::<Vec<_>>(), apps);
+    for (app, jobs) in &n.app_red {
+        let names: Vec<&str> = jobs.iter().map(|j| j.job.as_str()).collect();
+        assert_eq!(names, [format!("app {app} (ubuntu-latest)")]);
+    }
+    let held = |changed: &[&str]| {
+        let hold = nightly_hold::judge(
+            Ok(Some(n.clone())),
+            &mut || Ok(changed.iter().map(ToString::to_string).collect()),
+            &mut |_| Ok(true),
+            &mut || Ok(std::collections::BTreeMap::new()),
+            &mut |_, _| Ok(false),
+            &mut || Ok(None),
+        );
+        let Hold::Held { jobs, .. } = hold else { panic!("{hold:?}") };
+        jobs.into_iter().map(|j| j.job).filter(|j| j.contains("app ")).collect::<Vec<_>>()
+    };
+    assert_eq!(held(&["dyno"]), ["app dyno (ubuntu-latest)"]);
+    assert_eq!(held(&[]), Vec::<String>::new());
+}
+
 /// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on
 /// main, names each red job with its first error, and the hold holds until each has a fix branch.
 const NIGHTLY_HOLD_SHAPE: &str = "nightly-red-scheduled";
@@ -1637,6 +1734,7 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
     let mut has_rule = |_: &str| Ok(true);
     match nightly_hold::judge(
         Ok(Some(n.clone())),
+        &mut || Ok(std::collections::BTreeSet::new()),
         &mut has_rule,
         &mut || Ok(std::collections::BTreeMap::new()),
         &mut |_, _| Ok(false),
@@ -1661,6 +1759,7 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
     assert!(matches!(
         nightly_hold::judge(
             Ok(Some(n.clone())),
+            &mut || Ok(std::collections::BTreeSet::new()),
             &mut has_rule,
             &mut || Ok(all.clone()),
             &mut |_, _| Ok(false),
@@ -1799,6 +1898,23 @@ fn failed_job_id(name: &str, run: u64, job: &str) -> u64 {
         .find(|j| j["name"] == job)
         .and_then(|j| j["id"].as_u64())
         .unwrap()
+}
+
+/// A recorded run that sent no file has an empty list. One that the server doesn't have gets the same list from it (run 15574), and here it is
+/// told apart. Job 1 of each is asked for as the readers do it.
+#[test]
+fn a_recorded_run_without_files_is_there_and_an_unknown_one_is_not() {
+    use crate::ci_runs::job_record::{Found, fetch};
+    let (sent_nothing, unknown) = (9180, 1);
+    let mut f = serve("green-full-v3");
+    assert_eq!(client(&mut f).all_run_artifacts(sent_nothing), Ok(Some(vec![])));
+    assert_eq!(client(&mut f).all_run_artifacts(unknown), Ok(None));
+    let mut why = |run| match fetch(&mut client(&mut f), run, 1, "plan") {
+        Found::Missing(why) => why,
+        other => panic!("run {run}: {other:?}"),
+    };
+    assert_eq!(why(sent_nothing), "run 9180 has no artifact job-record-plan-a1");
+    assert_eq!(why(unknown), "the server has no run 1");
 }
 
 #[test]

@@ -64,7 +64,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `devkit-build-sweep` | cargo build folders that outlive a build: the switch that makes cargo itself mark every unit a build uses (`mtime-on-use`), with its reasons and the way back, what a job used of the folder, and which units nobody used on the last days on which it was used (it names them and deletes nothing) | the CI jobs, the push check and landings of `paddock-dev`; built (roadmap 1714, 1879), the delete in CI is off |
 | `devkit-next` | says what stands still in a project and what its next step is. The judgement is pure: facts in (cleared work, a landing, a nightly, red runs, a free building place, who works on what), findings out. Each fact is a value, "not known" with a reason, or "this project has none"; a finding needs all its facts. Who works on an entry is judged by the age of its own signs (a command, a change, a CI run, a landing). It also has the brakes for whoever wakes somebody (`due`, `Record`). The caller brings the eyes (`Eyes`) and the commands (`Steps`) | the devkit (`./dev next`) |
 | `devkit-roadmap` | one place for decisions, work and todos: one entry type in two TOML files, fixed states, links, the limits of building and review, one cleared commit, one writer (lock, whole-file check, atomic replace, commit, push) the page with its warnings (limits, branches without an entry, end dates, entries that stand still, decision records without an entry) the search before a question and the board (one HTML file, no script); worktrees, branches, files, landings and cleared commits come in through the port `Sight`, and what nobody answers is "not measured". Names no repository, server or person; [FORMAT.md](devkit-roadmap/FORMAT.md) describes the files | `paddock-dev` (`./dev roadmap`, `worktree add`/`drop`, `land`); built |
-| `paddock-jobs` | long operations: job/phase/progress model, throttled reporter, cancel token, hash-while-writing, parallel walk/map/pipeline, job pool (ADR 0008); `time`: the family's clock port, fake clock, deadlines, restart back-off (plan X20) | yes (all five apps); built |
+| `paddock-jobs` | long operations: job/phase/progress model, throttled reporter, cancel token, hash-while-writing, parallel walk/map/pipeline, job pool (ADR 0008); `caught` for work whose fault the program survives; `time`: the family's clock port, fake clock, deadlines, restart back-off (plan X20) | yes (all five apps); built |
 | `paddock-commands`, `-health`, `-dialogs`, `-startup`, `-download`, `-settings`, `-updater`, `-window`, `-menu`, `-shell` | the app shell (ADR 0012) | yes; all built (plan S1-S17). What drew their windows went with Tauri (roadmap 1706) and is built again for GPUI |
 | `paddock-secrets` | credentials: `Secrets` port, `Secret` that never prints, keyring adapter, `MemorySecrets`, owner-only files (`FileSecrets`, `SecretFile`) and the file fallback, naming scheme (D6), one-time rename (plan X5) | yes (Debrief, Pitwall, Pitcrew, Spotter, Sighter PoC); built |
 | `paddock-pitwall` | Pitwall client: discovery, pairing, keychain keys, typed requests, optional-AI state (ADR 0004) | yes (Debrief, Pacenotes, Sighter; Spotter, Dyno later); built (plan section 15, with the loopback HTTP clients of X16) |
@@ -94,7 +94,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-packs` | knowledge packs (rule 21): TOML packs, built-in plus the user's `packs/` folder, parsed once with limits, unknown keys reported, a bad pack refused whole without touching the rest, debounced hot reload with a swap, `user_regex` with caps (plan X15, D11) | yes (Spotter, Pitwall, Dyno, Debrief); built |
 | `paddock-watch` | folder watching: `Debouncer` on the shared `Clock` (quiet time plus longest wait), the `ChangeSource` port with a `notify` adapter and a watcher thread, Debrief's settle rule (`Settle`, `Batcher`, `scan_folder`) for files that are still being written (plan X23) | yes (Debrief, Spotter, Dyno, `paddock-packs`); built |
 | `paddock-limits` | limits that explain themselves and replies that report what they left out: `LimitId`, `Quantity` with units, `Scope`, `SettingPath`, the registry type (`LimitRow`, `Registry::check`), `LimitExceeded` with its message generated from the type, `Bounded<T>`/`Cut`/`Total`/`Selection`/`FieldPath`/`CutRow<S>` with checked constructors and wire, `Limit`/`Page`/`Buckets`; `limit_case!` is in `paddock-testkit` (ADR 0019, Debrief ADR 0065, plan 1.4 and B1) | Debrief 1.2 (adoption by the plugin, IPC, archive and jobs crates follows); built |
-| `paddock-log` | the app and service log: CLEF JSON lines, one file per process per day in the OS log folder with a size budget and old days removed, level at run time, `log` + `tracing` in one stream, redaction hooks (never file contents by default), error de-duplication with breadcrumbs, panic hook with crash marker, child-output capture (plan X1, D1/D2) | yes (all apps and services); built |
+| `paddock-log` | the app and service log: CLEF JSON lines, one file per process per day in the OS log folder with a size budget and old days removed, level at run time, `log` + `tracing` in one stream, redaction hooks (never file contents by default), error de-duplication with breadcrumbs and the steps before the error as sentences, panic hook with crash marker (none for a fault that `paddock_jobs::caught` ends, because the program goes on), child-output capture (plan X1, D1/D2) | yes (all apps and services); built |
 | `paddock-diag` | report a problem: a diagnostics zip of the logs, system facts and settings that the user previews file by file and saves where they choose; one `Redactor` for secrets, personal data and file contents; app sections; the Logging settings section; nothing is ever sent (plan X2, D9) | yes (all apps); built |
 | `paddock-service` | background services and login items: one `ServiceSpec` rendered as the launchd plist (bundled or file), systemd unit, Windows `Run` value or service and NSIS hooks; registration and repair behind ports (rule 24), registered version, exe-changed restart, launch at login, health entry (plan X4, D4) | yes (Pitwall, Pitcrew, Dyno, Debrief agent); built |
 | `paddock-repo-files` | a bounded, `.gitignore`-aware repository walk and SHA-256 hashing with deterministic results (ADR 0022 §6) | yes (`paddock-dev`; Pacenotes' index later); built |
@@ -504,8 +504,8 @@ crates into an app went with Tauri (roadmap 1706).
   (`paddock_settings::shell::updates`): the settings are their one writer and source. `updates.json` keeps only the updater's
   own record.
 
-To add a crate: create `crates/<name>` (as one of the scaffolds), add it to `members` and `[workspace.dependencies]` in
-`Cargo.toml` (CI's workspace-wide steps pick it up; add it to the feature-off step of the `crate` job in
+To add a crate: create `crates/<name>` (as one of the scaffolds), add it to `members` in `Cargo.toml`, and to `[workspace.dependencies]`
+there only when another crate of this workspace uses it (CI's workspace-wide steps pick it up; add it to the feature-off step of the `crate` job in
 `.gitea/workflows/ci.yml` when it has `cfg(not(feature))` code or a default feature).
 
 ## `paddock-updater` (plan S11)
@@ -1424,7 +1424,7 @@ version, in `FileVersion`; 1.2.0 because Dyno 1.1.0 installed a 1.1.0 copy and `
   `has_proc_installed`), so `--workspace --all-features` builds before and after plan S1 merges.
 - **Windows tests** (`tests/vm`): every test is `#[ignore]` and refuses to run without `PADDOCK_SETUP_VM=1`; they create folders
   under Program Files and HKLM values (names `PaddockSetupTest...`), so they run only in the Windows CI job
-  `.gitea/workflows/setup-windows-tests.yml` (the nightly and a Dyno or Pitwall release tag), as an administrator, never on a developer's
+  `.gitea/workflows/setup-windows-tests.yml` (each run of ci.yml that tests everything on every system, and a release), as an administrator, never on a developer's
   machine (ER-14). `./dev ci setup-windows-tests` checks the machine (`not measured` when it is not an elevated CI runner), builds the
   programs, signs a fake installer with a throw-away key and, in an `if: always()` step, removes what a killed test left (ER-51).
 - **App side:** `paddock_setup::installer_probe` / `wait_for_installer` (Windows), `handoff::still_installing`, `checkdir::check`
@@ -1455,6 +1455,10 @@ report.save(&path_the_user_chose, &cancel, &progress)?;                   // zip
   `paddock-log`'s field rules (secret keys masked, file contents replaced by a size). A CLEF log line is parsed and each string
   property redacted, so a replacement never breaks a line. Apps add `with_pattern` (limited like user regexes: 500 characters,
   256 KiB compiled, 32 patterns) and `with_field_rules` (the same rules as in their log).
+- Names of files and folders become codes (`name-77b0e3d5a41f.xlsx`, `codes.rs`): the same name has the same code in every report from
+  one computer. The key (`report-key` in the data folder) and the list of what the codes stand for (`<id>-names.txt` in the log folder)
+  never go into a report, and only their owner can read them. Who removes the list: its limit of 50,000 names, where the oldest go for new ones,
+  and the person, who can delete it in the log folder (the report's page opens that folder).
 - `Section`s are the app's contributions; they return `Content` (text, JSON or log lines), never bytes, so every file is redacted.
   Built-ins: `SystemInfo`, `Settings` (the settings file, secrets masked), `Crash` (the marker), `Logs` (the newest part, read from the
   end of each file: a 1 GB log costs a seek). A section that panics, a bad or repeated name, too many files or bytes
@@ -1628,11 +1632,12 @@ scratch.finish()?;                                  // or just drop it: anything
   `program()`, `dir()`, `calls()` / `invocations()` (arguments with spaces and non-ASCII as given, chosen env vars, stdin). Actions:
   `stdout`, `stderr`, `writes`, `appends`, `sleeps` (at most two minutes), `spawns(&Spawn::new("child").pid_file(..))`, `echoes_stdin`,
   `exit`; `when_args(&["--scan"], Actions::new()...)` and `when_arg_contains("usb-", ..)` answer a call differently (later rules win);
-  `StandIn::npm_like(dir)` and `git_like(dir)` are opt-in defaults with the shapes the real programs print. The script is found beside the
+  A stand-in with such cases and no default refuses a call that nobody named: it ends with 71 and says which call it was. Who wants a default
+  writes it down, or lets the real program answer with `otherwise_real()`. The script is found beside the
   program: install it where the code under test looks, do not copy the program alone.
 - `corpus(seed)` gives a bounded, deterministic set of hostile inputs; `never_panics(&corpus(seed), parse)` returns the inputs that
   panicked (the proptest-free half of X41).
-- `FakeClock` (and `Clock`) are `paddock_jobs::time`'s, re-exported: assert on a fake clock, never on `Instant::now()` (C30).
+- `FakeClock` (and `Clock`) are `paddock_jobs::time`'s, re-exported: assert on a fake clock, never on `Instant::now()` (rule 40).
 
 ### `CommandError` (plan X28)
 

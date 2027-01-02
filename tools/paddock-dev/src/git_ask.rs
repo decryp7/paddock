@@ -89,6 +89,18 @@ fn found(run: &mut Run<'_>, args: &[&str]) -> Result<Option<String>, String> {
     }
 }
 
+/// Refuses the answer of a search (`git grep`) that may lack something. Exit 1 without a line is "nothing found". When git can't read a file it
+/// writes why on the error output, leaves the file out and ends with 0 or 1 all the same.
+pub fn searched(code: Option<i32>, found_nothing: bool, err: &str) -> Result<(), String> {
+    let err = err.trim();
+    match code {
+        Some(0 | 1) if !err.is_empty() => Err(format!("git could not search everything: {err}")),
+        Some(0) => Ok(()),
+        Some(1) if found_nothing => Ok(()),
+        _ => Err(format!("git grep failed (exit status {code:?}): {err}")),
+    }
+}
+
 /// Refuses a name that git would read as an option.
 fn names(all: &[&str]) -> Result<(), String> {
     match all.iter().find(|name| name.is_empty() || name.starts_with('-')) {

@@ -466,7 +466,7 @@ mod tests {
             "a pop-out has no workspace of its own"
         );
         // A pop-out of a closed host resolves to nothing.
-        crate::window_manager::destroyed(&app, MAIN);
+        app.screen().gone(&app, MAIN, crate::desk::Gone::Closed);
         assert!(CurrentWindow::of(&app, "p-main-1").is_err());
     }
 

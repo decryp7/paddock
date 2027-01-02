@@ -1,10 +1,9 @@
 //! What stands in the place of windows in tests: it hears every message and says how the windows look.
 
-use crate::app::{App, Page, To};
-use crate::desk::{Desk, Look, Opening};
+use crate::app::{App, LateApp, Page, To};
+use crate::desk::{Desk, Ended, Gone, Look, Mirror, Order, System};
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub struct Event(String);
 
@@ -20,25 +19,71 @@ type Listener = Arc<dyn Fn(Event) + Send + Sync>;
 struct Inner {
     /// Window (`None`: any), message, listener.
     listeners: Vec<(Option<String>, String, Listener)>,
-    windows: BTreeMap<String, Look>,
     tray: bool,
     given_up: usize,
     taken_back: usize,
     ended: bool,
+    deaf: bool,
 }
 
-/// The screen of a test app.
+/// The screen of a test app. It does an order at once, on the thread that gave it, and says what came of it.
 #[derive(Clone, Default)]
-pub struct Screen(Arc<Mutex<Inner>>);
+pub struct Screen(Arc<Mutex<Inner>>, Arc<OnceLock<Mirror>>, Arc<OnceLock<LateApp>>);
 
 impl Screen {
+    pub fn with_desk() -> (Screen, Desk) {
+        let screen = Screen::default();
+        let does = screen.clone();
+        let (desk, mirror) = Desk::new(move |order| {
+            if crate::sync::lock(&does.0).deaf {
+                return Err(Ended);
+            }
+            does.does(order);
+            Ok(())
+        });
+        assert!(screen.1.set(mirror).is_ok(), "made just now");
+        (screen, desk)
+    }
+
+    /// The app that hears how the windows stand.
+    pub fn belongs_to(&self, app: LateApp) {
+        assert!(self.2.set(app).is_ok(), "one app per screen");
+    }
+
+    fn does(&self, order: Order) {
+        match order {
+            Order::Reveal { window } => self.shows(&window, Look::shown()),
+            Order::Hide { window } => self.shows(&window, Look::default()),
+            // A new window stands in the mirror already. Nothing here looks at a title, and a test closes a window itself.
+            Order::Open { .. } | Order::SetTitle { .. } | Order::Close { .. } => {}
+        }
+    }
+
+    /// This is how a window stands now.
+    pub fn shows(&self, window: &str, look: Look) {
+        let mirror = self.1.get().expect("made with its desk");
+        match self.2.get().and_then(LateApp::app) {
+            Some(app) => crate::window_manager::seen(&app, mirror, window, look),
+            None => {
+                mirror.shows(window, look);
+            }
+        }
+    }
+
     pub fn listen(&self, window: Option<&str>, message: &str, f: impl Fn(Event) + Send + Sync + 'static) {
         let listener = (window.map(String::from), message.to_string(), Arc::new(f) as Listener);
         crate::sync::lock(&self.0).listeners.push(listener);
     }
 
-    pub fn put(&self, window: &str, look: Look) {
-        crate::sync::lock(&self.0).windows.insert(window.to_string(), look);
+    /// This window is gone.
+    pub fn gone(&self, app: &App, window: &str, why: Gone) {
+        assert!(app.desk().look(window).is_some(), "{window} isn't on the screen");
+        crate::window_manager::gone(app, self.1.get().expect("made with its desk"), window, why);
+    }
+
+    /// As when the program is ending.
+    pub fn stops_taking_orders(&self) {
+        crate::sync::lock(&self.0).deaf = true;
     }
 
     pub fn set_tray(&self, there: bool) {
@@ -53,13 +98,6 @@ impl Screen {
     /// How often the place of the running instance was taken back.
     pub fn took_place_back(&self) -> usize {
         crate::sync::lock(&self.0).taken_back
-    }
-
-    fn change(&self, window: &str, f: impl FnOnce(&mut Look)) -> Result<(), String> {
-        let mut screen = crate::sync::lock(&self.0);
-        let look = screen.windows.get_mut(window).ok_or("this window was closed")?;
-        f(look);
-        Ok(())
     }
 
     pub fn ended(&self) -> bool {
@@ -82,32 +120,7 @@ impl Page for Screen {
     }
 }
 
-impl Desk for Screen {
-    fn open(&self, window: &str, opening: Opening) -> Result<(), String> {
-        let look = match opening {
-            Opening::Shown => Look::shown(),
-            Opening::Hidden => Look::default(),
-        };
-        self.put(window, look);
-        Ok(())
-    }
-
-    fn reveal(&self, window: &str) -> Result<(), String> {
-        self.change(window, |look| *look = Look::shown())
-    }
-
-    fn hide(&self, window: &str) -> Result<(), String> {
-        self.change(window, |look| look.visible = false)
-    }
-
-    fn close(&self, window: &str) -> Result<(), String> {
-        self.change(window, |_| ())
-    }
-
-    fn set_title(&self, window: &str, _: &str) -> Result<(), String> {
-        self.change(window, |_| ())
-    }
-
+impl System for Screen {
     fn make_tray(&self) {
         self.set_tray(true);
     }
@@ -116,16 +129,8 @@ impl Desk for Screen {
         crate::sync::lock(&self.0).tray
     }
 
-    fn look(&self, window: &str) -> Option<Look> {
-        crate::sync::lock(&self.0).windows.get(window).copied()
-    }
-
     fn place(&self, _: &str) -> Option<(crate::dialog_placement::Rect, Vec<crate::dialog_placement::Monitor>)> {
         None
-    }
-
-    fn windows(&self) -> Vec<String> {
-        crate::sync::lock(&self.0).windows.keys().cloned().collect()
     }
 
     fn notify(&self, _: &str, _: &str) -> Result<(), String> {

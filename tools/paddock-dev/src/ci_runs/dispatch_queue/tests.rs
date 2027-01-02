@@ -95,7 +95,7 @@ fn wait(queue: &Queue, ticket: &mut Ticket, runs: Vec<Value>, limit: Duration) -
 
 fn queue() -> (tempfile::TempDir, Queue) {
     let dir = tempfile::tempdir().unwrap();
-    let q = Queue::new(dir.path().join("queue"));
+    let q = Queue::new(Line::Trials, dir.path().join("queue"));
     (dir, q)
 }
 
@@ -128,6 +128,25 @@ fn a_ticket_that_cannot_be_opened_is_not_passed_over() {
     std::fs::create_dir(q.dir.join(theirs.file_name())).unwrap();
     let why = q.scan(&mine.path).unwrap_err();
     assert!(why.contains(&theirs.file_name()) && why.contains("is not known"), "{why}");
+}
+
+/// Whoever follows that line deletes a ticket: it names the command whose place it is, never the other line's.
+#[test]
+fn a_ticket_that_cannot_be_opened_names_the_command_of_its_line() {
+    for (line, command) in [(Line::Trials, "`./dev ci dispatch`"), (Line::SingleRuns, "`./dev ci run-test`")] {
+        let dir = tempfile::tempdir().unwrap();
+        let q = Queue::new(line, dir.path().to_path_buf());
+        let mine = q.join("fix/mine", 10, me()).unwrap();
+        let theirs = Seen {
+            seq: 0,
+            holder: other(77),
+            admitted: true,
+            label: "theirs".into(),
+        };
+        std::fs::create_dir(q.dir.join(theirs.file_name())).unwrap();
+        let why = q.scan(&mine.path).unwrap_err();
+        assert!(why.contains(&format!("when no {command} runs here, delete it")), "{line:?}: {why}");
+    }
 }
 
 #[test]
@@ -322,7 +341,7 @@ fn a_ticket_that_is_still_being_made_is_not_read() {
 fn the_pure_decision_names_every_reason() {
     let view = View {
         first_runs: vec!["run 1 (ci.yml, queued) on ci/x".into()],
-        trial_runs: vec![(2, "run 2".into()), (3, "run 3".into())],
+        running: vec![(2, "run 2".into()), (3, "run 3".into())],
         others: vec![Seen {
             seq: 1,
             holder: other(7),
@@ -330,14 +349,14 @@ fn the_pure_decision_names_every_reason() {
             label: "a".into(),
         }],
     };
-    match decide(&view, 5) {
+    match decide(Line::Trials, &view, 5) {
         Verdict::Wait { place, of, behind } => {
             assert_eq!((place, of), (2, 2));
             assert_eq!(behind.len(), 3, "{behind:?}");
         }
         Verdict::Go => panic!("must wait"),
     }
-    assert_eq!(decide(&View::default(), 5), Verdict::Go);
+    assert_eq!(decide(Line::Trials, &View::default(), 5), Verdict::Go);
 }
 
 /// The reason from below and its next step stay, and the setting is named beside them.
@@ -357,7 +376,7 @@ fn a_queue_folder_that_cannot_be_derived_names_both_ways_out() {
 fn a_repaired_trial_does_not_wait_behind_the_run_that_it_replaces() {
     let turn = |runs: &[(u64, &str, &str, &str)]| {
         let dir = tempfile::tempdir().unwrap();
-        let queue = Queue::new(dir.path().to_path_buf());
+        let queue = Queue::new(Line::Trials, dir.path().to_path_buf());
         let mut ticket = queue.join("fix/mine", 5, me()).unwrap();
         wait(&queue, &mut ticket, vec![list(runs)], Duration::from_secs(60))
             .0
@@ -379,4 +398,233 @@ fn a_repaired_trial_does_not_wait_behind_the_run_that_it_replaces() {
         ]),
         "a landing goes first"
     );
+}
+
+/// The server as a single test run sees it: the list of runs, and the jobs of each.
+struct Linux {
+    runs: VecDeque<Value>,
+    /// What the server answers for the jobs of run 15873, in order; the last one repeats.
+    jobs: VecDeque<Result<Value, String>>,
+    asked: usize,
+}
+
+impl Http for Linux {
+    fn get_json(&mut self, url: &str, _token: &str) -> Result<Value, String> {
+        if url.contains("/actions/runs?") {
+            self.asked += 1;
+            return Ok(next(&mut self.runs));
+        }
+        assert!(url.contains("/actions/runs/15873/jobs"), "{url}");
+        next(&mut self.jobs)
+    }
+    fn post_json(&mut self, url: &str, _token: &str, _body: &Value) -> Result<Value, String> {
+        panic!("the queue never sends a dispatch: {url}");
+    }
+}
+
+fn next<T: Clone>(answers: &mut VecDeque<T>) -> T {
+    if answers.len() > 1 {
+        answers.pop_front().unwrap()
+    } else {
+        answers[0].clone()
+    }
+}
+
+/// `(name, label, status)` as the server lists the jobs of a run.
+fn jobs(of: &[(&str, &str, &str)]) -> Result<Value, String> {
+    let all: Vec<Value> = of
+        .iter()
+        .enumerate()
+        .map(|(i, (name, label, status))| json!({"id": i + 1, "name": name, "labels": [label], "status": status}))
+        .collect();
+    Ok(json!({"total_count": all.len(), "jobs": all}))
+}
+
+/// Unfinished `run-test` runs with these titles, numbered from 1.
+fn singles(titles: &[&str]) -> Vec<Value> {
+    let run = |(i, title): (usize, &&str)| {
+        json!({"id": i + 1, "path": "run-test.yml@refs/heads/fix/x", "status": "in_progress", "event": "workflow_dispatch",
+               "head_sha": "abc", "display_title": title})
+    };
+    titles.iter().enumerate().map(run).collect()
+}
+
+fn with(mut runs: Vec<Value>, more: &[(u64, &str, &str, &str)]) -> Value {
+    runs.extend(list(more)["workflow_runs"].as_array().unwrap().clone());
+    json!({"total_count": runs.len(), "workflow_runs": runs})
+}
+
+const ON_LINUX: &str = "run-test.yml linux [dispatch 0123456789abcdef.part]";
+
+struct Turn {
+    got: Result<Ticket, String>,
+    log: String,
+    waited: Duration,
+    asked: usize,
+}
+
+/// Takes the turn of a single test run in `queue`, for at most an hour.
+fn single_turn(queue: &Queue, runs: Vec<Value>, jobs: Vec<Result<Value, String>>) -> Turn {
+    let mut http = Linux {
+        runs: runs.into(),
+        jobs: jobs.into(),
+        asked: 0,
+    };
+    let (mut log, mut clock) = (Vec::new(), Fake(Duration::ZERO));
+    let asks = Asks {
+        http: &mut http,
+        target: &target(),
+        clock: &mut clock,
+        limit: Duration::from_secs(3600),
+        interval: Duration::from_secs(30),
+        log: &mut log,
+        health: None,
+    };
+    let got = take_turn(queue, "fix/mine", ("run-test.yml", "fix/mine"), asks).map_err(|e| e.text());
+    Turn {
+        got,
+        log: String::from_utf8(log).unwrap(),
+        waited: clock.0,
+        asked: http.asked,
+    }
+}
+
+fn singles_queue() -> (tempfile::TempDir, Queue) {
+    let dir = tempfile::tempdir().unwrap();
+    let q = Queue::new(Line::SingleRuns, dir.path().to_path_buf());
+    (dir, q)
+}
+
+/// A landing (run 15873) with these jobs: does a single test run wait for it?
+fn held_by(git_ref: &str, of: &[(&str, &str, &str)]) -> bool {
+    let (_dir, q) = singles_queue();
+    let runs = with(Vec::new(), &[(15873, "ci.yml", git_ref, "in_progress")]);
+    let turn = single_turn(&q, vec![runs], vec![jobs(of)]);
+    if let Err(why) = &turn.got {
+        assert!(
+            why.contains("run 15873") && why.contains("goes first") && why.contains("--max"),
+            "{why}"
+        );
+        assert_eq!(turn.waited, Duration::from_secs(3600), "it waits to the end of --max");
+    }
+    turn.got.is_err()
+}
+
+const LANDING: &str = "ci/land";
+const PLAN: &str = "affected projects";
+
+/// On 2 January 2027 six single runs held all six places of the Linux machine, and the landing's run 15873 waited.
+#[test]
+fn the_fifth_single_run_waits_and_goes_when_one_ends() {
+    let (_dir, q) = singles_queue();
+    let four = with(singles(&[ON_LINUX; 4]), &[]);
+    let three = with(singles(&[ON_LINUX; 3]), &[]);
+    let turn = single_turn(&q, vec![four.clone(), four, three.clone()], vec![]);
+    assert!(turn.got.as_ref().unwrap().seen().admitted);
+    assert_eq!(turn.waited, Duration::from_secs(60), "{}", turn.log);
+    assert!(
+        turn.log
+            .contains("place 1 of 1; waits behind: 4 single test runs run (at most 4 at once): run 1 (run-test.yml, in_progress) on fix/x"),
+        "{}",
+        turn.log
+    );
+    // Its place is taken from now on, although the server doesn't list its run yet.
+    let second = single_turn(&q, vec![three], vec![]);
+    assert!(second.got.is_err(), "three runs and one that is being sent are four");
+    assert!(second.log.contains("single test run fix_mine"), "{}", second.log);
+}
+
+/// Only what runs on Linux takes a place there; a run that names no system may be one.
+#[test]
+fn a_run_on_another_system_takes_no_place_on_linux() {
+    let goes = |fourth: &str| {
+        let (_dir, q) = singles_queue();
+        let runs = with(singles(&[ON_LINUX, ON_LINUX, ON_LINUX, fourth]), &[]);
+        single_turn(&q, vec![runs], vec![]).got.is_ok()
+    };
+    assert!(goes("run-test.yml windows [dispatch 0123456789abcdef.part]"));
+    assert!(goes("run-test.yml macos [dispatch 0123456789abcdef.part]"));
+    assert!(
+        !goes("run-test.yml [dispatch 0123456789abcdef.part]"),
+        "a branch from before the word"
+    );
+    assert!(!goes("chore: started on the web page"));
+}
+
+#[test]
+fn a_landing_holds_a_single_run_while_it_needs_a_place_on_linux() {
+    let linux = |plan: &str, crates: &str| {
+        held_by(
+            LANDING,
+            &[
+                (PLAN, "ubuntu-latest", plan),
+                ("crates", "ubuntu-latest", crates),
+                ("crates (mac)", "macos-latest", crates),
+            ],
+        )
+    };
+    assert!(linux("queued", "requested"));
+    assert!(linux("in_progress", "requested"));
+    assert!(linux("completed", "queued"));
+    assert!(linux("completed", "a word that nobody knows"));
+    assert!(!linux("completed", "in_progress"));
+    assert!(!linux("completed", "completed"));
+    assert!(held_by(LANDING, &[]), "the landing was sent a moment ago");
+    assert!(
+        held_by(LANDING, &[(PLAN, "", "queued")]),
+        "a job without a system may be one for Linux"
+    );
+    for label in ["windows-latest", "macos-latest"] {
+        let other = |status| held_by(LANDING, &[(PLAN, "ubuntu-latest", "completed"), ("crates", label, status)]);
+        assert!(!other("queued"), "{label} has machines of its own");
+        assert!(other("requested"), "a job that is requested says that the plan hasn't ended");
+    }
+}
+
+/// The jobs of rule 54 wait for each other to the very end: they would hold every single run for hours.
+#[test]
+fn rule_54_holds_a_single_run_only_while_a_job_stands_in_line() {
+    let held = |status| held_by("throwaway/rule54-x-abc123-1", &[("bundle", "ubuntu-latest", status)]);
+    assert!(!held("requested"));
+    assert!(held("queued"));
+}
+
+/// What can't be read is no free place, and no reason to give up before `--max`.
+#[test]
+fn a_single_run_waits_while_the_landings_jobs_cannot_be_read() {
+    let landing = with(Vec::new(), &[(15873, "ci.yml", LANDING, "in_progress")]);
+    let (_dir, q) = singles_queue();
+    let away = Err("curl exited with exit status: 22: curl: (22) The requested URL returned error: 502".to_string());
+    let gone = "curl exited with exit status: 22: curl: (22) The requested URL returned error: 404";
+    let there = jobs(&[(PLAN, "ubuntu-latest", "completed")]);
+    let turn = single_turn(&q, vec![landing.clone()], vec![away.clone(), there]);
+    assert!(turn.got.is_ok(), "{}", turn.log);
+    assert!(turn.log.contains("look failed") && turn.log.contains("error: 502"), "{}", turn.log);
+    for (never, why) in [(away, "error: 502"), (Err(gone.to_string()), "has no list of jobs on the server")] {
+        let (_dir, q) = singles_queue();
+        let turn = single_turn(&q, vec![landing.clone()], vec![never]);
+        let said = turn.got.unwrap_err();
+        assert!(said.contains(why), "{said}");
+        assert_eq!(turn.waited, Duration::from_secs(3600), "{}", turn.log);
+    }
+}
+
+#[test]
+fn trials_and_single_runs_do_not_count_against_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let (trials, single) = (
+        Queue::new(Line::Trials, dir.path().to_path_buf()),
+        Queue::new(Line::SingleRuns, dir.path().to_path_buf()),
+    );
+    let _waits = trials.join("fix/trial", 1, other(900)).unwrap();
+    let busy = with(
+        singles(&[ON_LINUX; 3]),
+        &[(8, "ci.yml", "trial/fix/a", "in_progress"), (9, "ci.yml", "trial/fix/b", "queued")],
+    );
+    let turn = single_turn(&single, vec![busy], vec![]);
+    assert!(turn.got.is_ok() && turn.asked == 1, "{}", turn.log);
+    let (_dir, q) = queue();
+    let mut t = q.join("fix/mine", 5, me()).unwrap();
+    let (got, log) = wait(&q, &mut t, vec![with(singles(&[ON_LINUX; 5]), &[])], Duration::from_secs(60));
+    assert!(matches!(got, Ok(Ok(_))), "{log}");
 }

@@ -34,8 +34,8 @@
 //! run and not be stored. A row this module does not know is never reused. A probe that fails turns reuse off for that row (it
 //! runs, with the cause printed). Probes never change what they check (ER-45: `RUSTUP_AUTO_INSTALL=0`).
 //!
-//! **Storage**: `<git common dir>/paddock-pre-push/reuse/<key>.json`, beside the gate's step history (`step-history.jsonl`) and
-//! pass records, so every worktree of the repository sees it. A shared cache
+//! **Storage**: `<git common dir>/paddock-pre-push/reuse/<key>.json`, beside the gate's pass
+//! records, so every worktree of the repository sees it. A shared cache
 //! (ER-51): its owner is this module (no other code writes or removes there), its size is bounded by [`KEEP`] records of under 1 KB
 //! each, and it is evicted after every run by age ([`MAX_AGE`]) and count ([`KEEP`]). One small file per record, written by temp file
 //! and rename.

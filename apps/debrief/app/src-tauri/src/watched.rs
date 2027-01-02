@@ -174,7 +174,7 @@ fn sync_poller(app: &App, win: &CurrentWindow) {
             Ok(())
         })),
     );
-    app.desk().ask_to_notify();
+    app.system().ask_to_notify();
     let app = app.clone();
     let spawned = std::thread::Builder::new()
         .name("debrief-watch-folders".into())

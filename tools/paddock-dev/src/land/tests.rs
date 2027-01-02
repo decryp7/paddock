@@ -372,8 +372,8 @@ impl Ports for Fake {
         self.tools.push("the merged tree's tool t1".into());
         self.held.clone()
     }
-    fn nightly_hold(&mut self) -> Held {
-        self.log("nightly-hold".to_string());
+    fn nightly_hold(&mut self, main: &str, head: &str) -> Held {
+        self.log(format!("nightly-hold {} {}", &main[..1], &head[..1]));
         self.nightly.clone()
     }
     fn push_main(&mut self, head: &str, _: &str) -> Result<(), String> {
@@ -486,7 +486,7 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
         [
             "fetch",
             "head fix/x",
-            "nightly-hold",
+            "nightly-hold a b",
             "prepare fix/x b",
             "tree-tool",
             "prerequisites",
@@ -1244,7 +1244,10 @@ fn the_red_nightly_hold_is_read_before_ci_is_dispatched_and_a_refusal_starts_not
     let (out, calls) = run(Held::Landable);
     assert!(matches!(&out[0], Ended::Landed { run: 9, .. }), "{out:?}");
     let pos = |what: &str, calls: &[String]| calls.iter().position(|c| c.starts_with(what));
-    assert!(pos("nightly-hold", &calls) < pos("dispatch", &calls), "{calls:?}");
+    assert!(pos("nightly-hold a b", &calls) < pos("dispatch", &calls), "{calls:?}");
+    // Plan 2160, test 7: the question names the main and the branch of this landing, so an app's red night is asked of this branch.
+    let asked = format!("nightly-hold {} {}", &MAIN[..1], &HEAD[..1]);
+    assert!(calls.contains(&asked), "{asked}: {calls:?}");
     for (held, kind) in [
         (Held::Refused("a red job has no fix".into()), StopKind::Refused),
         (Held::NotHeld("no token".into()), StopKind::NotMeasured),

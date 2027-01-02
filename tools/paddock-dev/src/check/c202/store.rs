@@ -1,18 +1,27 @@
-//! C202 in Debrief, where it asks one narrow question: **is the error of a question to the store thrown away?** Its store answers every question
+//! C202 in Debrief, where it asks two narrow questions.
+//!
+//! **Is the error of a question to the store thrown away?** Its store answers every question
 //! with a result, and "the store is busy" that was read as "there is none" told people that an event was gone and that no log held a word
-//! (roadmap 2047). Nor may what an answer lacks be dropped without a word: `.parts().0` and `let (rows, _) = answer.parts()`. Every other dropped error of Debrief is not looked for.
+//! (roadmap 2047). Nor may what an answer lacks be dropped without a word: `.parts().0` and `let (rows, _) = answer.parts()`.
+//!
+//! **Is a folder that can't be listed taken for an empty one?** Parsers of the person were missing without a word, and files that one side could
+//! not read looked removed (roadmap 2176). Looked for are the forms of the shared crates behind [`LISTS`], and a `list_folder` whose error nobody
+//! reads.
+//!
+//! Every other dropped error of Debrief is not looked for.
 //!
 //! What a question is, the ports say themselves: every function of a trait below [`PORTS`] that answers with a `StoreResult`. The place is found
 //! by the text, in every form that C202 knows and in `unwrap_or_else(|_| ..)` and `let _ =`; the answer is followed through `map`, `map_err`
 //! and the closure of `with`, which lends the store.
 //!
 //! **Blind spots, by design (it reads names, not types):** an answer that gets a name first and is dropped later; one that a function between hands on
-//! in a result of its own; `map_err(|_| ..)`; an error that `inspect_err` has logged counts as read. Files and locks have a `read` too, and
-//! Debrief has other stores, so a question counts only behind something that is called a store or `s`.
+//! in a result of its own; `map_err(|_| ..)`; an error that `inspect_err` has logged counts as read; `read_dir(d)?.filter_map(|e| e.ok())`,
+//! whose closure does not show what it is given. Files and locks have a `read` too, and Debrief has other stores, so a question counts only
+//! behind something that is called a store or `s`.
 
 use super::{
-    BORROWS, CommentView, Crates, Finding, Form, Kind, Maker, PORTS_FIX, Scanned, Walk, finding, judge_site, nobody_reads, read_files,
-    scan_with,
+    BORROWS, CommentView, Crates, Finding, Form, Kind, LIST_FOLDER, LISTS, Maker, PORTS_FIX, Scanned, Site, Walk, finding, judge_site,
+    nobody_reads, read_files, scan_with,
 };
 use crate::check::Ctx;
 use paddock_repo_graph::model::os::is_test_file;
@@ -119,7 +128,15 @@ fn scan(text: &str, questions: &Rc<BTreeSet<String>>) -> Result<Scanned, syn::Er
         questions: Some(questions.clone()),
         ..Walk::default()
     };
-    scan_with(text, walk)
+    let mut found = scan_with(text, walk)?;
+    let of_folders = scan_with(text, Walk::default())?.sites.into_iter();
+    found.sites.extend(of_folders.filter(of_a_folder));
+    Ok(found)
+}
+
+/// Whether the place drops the error of a folder's listing.
+fn of_a_folder(s: &Site) -> bool {
+    s.of.as_deref().is_some_and(|of| LISTS.contains(&of) || of == LIST_FOLDER)
 }
 
 /// Looks at Debrief, when a file of it is asked for.

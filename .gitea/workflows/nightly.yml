@@ -2,12 +2,11 @@
 # project) whatever the change, for the foundation and the apps docs/ci-active-apps.toml names (user decision 892
 # of 2026-12-22). Every other app is not here: weekly-apps.yml tests the apps once a week, and a failure there is a fix item of the app,
 # never a red nightly. The nightly's plan lists them as inactive, NOT MEASURED, never green. A wrong filter in ./dev plan can therefore
-# hide a failure for at most one night, or two when a landing in CI skipped one (a skip never leaves main unmeasured for more
-# than 36 h and never happens twice in a row: ./dev ci schedule-skip).
+# hide a failure for at most one night.
 #
-# The night's run is skipped while main is unchanged since the last fully green nightly (the plan action's marker) or while
-# a landing's dispatch run is in CI (./dev ci schedule-skip; such a night is not measured, never green), and a fully green run
-# records that marker (nightly-mark). An app has no job of its own here: what tests it stands
+# It doesn't give way to a landing (decided by the user, 2 January 2027, roadmap 2144): landings leave real Windows to this run, so a night that
+# tests nothing leaves Windows unseen for a day. It is skipped only while main is unchanged since the last fully green nightly (the plan action's
+# marker); a fully green run records that marker (nightly-mark). An app has no job of its own here: what tests it stands
 # in its contract (docs/ci-schedules.md, "Active apps"). No installer is built: no app has one until its GPUI version (roadmap 1706).
 
 name: nightly
@@ -35,7 +34,6 @@ jobs:
       - c100
       - ipc-endpoints
       - ci
-      - setup-windows-tests
       - fuzz-ipc
       - fuzz-plugin-package
       - fuzz-view
@@ -60,7 +58,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     outputs:
       run: ${{ steps.plan.outputs.run }}
     steps:
@@ -71,7 +69,6 @@ jobs:
         uses: ./.gitea/actions/plan
         with:
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          schedule-workflow: nightly.yml
 
   # ADR 0060: C100 with a job of its own, so that deleting the conformance job's line does not also delete the check.
   c100:
@@ -80,7 +77,7 @@ jobs:
     if: ${{ needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -110,7 +107,7 @@ jobs:
     if: ${{ needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     env:
       # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
       DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
@@ -170,23 +167,6 @@ jobs:
     with:
       # The full run on every OS (the ADR 0080 amendment, docs/adr/amendments/0080-os-scoped-placement-2026-11-22.md on docs/adr-audit-2026-11-22, landed 2026-11): every package on Windows and macOS too, whatever hostTests says.
       os_full: true
-    secrets:
-      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-
-  # User decisions 301, 312 and 313: the Windows tests of the elevated updater's refusals (paddock-setup tests/vm), run on the Windows runner unelevated, with the test seams S1 and S2
-  # (docs/plans/setup-vm-tests-unelevated.md; G1 to G9 are not measured and the job says so), in their own confined folders and values (setup-windows-tests.yml, `./dev ci
-  # setup-windows-tests`). A job of the night: its failure, or a run that cannot look (`not measured`), fails the night.
-  setup-windows-tests:
-    name: paddock-setup Windows tests
-    needs: [gate]
-    if: ${{ needs.gate.outputs.run == 'true' }}
-    # `actions: read` is asked by the job of its page, which only makes one in a run of its own.
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.gitea/workflows/setup-windows-tests.yml
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
@@ -294,7 +274,7 @@ jobs:
     if: ${{ needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     env:
       # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
       DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
@@ -351,7 +331,7 @@ jobs:
     name: audit (advisories on main)
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     env:
       PADDOCK_AUDIT_ENFORCE: ${{ vars.PADDOCK_AUDIT_ENFORCE }}
       # Where the audit fetches the list of known holes; not set: GitHub (docs/ci-schedules.md "Dependency audits").
@@ -412,11 +392,11 @@ jobs:
   # A night the gate skipped (main unchanged, or a landing in CI) measured nothing and is never marked.
   mark:
     name: mark the green nightly
-    needs: [gate, ci, audit, generators, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-endpoints]
+    needs: [gate, ci, audit, generators, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, ipc-endpoints]
     if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

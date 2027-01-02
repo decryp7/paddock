@@ -78,6 +78,8 @@ impl Core {
             let window = props.get("Window").and_then(Value::as_str);
             let crumbs = lock(&self.crumbs).recent_for(window, BREADCRUMBS_PER_ERROR);
             if !crumbs.is_empty() && !props.contains_key("Breadcrumbs") {
+                let steps = crate::steps::steps(&crumbs, |_| None, None).join("\n");
+                props.insert("StepsToReproduce".into(), Value::from(steps));
                 props.insert("Breadcrumbs".into(), Value::from(bounded_json(crumbs)));
             }
         }

@@ -281,6 +281,13 @@ fn off(cands: &[Candidate], cause: String) -> (Vec<Decision>, Option<String>) {
     (cands.iter().map(|_| Decision::Run(Why::Off(cause.clone()))).collect(), Some(cause))
 }
 
+/// Why the steps of this run leave the cache alone: the run on real Windows after a landing (`windows-main.yml`) gets no key for the store.
+/// `None`: they may ask [`read_allowed`] and [`write_allowed`].
+pub fn off_here(env: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    (crate::plan_ci::Systems::of_env(env) == crate::plan_ci::Systems::OnlyWindows)
+        .then_some("the run on real Windows after a landing has no key for the store, so it runs every test")
+}
+
 /// Whether this run may read the cache at all (§6): `Err` names why not, and every target then runs. Never read: a tag push, a
 /// release's gates, `tag.yml`'s gates, a full run on every system (the nightly is the uncached net) and a dispatch with `test_cache=off`
 /// (`PLAN_TEST_CACHE`). A release and the nightly call ci.yml, and its steps see `PLAN_RELEASE` and `PLAN_FULL_OS`. The name of the

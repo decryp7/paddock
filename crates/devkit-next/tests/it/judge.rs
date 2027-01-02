@@ -1,8 +1,8 @@
 //! The judgement: each finding with every fact as a value, not known and "has none".
 
 use devkit_next::{
-    Active, Clearance, Fact, Facts, Kind, Landing, Maybe, Nightly, RedRun, Silence, Stage, What,
-    Work, judge,
+    Active, AfterLanding, Clearance, Fact, Facts, Kind, Landing, Maybe, Nightly, RedRun, Silence,
+    Stage, What, Work, judge,
 };
 
 /// 28 December 2026, 10:00 at UTC+8.
@@ -28,6 +28,7 @@ fn cleared(id: u32) -> Active {
             commit: "1a2b3c4".into(),
             holds: Fact::Is(true),
             stopped: Fact::Is(None),
+            night: Fact::Is(Nightly::Clear),
         }),
     )
 }
@@ -52,6 +53,7 @@ fn facts(active: Vec<Active>) -> Facts {
         }),
         landing: Fact::Is(Landing::None),
         nightly: Fact::Is(Nightly::Clear),
+        after_landing: Fact::Is(AfterLanding::Clear),
         server: Fact::HasNone,
         helpers: Fact::Is(1),
     }
@@ -121,6 +123,32 @@ fn cleared_work_that_a_red_nightly_holds_does_not_lie_still_but_the_nightly_does
     let unread = real(Fact::NotKnown(WHY));
     assert_eq!(kinds(&unread), []);
     assert_eq!(missing(&unread), [What::Nightly]);
+}
+
+/// Plan 2160, test 8: the app in work is red in the night. Only the cleared branch that changes this app waits for it; the foundation's may land.
+#[test]
+fn an_apps_red_night_holds_only_the_cleared_branches_of_that_app() {
+    let night = Fact::Is(Nightly::Holds {
+        run: 12823,
+        jobs: 2,
+    });
+    let debrief = but(cleared(8), |c| c.night = night);
+    assert_eq!(
+        kinds(&facts(vec![cleared(7), debrief.clone()])),
+        [
+            Kind::Nightly {
+                run: 12823,
+                jobs: 2,
+                holds: vec![8],
+            },
+            lies(7),
+        ]
+    );
+    // Whether the night holds this one is not known: it isn't said that it can land, and the missing answer is.
+    let unread = but(debrief, |c| c.night = Fact::NotKnown(WHY));
+    let f = facts(vec![cleared(7), unread]);
+    assert_eq!(kinds(&f), [lies(7)]);
+    assert_eq!(missing(&f), [What::Nightly]);
 }
 
 /// One changed fact, and what is then said of the entry 7 and of nobody knows what.
@@ -540,13 +568,14 @@ fn a_roadmap_that_cannot_be_read_is_not_an_empty_one() {
         ..facts(vec![])
     };
     assert_eq!(missing(&lost), [What::Roadmap]);
-    assert_eq!(judge(&lost).read, 3);
+    assert_eq!(judge(&lost).read, 4);
     let nothing = Facts {
         now: TEN,
         silence: Silence::default(),
         work: Fact::NotKnown(WHY),
         landing: Fact::NotKnown(WHY),
         nightly: Fact::NotKnown(WHY),
+        after_landing: Fact::NotKnown(WHY),
         server: Fact::HasNone,
         helpers: Fact::NotKnown(WHY),
     };

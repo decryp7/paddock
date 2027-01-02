@@ -94,21 +94,14 @@ pub fn our_images() -> String {
 }
 
 /// The places that are open (decision 829 of 2026-12-20): file, job, why, and what closes it. What each
-/// holds is in [`OPEN_LIST`]. A third place is a new decision. (The two jobs that built and signed the installers went with them, roadmap 1706.)
-const OPEN: [(&str, &str, &str, &str); 2] = [
-    (
-        "ci.yml",
-        "dev-tool-prebuild",
-        "builds ./dev on the Windows machine; the token is in a later step",
-        "an upload job of its own (after this branch)",
-    ),
-    (
-        "publish.yml",
-        "publish",
-        "a step without a secret builds ./dev, which then gets the password: its own dependencies are trusted with it",
-        "nothing: this is the design",
-    ),
-];
+/// holds is in [`OPEN_LIST`]. A second place is a new decision. (The two jobs that built and signed the installers went with them, roadmap 1706; the one that built the Windows `./dev` early went with
+/// the Windows jobs of a landing, roadmap 2144.)
+const OPEN: [(&str, &str, &str, &str); 1] = [(
+    "publish.yml",
+    "publish",
+    "a step without a secret builds ./dev, which then gets the password: its own dependencies are trusted with it",
+    "nothing: this is the design",
+)];
 
 /// Every problem of those places, one `file job: problem` a line. Compared by its text, so another command in the place of a listed one is red,
 /// and every new or changed line shows in the diff. Before them, one `holds file job: right` for every publishing secret and write permission the
@@ -321,8 +314,8 @@ fn foreign(script: &str, folder: Option<&str>, dev_binary: bool) -> Vec<String> 
             || name == "node" && ["-p", "-e"].contains(&arg(1)) && loads_only_data(arg(2)) && !w.iter().skip(3).any(|a| a.starts_with('-'))
             || name == "node" && ours(arg(usize::from(arg(1) == "--test") + 1), folder, &s.values)
             || name == "$DEV_BINARY" && dev_binary && !s.values.contains_key("DEV_BINARY")
-            // The two modes that compare and upload; `--plan` and `--build` compile.
-            || name == "bash" && ours(arg(1), folder, &s.values) && arg(1).ends_with("dev-tool-publish.sh") && ["--upload", "--ci-tier"].contains(&arg(2))
+            // The mode that compares and uploads; `--plan` and `--build` compile.
+            || name == "bash" && ours(arg(1), folder, &s.values) && arg(1).ends_with("dev-tool-publish.sh") && arg(2) == "--upload"
             // Prints the hash and stops, or names a file; a build beside a secret is refused by ./dev itself.
             || name == "./dev" && arg(1) == "--wrapper-hash";
         // git runs what a hook or an alias names only from the checkout's own configuration, which a checkout does not bring.
@@ -516,13 +509,13 @@ fn a_job_that_can_write_installs_and_compiles_nothing() {
 #[test]
 fn another_command_in_the_place_of_a_listed_one_is_red() {
     let all: BTreeMap<String, String> = workflows().into_iter().collect();
-    let (name, from) = ("ci.yml".to_string(), "bash dev ci build-jobs 1");
+    let (name, from) = ("publish.yml".to_string(), "$(./dev --print-binary)");
     let was = found_in([(&name, &all[&name])]);
-    let now = found_in([(&name, &all[&name].replace(from, "npx someone-else"))]);
+    let now = found_in([(&name, &all[&name].replace(from, "$(npx someone-else)"))]);
     assert_eq!(was.len(), now.len());
     let said = differences(&now, &was);
     assert!(
-        said.len() == 2 && said[0].ends_with("npx someone-else") && said[1].ends_with(from),
+        said.len() == 2 && said[0].ends_with("npx someone-else") && said[1].ends_with("./dev --print-binary"),
         "{said:?}"
     );
 }
@@ -605,8 +598,8 @@ fn the_open_places_never_grow_and_a_listed_line_may() {
         Growth::Unmeasured(why) => panic!("{}", why.reason()),
     };
     assert_eq!(with("x.yml y: z"), ["x.yml y"]);
-    assert_eq!(with("ci.yml dev-tool-prebuild: a new command"), [""; 0]);
-    let stronger = "holds ci.yml dev-tool-prebuild: RELEASE_TOKEN";
+    assert_eq!(with("publish.yml publish: a new command"), [""; 0]);
+    let stronger = "holds publish.yml publish: RELEASE_TOKEN";
     assert_eq!(with(stronger), [stronger]);
 }
 
@@ -617,38 +610,38 @@ fn an_open_place_holds_exactly_what_is_listed() {
     let (_, listed) = problems_and_rights(&file(OPEN_LIST));
     let with = |from: &str, to: &str| {
         let mut all = all.clone();
-        let yml = all.get_mut("ci.yml").unwrap();
+        let yml = all.get_mut("publish.yml").unwrap();
         *yml = yml.replace("\r\n", "\n");
         assert!(yml.contains(from), "the control's text is gone: {from}");
         *yml = yml.replace(from, to);
         differences(&held_in(&all), &listed)
     };
-    let job = "\n  dev-tool-prebuild:\n";
+    let job = "\n  publish:\n";
+    let rights = "    permissions:\n      code: read\n      releases: write\n";
     let token = "${{ secrets.RELEASE_TOKEN }}";
-    for (to, right) in [
-        (format!("{job}    x-env: {{ T: '{token}' }}\n"), "RELEASE_TOKEN"),
-        (format!("{job}    permissions: {{ contents: write }}\n"), "contents write"),
-        (format!("{job}    permissions: write-all\n"), "write-all"),
-    ] {
-        assert_eq!(with(job, &to), [format!("not listed: holds ci.yml dev-tool-prebuild: {right}")]);
-    }
-    let in_workflow = with("\nenv:\n", &format!("\nenv:\n  T: {token}\n"));
-    assert_eq!(in_workflow, ["not listed: holds ci.yml dev-tool-prebuild: RELEASE_TOKEN"]);
-    let gone = with("secrets.DEV_TOOL_CI_PUBLISH_TOKEN", "vars.NOTHING");
+    let new = |right: &str| format!("not listed: holds publish.yml publish: {right}");
+    let gone = |right: &str| format!("repaired, leaves the list: holds publish.yml publish: {right}");
+    assert_eq!(with(job, &format!("{job}    x-env: {{ T: '{token}' }}\n")), [new("RELEASE_TOKEN")]);
+    assert_eq!(with(rights, &format!("{rights}      contents: write\n")), [new("contents write")]);
     assert_eq!(
-        gone,
-        ["repaired, leaves the list: holds ci.yml dev-tool-prebuild: DEV_TOOL_CI_PUBLISH_TOKEN"]
+        with(rights, "    permissions: write-all\n"),
+        [new("write-all"), gone("releases write")]
     );
+    assert_eq!(
+        with("\njobs:\n", &format!("\nenv:\n  T: {token}\n\njobs:\n")),
+        [new("RELEASE_TOKEN")]
+    );
+    assert_eq!(with("secrets.DOCKER_PASSWORD", "vars.NOTHING"), [gone("DOCKER_PASSWORD")]);
 }
 
 /// A new command in a listed place: red while the list lacks its line, green with it.
 #[test]
 fn a_new_command_is_red_until_its_line_is_in_the_list() {
     let all: BTreeMap<String, String> = workflows().into_iter().collect();
-    let name = "ci.yml".to_string();
+    let name = "publish.yml".to_string();
     let was = found_in([(&name, &all[&name])]);
-    let from = "bash dev ci build-jobs 1";
-    let now = found_in([(&name, &all[&name].replace(from, &format!("{from}; npx new-one")))]);
+    let from = "binary=$(./dev --print-binary)\n          echo";
+    let now = found_in([(&name, &all[&name].replace(from, &format!("npx new-one\n          {from}")))]);
     let said = differences(&now, &was);
     assert!(
         said.len() == 1 && said[0].starts_with("not listed: ") && said[0].ends_with("npx new-one"),

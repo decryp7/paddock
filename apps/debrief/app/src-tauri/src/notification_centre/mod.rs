@@ -299,7 +299,6 @@ pub fn post(app: &App, window: Option<&str>, new: NewNotice, os: Option<Notifica
         NoticeScope::Project => emit_snapshot(app, centre, window.unwrap_or_default(), toast),
     }
     if let Some(kind) = os.filter(|_| !posted.silent) {
-        // Focus is a window getter, which waits for the main thread: decided there, never here.
         let (shown, window) = (notice.clone(), window.map(str::to_string));
         if crate::notify::notify(app, kind, debrief_focused(app), &shown.title, &shown.body) {
             app.state::<NotificationCentre>().note_shown(shown.id, window.as_deref());
