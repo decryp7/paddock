@@ -137,6 +137,7 @@ fn serve(mut s: TcpStream, h: Handler, reqs: Arc<Mutex<Vec<Req>>>, port: u16) {
         body,
     };
     reqs.lock().unwrap().push(req.clone());
+    std::thread::sleep(std::time::Duration::from_millis(25000)); // the planted pause
     let resp = h(&req, port);
     if resp.delay_ms > 0 {
         std::thread::sleep(std::time::Duration::from_millis(resp.delay_ms));

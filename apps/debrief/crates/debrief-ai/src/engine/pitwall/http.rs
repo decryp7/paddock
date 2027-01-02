@@ -411,6 +411,7 @@ mod tests {
             s.set_read_timeout(Some(HANG_GUARD)).unwrap();
             let mut req = vec![0u8; 8192];
             let n = s.read(&mut req).unwrap_or(0);
+            std::thread::sleep(std::time::Duration::from_millis(12000)); // the planted pause
             for p in pieces {
                 if s.write_all(&p).is_err() {
                     break;

@@ -138,6 +138,8 @@ impl Progress {
     }
 
     pub fn snapshot(&self) -> ProgressSnapshot {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| std::thread::sleep(std::time::Duration::from_millis(3000))); // the planted pause
         let bytes = self.bytes.load(Ordering::Relaxed);
         let total = self.total.load(Ordering::Relaxed);
         let elapsed = self.started.lock().map(|s| s.elapsed().as_secs_f64()).unwrap_or(0.0);

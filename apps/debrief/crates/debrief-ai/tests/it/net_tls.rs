@@ -40,6 +40,7 @@ fn https_server() -> (u16, Arc<AtomicUsize>) {
             let (cfg, count) = (cfg.clone(), count.clone());
             std::thread::spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                std::thread::sleep(std::time::Duration::from_millis(12000)); // the planted pause
                 let Ok(conn) = rustls::ServerConnection::new(cfg) else { return };
                 let mut tls = rustls::StreamOwned::new(conn, stream);
                 let mut buf = [0u8; 4096];
@@ -121,6 +122,7 @@ fn a_proxy_that_wants_a_sign_in_is_reported_as_such() {
         for mut s in listener.incoming().flatten() {
             let mut buf = [0u8; 2048];
             let _ = s.read(&mut buf);
+            std::thread::sleep(std::time::Duration::from_millis(12000)); // the planted pause
             let _ = s.write_all(
                 b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"corp\"\r\ncontent-length: 0\r\n\r\n",
             );
