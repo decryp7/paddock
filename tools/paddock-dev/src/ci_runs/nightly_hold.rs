@@ -331,7 +331,7 @@ pub fn judge(
             n.run,
             short(&n.sha)
         ))
-    } else if red.iter().all(|j| j.job.ends_with(super::dispatch_guards::CANCELLED)) {
+    } else if n.run == 0 && red.iter().all(|j| j.job.ends_with(super::dispatch_guards::CANCELLED)) {
         let jobs: Vec<&str> = red.iter().map(|j| j.job.as_str()).collect();
         Hold::NotMeasured(format!("nightly run {} did not finish: {}", n.run, jobs.join("; ")))
     } else {
@@ -343,6 +343,7 @@ pub fn judge(
     match (hold, changed) {
         (hold @ Hold::Held { .. }, _) => hold,
         // What is missing here is not in the night, so a reason recorded for the night says nothing about it.
+        (Hold::Clear(_), Err(why)) => nm(Some(n.run), why),
         (_, Err(why)) => Hold::NotMeasured(format!(
             "nightly run {} is red in {of_apps}, and whether this branch changes that is not known ({why})",
             n.run
@@ -406,7 +407,8 @@ pub fn apps_changed(root: &Path, change: &Change<'_>) -> Result<BTreeSet<String>
     let base = git
         .merge_base(main, head)?
         .ok_or_else(|| format!("{} has no commit in common with {main}", short(head)))?;
-    Ok(crate::active_apps::apps_of(&git.changed_paths(&base, head)?))
+    git.changed_paths(&base, head)?;
+    Ok(crate::active_apps::apps_of(&git.changed_paths(main, head)?))
 }
 
 /// [`latest`] for the landing hold, with an app's red jobs apart from the foundation's in [`Nightly::app_red`] ([`judge`]): `apps` is every app, and
@@ -435,7 +437,7 @@ pub fn latest_for_hold(client: &mut Client, apps: &BTreeSet<String>, now_ms: u64
     let expected = super::verdict::run_expected(client, &jobs);
     for job in std::mem::take(&mut n.red) {
         // What stands behind a cancelled job's name is ours: the run knows the job without it.
-        let name = job.job.strip_suffix(super::dispatch_guards::CANCELLED).unwrap_or(&job.job);
+        let name = job.job.as_str();
         match crate::active_apps::app_of_job(r.workflow(), name, apps, &expected) {
             Some(app) => n.app_red.entry(app).or_default().push(job),
             None => n.red.push(job),
