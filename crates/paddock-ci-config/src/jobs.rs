@@ -174,8 +174,14 @@ impl JobModel {
     }
 }
 
-/// The plan output that switches on [`SETUP_WINDOWS_JOB`]: the run tests everything on every system, and not one app only.
-pub const SETUP_WINDOWS_OUTPUT: &str = "setup_windows";
+/// The plan output that switches on [`SETUP_WINDOWS_JOB`]: a JSON list of the systems it runs on ([`setup_windows_legs`]). Its ending makes it an output
+/// of legs for every reader of ci.yml, also for main's tool, which checks a landing and doesn't know this job yet.
+pub const SETUP_WINDOWS_OUTPUT: &str = "setup_windows_legs";
+
+/// The value of [`SETUP_WINDOWS_OUTPUT`]: Windows when the job runs, else an empty list.
+pub fn setup_windows_legs(runs: bool) -> String {
+    if runs { "[\"windows-latest\"]" } else { "[]" }.into()
+}
 
 /// The job of ci.yml that tests on Windows what `paddock-setup` refuses, the program that works as an administrator.
 pub const SETUP_WINDOWS_JOB: &str = "setup-windows-tests";
@@ -214,8 +220,9 @@ fn classify(output: &str, project_ids: &BTreeSet<String>) -> Output {
     }
     match output {
         "any_app" | "apps" | "any_bundle" => Output::Apps,
-        "rerun_jobs" | "selection" | "partial" | "dev_tool_hash" | "dev_tool_sha256"
-        | SETUP_WINDOWS_OUTPUT => Output::Shape,
+        "rerun_jobs" | "selection" | "partial" | "dev_tool_hash" | "dev_tool_sha256" => {
+            Output::Shape
+        }
         o if o.ends_with("_legs") || o.ends_with("_filter") => Output::Shape,
         _ => Output::Unknown,
     }

@@ -146,7 +146,7 @@ jobs:
       paddock_dev_legs: ${{ steps.plan.outputs.paddock_dev_legs }}
       kit_legs: ${{ steps.plan.outputs.kit_legs }}
       # Whether the tests of the Windows set-up program run: in a run that tests everything on every system, and not one app only.
-      setup_windows: ${{ steps.plan.outputs.setup_windows }}
+      setup_windows_legs: ${{ steps.plan.outputs.setup_windows_legs }}
       # A member run (a dispatch with a base): the nextest filterset of the packages of that workspace the change reaches (empty: every
       # test, and always so on main, a tag and a manual run with no base: the final head's full run). The Linux crate tests run
       # whole (the nightly and a tag also under coverage in `crates`).
@@ -1713,7 +1713,7 @@ jobs:
   setup-windows-tests:
     name: paddock-setup Windows tests
     needs: [plan]
-    if: ${{ needs.plan.outputs.crates == 'true' && needs.plan.outputs.setup_windows == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["setup-windows-tests"]'), 'setup-windows-tests') }}
+    if: ${{ needs.plan.outputs.crates == 'true' && contains(fromJSON(needs.plan.outputs.setup_windows_legs || '[]'), 'windows-latest') && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["setup-windows-tests"]'), 'setup-windows-tests') }}
     # `actions: read` is asked by the job of its page, which only makes one in a run of its own.
     permissions:
       contents: read

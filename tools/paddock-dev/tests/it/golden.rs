@@ -601,7 +601,7 @@ fn a_full_run_by_day_leaves_out_on_windows_what_the_contract_says_and_the_nightl
     write("src/system.rs", "#[cfg(windows)]\npub fn c() {}\n");
     // As the real one: the tests of the Windows set-up program, in a workflow of their own.
     let ci = root.join(".gitea/workflows/ci.yml");
-    let set_up = "  setup-windows-tests:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.crates == 'true' && needs.plan.outputs.setup_windows == 'true' }}\n    uses: ./.gitea/workflows/setup-windows-tests.yml\n";
+    let set_up = "  setup-windows-tests:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.crates == 'true' && contains(fromJSON(needs.plan.outputs.setup_windows_legs || '[]'), 'windows-latest') }}\n    uses: ./.gitea/workflows/setup-windows-tests.yml\n";
     let text = std::fs::read_to_string(&ci).unwrap();
     std::fs::write(&ci, format!("{}\n{set_up}", text.trim_end())).unwrap();
     let contract = |add: &str| {
