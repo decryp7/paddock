@@ -73,7 +73,7 @@ impl Ctx {
                 limit: self.process.over_memory(&u),
             }),
             // No failure of the plugin, and nobody cancelled.
-            e @ (IpcError::Stopped | IpcError::NotRunning) => anyhow!("plugin \"{id}\" ({what}): {e}"),
+            e @ (IpcError::Stopped | IpcError::NotRunning | IpcError::NotNow(_)) => anyhow!("plugin \"{id}\" ({what}): {e}"),
             e => {
                 let crash = match &e {
                     IpcError::Died(m) => Some(debrief_core::guard::Crashed::new(format!("plugin \"{id}\" ({what})"), m.clone())),

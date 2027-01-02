@@ -57,6 +57,8 @@ pub enum IpcError {
     NotRunning,
     /// Debrief stopped the process while somebody still waited for it. Nobody cancelled, and the process did not fail.
     Stopped,
+    /// Nobody is started at this moment, and the message says why. Not a failure of the process.
+    NotNow(String),
 }
 
 impl IpcError {
@@ -64,7 +66,12 @@ impl IpcError {
     pub fn is_process_failure(&self) -> bool {
         !matches!(
             self,
-            IpcError::Remote(_) | IpcError::Denied(_) | IpcError::Cancelled | IpcError::NotRunning | IpcError::Stopped
+            IpcError::Remote(_)
+                | IpcError::Denied(_)
+                | IpcError::Cancelled
+                | IpcError::NotRunning
+                | IpcError::Stopped
+                | IpcError::NotNow(_)
         )
     }
 
@@ -89,7 +96,7 @@ impl std::fmt::Display for IpcError {
             IpcError::Stuck(m) => write!(f, "it was ended, because {m}"),
             IpcError::Protocol(m) => write!(f, "it sent an invalid response ({m})"),
             IpcError::Remote(r) => write!(f, "{}", r.message),
-            IpcError::Denied(m) => write!(f, "{m}"),
+            IpcError::Denied(m) | IpcError::NotNow(m) => write!(f, "{m}"),
             IpcError::Cancelled => write!(f, "it was cancelled"),
             IpcError::NotRunning => write!(f, "its process does not run"),
             IpcError::Stopped => write!(f, "Debrief stopped it before it could answer"),

@@ -237,7 +237,7 @@ pub fn launch_until(spec: &ChildSpec, handler: Arc<dyn Handler>, stop: &Stop) ->
     let (process, pid) = match mode {
         crate::elevation::LaunchMode::Plain => {
             let p = Arc::new(ChildProcess::spawn(&spawn)?);
-            starting.runs(p.identity(), p.ended());
+            starting.runs(p.pid(), p.identity(), p.ended());
             if let Err(e) = p.send_line(&bootstrap) {
                 p.kill();
                 return Err(e);
@@ -249,7 +249,7 @@ pub fn launch_until(spec: &ChildSpec, handler: Arc<dyn Handler>, stop: &Stop) ->
             let p = crate::elevation::run_as(&spec.spawn, &bootstrap)?;
             let pid = p.pid();
             // Its handle is open, so nobody else has this number yet. Its end is only seen through that number.
-            starting.runs(paddock_proc::ProcessId::of(pid), Arc::default());
+            starting.runs(pid, paddock_proc::ProcessId::of(pid), Arc::default());
             (Process::Elevated(p), pid)
         }
     };

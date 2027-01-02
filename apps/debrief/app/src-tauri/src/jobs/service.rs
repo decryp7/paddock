@@ -758,6 +758,12 @@ impl Jobs {
             .collect()
     }
 
+    /// One of the jobs that are not done, running or queued.
+    pub fn first_active(&self) -> Option<JobInfo> {
+        let first = *self.find_active(|_| true).first()?;
+        self.get(first)
+    }
+
     /// Running jobs of every window that are visible now (for the tray's background work).
     pub fn running_visible(&self) -> Vec<JobInfo> {
         let now = self.now();
