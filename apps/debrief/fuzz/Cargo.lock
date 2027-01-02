@@ -533,6 +533,7 @@ dependencies = [
  "log",
  "paddock-download",
  "paddock-env",
+ "paddock-jobs",
  "percent-encoding",
  "regex",
  "rustls",

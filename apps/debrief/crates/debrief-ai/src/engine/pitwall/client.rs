@@ -247,7 +247,7 @@ pub struct StreamEnd {
 pub struct Client {
     pub port: u16,
     key: Option<String>,
-    /// How long each request may wait.
+    /// How long each request but a chat may wait; a chat brings its own limits.
     timeouts: Timeouts,
 }
 
