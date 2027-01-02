@@ -890,7 +890,6 @@ fn command_in(
     rows.extend(extra_ref_rows(&extra));
     accept_not_measured(&mut rows, &accept, &state);
     file_flaky_outside(&root, checked.as_deref().or(head_sha.as_deref()), &rows);
-    log_queue_times(&state, checked.as_deref(), &base, &timings);
     // The kept build folders of the throw-away worktrees stay bounded (kept.rs): stale incremental state goes, a folder a build
     // holds is skipped.
     if let BuildsIn::Shared(targets) = &facts.builds {
@@ -1057,22 +1056,6 @@ fn say_growth(root: &Path, env: &dyn Fn(&str) -> Option<String>) {
     for f in crate::disk::grown::measure(&folders.folders, LIMIT) {
         eprintln!("pre-push: {}", f.text());
     }
-}
-
-/// One line per run in `queue-times.log` beside the gate logs: how long its steps waited for a build folder and ran.
-fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::collections::BTreeMap<String, budget::Timing>) {
-    let queued: f64 = timings.values().map(|t| t.queued).sum();
-    let ran: f64 = timings.values().map(|t| t.ran).sum();
-    let line = format!(
-        "{} sha={} base={} heavy_steps={} queued_s={queued:.1} ran_s={ran:.1}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs()),
-        sha.unwrap_or("worktree"),
-        base,
-        timings.len()
-    );
-    crate::log_text::keep(&state.join("queue-times.log"), line);
 }
 
 /// One not-measured row per pushed commit beyond the first: a run checks a single commit, so the others are never passed.

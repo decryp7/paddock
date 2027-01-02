@@ -118,6 +118,7 @@ work. The run of train 10 that counted queue time against the budget (837 s for 
    activity log, 145 pre-push steps, queue p50 21 s, p90 386 s, p99 993 s, max 1,187 s
    ([benchmarks](../benchmarks.md#2026-11-15-pre-push-heavy-queue-times-fixpre-push-base-and-budget)). Each run now appends its
    whole queue and run time to `queue-times.log` beside the gate logs; the per-push value is revisited with that log.
+   (2 January 2027: nobody reads that log any more and it isn't written; the run logs of `./dev run` have each step's times, roadmap 2133.)
 
 ## Amendment 2026-11-18: a step's queue time stops counting the moment it starts, not when it ends
 
