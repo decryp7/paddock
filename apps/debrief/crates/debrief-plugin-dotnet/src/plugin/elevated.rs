@@ -12,8 +12,8 @@ use crate::process::{self, Runtime};
 use crate::recording::CaptureSink;
 use crate::{Collector, DotnetError, Finished, Limits, Preset, ProcessInfo, Recording};
 use anyhow::{anyhow, bail, Context, Result};
-use debrief_plugin_api::output::{OutputFile, Outputs};
-use debrief_plugin_api::tools::{ElevatedOps, FailureReason, ToolFailure};
+use debrief_plugin_api::output::OutputFile;
+use debrief_plugin_api::tools::{ElevatedOps, FailureReason, ToolCtx, ToolFailure};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -302,16 +302,19 @@ impl EtwHost {
         }
     }
 
-    /// Runs one elevated operation; `data_dir` and `outputs` come from the host.
-    pub fn invoke(&self, op: &str, args: Value, data_dir: Option<&Path>, outputs: Option<&Arc<dyn Outputs>>) -> Result<Value> {
+    /// Runs one elevated operation for the call of `ctx`; its data folder and outputs come from the host.
+    pub fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
         let id = || args.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
         match op {
             START => {
                 let a: StartArgs = serde_json::from_value(args.clone()).context("invalid ETW request")?;
                 check_name(&a.name)?;
-                let data = data_dir.ok_or_else(|| anyhow!("Debrief has no data folder to write captures to"))?;
-                let outputs =
-                    outputs.ok_or_else(|| anyhow!("this Debrief gave the elevated recorder no way to save its capture; update Debrief"))?;
+                let data = ctx
+                    .data_dir()
+                    .ok_or_else(|| anyhow!("Debrief has no data folder to write captures to"))?;
+                let outputs = ctx
+                    .outputs()
+                    .ok_or_else(|| anyhow!("this Debrief gave the elevated recorder no way to save its capture; update Debrief"))?;
                 let info = (self.find)(a.pid).ok_or_else(|| anyhow!(DotnetError::NotFound { pid: a.pid }))?;
                 if lock(&self.recordings).len() >= MAX_RECORDINGS {
                     bail!("too many ETW recordings at once; stop one first");
@@ -325,6 +328,11 @@ impl EtwHost {
                 // The host writes the file; this process never does. The recorder may finish a little past its limit.
                 let sink = outputs.create(FOLDER, &a.name, limits.max_bytes.saturating_add(CLOSING_ALLOWANCE))?;
                 let recording = (self.start)(&info, a.kind, Box::new(StreamSink(sink)), &saved_at, limits).map_err(|e| anyhow!(e))?;
+                if ctx.cancelled() {
+                    // Nobody hears its number, so nobody could stop it.
+                    recording.cancel();
+                    bail!("the recording was cancelled");
+                }
                 let id = format!("etw-{}", self.next.fetch_add(1, Ordering::Relaxed));
                 lock(&self.recordings).insert(id.clone(), recording);
                 Ok(json!({ "id": id }))
@@ -366,6 +374,7 @@ mod tests {
     use super::*;
     use crate::recording::{wait_or_stop, ThreadRecording};
     use debrief_plugin_api::output::FolderOutputs;
+    use debrief_plugin_api::tools::{NoTasks, Waiter};
     use std::sync::atomic::AtomicBool;
 
     /// An ETW recording that streams "Nettrace" into its sink; `fail` makes it end with an error.
@@ -394,11 +403,39 @@ mod tests {
         })
     }
 
+    /// What a call in the elevated process gets from the host.
+    fn ctx(data: Option<&Path>, saves: bool) -> ToolCtx {
+        let ctx = ToolCtx::new(data.map(Path::to_path_buf), Arc::new(NoTasks));
+        match data {
+            Some(data) if saves => ctx.with_outputs(Arc::new(FolderOutputs(data.to_path_buf()))),
+            _ => ctx,
+        }
+    }
+
+    /// A start that is cancelled while it goes on leaves no recording: nobody would hear of it.
+    #[test]
+    fn a_cancelled_start_records_nothing() {
+        struct Cancelled;
+        impl Waiter for Cancelled {
+            fn cancelled(&self) -> bool {
+                true
+            }
+            fn waits_for(&self, _: Option<&str>) {}
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let host = loopback(dir.path(), false);
+        let args = json!({"pid": 10, "kind": "cpu", "name": "a.nettrace", "maxBytes": 10, "maxDurationMs": 60_000});
+        let ctx = ctx(Some(dir.path()), true).with_waiter(Some(Arc::new(Cancelled)));
+        let error = host.host.invoke(START, args, &ctx).unwrap_err();
+        assert!(error.to_string().contains("the recording was cancelled"), "{error}");
+        assert!(lock(&host.host.recordings).is_empty());
+        only_files(dir.path(), &[]);
+    }
+
     /// Elevated operations served in this process by an [`EtwHost`] over the fake collector, as the host would.
     struct Loopback {
         host: EtwHost,
         data: PathBuf,
-        outputs: Arc<dyn Outputs>,
         deny: bool,
     }
 
@@ -408,7 +445,7 @@ mod tests {
             if self.deny {
                 return Err(anyhow::Error::new(ToolFailure::denied("the administrator prompt was declined")));
             }
-            self.host.invoke(op, args, Some(&self.data), Some(&self.outputs))
+            self.host.invoke(op, args, &ctx(Some(&self.data), true))
         }
     }
 
@@ -420,7 +457,6 @@ mod tests {
         Arc::new(Loopback {
             host: EtwHost::new(streaming(fail), Box::new(|pid| (pid == 10).then(|| proc(10)))),
             data: data.to_path_buf(),
-            outputs: Arc::new(FolderOutputs(data.to_path_buf())),
             deny,
         })
     }
@@ -477,8 +513,7 @@ mod tests {
             .invoke(
                 START,
                 json!({"pid": 10, "kind": "cpu", "name": "a.nettrace", "maxBytes": 1, "maxDurationMs": 1}),
-                Some(dir.path()),
-                None,
+                &ctx(Some(dir.path()), false),
             )
             .unwrap_err();
         assert!(e.to_string().contains("update Debrief"), "{e}");
@@ -528,8 +563,7 @@ mod tests {
             host.host.invoke(
                 START,
                 json!({"pid": 10, "kind": "cpu", "name": name, "maxBytes": 10, "maxDurationMs": 10}),
-                Some(dir.path()),
-                Some(&host.outputs),
+                &ctx(Some(dir.path()), true),
             )
         };
         for bad in [
@@ -548,16 +582,21 @@ mod tests {
             .invoke(
                 START,
                 json!({"pid": 10, "kind": "cpu", "name": "a.nettrace", "maxBytes": 1, "maxDurationMs": 1}),
-                None,
-                Some(&host.outputs)
+                &ctx(None, true),
             )
             .unwrap_err()
             .to_string()
             .contains("data folder"));
-        assert!(host.host.invoke(START, json!({"pid": 10}), Some(dir.path()), None).is_err());
-        assert!(host.host.invoke(STOP, json!({"id": "nope"}), Some(dir.path()), None).is_err());
-        assert_eq!(host.host.invoke(CANCEL, json!({"id": "nope"}), None, None).unwrap(), Value::Null);
-        assert!(host.host.invoke("bogus", json!({}), None, None).is_err());
+        assert!(host.host.invoke(START, json!({"pid": 10}), &ctx(Some(dir.path()), false)).is_err());
+        assert!(host
+            .host
+            .invoke(STOP, json!({"id": "nope"}), &ctx(Some(dir.path()), false))
+            .is_err());
+        assert_eq!(
+            host.host.invoke(CANCEL, json!({"id": "nope"}), &ctx(None, false)).unwrap(),
+            Value::Null
+        );
+        assert!(host.host.invoke("bogus", json!({}), &ctx(None, false)).is_err());
         // Nothing was written outside the captures folder.
         assert!(!dir.path().join("x.exe").exists());
     }

@@ -28,6 +28,8 @@ pub enum CommandError {
     NotFound(String),
     #[error("{0} did not finish within {1} s and was stopped")]
     TimedOut(String, u64),
+    #[error("{0} was stopped, because the collection was cancelled")]
+    Cancelled(String),
     #[error("could not run {0}: {1}")]
     Io(String, String),
 }
@@ -36,6 +38,17 @@ pub enum CommandError {
 /// and returns its output or a typed error. Never panics.
 pub trait CommandRunner {
     fn run(&self, program: &str, args: &[String], timeout: Duration) -> Result<CommandOutput, CommandError>;
+
+    /// [`CommandRunner::run`] that stops the program once `cancelled` says so. A runner that can't do that waits for its end.
+    fn run_until(
+        &self,
+        program: &str,
+        args: &[String],
+        timeout: Duration,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<CommandOutput, CommandError> {
+        self.run(program, args, timeout)
+    }
 }
 
 /// Largest stdout kept per command.
@@ -83,11 +96,21 @@ impl Drain {
 }
 
 impl CommandRunner for SystemRunner {
+    fn run(&self, program: &str, args: &[String], timeout: Duration) -> Result<CommandOutput, CommandError> {
+        self.run_until(program, args, timeout, &|| false)
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "a try_wait poll on a child it started (the try_wait class): to move to an event wait (paddock_proc::run_bounded) in the class fix"
     )]
-    fn run(&self, program: &str, args: &[String], timeout: Duration) -> Result<CommandOutput, CommandError> {
+    fn run_until(
+        &self,
+        program: &str,
+        args: &[String],
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<CommandOutput, CommandError> {
         let mut child = debrief_core::process::quiet_command(program)
             .args(args)
             .stdin(Stdio::null())
@@ -109,6 +132,11 @@ impl CommandRunner for SystemRunner {
                     let _ = child.wait();
                     return Err(CommandError::TimedOut(program.into(), timeout.as_secs()));
                 }
+                Ok(None) if cancelled() => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(CommandError::Cancelled(program.into()));
+                }
                 Ok(None) => std::thread::sleep(Duration::from_millis(10)),
                 Err(e) => return Err(CommandError::Io(program.into(), e.to_string())),
             }
@@ -128,6 +156,18 @@ impl CommandRunner for SystemRunner {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A tool that runs for long ends with the Cancel.
+    #[test]
+    fn a_cancelled_tool_is_stopped() {
+        let looks = std::cell::Cell::new(0);
+        let cancelled = || {
+            looks.set(looks.get() + 1);
+            looks.get() > 3
+        };
+        let answer = SystemRunner.run_until("sh", &["-c".into(), "exec sleep 600".into()], Duration::MAX, &cancelled);
+        assert_eq!(answer, Err(CommandError::Cancelled("sh".into())));
+    }
 
     /// A tool that exits but left a child holding its output pipe (a service it started) is still answered in time,
     /// with what it wrote.

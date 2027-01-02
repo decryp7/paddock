@@ -52,6 +52,10 @@ impl debrief_collect::Progress for Progress<'_> {
         let fraction = (total > 0).then(|| done as f32 / total as f32);
         self.0.task_progress(TASK, fraction);
     }
+
+    fn cancelled(&self) -> bool {
+        self.0.cancelled()
+    }
 }
 
 impl Tool for DiagnosticsTool {

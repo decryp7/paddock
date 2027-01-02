@@ -534,6 +534,30 @@ fn run_rejects_invalid_plan_and_unwritable_output() {
     assert!(c.run(out.path()).unwrap_err().to_string().contains("cannot create"));
 }
 
+/// Cancels after the first step.
+struct Impatient(std::cell::Cell<usize>);
+impl Progress for Impatient {
+    fn step(&self, _name: &str, _done: usize, _total: usize) {
+        self.0.set(self.0.get() + 1);
+    }
+    fn cancelled(&self) -> bool {
+        self.0.get() > 0
+    }
+}
+
+#[test]
+fn a_cancelled_collection_ends_after_its_step_and_leaves_no_file() {
+    let d = logs_dir();
+    let out = tempfile::tempdir().unwrap();
+    let steps = Impatient(std::cell::Cell::new(0));
+    let fake = Fake::new(vec![]);
+    let c = collector(plan_for(d.path(), ""), &fake, &steps, Platform::Linux);
+    let error = c.run(out.path()).unwrap_err();
+    assert!(error.to_string().contains("the collection was cancelled"), "{error:#}");
+    assert_eq!(steps.0.get(), 1);
+    assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+}
+
 /// Creates the bundle file while the collection runs (another process, a second run).
 struct Racer(PathBuf);
 impl Progress for Racer {

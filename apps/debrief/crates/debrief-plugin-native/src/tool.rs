@@ -198,7 +198,21 @@ impl NativeTool {
             kind: TASK_KIND.into(),
             stoppable: true,
         });
-        let result = etl::convert(&path, pid, &out, &symbols, self.limits, &cancel);
+        let result = std::thread::scope(|s| {
+            let (ended, goes_on) = std::sync::mpsc::channel::<()>();
+            let (cancel, asked) = (&cancel, ctx.clone());
+            // The conversion hears one flag: that of Jobs, and the Cancel of this call.
+            s.spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = goes_on.recv_timeout(Duration::from_millis(100)) {
+                    if asked.cancelled() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            });
+            let result = etl::convert(&path, pid, &out, &symbols, self.limits, cancel);
+            drop(ended);
+            result
+        });
         ctx.task_finished(&id);
         self.conversions.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
         let notes = result.inspect_err(|_| {
