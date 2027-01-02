@@ -419,7 +419,7 @@ pub async fn everything_frees(app: App, state: CurrentWindow) -> CmdResult<Frees
 }
 
 /// The window stays and begins empty. Its files, notes, chats and reports are closed, and its saved work goes with its store and the pasted
-/// text in it. The store of a project that the person opened stays. An error says that nothing was closed.
+/// text in it. The store of a project that the person opened stays. When the saved work can't be removed, nothing is closed.
 pub async fn close_everything(app: App, state: CurrentWindow) -> CmdResult<WorkspaceSummary> {
     let label = state.label().to_string();
     // Its store goes once nobody works with it any more: this command must not be the one who does.
