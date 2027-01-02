@@ -24,7 +24,8 @@ pub enum Record {
     Start(Start),
     /// A counted method with its sums.
     Method(MethodRecord),
-    /// How often one method called another.
+    /// How often one method called another. It has no mark of its own: where the mark of `method` says "at least", this number is "at least" too.
+    /// What a melted method called itself stands under the method that it was melted into.
     Caller {
         /// Who called.
         caller: By,
@@ -40,7 +41,7 @@ pub enum Record {
         /// Its name.
         name: Name,
     },
-    /// New objects of a type, made in a method.
+    /// New objects of a type, made in a method. Those of a melted method stand under the method that it was melted into.
     Allocation {
         /// Who made them.
         by: By,
@@ -96,7 +97,7 @@ pub struct MethodRecord {
     pub module: Option<String>,
     /// The sums.
     pub sum: MethodSum,
-    /// .NET melted it into others somewhere: every count is "at least".
+    /// .NET melted it into others somewhere: every count is "at least". Nobody may show it as exact, nor a number that is derived from it.
     pub at_least: bool,
 }
 
