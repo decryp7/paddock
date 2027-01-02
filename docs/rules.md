@@ -237,8 +237,8 @@ every open origin branch), which replaces every citation and sets the rule field
 ## CI economy (user, 2026-10-29)
 50. **CI runs only what a change needs, once.**
     (a) At most one CI run per branch head. Before dispatching, cancel any queued run on the same branch with an older head.
-    The branch's one run is the landing's own full run (`./dev land`; decision 2100 of 2 January 2027). Only a risky change gets a trial
-    before it, such as those of rules 104 and 135: `./dev ci dispatch ci.yml --trial <branch> --max 2h` merges the branch head onto origin/main
+    The branch's one run is the landing's own full run (`./dev land`; decision 2100 of 2 January 2027). A trial goes before
+    it only where rule 104 or 135 asks for one, or the coordinator or the reviewer calls the change risky: `./dev ci dispatch ci.yml --trial <branch> --max 2h` merges the branch head onto origin/main
     in its own clone, reports a conflict with its files instead of dispatching, and dispatches
     with `base` = the target's sha, so the one run sees the combined tree (ADR 0098 WP-4).
     (b) Do not dispatch while review fixes are pending. Dispatch once after the last fix, and do not re-dispatch just to
@@ -648,9 +648,10 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     Status: in force; the two tests of the 2026-11-21 lesson are replaced by this one.
 
 ## OS-specific code (user decision 197, 2026-12-01)
-104. **A branch that touches OS-specific Rust has its own green Windows and Linux trial, in which those rows really ran, before it lands**
-    (user decision 197, 2026-12-01; ER-8, ER-33, ER-52). A skipped or not-measured row is not a pass. *Why:* the landing's run finds a platform-only failure
-    late, and every branch behind it waits.
+104. **A branch that touches OS-specific Rust has a green run on Windows and Linux, in which those rows really ran, before it lands**
+    (user decision 197, 2026-12-01; ER-8, ER-33, ER-52). A skipped or not-measured row is not a pass. The landing's own full run is that run, because it is green
+    before main moves; a trial goes first only when the landing's run would not run those rows, such as in an app that isn't active (decision 2100 of 2 January 2027).
+    *Why:* a fault of one system is not seen on another.
     Status: in force.
 
 ## State that only its owner's clean exit removes (user decision 194, 2026-12-01)
