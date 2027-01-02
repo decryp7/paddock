@@ -1915,6 +1915,26 @@ fn a_panel_that_is_asked_for_ends_the_large_view_of_another(cx: &mut TestAppCont
     );
 }
 
+#[gpui::test]
+fn esc_in_the_large_view(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.act(|_, window, _| window.activate_window());
+    b.page.click("larger-sample.log");
+    b.show("sample.log");
+    assert!(!b.page.shows("clicks-0"), "it is the large one");
+    b.show(COUNTER);
+    assert!(b.page.shows("clicks-0") && b.page.shows("panel-sample.log"));
+    // Here the one behind it was used last.
+    b.show(COUNTER).page.click("larger-sample.log");
+    b.page.click("hidden-sample.hints").press("escape");
+    assert!(!b.page.shows("flyout") && !b.page.shows("clicks-0"), "Esc ends only the shown tool");
+    b.page.click("hidden-sample.hints").click("dock-sample.hints");
+    assert!(
+        b.page.shows("panel-sample.hints") && b.page.shows("clicks-0"),
+        "the tool that came back"
+    );
+}
+
 /// The three edges, and the part of the dock that stands there.
 const EDGES: [(Area, &str); 3] = [(Area::Left, "left"), (Area::Right, "right"), (Area::Bottom, "bottom")];
 

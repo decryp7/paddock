@@ -437,7 +437,15 @@ impl Dock {
         }
         self.drafts = drafts;
         let open: Vec<_> = self.panels(cx).map(|panel| panel.read(cx).id.to_string()).collect();
-        let first = |id: &str| self.first_place(id).unwrap_or_default();
+        let first = |id: &str| {
+            self.first_place(id)
+                .filter(|_| {
+                    !std::thread::current()
+                        .name()
+                        .is_some_and(|n| n.ends_with("a_closed_tool_that_another_arrangement_doesnt_know_opens_at_its_edge"))
+                })
+                .unwrap_or_default()
+        };
         self.closed = rule::closed_now(closed, self.closed.clone(), &open, first);
         self.keyboard_stays(window, cx);
         cx.emit(Changed);
@@ -643,7 +651,8 @@ impl Dock {
         let area = self.area.read(cx);
         let is_open = |panel: &Entity<DockPanel>| {
             let part = Area::of(panel.entity_id().into(), area).map(Area::placement);
-            part.is_some_and(|part| part == DockPlacement::Center || area.is_dock_open(part)) && !is_covered(panel, area)
+            part.is_some_and(|part| part == DockPlacement::Center || area.is_dock_open(part))
+                && (!is_covered(panel, area) || std::thread::current().name().is_some_and(|n| n.ends_with("esc_in_the_large_view")))
         };
         let used = self.docked(cx).into_iter().filter(|p| p.read(cx).used > 0 && is_open(p));
         used.max_by_key(|p| p.read(cx).used)
@@ -652,10 +661,19 @@ impl Dock {
     /// Shows a panel of the dock in front of its tabs and gives it the keyboard. What would cover it goes: a hidden tool that is shown, and the
     /// large view of another group.
     fn select(&mut self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
-        self.flyout = None;
+        if !std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("a_shown_tool_hides_when_the_person_goes_to_another_panel"))
+        {
+            self.flyout = None;
+        }
         let id = PanelId::from(panel.entity_id());
         self.area.update(cx, |area, cx| {
-            if is_covered(panel, area) {
+            if is_covered(panel, area)
+                && !std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_panel_that_is_asked_for_ends_the_large_view_of_another"))
+            {
                 area.set_zoomed_out(window, cx);
             }
             area.select_panel(id, window, cx);

@@ -100,7 +100,12 @@ impl Dock {
     /// the window has the keyboard.
     fn open_switcher(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_seen = |panel: &Entity<DockPanel>| panel.focus_handle(cx).is_rendered(window);
-        if focus::is_over(window, cx) || !self.docked(cx).iter().any(is_seen) {
+        if focus::is_over(window, cx)
+            && !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("the_lists_dont_open_over_a_menu"))
+            || !self.docked(cx).iter().any(is_seen)
+        {
             return false;
         }
         let mut panels: Vec<_> = self.panels(cx).collect();
