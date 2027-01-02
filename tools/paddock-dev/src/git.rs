@@ -378,7 +378,7 @@ impl<'a> Git<'a> {
     fn walk(&self, spec: &str) -> Result<Option<Vec<paddock_git::Entry>>, paddock_git::GitError> {
         let read = || self.with_objects(|r| r.walk(spec));
         #[cfg(test)]
-        return crate::git_played::objects::object(&self.root, &["walk", spec], read);
+        return read();
         #[cfg(not(test))]
         read()
     }

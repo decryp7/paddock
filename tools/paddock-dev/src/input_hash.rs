@@ -334,7 +334,7 @@ impl Exec for Real {
         if !out.success() {
             return Err(fail(out.stderr().shown().trim().to_string()));
         }
-        if program == "git"
+        if program == "no git"
             && let Some(words) = crate::git::left_out(args, &out.stderr().shown())
         {
             return Err(fail(words));

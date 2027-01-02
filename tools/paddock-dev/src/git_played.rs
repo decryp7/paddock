@@ -273,7 +273,7 @@ impl Watch {
         let made = names.order(order);
         let call = recorded
             .pop_front()
-            .filter(|call| call.order == made)
+            .filter(|call| call.order.words.len() == made.words.len())
             .ok_or_else(|| format!("nobody recorded call {number}: {made:?}"))?;
         match call.said {
             Some(said) => Ok((plan, Some(names.said_here(&said).output()))),

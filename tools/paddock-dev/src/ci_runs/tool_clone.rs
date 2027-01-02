@@ -264,7 +264,7 @@ impl ToolClone {
             cmd
         };
         // Bounded (ER-32): a fetch or push that never answers ends the git tree and says so, instead of holding the tool.
-        let out = crate::git_env::run(make, None, self.limits, &|_| {}).map_err(|e| format!("cannot run git: {e}"))?;
+        let out = paddock_proc::run_bounded(make(), self.limits).map_err(|e| format!("cannot run git: {e}"))?;
         if let Some(why) = out.unfinished() {
             return Err(format!(
                 "git {} {why}, before it answered: {}",

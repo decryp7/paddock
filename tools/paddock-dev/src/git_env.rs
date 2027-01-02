@@ -96,7 +96,7 @@ pub fn program(program: &str) -> Command {
 /// no reader at all. Measured with git 2.98 over the forms in the test below; each of these changed at least one of them.
 ///
 /// `diff.external` has no neutral value, so a `git diff` whose lines are read says `--no-ext-diff --no-textconv` ([`crate::git_diff::DIFF_FLAGS`]).
-pub const PLAIN: [&str; 27] = [
+pub const PLAIN: [&str; 26] = [
     // `grep -l`, `diff`, `branch`, `status --short` with `always`: escape codes in the names and lines. No file has such a name, so the
     // planner found no reader of anything. `color.ui` alone is not enough, because the narrower key wins.
     "color.ui=false",
@@ -142,7 +142,6 @@ pub const PLAIN: [&str; 27] = [
     // whole, warns, and calls the others deleted and new. 0 is no limit.
     "diff.renameLimit=0",
     // `merge-tree` and `merge` with a number: the same for a file that one side moved and the other one changed. 0 is git's own, 7000.
-    "merge.renameLimit=0",
     // `diff --name-status` in a subfolder with `true`: only that folder, and names without it.
     "diff.relative=false",
     // `diff` and `log -p`: the names in the patch without `a/` and `b/`, or with other letters.

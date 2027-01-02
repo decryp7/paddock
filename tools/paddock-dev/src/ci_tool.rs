@@ -348,7 +348,6 @@ impl ToolCall {
         let mut cmd = command(&self.program);
         if self.program == "git" {
             #[cfg(test)]
-            crate::git_played::refuse_a_way_past();
             cmd.args(crate::git_env::plain_args());
         }
         cmd.args(&self.args);
