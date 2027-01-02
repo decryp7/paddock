@@ -787,11 +787,13 @@ fn the_threads_beside_a_query_use_less_than_what_counts_as_work() {
     paddock_testkit::wait_until("the query hangs", || dir.0.join("query-held").exists());
     let used = || paddock_proc::tree_progress(worker).expect("the worker runs").cpu_micros;
     // What the worker does when it starts is over once it used less than that in a second.
-    let mut share = f64::MAX;
+    let second = Duration::from_secs(1);
+    let (mut since, mut before, mut share) = (Instant::now(), used(), f64::MAX);
     paddock_testkit::wait_until("only the threads beside it run", || {
-        let (since, before) = (std::time::Instant::now(), used());
-        paddock_testkit::wait_until("a second has passed", || since.elapsed() >= Duration::from_secs(1));
-        share = (used() - before) as f64 / since.elapsed().as_micros() as f64;
+        if since.elapsed() >= second {
+            share = (used() - before) as f64 / since.elapsed().as_micros() as f64;
+            (since, before) = (Instant::now(), used());
+        }
         share < 0.005
     });
     println!("the threads beside a query use {:.3} % of a processor", share * 100.0);

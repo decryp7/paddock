@@ -420,11 +420,10 @@ fn a_cancel_ends_the_work_of_its_own_call() {
     let r = Arc::new(registry(&b));
     let process = ProcessId::of(pid(&r) as u32).expect("the plugin's process runs");
     let (call, answer) = beside(&r, "collects", json!({}));
-    paddock_testkit::wait_until("the work goes on", || call.begun.load(Ordering::SeqCst));
-    assert_eq!(*call.shown.lock().unwrap(), ["collection"]);
+    paddock_testkit::wait_until("Jobs shows the work", || *call.shown.lock().unwrap() == ["collection"]);
     cancelled(&call, &answer);
+    paddock_testkit::wait_until("Jobs shows it no longer", || call.shown.lock().unwrap().is_empty());
     paddock_testkit::wait_until("the work has ended", || process.presence() == Presence::Gone);
-    assert!(call.shown.lock().unwrap().is_empty());
 }
 
 /// A process that stays only for its background work, and still works on a call that was cancelled, ends with that background work.
