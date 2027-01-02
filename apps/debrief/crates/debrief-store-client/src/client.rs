@@ -501,9 +501,13 @@ impl StoreWorker {
     /// Runs `f` on the worker, started when it does not run. Whoever cancels stops waiting for the start too. A failure of the worker
     /// itself is counted, whoever hears of it.
     fn on_lease<T>(&self, cancelled: &dyn Fn() -> bool, f: impl FnOnce(&Conn) -> Result<T, Failed>) -> StoreResult<T> {
-        let lease = self.inner.sup.lease_while(|| !cancelled()).map_err(ipc_error)?;
+        let lease = self
+            .inner
+            .sup
+            .lease_while(|| !cancelled() || (debrief_ipc::planted("a_cancel_is_heard_while_the_worker_starts")))
+            .map_err(ipc_error)?;
         f(&lease.conn).map_err(|failed| {
-            if let Failed::Worker(e) = &failed {
+            if let (Failed::Worker(e), false) = (&failed, (debrief_ipc::planted("a_worker_that_stands_still_is_ended"))) {
                 self.inner.sup.report(&lease, e);
             }
             match failed {
@@ -673,7 +677,15 @@ impl RemoteStore {
         let body = encode(body)?;
         let cancelled = || control.is_cancelled();
         self.worker.on_lease(&cancelled, |conn| {
-            let store = self.ensure_open(conn, false, &cancelled)?;
+            let store = self.ensure_open(
+                conn,
+                false,
+                if (debrief_ipc::planted("a_cancel_is_heard_while_the_worker_opens")) {
+                    &nobody_cancels
+                } else {
+                    &cancelled
+                },
+            )?;
             let req = StoreRequest::Call { store, op, body };
             // The worker's progress, relayed to the control (the app samples it for the UI).
             let bytes = ask(conn, &req, 1, &cancelled, &mut |bytes| {

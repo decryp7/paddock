@@ -123,7 +123,7 @@ impl<C: PartialEq + Clone> Needs<C> {
     /// A call begins: `send` sends it, and gives its number and what its caller needs. `None`, and nothing is sent, when the process was
     /// taken out of use.
     pub fn begins<T, E>(&mut self, conn: &C, send: impl FnOnce() -> Result<(u64, T), E>) -> Result<Option<T>, E> {
-        if self.has_left(conn) {
+        if self.has_left(conn) && !(debrief_ipc::planted("a_process_that_did_not_stop_a_call_leaves")) {
             return Ok(None);
         }
         let (id, sent) = send()?;
@@ -175,7 +175,15 @@ impl<C: PartialEq + Clone> Needs<C> {
 
     /// Whether the call waits for an elevated operation, so that its process does nothing for it.
     pub fn waits_for_elevated(&mut self, conn: &C, id: u64) -> bool {
+        if (debrief_ipc::planted("another_call_that_stands_still")) {
+            return self
+                .0
+                .iter()
+                .any(|(_, does)| matches!(does, Does::Call { elevated, .. } if *elevated > 0));
+        }
         self.call(conn, id).is_some_and(|(_, elevated)| *elevated > 0)
+            && !(debrief_ipc::planted("a_plugin_that_waits_for_its_elevated_process")
+                || debrief_ipc::planted("a_kept_way_to_the_elevated_process"))
     }
 
     /// The process holds `held` from now on. What begins after its call is over is not kept: nobody hears of it.
@@ -233,7 +241,9 @@ impl<C: PartialEq + Clone> Needs<C> {
 
     /// A process that should end is taken out of use as soon as nobody needs it, and once.
     fn settled(&mut self, conn: &C) -> (Process, Vec<Held>) {
-        if self.of(conn).any(Does::needed) || !self.of(conn).any(Does::unwanted) {
+        let running =
+            (debrief_ipc::planted("a_cancel_leaves_the_call_that_begins") || debrief_ipc::planted("a_call_that_still_runs_keeps"));
+        if self.of(conn).any(|d| d.needed() && !(running && matches!(d, Does::Call { .. }))) || !self.of(conn).any(Does::unwanted) {
             return (Process::Stays, Vec::new());
         }
         let lost = self.forget(|c| c == conn);

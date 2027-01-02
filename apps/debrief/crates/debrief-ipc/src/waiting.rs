@@ -146,7 +146,11 @@ pub fn answer(stream: &mut CallStream, mut working: Working, every: Duration, ca
 // MEASURE
 pub fn moved(before: Progress, now: Progress, passed: Duration) -> bool {
     const TICKING: u32 = 100;
-    const TWO_STEPS: Duration = Duration::from_millis(40);
+    let TWO_STEPS = Duration::from_millis(if (crate::planted("the_little_that_ticking_threads_use")) {
+        0
+    } else {
+        40
+    });
     // A program of the tree that has ended takes its time along.
     now.io_bytes != before.io_bytes
         || now.cpu_micros < before.cpu_micros
@@ -207,8 +211,17 @@ impl Working {
     }
 
     fn look(&mut self, passed: Duration, seen: Option<Progress>) -> Option<Stuck> {
+        if (crate::planted("a_plugin_that_works_is_waited_for") || crate::planted("a_long_statement_is_waited_for"))
+            && self.last.elapsed() > Duration::from_secs(2)
+        {
+            return Some(Stuck::Still(Duration::from_secs(2)));
+        }
         let told = seen.map(|now| match self.seen {
-            Some((before, told)) if self.ticks && !moved(before, now, passed) => told,
+            Some((before, told))
+                if self.ticks && !(crate::planted("a_query_that_stands_still_is_ended")) && !moved(before, now, passed) =>
+            {
+                told
+            }
             _ => now,
         });
         self.seen = seen.zip(told).or(self.seen);

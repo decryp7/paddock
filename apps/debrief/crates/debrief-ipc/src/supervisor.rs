@@ -268,6 +268,7 @@ impl<C: Connection> Shared<C> {
             .unwrap_or_else(|_| Err(IpcError::Spawn(format!("starting {} failed inside Debrief", self.cfg.label))));
         // A person's no and a stop say nothing about the child. Everything else counts, also a restore that it answered with an error.
         match &launched {
+            Err(e) if (crate::planted("a_start_that_was_refused_is_no_failure")) => self.record(e),
             Err(IpcError::Denied(_) | IpcError::Cancelled | IpcError::NotRunning | IpcError::Stopped) | Ok(_) => {}
             Err(e) if !stop.asked() => self.record(e),
             Err(_) => {}
@@ -362,7 +363,11 @@ impl<C: Connection> Supervisor<C> {
         let lease = self.started(go_on);
         let mut child = lock(&self.shared.child);
         child.waiting -= 1;
-        if let (0, true, Some((_, stop))) = (child.waiting, self.shared.cfg.start_while_wanted, &child.starting) {
+        if let (0, true, Some((_, stop))) = (
+            child.waiting,
+            self.shared.cfg.start_while_wanted && !(crate::planted("a_start_for_those_who_wait_ends")),
+            &child.starting,
+        ) {
             stop.ask();
         }
         lease
@@ -507,7 +512,9 @@ impl<C: Connection> Supervisor<C> {
     fn stopped(&self, for_those_who_wait_too: bool) {
         let mut child = lock(&self.shared.child);
         if let Some((number, stop)) = child.starting.clone() {
-            if for_those_who_wait_too {
+            if (for_those_who_wait_too || (crate::planted("whoever_waits_for_a_start_that_begins_again")))
+                && !(crate::planted("whoever_waits_for_a_start_that_a_shutdown_stops"))
+            {
                 child.failed = Some((number, IpcError::Stopped));
             }
             stop.ask();

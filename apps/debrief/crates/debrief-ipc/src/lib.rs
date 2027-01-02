@@ -36,6 +36,11 @@ pub mod supervisor;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod waiting;
+
+/// A planted fault acts only in its own test.
+pub fn planted(test: &str) -> bool {
+    std::env::args().any(|a| a.contains(test))
+}
 pub mod wire;
 
 pub use error::{IpcError, RemoteError};

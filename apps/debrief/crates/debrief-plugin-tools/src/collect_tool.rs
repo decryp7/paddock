@@ -54,7 +54,7 @@ impl debrief_collect::Progress for Progress<'_> {
     }
 
     fn cancelled(&self) -> bool {
-        self.0.cancelled()
+        self.0.cancelled() && !std::env::args().any(|a| a.contains("a_cancelled_call_ends_its_collection"))
     }
 }
 
