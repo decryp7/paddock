@@ -137,14 +137,20 @@ pub fn answer(stream: &mut CallStream, mut working: Working, every: Duration, ca
 }
 
 /// Whether a program has worked between two looks that are `passed` apart. Bytes that were read or written say so, and so does processor time
-/// above what threads use that only look around: 1 % of the time that passed.
+/// above what threads use that only look around: 1 % of the time that passed, and more than two steps of the system's clock. Windows
+/// counts processor time in steps of 15.6 ms and Linux in steps of 10 ms, the time in the program and the time in the system each by
+/// itself, so a thread that uses next to nothing shows up as a whole step now and then.
+///
+/// Each look is judged by itself. Added up since the last work, the same share would ask the more of a program the longer it was quiet: a
+/// moment of work after four minutes would no longer count.
 // MEASURE
 pub fn moved(before: Progress, now: Progress, passed: Duration) -> bool {
     const TICKING: u32 = 100;
+    const TWO_STEPS: Duration = Duration::from_millis(40);
     // A program of the tree that has ended takes its time along.
     now.io_bytes != before.io_bytes
         || now.cpu_micros < before.cpu_micros
-        || u128::from(now.cpu_micros - before.cpu_micros) >= (passed / TICKING).as_micros().max(1)
+        || u128::from(now.cpu_micros - before.cpu_micros) >= (passed / TICKING).max(TWO_STEPS).as_micros()
 }
 
 /// The watch over one call.
@@ -282,13 +288,14 @@ mod tests {
             ..Patience::default()
         };
         let still = Some(Stuck::Still(Duration::from_secs(300)));
-        let (ticking, working) = (9_999, 10_000);
-        assert_eq!(given_up_by(ticks, |s| (0, Some((s * ticking, 7)))), still, "they only look around");
-        assert_eq!(
-            given_up_by(ticks, |s| (0, Some((s * working, 7)))),
-            None,
-            "a hundredth of a processor"
-        );
+        // What the systems report of threads that only look around: nothing for a while, then whole steps of their clocks.
+        let (windows, linux) = (15_625, 10_000);
+        for (step, every) in [(windows, 15), (2 * windows, 30), (linux, 1), (2 * linux, 50), (3 * linux, 2)] {
+            let sight = |s: u64| (0, Some((s / every * step, 7)));
+            assert_eq!(given_up_by(ticks, sight), still, "{step} microseconds every {every} seconds");
+        }
+        let (ticking, working) = (linux, 40_000);
+        assert_eq!(given_up_by(ticks, |s| (0, Some((s * working, 7)))), None, "it works in every look");
         assert_eq!(
             given_up_by(ticks, |s| (0, Some((s * ticking, s / 240)))),
             None,
@@ -310,5 +317,16 @@ mod tests {
             None,
             "a child without such threads works when it uses any"
         );
+        let after = |cpu_micros, seconds| {
+            moved(
+                Progress {
+                    cpu_micros: 0,
+                    io_bytes: 0,
+                },
+                Progress { cpu_micros, io_bytes: 0 },
+                Duration::from_secs(seconds),
+            )
+        };
+        assert!(!after(99_999, 10) && after(100_000, 10), "1 % of a look that took ten seconds");
     }
 }

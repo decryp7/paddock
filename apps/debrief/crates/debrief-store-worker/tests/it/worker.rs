@@ -14,6 +14,7 @@ use debrief_core::ports::{Analysis, Ingest, PageQuery, Positions, Projects, Quer
 use debrief_core::ql::QueryControl;
 use debrief_core::Profile;
 use debrief_store_worker::{MemoryMode, StoreTuning, StoreWorker, WorkerConfig};
+use paddock_proc::Progress;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -774,7 +775,7 @@ fn a_query_that_stands_still_is_ended_although_its_threads_look_around() {
     assert_ne!(w.status().pid, Some(pid));
 }
 
-/// What the threads beside a hanging query use, in a worker that nobody gives up: less than half of what counts as work.
+/// What the threads beside a hanging query use in half a minute, in a worker that nobody gives up: in no look what counts as work.
 #[cfg(debug_assertions)]
 #[test]
 fn the_threads_beside_a_query_use_less_than_what_counts_as_work() {
@@ -785,20 +786,32 @@ fn the_threads_beside_a_query_use_less_than_what_counts_as_work() {
     let asks = control.clone();
     let call = std::thread::spawn(move || store.run_query_with(&anything(), &asks).map(drop));
     paddock_testkit::wait_until("the query hangs", || dir.0.join("query-held").exists());
-    let used = || paddock_proc::tree_progress(worker).expect("the worker runs").cpu_micros;
-    // What the worker does when it starts is over once it used less than that in a second.
-    let second = Duration::from_secs(1);
-    let (mut since, mut before, mut share) = (Instant::now(), used(), f64::MAX);
-    paddock_testkit::wait_until("only the threads beside it run", || {
-        if since.elapsed() >= second {
-            share = (used() - before) as f64 / since.elapsed().as_micros() as f64;
-            (since, before) = (Instant::now(), used());
+    let used = || paddock_proc::tree_progress(worker).expect("the worker runs");
+    // As often as Debrief looks. This measures, and ends nothing.
+    const ONE_LOOK: Duration = Duration::from_secs(1);
+    // What the worker still does because it has just started is no part of it: the half minute begins
+    // again with a look that saw work.
+    let (mut looked, mut before) = (Instant::now(), used());
+    let (mut looks, mut sum, mut largest) = (0, 0, 0);
+    paddock_testkit::wait_until("the worker did nothing for half a minute", || {
+        if looked.elapsed() >= ONE_LOOK {
+            let (now, passed) = (used(), looked.elapsed());
+            let step = now.cpu_micros - before.cpu_micros;
+            if debrief_ipc::waiting::moved(Progress { io_bytes: 0, ..before }, Progress { io_bytes: 0, ..now }, passed) {
+                (looks, sum, largest) = (0, 0, 0);
+            } else {
+                (looks, sum, largest) = (looks + 1, sum + step, largest.max(step));
+            }
+            (looked, before) = (Instant::now(), now);
         }
-        share < 0.005
+        looks >= 30
     });
-    println!("the threads beside a query use {:.3} % of a processor", share * 100.0);
     w.shutdown();
     assert!(call.join().unwrap().is_err());
+    if sum == 0 {
+        paddock_testkit::not_measured!("the system counted no processor time for the threads beside a query");
+    }
+    println!("the threads beside a query used {sum} microseconds in {looks} seconds, {largest} at most in one look");
 }
 
 /// The worker starts again and hangs while it opens the store of a query. The Cancel of the query ends the wait.
