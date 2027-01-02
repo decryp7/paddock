@@ -13,6 +13,7 @@ use debrief_core::batch::SourceId;
 use debrief_core::ports::{Analysis, Ingest, PageQuery, Positions, Projects, Query, Search, SearchRequest, StoreError};
 use debrief_core::ql::QueryControl;
 use debrief_core::Profile;
+use debrief_ipc::waiting::Sooner;
 use debrief_store_worker::{MemoryMode, StoreTuning, StoreWorker, WorkerConfig};
 use paddock_proc::Progress;
 use std::path::{Path, PathBuf};
@@ -744,11 +745,11 @@ fn warm_up_reports_a_worker_that_cannot_start() {
 
 /// What the worker computes counts as work, so the call waits for as long as it takes: nothing moves but its processor time. (That
 /// computing has no limit is in the tables beside `waiting::moved` and `worker_patience`. In Debrief a worker may stand still for twice
-/// `paddock_proc::STALL`, which are 10 minutes; only tests set less, with `impatient`.)
+/// `paddock_proc::STALL`, which are 10 minutes; only tests set less, with a switch.)
 #[cfg(debug_assertions)] // the hold is not compiled into a release build
 #[test]
 fn a_long_statement_is_waited_for() {
-    let (w, store, dir) = held("long", None);
+    let (w, store, dir) = held("long");
     let worker = paddock_proc::ProcessId::of(w.status().pid.unwrap()).expect("the worker runs");
     std::fs::write(dir.0.join("query"), "computes").unwrap();
     let (tx, ended) = std::sync::mpsc::channel();
@@ -787,12 +788,13 @@ const ONE_LOOK: Duration = Duration::from_secs(1);
 #[cfg(unix)]
 #[test]
 fn a_worker_that_stands_still_is_ended() {
-    let (w, store, dir) = impatient("still");
+    let (w, store, dir, sooner) = impatient("still");
     let pid = w.status().pid.unwrap();
     let worker = paddock_proc::ProcessId::of(pid).expect("the worker runs");
     let pipe = dir.0.join("project.zip");
     let made = paddock_proc::command("mkfifo").arg(&pipe).status().unwrap();
     assert!(made.success());
+    sooner.set(STANDS_STILL);
     let error = w
         .open_project(&pipe, &dir.0.join("opened"), Profile::default_profile(), None)
         .err()
@@ -800,6 +802,7 @@ fn a_worker_that_stands_still_is_ended() {
         .to_string();
     assert!(error.contains("it was ended, because it stood still for "), "{error}");
     paddock_testkit::wait_until("the worker has ended", || worker.presence() == paddock_proc::Presence::Gone);
+    sooner.set(None);
     let next = store.summary().unwrap();
     assert_eq!(next.total, 0);
     assert_ne!(w.status().pid, Some(pid));
@@ -809,7 +812,7 @@ fn a_worker_that_stands_still_is_ended() {
 #[cfg(debug_assertions)] // the hold is not compiled into a release build
 #[test]
 fn a_query_that_stands_still_is_ended_although_its_threads_look_around() {
-    let (w, store, dir) = impatient("hangs");
+    let (w, store, dir, sooner) = impatient("hangs");
     let pid = w.status().pid.unwrap();
     std::fs::write(dir.0.join("query"), "").unwrap();
     let (tx, ended) = std::sync::mpsc::channel();
@@ -818,7 +821,9 @@ fn a_query_that_stands_still_is_ended_although_its_threads_look_around() {
         let _ = tx.send(QueryControl::new().scope(|| asks.overview(&anything())).map(drop));
     });
     reaches("query", &dir, &ended);
+    sooner.set(STANDS_STILL);
     let error = ended.recv_timeout(paddock_testkit::HANG_GUARD).expect("the call is given up");
+    sooner.set(None);
     let error = error.unwrap_err().to_string();
     assert!(error.contains("it was ended, because it stood still for "), "{error}");
     std::fs::remove_file(dir.0.join("query")).unwrap();
@@ -830,7 +835,7 @@ fn a_query_that_stands_still_is_ended_although_its_threads_look_around() {
 #[cfg(debug_assertions)]
 #[test]
 fn the_threads_beside_a_query_use_less_than_what_counts_as_work() {
-    let (w, store, dir) = held("ticks", None);
+    let (w, store, dir) = held("ticks");
     let worker = paddock_proc::ProcessId::of(w.status().pid.unwrap()).expect("the worker runs");
     std::fs::write(dir.0.join("query"), "").unwrap();
     let control = QueryControl::new();
@@ -874,7 +879,7 @@ fn the_threads_beside_a_query_use_less_than_what_counts_as_work() {
 #[cfg(debug_assertions)]
 #[test]
 fn a_cancel_is_heard_while_the_worker_opens_the_store() {
-    let (w, store, dir) = held("opens", None);
+    let (w, store, dir) = held("opens");
     w.shutdown();
     std::fs::write(dir.0.join("open"), "").unwrap();
     let control = QueryControl::new();
@@ -895,7 +900,7 @@ fn a_cancel_is_heard_while_the_worker_opens_the_store() {
 #[cfg(debug_assertions)]
 #[test]
 fn an_import_ends_when_its_store_closes() {
-    let (w, store, dir) = held("closes", None);
+    let (w, store, dir) = held("closes");
     let logs = TempDir::new("closes-logs");
     let log = logs.0.join("app.log");
     std::fs::write(&log, "2026-10-14 09:00:00 [INF] one event\n").unwrap();
@@ -938,16 +943,26 @@ fn anything() -> debrief_core::api::QueryRequest {
     }
 }
 
-/// An empty store in a worker that may stand still for two seconds.
-fn impatient(tag: &str) -> (StoreWorker, debrief_store_worker::RemoteStore, TempDir) {
-    held(tag, Some(Duration::from_secs(2)))
+/// The switch for [`held`]'s worker, and how long it may stand still once the test has used it. That time is the matter itself: the worker
+/// has to be ended when it is over. While a worker starts and opens its store, Debrief's own patience holds.
+fn impatient(tag: &str) -> (StoreWorker, debrief_store_worker::RemoteStore, TempDir, Sooner) {
+    let sooner = Sooner::new();
+    let (w, store, dir) = held_with(tag, Some(sooner));
+    (w, store, dir, sooner)
 }
 
-/// An empty store in a worker that may stand still for `stall`, or for as long as in Debrief. The test can make it stand still by a file in
-/// the store's folder (`hold_for_tests`).
-fn held(tag: &str, stall: Option<Duration>) -> (StoreWorker, debrief_store_worker::RemoteStore, TempDir) {
+// conformance: expiry-under-test — the worker that stands still runs out of it
+const STANDS_STILL: Option<Duration> = Some(Duration::from_secs(2));
+
+/// An empty store in a worker that may stand still for as long as in Debrief. The test can make it stand still by a file in the store's
+/// folder (`hold_for_tests`).
+fn held(tag: &str) -> (StoreWorker, debrief_store_worker::RemoteStore, TempDir) {
+    held_with(tag, None)
+}
+
+fn held_with(tag: &str, sooner: Option<Sooner>) -> (StoreWorker, debrief_store_worker::RemoteStore, TempDir) {
     let mut cfg = confined(env!("CARGO_BIN_EXE_debrief-store-worker"));
-    cfg.patience.stall = stall.unwrap_or(cfg.patience.stall);
+    cfg.patience.sooner = sooner;
     let dir = TempDir::new(tag);
     cfg.env.push(("DEBRIEF_HOLD".into(), dir.0.display().to_string()));
     let w = StoreWorker::new(cfg).unwrap();
