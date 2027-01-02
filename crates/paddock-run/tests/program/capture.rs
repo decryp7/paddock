@@ -5,7 +5,8 @@
 use crate::procutil::*;
 use paddock_proc::ProcessId;
 use paddock_run::exit;
-use paddock_testkit::{Actions, Spawn, StandIn, TestCommand};
+use paddock_run::programs::{Event, Line};
+use paddock_testkit::{Actions, StandIn, TestCommand};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -105,36 +106,42 @@ fn the_commands_output_lands_in_the_run_log_and_the_path_and_a_summary_are_print
     assert!(e.contains("err-line-2"), "{e}");
 }
 
+/// The process of the command, from the record that the run itself wrote: the command need not have got as far as saying it.
+fn recorded_command(w: &World) -> ProcessId {
+    let (_, text) = below(&w.path(""))
+        .into_iter()
+        .find(|(p, _)| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            name.starts_with("programs-")
+        })
+        .expect("the run's record");
+    text.lines()
+        .find_map(|l| {
+            match Line::parse(l.as_bytes())
+                .expect("a line of the record")
+                .event
+            {
+                Event::StepStart(s, ..) => Some(s.process),
+                _ => None,
+            }
+        })
+        .unwrap_or_else(|| panic!("the record names the command: {text}"))
+}
+
+/// That the programs below it are ended too is a test of the launcher (`a_step_without_a_sign_of_life_is_ended_with_the_program_below_it`),
+/// which waits until they are there.
 #[test]
-fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_left_alone() {
+fn a_silent_idle_command_is_ended_as_hung_and_a_namesake_is_left_alone() {
     let w = World::new();
-    let dir = bin(&w);
-    let kid_pid = w.path("kid.pid");
-    let top_pid = w.path("top.pid");
-    let kid = StandIn::new(&dir, "napkid")
-        .answers(
-            Actions::new()
-                .writes_atomically(&kid_pid.to_string_lossy(), "{pid}\n")
-                // clock: expires — a stand-in that writes nothing until it is ended
-                .sleeps(NAP),
-        )
-        .install()
-        .expect("stand-in");
-    let top = StandIn::new(&dir, "napper")
-        .answers(
-            Actions::new()
-                .writes_atomically(&top_pid.to_string_lossy(), "{pid}\n")
-                .spawns(&Spawn::new("napkid"))
-                // clock: expires — a stand-in that writes nothing until it is ended
-                .sleeps(NAP),
-        )
+    let top = StandIn::new(&bin(&w), "napper")
+        // clock: expires — a stand-in that writes nothing until it is ended
+        .answers(Actions::new().sleeps(NAP))
         .install()
         .expect("stand-in");
     // A process of the same name that `run` did not start (rule 53: never by name).
     let other_pid = w.path("other.pid");
-    let other_kid = StandIn::new(&w.path("elsewhere"), "napkid");
     std::fs::create_dir_all(w.path("elsewhere")).unwrap();
-    let other_kid = other_kid
+    let other = StandIn::new(&w.path("elsewhere"), "napper")
         .answers(
             Actions::new()
                 .writes_atomically(&other_pid.to_string_lossy(), "{pid}\n")
@@ -144,17 +151,20 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
         .install()
         .expect("stand-in");
     let mut namesake = Guard {
-        child: Held::start(paddock_testkit::TestCommand::new(other_kid.program())),
+        child: Held::start(paddock_testkit::TestCommand::new(other.program())),
         label: "namesake".into(),
     };
     let namesake_id = running_from(&other_pid);
 
     let prog = top.program().to_string_lossy().into_owned();
-    let g = run_with(&w, &["--stall", "1", "--run-max", "60", "H", "--", &prog]);
-    let top_id = running_from(&top_pid);
-    let kid_id = running_from(&kid_pid);
-    let _ = &kid;
-    let (code, e) = finish(g);
+    let mut e = env(&w);
+    e.extend([
+        ("CI".into(), UNSET.into()),
+        ("DEVKIT_RECORD".into(), "1".into()),
+    ]);
+    let e: Vec<(&str, &str)> = e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let args = ["--stall", "1", "--run-max", "60", "H", "--", &prog];
+    let (code, e) = finish(run_env(&w, &args, &e));
     assert_eq!(code, exit::HUNG, "{e}");
     assert!(e.contains("hung: no output, CPU or I/O for 1 s"), "{e}");
     let summary = e
@@ -165,9 +175,8 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
         summary.contains("exit 81") && summary.contains("hung"),
         "{summary}"
     );
-    wait_until("the hung command and its child to end", || {
-        top_id.has_ended() && kid_id.has_ended()
-    });
+    let command = recorded_command(&w);
+    wait_until("the hung command to end", || command.has_ended());
     assert!(
         namesake.child.ended().is_none() && namesake_id.confirmed_running(),
         "a process of the same name that `run` did not start is never touched"
@@ -175,24 +184,17 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
     namesake.child.kill();
 }
 
+/// That one at work is never called still is a test of the launcher (`a_step_that_only_computes_is_not_still`).
 #[test]
-fn a_silent_but_busy_command_is_not_hung() {
+fn a_command_at_its_run_limit_is_not_called_hung() {
     let w = World::new();
     let spinner = StandIn::new(&bin(&w), "spinner")
         .answers(Actions::new().burns_cpu())
         .install()
         .expect("stand-in");
     let prog = spinner.program().to_string_lossy().into_owned();
-    // The same --stall as the hung test (its positive control); the run limit ends the spinner, so the test is bounded.
-    let (code, e) = finish(run_with(
-        &w,
-        &["--stall", "1", "--run-max", "5", "S", "--", &prog],
-    ));
-    assert_eq!(
-        code,
-        exit::RUN_LIMIT,
-        "ended by the run limit, not as hung: {e}"
-    );
+    let (code, e) = finish(run_with(&w, &["--run-max", "1", "S", "--", &prog]));
+    assert_eq!(code, exit::RUN_LIMIT, "{e}");
     assert!(!e.contains("hung:"), "{e}");
 }
 
