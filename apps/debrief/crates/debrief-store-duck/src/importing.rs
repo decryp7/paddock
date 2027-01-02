@@ -28,11 +28,20 @@ impl Importing {
     }
 
     fn take(inner: &Arc<Inner>, busy: &str) -> StoreResult<Importing> {
+        // Held until the new one stands there: whoever sees that an import runs can't get the progress of the one before.
+        let old_order = std::env::args().any(|a| a.ends_with("planted_a_cancel_while_a_changed_file_still_waits_to_be_replaced_is_heard"));
+        let mut current = if old_order { None } else { Some(lock(&inner.progress)) };
         if inner.importing.swap(true, Ordering::SeqCst) {
             return Err(StoreError::Busy(busy.into()));
         }
+        if old_order || std::env::args().any(|a| a.ends_with("paused_a_cancel_while_a_changed_file_still_waits_to_be_replaced_is_heard")) {
+            println!("PLANTED: a pause, old order {old_order}");
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let mut current = current.take().unwrap_or_else(|| lock(&inner.progress));
         let progress = Arc::<ImportProgress>::default();
-        *lock(&inner.progress) = progress.clone();
+        *current = progress.clone();
+        drop(current);
         Ok(Importing {
             inner: inner.clone(),
             progress,
@@ -65,7 +74,8 @@ mod tests {
     use crate::maintain_tests::Dir;
     use crate::DuckStore;
     use debrief_core::api::WorkspaceState;
-    use debrief_core::ports::{Ingest, Profiles, Tail};
+    use debrief_core::batch::SourceId;
+    use debrief_core::ports::{Ingest, Profiles, Query, Tail};
     use debrief_core::{PluginRegistry, Profile};
 
     /// A store that has read two logs, and the folder they are in.
@@ -151,6 +161,11 @@ mod tests {
     }
 
     #[test]
+    fn paused_a_cancel_while_a_changed_file_still_waits_to_be_replaced_is_heard() {
+        a_cancel_while_a_changed_file_still_waits_to_be_replaced_is_heard();
+    }
+
+    #[test]
     fn planted_a_cancel_while_a_changed_file_still_waits_to_be_replaced_is_heard() {
         a_cancel_while_a_changed_file_still_waits_to_be_replaced_is_heard();
     }
@@ -161,11 +176,6 @@ mod tests {
         let (store, logs) = with_two_logs(&dir);
         let report = cancelled_while_it_waits_to_write(&store, || store.refresh(&[logs.join("b.log")]));
         assert_eq!(report.events, 0, "{report:?}");
-    }
-
-    #[test]
-    fn planted_a_cancel_while_a_restore_still_waits_to_empty_the_store_is_heard() {
-        a_cancel_while_a_restore_still_waits_to_empty_the_store_is_heard();
     }
 
     #[test]
@@ -181,11 +191,6 @@ mod tests {
     }
 
     #[test]
-    fn planted_a_profile_stays_as_it_was_when_another_import_has_the_store() {
-        a_profile_stays_as_it_was_when_another_import_has_the_store();
-    }
-
-    #[test]
     fn a_profile_stays_as_it_was_when_another_import_has_the_store() {
         let dir = Dir::new("profile-while-importing");
         let (store, _) = with_two_logs(&dir);
@@ -194,6 +199,34 @@ mod tests {
         let _importing = Importing::bulk(&store.inner).unwrap();
         assert!(matches!(store.set_profile(other), Err(StoreError::Busy(_))));
         assert_eq!(store.active_profile().unwrap().extract.len(), before.extract.len());
+    }
+
+    #[test]
+    fn encoding_a_choice_for_a_log_stays_as_it_was_when_another_import_has_the_store() {
+        a_choice_for_a_log_stays_as_it_was_when_another_import_has_the_store();
+    }
+
+    #[test]
+    fn parser_a_choice_for_a_log_stays_as_it_was_when_another_import_has_the_store() {
+        a_choice_for_a_log_stays_as_it_was_when_another_import_has_the_store();
+    }
+
+    #[test]
+    fn a_choice_for_a_log_stays_as_it_was_when_another_import_has_the_store() {
+        let dir = Dir::new("choice-while-importing");
+        let (store, _) = with_two_logs(&dir);
+        let source = store.summary().unwrap().sources.remove(0);
+        let _importing = Importing::bulk(&store.inner).unwrap();
+        assert!(matches!(
+            store.assign_parser(SourceId(source.id), Some("generic")),
+            Err(StoreError::Busy(_))
+        ));
+        assert!(matches!(
+            store.set_source_encoding(SourceId(source.id), Some("windows-1252")),
+            Err(StoreError::Busy(_))
+        ));
+        assert_eq!(store.inner.parser_set().override_of(&source.path), None);
+        assert_eq!(store.summary().unwrap().sources[0].encoding, source.encoding);
     }
 
     #[test]
