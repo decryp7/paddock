@@ -174,7 +174,6 @@ pub fn open_new(app: &App, pending: Vec<String>) -> anyhow::Result<String> {
     crate::window_scoped::created(app, &label);
     if let Err(e) = app.desk().open(&label, Opening::Shown) {
         windows.remove(&label);
-        crate::window_scoped::destroyed(app, &label);
         anyhow::bail!("could not open a window: {e}");
     }
     windows.note_focus(&label);
@@ -312,9 +311,8 @@ pub fn close_requested(app: &App, label: &str) -> CloseDecision {
 /// its workspace is freed and its background work stops. The session of a closed window is forgotten, unless Debrief is quitting. A second word
 /// about the same window does nothing.
 pub fn gone(app: &App, mirror: &Mirror, label: &str, why: Gone) {
-    if mirror.gone(label) {
-        destroyed(app, label, why);
-    }
+    destroyed(app, label, why);
+    mirror.gone(label);
 }
 
 fn destroyed(app: &App, label: &str, why: Gone) {
