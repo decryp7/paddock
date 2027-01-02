@@ -49,6 +49,11 @@ fn install_logs_log_records_and_a_worker_panic_with_a_crash_marker() {
     log.set_level(LogLevel::Debug);
     log::debug!("shown at Debug");
 
+    // A fault that the program survives is in the log, and no crash for the next start.
+    let survived = paddock_log::caught(|| panic!("only this work went wrong"));
+    assert!(survived.is_err());
+    assert_eq!(CrashMarker::read(&marker).unwrap(), None);
+
     // A panic on a worker thread, inside an IPC span.
     let worker = std::thread::Builder::new()
         .name("worker-7".into())
@@ -84,9 +89,28 @@ fn install_logs_log_records_and_a_worker_panic_with_a_crash_marker() {
             && text.contains("shown at Debug")
             && !text.contains("hidden at Info")
     );
-    let fatal: serde_json::Value = text
+    let lines: Vec<serde_json::Value> = text
         .lines()
-        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let survived = lines
+        .iter()
+        .find(|l| {
+            l["@m"]
+                .as_str()
+                .unwrap()
+                .contains("only this work went wrong")
+        })
+        .expect("the fault is in the file");
+    assert_eq!(survived["@l"], "Error");
+    assert!(
+        survived["Location"]
+            .as_str()
+            .unwrap()
+            .contains("installed.rs")
+    );
+    let fatal = lines
+        .iter()
         .find(|l| l["@l"] == "Fatal")
         .expect("the panic is in the file");
     assert_eq!(

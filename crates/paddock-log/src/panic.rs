@@ -3,6 +3,9 @@
 //! `Window` and `OperationId`; the log then attaches the latest breadcrumbs. The hook also writes a crash marker, a small
 //! JSON file the next start reads to offer Restore or Safe Mode (plan X3), and runs the previous hook afterwards (so stderr
 //! still gets the message in a terminal).
+//!
+//! A fault that the program survives ([`caught`](crate::caught)) is an error in the log and leaves no marker: the next start would give it
+//! as the reason of an end that had another one, such as a power cut.
 
 use crate::clock::{Clock, now_utc};
 use paddock_env::{There, there, write_atomic};
@@ -108,9 +111,12 @@ pub(crate) struct PanicFacts {
     pub thread: String,
     pub location: String,
     pub message: String,
+    /// The program goes on ([`paddock_jobs::caught`]).
+    pub caught: bool,
 }
 
 impl PanicFacts {
+    /// Asks whether the fault is waited for, so this is called once for each.
     pub(crate) fn of(info: &std::panic::PanicHookInfo<'_>) -> Self {
         let t = std::thread::current();
         PanicFacts {
@@ -123,6 +129,7 @@ impl PanicFacts {
                 .map(|l| format!("{}:{}", l.file(), l.line()))
                 .unwrap_or_default(),
             message: payload_message(info.payload()),
+            caught: paddock_jobs::is_caught(),
         }
     }
 }
@@ -171,6 +178,18 @@ impl PanicReport {
         } else {
             "(not captured: too many panics in this run)".to_string()
         };
+        if facts.caught {
+            tracing::error!(
+                Thread = facts.thread.as_str(),
+                Location = facts.location.as_str(),
+                Backtrace = backtrace.as_str(),
+                "A fault of {} on thread {} was caught, and the program goes on: {}",
+                self.process,
+                facts.thread,
+                facts.message
+            );
+            return;
+        }
         tracing::error!(
             Severity = "Fatal",
             Thread = facts.thread.as_str(),
@@ -286,6 +305,7 @@ mod tests {
             thread: "worker-3".into(),
             location: "x.rs:9".into(),
             message: format!("token=hunter2 {}", "m".repeat(1000)),
+            caught: false,
         });
         let m = CrashMarker::read(&path).unwrap().unwrap();
         assert_eq!(
@@ -309,6 +329,7 @@ mod tests {
                 thread: "t".into(),
                 location: String::new(),
                 message: "m".into(),
+                caught: false,
             });
             let text = std::fs::read_to_string(handle.active_file().unwrap()).unwrap();
             assert!(

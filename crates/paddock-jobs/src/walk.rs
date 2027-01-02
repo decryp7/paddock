@@ -1,11 +1,11 @@
 use crate::CANCEL_CHECK_ITEMS;
 use crate::cancel::CancelToken;
+use crate::caught;
 use crate::error::{JobError, panic_text};
 use crate::reporter::Counter;
 use crate::workers::Workers;
 use std::collections::HashSet;
 use std::fs;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -230,7 +230,7 @@ impl Walk<'_> {
                         .0;
                 }
             };
-            let result = catch_unwind(AssertUnwindSafe(|| self.read_dir(&job.0, job.1)));
+            let result = caught(|| self.read_dir(&job.0, job.1));
             let mut q = guard(&self.queue);
             q.active -= 1;
             match result {

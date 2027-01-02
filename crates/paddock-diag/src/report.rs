@@ -20,7 +20,6 @@ use paddock_jobs::stamp::{Precision, rfc3339};
 use paddock_jobs::{CancelToken, Counter};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -156,7 +155,7 @@ impl Collected {
         for section in sections {
             let id = section.id().to_string();
             // conformance: dropped-error — the panic hook logged the cause, and the note says that the section is missing
-            let Ok(output) = catch_unwind(AssertUnwindSafe(|| section.collect(&cx))) else {
+            let Ok(output) = paddock_jobs::caught(|| section.collect(&cx)) else {
                 out.notes
                     .push(note(format!("The {id} section failed and was left out.")));
                 continue;
