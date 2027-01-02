@@ -437,8 +437,8 @@ pub fn latest_for_hold(client: &mut Client, apps: &BTreeSet<String>, now_ms: u64
         // What stands behind a cancelled job's name is ours: the run knows the job without it.
         let name = job.job.strip_suffix(super::dispatch_guards::CANCELLED).unwrap_or(&job.job);
         match crate::active_apps::app_of_job(r.workflow(), name, apps, &expected) {
-            Some(app) => n.app_red.entry(app).or_default().push(job),
-            None => n.red.push(job),
+            Some(app) if app.is_empty() => n.app_red.entry(app).or_default().push(job),
+            _ => n.red.push(job),
         }
     }
     match too_old {
