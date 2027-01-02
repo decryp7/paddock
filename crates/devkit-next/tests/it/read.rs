@@ -1,6 +1,8 @@
 //! From a roadmap to the facts.
 
-use devkit_next::{CiServer, Eyes, Fact, Facts, Landing, Nightly, RedRun, Run, Silence, Stage};
+use devkit_next::{
+    AfterLanding, CiServer, Eyes, Fact, Facts, Landing, Nightly, RedRun, Run, Silence, Stage,
+};
 use devkit_roadmap::{Cleared, Entry, Kind, Roadmap, Settings, State};
 
 const AT: &str = "2026-12-28T10:00:00+08:00";
@@ -18,6 +20,12 @@ impl Eyes for Seen {
         Fact::Is(Landing::None)
     }
     fn nightly(&self) -> Fact<Nightly> {
+        Fact::HasNone
+    }
+    fn night(&self, _: &str) -> Fact<Nightly> {
+        Fact::HasNone
+    }
+    fn after_landing(&self) -> Fact<AfterLanding> {
         Fact::HasNone
     }
     fn server(&self) -> Fact<CiServer> {
