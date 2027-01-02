@@ -260,7 +260,9 @@ fn a_crate_changed_under_a_published_version_is_named_with_the_tag_that_publishe
             };
             Ok(match a[0] {
                 "tag" => "v0.1.0\nv0.2.0\n".into(),
-                "ls-tree" => at(a[1]).map(|(n, _, t)| format!("040000 tree {t}\tcrates/{n}\n")).concat(),
+                "ls-tree" => at(a[3])
+                    .map(|(n, _, t)| format!("040000 tree {t}\tcrates/{n}\n100644 blob {t}\tcrates/{n}/Cargo.toml\n"))
+                    .concat(),
                 "grep" => at(a[5])
                     .map(|(n, v, _)| {
                         let f = format!("{}:crates/{n}/Cargo.toml", a[5]);
@@ -326,9 +328,19 @@ fn the_tags_are_compared_from_the_oldest_number_on() {
         action: "skip",
         reason: ALREADY_PUBLISHED.into(),
     };
-    let found =
-        paddock_dev::packages::io::unbumped_crates(&mut paddock_dev::packages::io::RealProcs, root.path(), std::slice::from_ref(&row));
-    assert_eq!(found, Ok(Some(vec![(row, "v0.9.0".to_string())])));
+    let ask =
+        || paddock_dev::packages::io::unbumped_crates(&mut paddock_dev::packages::io::RealProcs, root.path(), std::slice::from_ref(&row));
+    assert_eq!(ask(), Ok(Some(vec![(row.clone(), "v0.9.0".to_string())])));
+    // The manifest can no longer be read, as in a clone that never fetched it. Git says so, leaves it out and ends well.
+    let id = TestCommand::new("git")
+        .args(["rev-parse", "HEAD:crates/a/Cargo.toml"])
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    let id = String::from_utf8(id.stdout).unwrap();
+    std::fs::remove_file(root.path().join(".git/objects").join(&id[..2]).join(id[2..].trim())).unwrap();
+    let why = ask().unwrap_err();
+    assert!(why.contains("grep") && why.contains("unable to read"), "{why}");
 }
 
 /// A line that cannot be read is no crate less: the crate would count as one that was never published.
@@ -347,6 +359,12 @@ fn an_answer_of_git_that_is_not_as_asked_is_an_error() {
     ] {
         assert!(crate_trees(trees, bad).is_err(), "{bad:?}");
     }
+    // Git's list has a crate that its search leaves out. A test's manifest further down is none.
+    let b = "040000 tree t2\tcrates/b\n100644 blob b2\tcrates/b/Cargo.toml\n";
+    let why = crate_trees(&format!("{trees}{b}"), good).unwrap_err();
+    assert!(why.contains("crates/b/Cargo.toml"), "{why}");
+    let of_a_test = "100644 blob b3\tcrates/a/tests/fixtures/x/Cargo.toml\n";
+    assert_eq!(crate_trees(&format!("{trees}{of_a_test}"), good).unwrap().len(), 1);
 }
 
 #[test]
