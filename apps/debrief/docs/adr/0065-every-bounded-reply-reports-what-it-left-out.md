@@ -9,6 +9,13 @@
 - Evidence marks: **[S]** read in source at `origin/debrief/1.2-int` 852b35ac0, paths under `apps/debrief/`; a short path such as `api.rs` or `skew/store.rs` means under `crates/debrief-core/src/`, and any other crate is named; **[C]** counted with grep or a heuristic scan at the same commit, so a
   rough number; **[J]** judgement. Sizes in days are judgement. Nothing in this ADR quotes a benchmark.
 
+> **Amendment (Proposed, 2 January 2027, roadmap 2047).** The count of left-out fields (instance 12, `segments.fields_dropped`)
+> gets no format number of its own. It is part of store format 4, together with the timeline's counts and the kept results of
+> analyses. This replaces "on its own" in "Answers", "with its own `FORMAT_VERSION` bump" in the row of instance 12, "the
+> `FORMAT_VERSION` bump for 12" in package B5 and "one `FORMAT_VERSION` bump of its own" under "Consequences". Unchanged: nothing
+> is converted, and an older store is refused with the next step. Time zones (ADR 0066) take the next number after it. Why:
+> nobody has a store yet, so a number for each change protects nobody.
+
 ## Answers
 
 | Question | Answer |
