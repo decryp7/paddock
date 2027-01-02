@@ -5,6 +5,15 @@ use super::*;
 /// How many rows on each side of the view are remembered.
 const NEAR: u64 = 200;
 
+/// What a view at the top does when rows come above it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AtTheTop {
+    /// It shows what comes first: a list with the newest row first shows what is new.
+    Stays,
+    /// The rows in view stay there, and the others are above it.
+    GoesWithItsRows,
+}
+
 /// The rows before a change, with their places.
 pub(super) struct Stood<K> {
     /// Those in view, from the top.
@@ -65,11 +74,12 @@ impl<K> Stood<K> {
 
 impl<R: Rows> Table<R> {
     /// To be asked before the rows change, for [`Self::stand`]. `folds`: this row takes those below it away.
-    pub(super) fn stood(&self, folds: Option<R::Key>) -> Stood<R::Key> {
+    pub(super) fn stood(&self, folds: Option<R::Key>, at_the_top: AtTheTop) -> Stood<R::Key> {
         let (view, count) = (self.scroll.visible(), self.scroll.count);
         let key = |place| Some((place, self.rows.key(place)?));
-        // At the top it stays at the top, where a list with the newest row first shows what is new.
-        let goes = !self.following && self.scroll.top > 0.0;
+        // In a table that follows its last row, the newest is never the first.
+        let goes_at_the_top = self.follows || at_the_top == AtTheTop::GoesWithItsRows;
+        let goes = !self.following && (self.scroll.top > 0.0 || goes_at_the_top);
         let above = view.start.saturating_sub(NEAR)..view.start;
         let below = view.end..count.min(view.end.saturating_add(NEAR));
         Stood {

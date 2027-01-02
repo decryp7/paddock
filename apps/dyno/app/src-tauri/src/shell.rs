@@ -19,7 +19,7 @@ use dyno_core::alerts::Alert;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Reply, Request};
 use dyno_core::settings::Settings;
 use dyno_core::time::Timestamp;
-use dyno_core::widgets::popover_values::{Navigate, PopoverState, PopoverSurfaceValues};
+use dyno_core::widgets::popover_values::{Page, PopoverState, PopoverSurfaceValues};
 use dyno_core::widgets::{DynoSurface, MenuBarItem, SurfaceView};
 use dyno_core::widgets::{MetricReading, ReadingQuery};
 use paddock_widgets::Placement;
@@ -282,7 +282,7 @@ pub struct Shell {
     clock: Arc<dyn paddock_jobs::Clock>,
     /// A page or Settings section the main window was asked to open and has not taken yet (a window that is still being
     /// created misses the event, so it asks for this when it starts).
-    navigation: Mutex<Option<Navigate>>,
+    navigation: Mutex<Option<Page>>,
     /// Connection to first live update, for the login-start log.
     first_data: crate::first_data::FirstData,
     /// The open alarms that name a metric, by alarm id: a tray item whose metric an alarm rule covers shows its alert exactly
@@ -539,7 +539,7 @@ impl Shell {
         };
         let device = match action {
             crate::wol_menu::Action::Manage => {
-                self.navigate(Navigate::Page(dyno_core::widgets::popover_values::Page::Power));
+                self.navigate(Page::Power);
                 return;
             }
             crate::wol_menu::Action::Wake(device) => device,
@@ -801,9 +801,9 @@ impl Shell {
         dyno_core::widgets::read_all(queries, lock(&self.last_live).as_ref())
     }
 
-    /// Asks the main window to open a page or a Settings section. It is kept until the window takes it
+    /// Asks the main window to open a page. It is kept until the window takes it
     /// ([`Shell::take_navigation`]), because a window that is being made does not see it; no other window is told.
-    pub fn navigate(&self, to: Navigate) {
+    pub fn navigate(&self, to: Page) {
         *lock(&self.navigation) = Some(to);
         self.front.tell(Push::Navigate(to));
     }
@@ -925,7 +925,7 @@ impl Shell {
     }
 
     /// The navigation waiting for the main window, once.
-    pub fn take_navigation(&self) -> Option<Navigate> {
+    pub fn take_navigation(&self) -> Option<Page> {
         lock(&self.navigation).take()
     }
 
