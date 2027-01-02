@@ -20,7 +20,7 @@ const ROW: f32 = 28.0;
 
 /// One of the two lists.
 struct List {
-    title: &'static str,
+    title: SharedString,
     panels: Vec<(SharedString, SharedString, IconName)>,
     scroll: ScrollHandle,
 }
@@ -116,7 +116,7 @@ impl Dock {
                 scroll: ScrollHandle::new(),
             }
         };
-        let mut lists = vec![list("dock-documents", true), list("dock-tools", false)];
+        let mut lists = vec![list(t("dock-documents"), true), list(t("dock-tools"), false)];
         lists.retain(|list| !list.panels.is_empty());
         let Some(list) = lists.first() else { return false };
         let current = panels.iter().find(|p| has_keyboard(p, window, cx)).map(|p| p.read(cx).id.clone());
@@ -172,9 +172,9 @@ impl Dock {
                 .py(look.space.s1)
                 .text_size(look.text.label.size)
                 .text_color(look.colors.text_muted)
-                .child(t(list.title));
+                .child(list.title.clone());
             let lines = div()
-                .id(list.title)
+                .id(("dock-list", n))
                 .flex()
                 .flex_col()
                 .max_h((room.height * 0.6).min(px(400.0)))
