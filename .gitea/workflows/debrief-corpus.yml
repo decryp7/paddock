@@ -159,7 +159,7 @@ jobs:
 
       - name: EVTX-ATTACK-SAMPLES through the EVTX importer
         run: |
-          ../../dev ci step --name "EVTX samples through the importer" --kind test -- cargo nextest run --profile bench -p debrief-plugins --test it evtx_corpus::
+          ../../dev ci step --name "EVTX samples through the importer" --kind test -- cargo nextest run --locked --profile bench -p debrief-plugins --test it evtx_corpus::
 
       # The programs of the steps above, for `./dev runs log --program`: the last step, always.
       - uses: ./.gitea/actions/job-record

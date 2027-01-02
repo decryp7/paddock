@@ -176,7 +176,7 @@ fn graph_rust_checks_and_windows_clippy_follow_the_apps_contract() {
         linux["rust_checks"]
             .as_str()
             .unwrap()
-            .contains("cargo llvm-cov nextest -p pitwall-core")
+            .contains("cargo llvm-cov nextest --locked -p pitwall-core")
     );
     assert_eq!(linux["rust"], true);
     for l in pw.iter().filter(|l| l["os"] != LINUX) {
