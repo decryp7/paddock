@@ -28,11 +28,14 @@ impl Importing {
     }
 
     fn take(inner: &Arc<Inner>, busy: &str) -> StoreResult<Importing> {
+        // Held until the new one stands there: whoever sees that an import runs can't get the progress of the one before.
+        let mut current = lock(&inner.progress);
         if inner.importing.swap(true, Ordering::SeqCst) {
             return Err(StoreError::Busy(busy.into()));
         }
         let progress = Arc::<ImportProgress>::default();
-        *lock(&inner.progress) = progress.clone();
+        *current = progress.clone();
+        drop(current);
         Ok(Importing {
             inner: inner.clone(),
             progress,
@@ -65,7 +68,8 @@ mod tests {
     use crate::maintain_tests::Dir;
     use crate::DuckStore;
     use debrief_core::api::WorkspaceState;
-    use debrief_core::ports::{Ingest, Profiles, Tail};
+    use debrief_core::batch::SourceId;
+    use debrief_core::ports::{Ingest, Profiles, Query, Tail};
     use debrief_core::{PluginRegistry, Profile};
 
     /// A store that has read two logs, and the folder they are in.
@@ -179,6 +183,24 @@ mod tests {
         let _importing = Importing::bulk(&store.inner).unwrap();
         assert!(matches!(store.set_profile(other), Err(StoreError::Busy(_))));
         assert_eq!(store.active_profile().unwrap().extract.len(), before.extract.len());
+    }
+
+    #[test]
+    fn a_choice_for_a_log_stays_as_it_was_when_another_import_has_the_store() {
+        let dir = Dir::new("choice-while-importing");
+        let (store, _) = with_two_logs(&dir);
+        let source = store.summary().unwrap().sources.remove(0);
+        let _importing = Importing::bulk(&store.inner).unwrap();
+        assert!(matches!(
+            store.assign_parser(SourceId(source.id), Some("generic")),
+            Err(StoreError::Busy(_))
+        ));
+        assert!(matches!(
+            store.set_source_encoding(SourceId(source.id), Some("windows-1252")),
+            Err(StoreError::Busy(_))
+        ));
+        assert_eq!(store.inner.parser_set().override_of(&source.path), None);
+        assert_eq!(store.summary().unwrap().sources[0].encoding, source.encoding);
     }
 
     #[test]
