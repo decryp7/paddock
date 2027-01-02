@@ -1,6 +1,6 @@
 # Amendment to ADR 0021 (2027-01-01): Windows' code checks also run on CI's Linux machine
 
-- Status: Proposed (roadmap 2062).
+- Status: Accepted (user, 2 January 2027; roadmap 2062).
 - Amends: decision 3 of [ADR 0021](../0021-portable-tests.md) ("The Microsoft CRT/SDK licence is accepted for local use") and its risk "A CI job using xwin would need its own decision."
 - Enforcing checks, all built in this branch: `scripts/ci-image.test.mjs` and `ci-image/verify.sh` (no file of Microsoft's in an image), `tools/paddock-dev/src/ci_windows_files/tests.rs`
   (one place, fixed versions, never half files), `tools/paddock-dev/tests/it/windows_files_in_ci.rs` (no job of `app-release.yml`, `publish.yml` or `tag.yml` calls it, and no step that packs

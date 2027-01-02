@@ -1,6 +1,6 @@
 # Amendment to ADR 0080 (2 January 2027): landings and trials have no Windows jobs
 
-- Status: Proposed. The decision itself is the user's, of 2 January 2027 ("Yes, Windows every night", "Yes, after each landing", "Yes, it always runs"; roadmap 2144).
+- Status: Accepted (user, 2 January 2027). The decision itself is the user's, of 2 January 2027 ("Yes, Windows every night", "Yes, after each landing", "Yes, it always runs"; roadmap 2144).
 - Amends: section 1 of the [amendment of 2026-11-22](0080-os-scoped-placement-2026-11-22.md), which ran a test for one system on that system in every kind of run.
 
 ## What changes
