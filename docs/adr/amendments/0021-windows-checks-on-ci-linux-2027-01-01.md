@@ -30,7 +30,7 @@ both sides.
 |---|---|---|---|---|---|
 | 15850, landed | `db6fdd4d8d` | both green; Linux 114 s and 83 s | both green; Linux 61 s and 59 s | both green; Linux 116 s, 20 s and 113 s | Dyno: both green |
 | 15873, landed | `623b19d647` | both green; Linux 103 s and 68 s | both green; Linux 46 s and 44 s | both green; Linux 124 s, 17 s and 117 s | Dyno: both green |
-| to be filled in | | | | | |
+| 15992, landed | `4fb5ee3b0e` | both green; Linux 116 s and 92 s | both green; Linux 69 s and 67 s | both green; Linux 169 s, 17 s and 167 s | Dyno: both green |
 
 The seconds are Clippy's and, last, those of the look by type. In these runs the two looks ran side by side; now they run one after the other, with the same commands.
 
