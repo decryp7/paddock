@@ -1580,7 +1580,12 @@ mod tests {
         let (app, session, saved, dir, _) = a_saved_session_of(scope, pid);
         let file = saved.with_file_name(name);
         std::fs::rename(saved, &file).unwrap();
-        app.state::<Windows>().get_or_create("main").unwrap().shutdown(true);
+        let main = app.state::<Windows>().get_or_create("main").unwrap();
+        let first = std::sync::Arc::downgrade(&main.engine.opened().unwrap());
+        main.shutdown(true);
+        // Ended as at quitting, a window doesn't wait for its jobs, and no store is removed then. One that is closed, by a person or for a
+        // restart, waits for them itself (`Leaving`). Only this test ends one and opens its session again in the same run.
+        paddock_testkit::wait_until("the first window's jobs to let go of the store", || first.strong_count() == 0);
         reopen(&app, "w-2", file);
         let store = PathBuf::from(session.store.unwrap());
         let reopened = crate::windows::CurrentWindow::of(app.handle(), "w-2")
@@ -1658,7 +1663,9 @@ mod tests {
         app.state::<Windows>().remove("w-2").unwrap();
         // While it is removed it has the other name.
         let names = [store.with_extension("going"), store];
-        paddock_testkit::wait_until("the store's folder to go", || !names.iter().any(|name| name.try_exists().unwrap()));
+        paddock_testkit::wait_until("the store's folder to go", || {
+            names.iter().all(|name| crate::test_support::is_gone(name))
+        });
     }
 
     /// The store of a project that a person opens stays, also when it lies among Debrief's own, as in a copy of a session.

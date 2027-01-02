@@ -462,7 +462,7 @@ mod tests {
         let note = left_behind(&dir.0, &part);
         let (app, _) = started(&dir.0, Vec::new(), false);
         paddock_testkit::wait_until("the unfinished file and its note to go", || {
-            !part.try_exists().unwrap() && !note.try_exists().unwrap()
+            crate::test_support::is_gone(&part) && crate::test_support::is_gone(&note)
         });
         stopped(&app);
     }
@@ -560,7 +560,7 @@ mod tests {
         let offered = app.state::<Lifecycle>().session_path(MAIN).expect("a session to restore");
         let offered = debrief_core::project::ProjectFile::load(&offered).unwrap();
         assert_eq!(offered.store.as_deref().map(std::path::Path::new), Some(store.as_path()));
-        paddock_testkit::wait_until("the store that nobody needs to go", || !left.try_exists().unwrap());
+        paddock_testkit::wait_until("the store that nobody needs to go", || crate::test_support::is_gone(&left));
         assert!(store.join("data.duckdb").try_exists().unwrap());
         stopped(&app);
     }
