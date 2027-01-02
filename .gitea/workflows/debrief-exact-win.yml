@@ -33,10 +33,16 @@
 #   doesn't cover what .NET itself reports before it stops with a fault of its own.
 # A red test is not run again here (--retries 0), so no start comes twice.
 #
-# The small run (input `only`: small_methods) repeats one group, because run 15658 showed two faults in that test itself. On each of the three
-# runtimes it compiles the sample twice and starts each once without the library: the sample says how it runs, and when that isn't what the test
-# relies on, above all when it lacks the mark "don't optimise", nothing is started with the library there. Then 12 starts with the library follow.
-# So .NET Framework leaves 24 entries at most, 12 for each width and none for .NET 10, and the limit is 24. No other group and no unit test runs.
+# The small run (input `only`: small_methods) repeats one group, because run 15658 showed two faults in that test itself. The user said yes to it
+# ONCE, on 2 January 2027 (roadmap 2110), with these numbers:
+# - 12 starts with the library on each of the three runtimes, 36 in all;
+# - 6 calls of Windows' C# compiler and 6 starts of the sample without the library (9 allowed): two samples for each runtime, and each says first
+#   how it runs. When that isn't what the test relies on, above all when the mark "don't optimise" is missing, nothing is started with the
+#   library on that runtime;
+# - so 24 entries in the event log at most, 12 for each width of .NET Framework and none for .NET 10. At the limit of 24 the run ends itself;
+# - about 7 minutes. No other group and no unit test of the library runs.
+# Before the first start the script compares the tests that its filter finds with the three that are meant. A rerun of the job starts nothing. A
+# second dispatch can't be prevented here: ANY FURTHER START NEEDS A NEW YES FROM THE USER, also when this one ends early.
 name: debrief-exact-win
 run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
@@ -68,13 +74,14 @@ env:
   # Each step keeps what its programs wrote, as in run-test.yml.
   DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   # The checks inside .NET, one group after the other. The Linux job runs it too: without .NET it starts nothing there, and it shows that the
-  # script and its filters work. LOOK and OPTIONS are what differs.
+  # script and its filters work. LOOK, BUILD, OPTIONS, ATTEMPT and MEANT are what differs.
   COUNT: |
     set -u
     run="$PADDOCK_JOB_TEMP/exact-run"
     mkdir "$run" || exit 1
     date -u +%Y-%m-%dT%H:%M:%S.000Z > "$run/since" || exit 1
     # How many entries the event log may get: about 140 are planned for all groups, and 12 for each width of .NET Framework for the small run.
+    [ "$ATTEMPT" = 1 ] || { echo "::error::NOT MEASURED: this is attempt \"$ATTEMPT\" of the job, and a second start needs a new yes from the user. No .NET was started"; exit 6; }
     case "$ONLY" in
       all) entries=150 ;;
       small_methods) entries=24 ;;
@@ -84,8 +91,13 @@ env:
     export DEBRIEF_EXACT_RUN="$run" DEBRIEF_EXACT_ENTRIES="$entries"
     group() {
       echo "== $1"
-      ../../dev ci step --name "$1" --kind test $LOOK -- cargo nextest run --locked -p debrief-exact --profile ci --retries 0 --no-fail-fast --success-output immediate $OPTIONS -E "$2"
+      ../../dev ci step --name "$1" --kind test $LOOK -- cargo nextest run --locked -p debrief-exact --profile ci --retries 0 --no-fail-fast --success-output immediate $BUILD $OPTIONS -E "$2"
     }
+    if [ "$ONLY" != all ]; then
+      found=$(cargo nextest list --color never --locked -p debrief-exact --profile ci $BUILD -T oneline -E "test(/::$ONLY::/)" | tr -d '\r' | sed -nE 's/.*[^a-z0-9_:]([a-z0-9_:]+)$/\1/p' | sort | tr '\n' ' ')
+      [ "$found" = "$MEANT" ] || { echo "::error::NOT MEASURED: the filter should find exactly these tests: $MEANT; it finds: $found. No .NET was started"; exit 6; }
+      echo "exactly these tests: $found"
+    fi
     group "What guards the run" 'kind(test) and not test(build_and_check_on_)' || { echo "::error::NOT MEASURED: a test of what guards the run is red or could not look, so no .NET was started"; exit 6; }
     red=0
     runtimes="modern_dotnet framework_with_64_bits framework_with_32_bits"
@@ -228,7 +240,10 @@ jobs:
       - name: The script of the Windows job, without .NET
         env:
           LOOK: ''
+          BUILD: ''
           OPTIONS: --no-tests=pass
+          ATTEMPT: 1
+          MEANT: 'calls::small_methods::build_and_check_on_modern_dotnet '
         run: |
           # no launcher: each build and test inside COUNT (at the top of this file) goes through `./dev ci step` itself
           bash -c "$COUNT"
@@ -341,7 +356,10 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
           DEBRIEF_DOTNET: 'C:\Program Files\dotnet\dotnet.exe'
           LOOK: --must-look
-          OPTIONS: --release --no-tests=fail
+          BUILD: --release
+          OPTIONS: --no-tests=fail
+          ATTEMPT: ${{ github.run_attempt }}
+          MEANT: 'calls::small_methods::build_and_check_on_framework_with_32_bits calls::small_methods::build_and_check_on_framework_with_64_bits calls::small_methods::build_and_check_on_modern_dotnet '
         run: |
           # no launcher: each build and test inside COUNT (at the top of this file) goes through `./dev ci step` itself
           bash -c "$COUNT"
