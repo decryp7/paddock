@@ -331,11 +331,34 @@ fn ending_a_held_child_reports_how_and_ending_twice_reports_the_first_ending() {
 
 #[cfg(unix)]
 #[test]
-fn a_polite_child_is_asked_and_one_that_ignores_the_request_is_ended_after_the_grace() {
+fn a_polite_child_is_asked_and_ends_within_its_grace() {
+    // One that had ended before stands beside it: one end tells of each child what happened to that one.
+    let dir = tempfile::tempdir().unwrap();
+    // It may take as long as the machine needs: a grace as short as the one below would measure the machine (roadmap 1908).
+    let scope = Scope::new("polite", dir.path())
+        .unwrap()
+        .with_grace(HANG_GUARD);
+    let mut over = command("/bin/sh");
+    over.args(["-c", "exit 3"]);
+    let mut over = scope.start(over).unwrap();
+    assert_eq!(over.wait(HANG_GUARD), Waited::Gone);
+    let polite = scope.start(self_as("sleep")).unwrap().process().unwrap();
+    let summary = scope.finish();
+    let how: Vec<_> = summary.reports.iter().map(|r| (r.id, r.how)).collect();
+    assert!(
+        matches!(how[..], [(_, HowEnded::Exited(Some(s))), _] if s.code() == Some(3)),
+        "{summary:?}"
+    );
+    assert_eq!(how[1], (Some(polite), HowEnded::Asked), "{summary:?}");
+    assert!(ends(polite));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_child_that_ignores_the_request_is_ended_after_the_grace() {
     let dir = tempfile::tempdir().unwrap();
     let grace = Duration::from_millis(500); // clock: expires — the deaf child ignores the ask
     let scope = Scope::new("grace", dir.path()).unwrap().with_grace(grace);
-    let polite = scope.start(self_as("sleep")).unwrap().process().unwrap();
     let mut deaf = command("/bin/sh");
     // Bounded like every stand-in (ER-14): it ends by itself after 60 one-second sleeps.
     // It says "ready" once the trap is set: a request before that would end it.
@@ -356,20 +379,13 @@ fn a_polite_child_is_asked_and_one_that_ignores_the_request_is_ended_after_the_g
     let not_before = Instant::now() + grace;
     let summary = scope.finish();
     let ended_at = Instant::now();
-    let how = |id| {
-        summary
-            .reports
-            .iter()
-            .find(|r| r.id == Some(id))
-            .map(|r| r.how)
-    };
-    assert_eq!(how(polite), Some(HowEnded::Asked), "{summary:?}");
+    let how = summary.reports.iter().find(|r| r.id == Some(deaf));
     assert!(
         ended_at >= not_before,
         "the deaf child was ended before its grace"
     );
-    assert_eq!(how(deaf), Some(HowEnded::Ended), "{summary:?}");
-    assert!(ends(polite) && ends(deaf));
+    assert_eq!(how.map(|r| r.how), Some(HowEnded::Ended), "{summary:?}");
+    assert!(ends(deaf));
 }
 
 #[cfg(unix)]
