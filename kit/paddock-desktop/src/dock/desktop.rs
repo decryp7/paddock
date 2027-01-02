@@ -191,7 +191,7 @@ mod system {
     use super::{Desktop, OnDesktop, Point, Rc, Rect, Window, holds, moved};
     use gpui::point;
     use std::io::Error;
-    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SetLastError};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, MONITOR_DEFAULTTONULL, MonitorFromRect};
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -223,6 +223,19 @@ mod system {
     fn frame(window: HWND) -> Option<Rect> {
         let mut at = RECT::default();
         (unsafe { GetWindowRect(window, &raw mut at) } != 0).then(|| rect(at))
+    }
+
+    /// What one of the calls for a window's data answers. They say 0 for "nothing was there" and for a failure, and only the last error, cleared
+    /// before, tells the two apart (<https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwindowlongptrw#return-value>).
+    fn known(what_failed: &str, call: impl FnOnce() -> isize) -> Option<isize> {
+        unsafe { SetLastError(0) };
+        let answer = call();
+        let error = Error::last_os_error();
+        if answer == 0 && error.raw_os_error() != Some(0) {
+            log::warn!("{what_failed}: {error}");
+            return None;
+        }
+        Some(answer)
     }
 
     /// Whether a person can point at the window. Suspended apps have windows that are "visible" and not shown (cloaked), and what other programs
@@ -345,14 +358,22 @@ mod system {
                 if is_seen {
                     ShowWindow(self.0, SW_HIDE);
                 }
-                SetWindowLongPtrW(self.0, GWLP_HWNDPARENT, main.unwrap_or_default());
-                let style = GetWindowLongW(self.0, GWL_EXSTYLE) as u32;
-                let style = if main.is_some() {
-                    style & !WS_EX_APPWINDOW
-                } else {
-                    style | WS_EX_APPWINDOW
-                };
-                SetWindowLongW(self.0, GWL_EXSTYLE, style as i32);
+                known("the owner of a window could not be changed", || {
+                    SetWindowLongPtrW(self.0, GWLP_HWNDPARENT, main.unwrap_or_default())
+                });
+                let style = known("the style of a window could not be read", || {
+                    GetWindowLongW(self.0, GWL_EXSTYLE) as isize
+                });
+                if let Some(style) = style.map(|style| style as u32) {
+                    let style = if main.is_some() {
+                        style & !WS_EX_APPWINDOW
+                    } else {
+                        style | WS_EX_APPWINDOW
+                    };
+                    known("the style of a window could not be changed", || {
+                        SetWindowLongW(self.0, GWL_EXSTYLE, style as i32) as isize
+                    });
+                }
                 if is_seen || main.is_none() {
                     ShowWindow(self.0, if is_in_front { SW_SHOW } else { SW_SHOWNA });
                 }
