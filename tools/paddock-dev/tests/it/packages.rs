@@ -1,6 +1,7 @@
 //! `./dev packages publish` and `jobs::crate_coverage` (ADR 0123 §6): every behaviour of `scripts/publish.mjs` has a test here, ported from
 //! `scripts/publish.test.mjs` or written new where the script had none, driven through the port traits (no cargo or network).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use paddock_dev::ci_server::REAL;
 use paddock_dev::packages::io::{Done, Procs, list_crate, publish_crate};
 use paddock_dev::packages::net::{Net, NoReply, Reply, create_release, link_packages, registry_versions};
 use paddock_dev::packages::rules::*;
@@ -433,16 +434,23 @@ impl FakeNet {
     }
 }
 
-const RELEASES: &str = "https://dev.decryptology.net/api/v1/repos/decryp7/paddock/releases";
+/// The address of a part of the real server; the stand-in only compares it.
+fn at(path: &str) -> String {
+    format!("{REAL}/{path}")
+}
+
+fn releases() -> String {
+    at("api/v1/repos/decryp7/paddock/releases")
+}
 
 /// Where a crate is linked to the repository.
 fn link(name: &str) -> String {
-    format!("https://dev.decryptology.net/api/v1/packages/decryp7/cargo/{name}/-/link/paddock")
+    at(&format!("api/v1/packages/decryp7/cargo/{name}/-/link/paddock"))
 }
 
 /// The crate's file in the registry's index.
 fn index(name: &str) -> String {
-    format!("https://dev.decryptology.net/api/packages/decryp7/cargo/pa/dd/{name}")
+    at(&format!("api/packages/decryp7/cargo/pa/dd/{name}"))
 }
 
 impl Net for FakeNet {
@@ -690,7 +698,7 @@ fn a_release_of_the_crates_needs_no_ui_folder_and_only_the_tag_of_the_shared_ver
         let mut net = FakeNet::new([
             ("POST", link("paddock-jobs"), reply(201, "{}")),
             ("POST", link("paddock-shell"), reply(201, "{}")),
-            ("POST", RELEASES.into(), reply(201, "{}")),
+            ("POST", releases(), reply(201, "{}")),
         ]);
         let (mut procs, mut out) = (TwoCrates(Vec::new()), Vec::new());
         let opts = parse_args(&args(flags)).unwrap();
@@ -717,12 +725,12 @@ fn a_release_of_the_crates_needs_no_ui_folder_and_only_the_tag_of_the_shared_ver
 #[test]
 fn an_existing_release_is_left_alone_and_a_new_one_lists_what_was_published() {
     let vars = MapVars::new().with("GITEA_TOKEN", "g");
-    let mut exists = FakeNet::new([("GET", format!("{RELEASES}/tags/v0.2.0"), reply(200, "{}"))]);
+    let mut exists = FakeNet::new([("GET", format!("{}/tags/v0.2.0", releases()), reply(200, "{}"))]);
     let mut log = Vec::new();
     create_release(&mut exists, "0.2.0", &rows(), &vars, &mut |l| log.push(l.to_string())).unwrap();
     assert_eq!(log, ["release v0.2.0 already exists"]);
     assert_eq!(exists.calls.len(), 1);
-    let mut fresh = FakeNet::new([("POST", RELEASES.into(), reply(201, "{}"))]);
+    let mut fresh = FakeNet::new([("POST", releases(), reply(201, "{}"))]);
     create_release(&mut fresh, "0.2.0", &rows(), &vars, &mut |l| log.push(l.to_string())).unwrap();
     let post = fresh.calls.iter().find(|c| c.0 == "POST").unwrap();
     assert_eq!(post.2.as_deref(), Some("token g"));
@@ -734,7 +742,7 @@ fn an_existing_release_is_left_alone_and_a_new_one_lists_what_was_published() {
             .unwrap()
             .contains("- crate `paddock-jobs` 0.1.0\n- crate `paddock-shell` 0.2.0")
     );
-    let mut denied = FakeNet::new([("POST", RELEASES.into(), reply(403, ""))]);
+    let mut denied = FakeNet::new([("POST", releases(), reply(403, ""))]);
     assert!(
         create_release(&mut denied, "0.2.0", &[], &vars, &mut |_| {})
             .unwrap_err()
