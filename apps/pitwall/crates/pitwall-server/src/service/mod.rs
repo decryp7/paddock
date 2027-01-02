@@ -741,7 +741,8 @@ mod tests {
                 assert!(!code.contains(banned), "{name} uses {banned}");
             }
         }
-        // The backend asks the system only to run its tools, name a process, pause, and check the registered program's size.
+        // The backend asks the system only to run its tools, name a process, say whether one still runs, pause, and check the
+        // registered program's size.
         let used: std::collections::BTreeSet<&str> = parts[4]
             .1
             .split("self.sys.")
@@ -756,6 +757,9 @@ mod tests {
             "is_program",
             // `pause` sleeps.
             "pause",
+            // `presence` takes a process id, no path: it reads the process table and opens no file. Only the shared installer asks it
+            // (paddock-service's privileged/install.rs), never the elevated step of this service.
+            "presence",
             // `process` opens the job's process by pid to name it (rule 53): no path.
             "process",
             // `run` starts sc.exe and reg.exe from the system folder Windows names (RealSystem::run, scanned above).
