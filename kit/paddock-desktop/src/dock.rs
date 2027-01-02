@@ -3,10 +3,14 @@
 //!
 //! A panel is one entity wherever it is, so what is in it stays. [`Dock::save`] gives the whole arrangement with it.
 
+mod carry;
 mod close;
+mod divider;
 mod drafts;
+mod guides;
 mod panel;
 mod rule;
+mod sizes;
 mod skin;
 mod tree;
 mod window;
@@ -14,19 +18,22 @@ mod window;
 pub(crate) use close::Agreed;
 pub use drafts::Typed;
 pub use panel::{Before, Content, Kind, start};
+pub use sizes::Sizes;
 pub use tree::Area;
 
 use crate::{layout, windows};
+use carry::{Carry, Places};
+use divider::{Drawn, Grabbed, Inner, Outer, Splits};
 use drafts::{Drafts, Way};
 use gpui::button::IconButton;
 use gpui::component::IconName;
-use gpui::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, InsertTarget, PanelId, panel_handle};
+use gpui::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, InsertTarget, NodeId, PanelId, panel_handle};
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::{Contrast, Theme};
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent,
-    ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px,
+    AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ModifiersChangedEvent,
+    MouseDownEvent, ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use paddock_panels::MAX_POPOUTS;
 use paddock_window::bounds::SavedBounds;
@@ -69,7 +76,7 @@ pub enum Place {
 pub struct Start {
     /// The part.
     pub area: Area,
-    /// Its width, or its height at the bottom. The middle takes what is left.
+    /// Its width, or its height at the bottom. With 0 its first panel says what it wants ([`Sizes`]). The middle takes what is left.
     pub size: f32,
     /// The ids of its panels, as tabs.
     pub panels: Vec<&'static str>,
@@ -155,6 +162,18 @@ pub struct Dock {
     host: AnyWindowHandle,
     /// How often the keyboard came into a panel: the newest count is the panel used last.
     uses: u64,
+    /// The divider that the person drags.
+    grabbed: Option<Grabbed>,
+    /// The sizes of the outer parts, by [`Area`]; that of the middle follows from them.
+    outer: [Outer; 4],
+    /// The sizes of the parts of each split.
+    inner: Vec<(NodeId, Inner)>,
+    splits: Splits,
+    /// The panels that the person drags.
+    carry: Option<Carry>,
+    places: Places,
+    /// How the dock was drawn last.
+    drawn: Option<Drawn>,
     _changes: Subscription,
 }
 
@@ -239,7 +258,8 @@ impl Dock {
 
     /// Also whether all that was saved is in use, or nothing was saved.
     fn build(start: Vec<Start>, saved: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> (Self, bool) {
-        let (area, changes) = Self::area(window, cx);
+        let places = Places::default();
+        let (area, splits, changes) = Self::area(&places, window, cx);
         // For all its panels, also those with a window of their own.
         let weak = cx.weak_entity();
         let asking = windows::ask_before_close(window, windows::Whose::Dock, cx, move |agreed, _, cx| {
@@ -268,6 +288,13 @@ impl Dock {
             flyout: None,
             host: window.window_handle(),
             uses: 0,
+            grabbed: None,
+            carry: None,
+            places,
+            outer: Default::default(),
+            inner: Vec::new(),
+            splits,
+            drawn: None,
             _changes: changes,
         };
         let loaded = saved.map(|saved| dock.load(saved, window, cx));
@@ -295,16 +322,19 @@ impl Dock {
     }
 
     /// An empty area of GPUI Kit's, and what hears that it changed.
-    fn area(window: &mut Window, cx: &mut Context<Self>) -> (Entity<DockArea>, Subscription) {
-        let area = skin::area(window, cx);
-        let changes = cx.subscribe_in(&area, window, |_, area, event: &DockEvent, window, cx| {
+    fn area(places: &Places, window: &mut Window, cx: &mut Context<Self>) -> (Entity<DockArea>, Splits, Subscription) {
+        let (area, splits) = skin::area(cx.weak_entity(), places, window, cx);
+        let changes = cx.subscribe_in(&area, window, |this, area, event: &DockEvent, window, cx| {
             if matches!(event, DockEvent::LayoutChanged) {
                 area.update(cx, |area, cx| give_room(area, window, cx));
+                // Then `settle` shares the room anew: a side that comes back into a small window has the width that it had in the large one.
+                // It is drawn first: until then nobody knows the sizes in a part that is new.
+                this.drawn = this.drawn.filter(|_| this.grabbed.is_some());
                 cx.emit(Changed);
                 cx.notify();
             }
         });
-        (area, changes)
+        (area, splits, changes)
     }
 
     /// Takes a saved arrangement as a whole. Its dock is built beside the one that is there and takes its place in one step; with a fault nothing
@@ -315,9 +345,10 @@ impl Dock {
         if out != LeftOut::default() {
             log::warn!("not taken from the saved arrangement: {out}");
         }
-        let (area, changes) = Self::area(window, cx);
+        let (area, splits, changes) = Self::area(&self.places, window, cx);
         area.update(cx, |area, cx| area.load(saved.dock, window, cx))?;
-        (self.area, self._changes) = (area, changes);
+        (self.area, self.splits, self._changes) = (area, splits, changes);
+        (self.outer, self.inner, self.drawn) = (Default::default(), Vec::new(), None);
         (self.closed, self.drafts) = (saved.closed, saved.drafts);
         for panel in self.docked(cx) {
             self.adopt(&panel, window, cx);
@@ -431,6 +462,7 @@ impl Dock {
                 parts.push((part.area, part.size, panels));
             }
         }
+        (self.outer, self.inner) = (Default::default(), Vec::new());
         self.area.update(cx, |area, cx| {
             for one in Area::ALL {
                 let of = parts.iter().find(|(a, ..)| *a == one);
@@ -444,10 +476,14 @@ impl Dock {
                         let middle = DockLayout::h_split().child(tabs(cx), None);
                         area.set_center(middle, window, cx);
                     }
-                    (_, Some((_, size, _))) => {
+                    (_, Some((_, size, panels))) => {
+                        let wanted = || panels.first()?.read(cx).kind.sizes.wanted_at(one);
+                        let size = if *size > 0.0 { Some(*size) } else { wanted() };
                         let tabs = tabs(cx);
                         area.set_dock(one.placement(), tabs, window, cx);
-                        area.set_dock_size(one.placement(), px(*size), window, cx);
+                        if let Some(size) = size {
+                            area.set_dock_size(one.placement(), px(size), window, cx);
+                        }
                     }
                     (_, None) => area.remove_dock(one.placement(), window, cx),
                 }
@@ -469,7 +505,7 @@ impl Dock {
         let part = self.start.iter().find(|part| part.panels.contains(&id))?;
         let tabs = part.panels.iter().filter(|other| **other != id);
         // The middle has no size of its own.
-        let size = (part.area != Area::Center).then_some(part.size);
+        let size = (part.area != Area::Center && part.size > 0.0).then_some(part.size);
         let anchor = Anchor {
             area: part.area,
             tabs: tabs.map(|other| (*other).to_owned()).collect(),
@@ -491,7 +527,7 @@ impl Dock {
         });
         let saved = Saved {
             version: VERSION,
-            dock: self.area.read(cx).dump(cx),
+            dock: self.arranged(cx).into_state(),
             away: away.collect(),
             closed: self.closed.clone(),
             drafts: self.drafts.clone(),
@@ -736,7 +772,7 @@ impl Dock {
             .map(|p| (PanelId::from(p.entity_id()), p.read(cx).id.to_string()))
             .collect();
         let name = |wanted: PanelId| names.iter().find(|(id, _)| *id == wanted).map(|(_, name)| name.clone());
-        let anchor = tree::anchor(panel.entity_id().into(), self.area.read(cx), cx, name);
+        let anchor = tree::anchor(panel.entity_id().into(), self.area.read(cx), &self.arranged(cx), name);
         self.area.update(cx, |area, cx| area.remove_panel(panel.clone(), window, cx));
         Some((panel, anchor))
     }
@@ -796,6 +832,7 @@ impl Dock {
             .map(|p| (PanelId::from(p.entity_id()), p.read(cx).id.to_string()))
             .collect();
         let still = |names: &[String]| -> Vec<PanelId> { docked.iter().filter(|(_, n)| names.contains(n)).map(|(id, _)| *id).collect() };
+        let sizes = panel.read(cx).kind.sizes;
         let (tabs, beside) = (still(&was.tabs), still(&was.beside));
         let pid = PanelId::from(panel.entity_id());
         self.area.update(cx, |area, cx| {
@@ -815,7 +852,7 @@ impl Dock {
             let target = group.or_else(split);
             // First anywhere, then where it was: only a panel that the dock holds can move.
             let part = if target.is_some() { Area::Center } else { was.area };
-            let size = was.sizes.first().copied().map(px);
+            let size = was.sizes.first().copied().or(sizes.wanted_at(was.area)).map(px);
             area.add_panel_view(panel_handle(panel.clone()), part.placement(), size, window, cx);
             let Some(target) = target else { return };
             area.move_panel(pid, target, window, cx);
@@ -837,7 +874,9 @@ impl Dock {
 
     fn flyout(&self, out: &Out, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::get(cx);
-        let width = out.anchor.width.filter(|w| w.is_finite()).unwrap_or(FLYOUT);
+        let width = out.anchor.width.filter(|w| w.is_finite());
+        let sizes = out.panel.read(cx).kind.sizes;
+        let width = width.or(sizes.wanted_at(Area::Right)).unwrap_or(FLYOUT);
         let away = |dock: &mut Self, cx: &mut Context<Self>| {
             dock.flyout = None;
             cx.notify();
@@ -849,7 +888,7 @@ impl Dock {
             .right_0()
             .top_0()
             .bottom_0()
-            .w(px(width.max(LEAST)))
+            .w(px(width.max(LEAST).max(sizes.least.0)))
             .max_w_full()
             .flex()
             .flex_col()
@@ -923,8 +962,18 @@ impl Render for Dock {
                     .h_full()
                     .overflow_hidden()
                     .child(self.area.clone())
+                    .child(self.sees_its_size(cx))
                     .children(flyout),
             )
             .children(self.side(cx))
+            .children(self.dragging(cx))
+            .children(self.carrying(cx))
+            // The guides come and go with the key, also while the pointer stands still.
+            .on_modifiers_changed(cx.listener(|dock, event: &ModifiersChangedEvent, _, cx| {
+                if let Some(carry) = &mut dock.carry {
+                    carry.only_floats = event.modifiers.secondary(cx);
+                    cx.notify();
+                }
+            }))
     }
 }
