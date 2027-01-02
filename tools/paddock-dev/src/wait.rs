@@ -1641,7 +1641,7 @@ pub struct WaitArgs {
     run: Option<PathBuf>,
     /// Until this Gitea Actions run completes (the token is read from GITEA_TOKEN).
     #[arg(long, value_name = "ID")]
-    ci_run: Option<u64>,
+    pub(crate) ci_run: Option<u64>,
     /// With --ci-run: until the run has ended, whatever fails before. Without it the wait ends with 5 at the first job that is really red
     /// (a trial, a landing or a run by hand); the run goes on. A fault of the server or a runner ends nothing.
     #[arg(long, requires = "ci_run")]
@@ -1660,10 +1660,10 @@ pub struct WaitArgs {
     include_past: bool,
     /// The Gitea server for --ci-run.
     #[arg(long, default_value = crate::ci_server::REAL, requires = "ci_run")]
-    server: String,
+    pub(crate) server: String,
     /// The repository for --ci-run.
     #[arg(long, default_value = crate::ci_server::REPO, requires = "ci_run")]
-    repo: String,
+    pub(crate) repo: String,
 }
 
 /// What `run_with` needs from the outside, so the tests can fake all of it.

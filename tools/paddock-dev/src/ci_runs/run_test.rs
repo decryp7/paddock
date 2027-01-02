@@ -1545,7 +1545,10 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     }
     if a.clippy {
         let (req, tool, report) = start(a, watch::clippy_of, |r| &r.verdict)?;
-        return Ok(paddock_cli::Report::new(report.data(&req, &tool), report.text()).with_exit(report.verdict.exit()));
+        let line = last_line(a, &req, (report.run, &report.head), (&report.verdict, None))?;
+        let mut data = report.data(&req, &tool);
+        data["to_copy"] = json!(line);
+        return Ok(paddock_cli::Report::new(data, format!("{}\n{line}", report.text())).with_exit(report.verdict.exit()));
     }
     let (req, tool, report) = run_one(a)?;
     let own = own_tool_hint(&tool, &req.git_ref, &report);
@@ -1568,7 +1571,59 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         "os": req.os.input(), "workspace": req.workspace, "packages": req.named(), "filter": req.filter, "stress": req.stress,
         "rehearsal": req.rehearsal, "ref": req.git_ref, "tool": tool.to_string(),
     });
-    Ok(paddock_cli::Report::new(data, text).with_exit(report.verdict.exit()))
+    let line = last_line(a, &req, (report.run, &report.head), (&report.verdict, Some(report.counted())))?;
+    data["to_copy"] = json!(line);
+    Ok(paddock_cli::Report::new(data, format!("{text}\n{line}")).with_exit(report.verdict.exit()))
+}
+
+/// The line to copy about the run that `a` asked for ([`super::last_line`]); `counted` is how many tests ended how.
+fn last_line(
+    a: &RunTestArgs,
+    req: &Request,
+    (run, head): (u64, &str),
+    (verdict, counted): (&Verdict, Option<String>),
+) -> Result<String, paddock_cli::CliError> {
+    let token = super::token()?;
+    let root = a.root.clone().or_else(super::root_here);
+    let git = root.as_deref().map(crate::git::Git::new);
+    let end = match verdict {
+        Verdict::Green => "green".to_string(),
+        Verdict::Red => "red".to_string(),
+        Verdict::NotMeasured(why) => format!("not measured: {why}"),
+    };
+    let end = counted.map_or(end.clone(), |counted| format!("{end} ({counted})"));
+    let look = if req.clippy.is_some() { "Clippy" } else { "tests" };
+    let what = format!("{look} on {} of {}", req.os.input(), req.workspace);
+    let ran = super::last_line::Ran {
+        run,
+        commit: head,
+        branch: &req.git_ref,
+        what: &what,
+        end: &end,
+    };
+    let mut http = crate::wait::CurlHttp;
+    let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
+    Ok(super::last_line::of(&mut client, git.as_ref(), &ran))
+}
+
+impl RunReport {
+    /// How many tests passed every time, failed at least once, and could not look.
+    fn counted(&self) -> String {
+        let blind = self.not_measured.tests();
+        let (mut passed, mut red) = (0, 0);
+        for ((bin, test), runs) in &self.stress.tests {
+            if runs.failed() > 0 {
+                red += 1;
+            } else if runs.passed >= self.asked && !blind.iter().any(|b| is_of(b, bin, test)) {
+                passed += 1;
+            }
+        }
+        let blind = match &self.not_measured {
+            CouldNotLook::Asked(_) => blind.len().to_string(),
+            CouldNotLook::NotAsked | CouldNotLook::Unknown(_) => "not known how many".to_string(),
+        };
+        format!("{passed} tests passed, {red} red, {blind} could not look")
+    }
 }
 
 /// [`start`] for tests.

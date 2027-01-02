@@ -34,6 +34,7 @@ pub mod held_dispatch;
 pub mod infra;
 pub mod job_record;
 pub mod landing;
+pub mod last_line;
 pub mod logfind;
 pub mod main_state;
 pub mod nightly_hold;

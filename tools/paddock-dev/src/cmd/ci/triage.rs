@@ -1,7 +1,7 @@
 // ci-runs-reader: ci triage: the command over the runs client, moved from ci_runs/mod.rs
 use crate::ci_runs::client::Client;
 use crate::ci_runs::triage::breaking;
-use crate::ci_runs::{SERVER, time, token, triage};
+use crate::ci_runs::{SERVER, last_line, time, token, triage};
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
@@ -77,6 +77,9 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         data["breaking"] = breaking::json(&found);
         exit = breaking_exit(exit, breaking::all_measured(&found));
     }
+    let line = last_line::of_run(&mut CurlHttp, (&a.server, &a.repo, &token), git.as_ref(), a.run);
+    text.push_str(&format!("\n{line}\n"));
+    data["to_copy"] = serde_json::json!(line);
     // An answer with an UNKNOWN row or a gap is not a clean one: exit 5, so a script cannot read it as "nothing to worry about".
     Ok(Report::new(data, text).with_exit(exit))
 }

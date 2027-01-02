@@ -1,4 +1,5 @@
 use crate::ci_runs::first_red::{Teller, trial_touched};
+use crate::ci_runs::{last_line, root_here, token};
 use crate::cmd::{Flow, Io};
 use crate::wait;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
@@ -12,12 +13,16 @@ pub(crate) struct Args {
     inner: wait::WaitArgs,
 }
 
-pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
+pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let a = args.inner;
     // conformance: dropped-error — a folder that can't be read holds no commit, and then the reach of a flaky test is "not known"
     let root = std::env::current_dir().unwrap_or_default();
-    Flow::Report(wait::command(
-        &a,
-        &mut Teller::new(&|client, run| trial_touched(&root, client, run)),
-    ))
+    let report = wait::command(&a, &mut Teller::new(&|client, run| trial_touched(&root, client, run)));
+    if let (Some(run), Ok(token)) = (a.ci_run, token()) {
+        let root = root_here();
+        let git = root.as_deref().map(crate::git::Git::new);
+        let line = last_line::of_run(&mut wait::CurlHttp, (&a.server, &a.repo, &token), git.as_ref(), run);
+        paddock_cli::note(io.err, &format!("wait: {line}"));
+    }
+    Flow::Report(report)
 }
