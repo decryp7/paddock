@@ -604,6 +604,25 @@ fn the_os_probe_knows_this_process_and_not_a_pid_nobody_has() {
     assert_eq!(os_probe(u32::MAX - 1), Look::Gone);
 }
 
+/// A program that has ended but that nobody has collected yet is still listed by the system: as a zombie, and on Windows
+/// while somebody holds a handle to it, as this test does. It is gone all the same.
+#[cfg(feature = "os-probe")]
+#[test]
+fn a_program_that_ended_is_gone_while_the_system_still_lists_it() {
+    let mut asked = paddock_proc::command(std::env::current_exe().unwrap());
+    // It lists its tests and ends by itself.
+    asked.arg("--list").stdout(std::process::Stdio::null());
+    let mut child = asked.spawn().unwrap();
+    // Its pid can't be handed on before it is collected.
+    let id = paddock_proc::ProcessId::of(child.id()).expect("nobody has collected it");
+    paddock_testkit::wait::wait_until("the end of a program that lists its tests", || {
+        id.has_ended()
+    });
+    let seen = os_probe(child.id());
+    child.wait().unwrap();
+    assert_eq!(seen, Look::Gone);
+}
+
 #[cfg(feature = "os-probe")]
 #[test]
 fn begin_uses_the_real_pid_and_process_table_and_ends_clean() {
