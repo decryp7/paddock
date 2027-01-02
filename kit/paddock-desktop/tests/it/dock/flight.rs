@@ -18,6 +18,8 @@ struct Stands {
     shown: Vec<WindowId>,
     /// Which window goes along with which, or no longer.
     along: Vec<(WindowId, Option<isize>)>,
+    /// It was asked so often, and refused.
+    refuses: Option<u32>,
     /// `None`: a display lies everywhere.
     display: Option<Rect>,
 }
@@ -102,8 +104,14 @@ impl OnDesktop for One {
         stands.shown.push(self.1);
     }
 
-    fn goes_along_with(&self, main: Option<isize>) {
-        self.0.0.borrow_mut().along.push((self.1, main));
+    fn goes_along_with(&self, main: Option<isize>) -> std::io::Result<()> {
+        let stands = &mut self.0.0.borrow_mut();
+        if let Some(asked) = &mut stands.refuses {
+            *asked += 1;
+            return Err(std::io::Error::from_raw_os_error(5));
+        }
+        stands.along.push((self.1, main));
+        Ok(())
     }
 
     fn lets_pointer_through(&self) {
@@ -461,6 +469,25 @@ fn a_window_goes_along_with_the_main_one_only_as_long_as_it_holds_only_tools(cx:
     sky.b.act(|dock, window, cx| dock.show(CLEAN, window, cx));
     assert_eq!(sky.b.window_of(CLEAN), Some(own.window()), "it opens where it closed");
     assert_eq!(news(), [(id, None)]);
+}
+
+/// What the system refused isn't noted as done. It is asked again at the next change, whatever that is.
+#[gpui::test]
+fn a_window_that_the_system_did_not_change_is_told_again(cx: &mut TestAppContext) {
+    let sky = over(three(cx));
+    let main = &sky.b.page;
+    let host = Some(main.window().window_id().as_u64() as isize);
+    sky.desk.0.borrow_mut().refuses = Some(0);
+    sky.takes(main, "title-sample.files", FREE).lets_go(main);
+    let id = sky.own("sample.files").window().window_id();
+    assert!(
+        sky.desk.0.borrow_mut().refuses.take().is_some_and(|asked| asked > 0),
+        "it was asked"
+    );
+    sky.b.put(COUNTER, Place::Closed);
+    assert_eq!(sky.desk.0.borrow().along, [(id, host)]);
+    sky.b.put(COUNTER, Place::Docked);
+    assert_eq!(sky.desk.0.borrow().along, [(id, host)], "once it is done, nobody asks again");
 }
 
 /// The one in front closes during the drag. The others go on.

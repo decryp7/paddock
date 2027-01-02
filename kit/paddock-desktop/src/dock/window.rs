@@ -34,8 +34,10 @@ pub(super) struct Pulled {
     /// Listed here too, because the dock must not ask the other window for them while it draws: GPUI gives an entity to the window that read it
     /// last while drawing, and the events of the tabs would come to the wrong one.
     panels: Vec<Entity<DockPanel>>,
-    /// The system was told that it goes along with the main window.
+    /// The system has done what makes it go along with the main window.
     goes_along: bool,
+    /// The system refused the last change of that. It is asked again when the dock changes, and the log hears of the first time only.
+    is_refused: bool,
     inside: Inside,
 }
 
@@ -245,6 +247,7 @@ impl Dock {
             was,
             panels,
             goes_along: false,
+            is_refused: false,
             inside: Inside::Opens(Box::new(layout)),
         });
     }
@@ -379,13 +382,22 @@ impl Dock {
         let found = dock.update(cx, |dock, cx| {
             let goes = dock.news(number, cx)?;
             let (stand, main) = (dock.stand(number, cx)?, dock.main_stand(cx)?);
-            dock.pulled.iter_mut().find(|one| one.number == number)?.goes_along = goes;
-            Some((stand, goes.then(|| main.number())))
+            Some((stand, goes, main.number()))
         });
         // conformance: dropped-error — without a dock its windows close
-        if let Ok(Some((stand, main))) = found {
-            stand.goes_along_with(main);
-        }
+        let Ok(Some((stand, goes, main))) = found else { return };
+        let done = stand.goes_along_with(goes.then_some(main));
+        gpui::if_there(dock.update(cx, |dock, _| {
+            let Some(one) = dock.pulled.iter_mut().find(|one| one.number == number) else {
+                return;
+            };
+            let was_refused = std::mem::replace(&mut one.is_refused, done.is_err());
+            match done {
+                Ok(()) => one.goes_along = goes,
+                Err(_) if was_refused => {}
+                Err(e) => log::warn!("the system didn't change whether a window of panels goes along with the main one: {e}"),
+            }
+        }));
     }
 
     /// Notes where the window is.

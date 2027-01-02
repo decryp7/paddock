@@ -37,8 +37,8 @@ pub trait OnDesktop {
     /// Shows it in front of the others of its kind, without the keyboard.
     fn show(&self);
     /// From now on it stands above the window with this number, is minimised with it and has no button in the task bar. `None`: it is like every
-    /// other window again.
-    fn goes_along_with(&self, main: Option<isize>);
+    /// other window again. After an error it is as before, and can be asked for again.
+    fn goes_along_with(&self, main: Option<isize>) -> std::io::Result<()>;
     /// Whatever is below gets the pointer.
     fn lets_pointer_through(&self);
     /// The number of the window at this place, below this one in the order of all windows. 0: there is none. `None`: not known.
@@ -169,7 +169,9 @@ mod system {
         }
 
         /// Nothing to do: `desk::follow` asks which windows hold only tools each time the main one comes to the front.
-        fn goes_along_with(&self, _: Option<isize>) {}
+        fn goes_along_with(&self, _: Option<isize>) -> std::io::Result<()> {
+            Ok(())
+        }
 
         fn lets_pointer_through(&self) {
             self.0.setIgnoresMouseEvents(true);
@@ -227,15 +229,15 @@ mod system {
 
     /// What one of the calls for a window's data answers. They say 0 for "nothing was there" and for a failure, and only the last error, cleared
     /// before, tells the two apart (<https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwindowlongptrw#return-value>).
-    fn known(what_failed: &str, call: impl FnOnce() -> isize) -> Option<isize> {
+    fn answered(call: impl FnOnce() -> isize) -> Result<isize, Error> {
         unsafe { SetLastError(0) };
         let answer = call();
         let error = Error::last_os_error();
         if answer == 0 && error.raw_os_error() != Some(0) {
-            log::warn!("{what_failed}: {error}");
-            return None;
+            Err(error)
+        } else {
+            Ok(answer)
         }
-        Some(answer)
     }
 
     /// Whether a person can point at the window. Suspended apps have windows that are "visible" and not shown (cloaked), and what other programs
@@ -351,32 +353,29 @@ mod system {
         /// style only when a window is shown, so one that is seen is hidden for it
         /// ([managing taskbar buttons](https://learn.microsoft.com/windows/win32/shell/taskbar#managing-taskbar-buttons)). One that leaves its
         /// owner can be hidden because that is minimised; nobody else would show it again.
-        fn goes_along_with(&self, main: Option<isize>) {
+        fn goes_along_with(&self, main: Option<isize>) -> std::io::Result<()> {
             unsafe {
-                // Each of these says what was there before.
+                let style = answered(|| GetWindowLongW(self.0, GWL_EXSTYLE) as isize)? as u32;
+                let style = if main.is_some() {
+                    style & !WS_EX_APPWINDOW
+                } else {
+                    style | WS_EX_APPWINDOW
+                };
+                let before = answered(|| SetWindowLongPtrW(self.0, GWLP_HWNDPARENT, main.unwrap_or_default()))?;
                 let (is_seen, is_in_front) = (IsWindowVisible(self.0) != 0, GetForegroundWindow() == self.0);
+                // `ShowWindow` says what was there before.
                 if is_seen {
                     ShowWindow(self.0, SW_HIDE);
                 }
-                known("the owner of a window could not be changed", || {
-                    SetWindowLongPtrW(self.0, GWLP_HWNDPARENT, main.unwrap_or_default())
-                });
-                let style = known("the style of a window could not be read", || {
-                    GetWindowLongW(self.0, GWL_EXSTYLE) as isize
-                });
-                if let Some(style) = style.map(|style| style as u32) {
-                    let style = if main.is_some() {
-                        style & !WS_EX_APPWINDOW
-                    } else {
-                        style | WS_EX_APPWINDOW
-                    };
-                    known("the style of a window could not be changed", || {
-                        SetWindowLongW(self.0, GWL_EXSTYLE, style as i32) as isize
-                    });
+                let is_done = answered(|| SetWindowLongW(self.0, GWL_EXSTYLE, style as i32) as isize);
+                if is_done.is_err() {
+                    // The caller hears of the first error. A second one here has the same cause.
+                    SetWindowLongPtrW(self.0, GWLP_HWNDPARENT, before);
                 }
                 if is_seen || main.is_none() {
                     ShowWindow(self.0, if is_in_front { SW_SHOW } else { SW_SHOWNA });
                 }
+                is_done.map(drop)
             }
         }
 
