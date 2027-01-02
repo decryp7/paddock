@@ -2,10 +2,10 @@
 //! its cap; a stop is service health's (the process is down, with *Raise the cap…* advice and Try again). The messages and
 //! the stop are built by pure functions; [`MemoryHub`] keeps the peaks and posts through whatever the app attached (the notification centre).
 
-use crate::health::model::Cause;
 use crate::notification_centre::centre::{NewNotice, NoticeLink, NoticeScope, NoticeSeverity, NoticeSource, ProcessRef};
 use crate::sync::lock;
 use debrief_ipc::memory_watch::{MemoryEvent, MemoryListener, MemoryUse};
+use paddock_health::Cause;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, Weak};

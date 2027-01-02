@@ -519,7 +519,8 @@ mod tests {
 
         #[test]
         fn service_health_follows_the_browser_life_cycle() {
-            use crate::health::{hub::Health, model::RepairAction, model::ServiceState};
+            use crate::health::hub::Health;
+            use paddock_health::{RepairAction, ServiceState};
             let app = crate::test_support::test_app(None);
             let r = rig(Mode::Obey, 1);
             crate::browser::watch_health(app.handle(), &r.renderers);
@@ -616,7 +617,8 @@ mod tests {
         /// page, and the driver opened a second page beside it, so "more than one page" always said the user took part.
         #[test]
         fn a_research_nobody_touched_closes_its_browser_when_it_ends() {
-            use crate::health::{hub::Health, model::ServiceState};
+            use crate::health::hub::Health;
+            use paddock_health::ServiceState;
             let app = crate::test_support::test_app(None);
             let r = rig(Mode::Obey, 1);
             crate::browser::watch_health(app.handle(), &r.renderers);

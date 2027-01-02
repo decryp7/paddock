@@ -2,15 +2,18 @@
 //! transition raises (one, with the cause `health:<service>`), the two commands and the status probes.
 
 use super::hub::{self, AiHealth, Health, StoreProbe, AI, BROWSER, DOWNLOADS, PLUGINS, STORE};
-use super::model::{cause_key, Cause, Change, RepairAction, ServiceState, Snapshot, SERVICE_HEALTH_EVENT};
 use crate::app::App;
 use crate::app_state::AppState;
 use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity, NoticeSource};
 use crate::notify::NotificationKind;
 use crate::{CmdError, CmdResult};
 use debrief_core::ports::StoreError;
+use paddock_health::{cause_key, Cause, Change, RepairAction, ServiceState, Snapshot};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// The event every window listens to; its payload is a [`Snapshot`].
+pub const SERVICE_HEALTH_EVENT: &str = "debrief://service-health";
 
 /// How often the supervisors' state is looked at (a crash is also reported at once by the failing call).
 const PROBE_EVERY: Duration = Duration::from_secs(3);
@@ -84,15 +87,15 @@ pub fn init(app: &App) {
 
 pub(crate) fn wire_repairs(app: &App, health: &Arc<Health>) {
     let h = app.clone();
-    health.set_repair(STORE, Arc::new(move || repair_store(&h)));
+    health.set_repair(STORE, move || repair_store(&h));
     let h = app.clone();
-    health.set_repair(AI, Arc::new(move || repair_ai(&h)));
+    health.set_repair(AI, move || repair_ai(&h));
     let (h, hl) = (app.clone(), health.clone());
-    health.set_repair(PLUGINS, Arc::new(move || repair_plugins(&h, &hl)));
+    health.set_repair(PLUGINS, move || repair_plugins(&h, &hl));
     let h = app.clone();
-    health.set_repair(BROWSER, Arc::new(move || crate::browser::runtime::repair_install(&h)));
+    health.set_repair(BROWSER, move || crate::browser::runtime::repair_install(&h));
     let (h, hl) = (app.clone(), health.clone());
-    health.set_repair(DOWNLOADS, Arc::new(move || repair_downloads(&h, &hl)));
+    health.set_repair(DOWNLOADS, move || repair_downloads(&h, &hl));
 }
 
 /// Restarts the store worker from the shell: forgets the crash history, then starts it and waits for it to answer.
@@ -237,9 +240,9 @@ pub async fn health_snapshot(app: App) -> CmdResult<Snapshot> {
 /// until it ends and the outcome arrives as the usual event.
 pub async fn health_repair(app: App, service: String) -> CmdResult<Snapshot> {
     let health = health_of(&app)?;
-    health.repair(&service).map_err(CmdError::invalid)?;
+    let begun = health.repair(&service).map_err(|e| CmdError::invalid(e.to_string()))?;
     crate::activity::domain_event("health.repair", None, &[("Service", &service)]);
-    Ok(health.snapshot())
+    Ok(begun)
 }
 
 #[cfg(test)]

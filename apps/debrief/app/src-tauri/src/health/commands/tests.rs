@@ -1,6 +1,6 @@
 use super::*;
-use crate::health::model::{RepairAction, ServiceHealth};
 use crate::notification_centre::centre::{Centre, NoticeId};
+use paddock_health::ServiceHealth;
 
 fn snapshot_with(service: &str, state: ServiceState, cause: Option<Cause>, repair: Option<RepairAction>) -> (Snapshot, Change) {
     let snapshot = Snapshot {
@@ -368,9 +368,9 @@ fn build_a_real_store_worker_killed_over_and_over_is_quarantined_then_repair_res
     assert!(cause.message.contains("log store"), "{cause:?}");
 
     // Repair, through the real repair (the shell's supervisor, not the store): it is running again.
-    let id = health.begin_repair(STORE).expect("a repair is offered");
+    let id = health.parts.begin_repair(STORE).expect("a repair is offered");
     assert_eq!(health.state(STORE), Some(ServiceState::Repairing));
-    health.finish_repair(id);
+    health.parts.finish_repair(&id);
     assert_eq!(health.state(STORE), Some(ServiceState::Ok), "{:?}", health.snapshot());
     assert_eq!(worker.status().state, ChildState::Running);
     let new_pid = worker.status().pid.expect("restarted");
@@ -404,7 +404,7 @@ fn a_browser_that_could_not_start_is_one_error_whose_button_opens_settings_web_b
     assert_eq!(n.primary, Some(NoticeAction::OpenSettings { section: "browser".into() }));
     assert_eq!(hub::BROWSER_SETTINGS, crate::browser::SECTION);
     // The shell has nothing to run for it: the UI opens the section.
-    assert!(h.begin_repair(BROWSER).is_err());
+    assert!(h.parts.begin_repair(BROWSER).is_err());
     assert_eq!(h.state(BROWSER), Some(ServiceState::Down));
     // No browser found at all: the failed start keeps the Install repair (downloading Chromium fixes it).
     h.browser_lifecycle(hub::BrowserService::Starting);

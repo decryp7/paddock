@@ -338,11 +338,6 @@ paths = ["crates/paddock-health/src/model.rs", "crates/paddock-health/src/regist
 status = "built"
 adr = "0010"
 
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/health/model.rs", "apps/debrief/app/src-tauri/src/health/registry.rs"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
 [[mechanism]]
 id = "notification-centre"
 title = "The notification centre (list, persistence) and quiet hours"

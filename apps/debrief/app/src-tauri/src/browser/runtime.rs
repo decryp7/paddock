@@ -263,9 +263,9 @@ pub async fn browser_runtime_install(app: App, _win: CurrentWindow) -> CmdResult
 
 /// The repair of the research browser: the same install job, waited for (blocking: call from a background thread).
 /// The job is one the downloads service does not report, because its outcome is the browser's.
-pub fn repair_install(app: &App) -> Result<(), crate::health::model::Cause> {
-    use crate::health::model::Cause;
+pub fn repair_install(app: &App) -> Result<(), paddock_health::Cause> {
     use crate::jobs::{JobKind, JobSpec};
+    use paddock_health::Cause;
     let root = root(app).ok_or_else(|| Cause::new("Debrief's data folder is not available."))?;
     let spec = JobSpec::new(JobKind::Download, "Install Chromium");
     let h = app.clone();
