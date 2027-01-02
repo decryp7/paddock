@@ -31,6 +31,7 @@ impl Repo {
             obey_file_rights: false,
             list: false,
             max_secs: 60,
+            windows: false,
             root: Some(self.root().to_path_buf()),
         };
         extra(&mut args);
@@ -115,6 +116,32 @@ fn a_line_that_cannot_be_recorded_still_runs() {
 
 fn json(lines: &[&str]) -> String {
     serde_json::json!({"checks": lines}).to_string()
+}
+
+/// Roadmap 2062: the programs alone, for Windows, from the one list of the contract. A line that isn't a `cargo check` is refused, and nothing runs.
+#[test]
+fn for_windows_each_cargo_check_runs_with_xwin_and_another_line_is_refused() {
+    let r = Repo::new(
+        "tools",
+        &json(&[
+            "cd sub",
+            "cargo check --locked --bins -p a",
+            "cargo check --locked --lib --bins -p b",
+        ]),
+    );
+    let listed = |args: &mut RunArgs| (args.windows, args.list) = (true, true);
+    let (code, log) = r.run("tools", "checks", listed, &[]);
+    assert_eq!(code, 0, "{log}");
+    assert_eq!(
+        log,
+        "cd sub\n[sub] cargo xwin check --target x86_64-pc-windows-msvc --locked --bins -p a\n\
+         [sub] cargo xwin check --target x86_64-pc-windows-msvc --locked --lib --bins -p b\n"
+    );
+    let r = Repo::new("tools", &json(&["touch ran", "cargo checker"]));
+    let (code, log) = r.run("tools", "checks", |args| args.windows = true, &[]);
+    assert_eq!(code, 1, "{log}");
+    assert!(log.contains("`touch ran` is no `cargo check`"), "{log}");
+    assert!(!r.root().join("ran").try_exists().unwrap(), "{log}");
 }
 
 // ---- the cases of run-commands.sh's own test ----
@@ -384,6 +411,7 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
         obey_file_rights: false,
         list: false,
         max_secs: 60,
+        windows: false,
         root: Some(r.root().to_path_buf()),
     };
     args.max_secs = 5;
@@ -408,6 +436,7 @@ fn a_stop_ends_the_line_that_runs() {
         obey_file_rights: false,
         list: false,
         max_secs: 90,
+        windows: false,
         root: Some(r.root().to_path_buf()),
     };
     let env: HashMap<String, String> = crate::process_env::vars().collect();

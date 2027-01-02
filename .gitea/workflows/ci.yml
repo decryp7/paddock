@@ -671,13 +671,14 @@ jobs:
           beside=(--beside "Dropped errors, by type=bash ../../dev check dropped-errors --tool"); if [ "$RUNNER_OS" = macOS ]; then beside=(); fi
           ../../dev ci step --name "Clippy" --kind check ${beside[@]+"${beside[@]}"} -- cargo clippy --all-targets --locked -- -D warnings
 
-      # The same code as Windows builds it, read on Linux (roadmap 2062). Microsoft's files lie in a folder that all Linux jobs share; each of the two looks gets
-      # a folder of its own with a link to them, because two starts of cargo-xwin in one folder get in each other's way.
+      # The same code as Windows builds it, read on Linux (roadmap 2062), but in the nightly, a release and a tag: there this job's Windows leg reads it.
+      # Microsoft's files lie in a folder that all Linux jobs share; this one has a link to them. The two looks run one after the other: two starts of
+      # cargo-xwin in one folder get in each other's way, and the second look finds the crates of others built already in Clippy's folder.
       - name: Microsoft's files for the checks for Windows
         id: windows-files
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter && matrix.part_extra != 'false' }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter && matrix.part_extra != 'false' && !(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
-        run: ../../dev ci windows-files "$RUNNER_TEMP/xwin-clippy" "$RUNNER_TEMP/xwin-look"
+        run: ../../dev ci windows-files "$RUNNER_TEMP/xwin-clippy"
 
       # Without the files it doesn't run: cargo-xwin would fetch its own.
       - name: Clippy for Windows
@@ -685,7 +686,15 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         run: |
           export XWIN_CACHE_DIR="$RUNNER_TEMP/xwin-clippy"
-          ../../dev ci step --name "Clippy for Windows" --kind check --beside "Dropped errors for Windows, by type=env XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-look bash ../../dev check dropped-errors --tool --windows" -- cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings
+          ../../dev ci step --name "Clippy for Windows" --kind check -- cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings
+
+      # Only our own crates are read again, because of its own clippy.toml. When Clippy was red, it builds what is missing itself.
+      - name: Dropped errors for Windows, by type
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.windows-files.outcome == 'success' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+        run: |
+          export XWIN_CACHE_DIR="$RUNNER_TEMP/xwin-clippy"
+          ../../dev ci step --name "Dropped errors for Windows, by type" --kind check -- bash ../../dev check dropped-errors --tool --windows --target-dir "${PADDOCK_BUILD_FOLDER:?}"
 
       # The same look as in the job `crate`, over the code of this tool (C202, tools/paddock-dev/src/check/c202/types.rs). On Linux and Windows it runs
       # beside Clippy, above.
@@ -969,13 +978,14 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         run: ../dev ci step --name "Clippy, the default features" --kind check -- cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # The same code as Windows builds it, read on Linux (roadmap 2062). Microsoft's files lie in a folder that all Linux jobs share; each of the two looks gets
-      # a folder of its own with a link to them, because two starts of cargo-xwin in one folder get in each other's way.
+      # The same code as Windows builds it, read on Linux (roadmap 2062), but in the nightly, a release and a tag: there this job's Windows leg reads it.
+      # Microsoft's files lie in a folder that all Linux jobs share; this one has a link to them. The two looks run one after the other: two starts of
+      # cargo-xwin in one folder get in each other's way, and the second look finds the crates of others built already in Clippy's folder.
       - name: Microsoft's files for the checks for Windows
         id: windows-files
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter && !(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
-        run: ../dev ci windows-files "$RUNNER_TEMP/xwin-clippy" "$RUNNER_TEMP/xwin-look"
+        run: ../dev ci windows-files "$RUNNER_TEMP/xwin-clippy"
 
       # Without the files it doesn't run: cargo-xwin would fetch its own.
       - name: Clippy for Windows, every feature
@@ -983,7 +993,15 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         run: |
           export XWIN_CACHE_DIR="$RUNNER_TEMP/xwin-clippy"
-          ../dev ci step --name "Clippy for Windows, every feature" --kind check --beside "Dropped errors for Windows, by type=env XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-look bash ../dev check dropped-errors --kit --windows" -- cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --all-features --locked -- -D warnings
+          ../dev ci step --name "Clippy for Windows, every feature" --kind check -- cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --all-features --locked -- -D warnings
+
+      # Only our own crates are read again, because of its own clippy.toml. When Clippy was red, it builds what is missing itself.
+      - name: Dropped errors for Windows, by type
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.windows-files.outcome == 'success' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
+        run: |
+          export XWIN_CACHE_DIR="$RUNNER_TEMP/xwin-clippy"
+          ../dev ci step --name "Dropped errors for Windows, by type" --kind check -- bash ../dev check dropped-errors --kit --windows --target-dir "${PADDOCK_BUILD_FOLDER:?}"
 
       - name: Clippy for Windows, the default features
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.windows-files.outcome == 'success' }}
@@ -1542,13 +1560,14 @@ jobs:
           beside=(--beside "Dropped errors, by type=bash ../dev check dropped-errors"); if [ "$RUNNER_OS" = macOS ]; then beside=(); fi
           ../dev ci step --name "Clippy (workspace, every feature)" --kind check ${beside[@]+"${beside[@]}"} -- cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-      # The same code as Windows builds it, read on Linux (roadmap 2062). Microsoft's files lie in a folder that all Linux jobs share; each of the two looks gets
-      # a folder of its own with a link to them, because two starts of cargo-xwin in one folder get in each other's way.
+      # The same code as Windows builds it, read on Linux (roadmap 2062), but in the nightly, a release and a tag: there this job's Windows leg reads it.
+      # Microsoft's files lie in a folder that all Linux jobs share; this one has a link to them. The two looks run one after the other: two starts of
+      # cargo-xwin in one folder get in each other's way, and the second look finds the crates of others built already in Clippy's folder.
       - name: Microsoft's files for the checks for Windows
         id: windows-files
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter && matrix.part_extra != 'false' }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter && matrix.part_extra != 'false' && !(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
-        run: ../dev ci windows-files "$RUNNER_TEMP/xwin-clippy" "$RUNNER_TEMP/xwin-look"
+        run: ../dev ci windows-files "$RUNNER_TEMP/xwin-clippy"
 
       # Without the files it doesn't run: cargo-xwin would fetch its own.
       - name: Clippy for Windows
@@ -1556,7 +1575,15 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
         run: |
           export XWIN_CACHE_DIR="$RUNNER_TEMP/xwin-clippy"
-          ../dev ci step --name "Clippy for Windows" --kind check --beside "Dropped errors for Windows, by type=env XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-look bash ../dev check dropped-errors --windows" -- cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --all-features --locked -- -D warnings
+          ../dev ci step --name "Clippy for Windows" --kind check -- cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --all-features --locked -- -D warnings
+
+      # Only our own crates are read again, because of its own clippy.toml. When Clippy was red, it builds what is missing itself.
+      - name: Dropped errors for Windows, by type
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.windows-files.outcome == 'success' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
+        run: |
+          export XWIN_CACHE_DIR="$RUNNER_TEMP/xwin-clippy"
+          ../dev ci step --name "Dropped errors for Windows, by type" --kind check -- bash ../dev check dropped-errors --windows --target-dir "${PADDOCK_BUILD_FOLDER:?}"
 
       # C202 for the forms that need the types (tools/paddock-dev/src/check/c202/types.rs): on each system, because Clippy reads what that system
       # builds. On Linux and Windows it runs beside Clippy, above.

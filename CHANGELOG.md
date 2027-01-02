@@ -42,6 +42,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `./dev ci windows-files <folder>...` gives a job on CI's Linux machine Microsoft's SDK and C library, so that `cargo xwin clippy` runs there. They lie once on the machine, in a folder named after
   their versions. The first job that needs a version fetches it; a stopped or half fetch is never used, and without files the step is red. They never go into an image, an artifact or a store.
+- The look for dropped errors comes after Clippy and takes its folder, so the crates of others are built once and not twice. In the nightly, a release and a tag Windows reads this code, and Linux
+  only for an app without a Windows job.
+- `./dev ci run <app> hostRustChecks --windows` checks each program of an app alone for Windows, from the one list of its contract; an app's Linux job runs it after Clippy. In run 14340 Clippy was
+  green, and `dyno-platform` alone did not compile for Windows.
 
 ### A full run by day can leave tests out on one system, and says which (roadmap 2074)
 

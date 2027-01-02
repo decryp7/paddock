@@ -839,34 +839,46 @@ test('app-gates reports every failed check: the steps after a failed check still
 
 // Roadmap 2062: the code for Windows is read on Linux, in the jobs that read it for Linux.
 describe('the checks for Windows on Linux', () => {
+  // `job` has a Windows leg in the nightly, a release and a tag; whether an app has one the plan knows (`matrix.windows_clippy`).
+  const fullRun = "!(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/'))";
+  const job = (name) => () => stepsOf(workflowJob(loadWorkflow('ci.yml'), name));
   const jobs = [
-    { where: 'paddock-dev', steps: () => stepsOf(workflowJob(loadWorkflow('ci.yml'), 'paddock-dev')), look: '--tool --windows', clippy: [''], firstPart: true },
-    { where: 'kit', steps: () => stepsOf(workflowJob(loadWorkflow('ci.yml'), 'kit')), look: '--kit --windows', clippy: ['--all-features ', ''] },
-    { where: 'crate', steps: () => stepsOf(workflowJob(loadWorkflow('ci.yml'), 'crate')), look: '--windows', clippy: ['--all-features '], firstPart: true },
+    { where: 'paddock-dev', steps: job('paddock-dev'), look: '--tool --windows', clippy: [''], firstPart: true, byDay: true },
+    { where: 'kit', steps: job('kit'), look: '--kit --windows', clippy: ['--all-features ', ''], byDay: true },
+    { where: 'crate', steps: job('crate'), look: '--windows', clippy: ['--all-features '], firstPart: true, byDay: true },
     { where: 'app-gates', steps: () => stepsOf(loadAction('app-gates')), clippy: [''] },
   ];
-  for (const { where, steps, look, clippy, firstPart } of jobs) {
-    test(`${where}: the files first, then the push check's Clippy, each look with a folder of its own`, () => {
+  for (const { where, steps, look, clippy, firstPart, byDay } of jobs) {
+    test(`${where}: the files first, then the push check's Clippy, then the look by type in Clippy's folder`, () => {
       const all = steps();
       const at = all.findIndex((s) => s.id === 'windows-files');
       assert.ok(at > 0, 'a step gets the files');
       const files = all[at];
       assert.ok(conjuncts(files.if).includes("runner.os == 'Linux'"), files.if);
       assert.equal(conjuncts(files.if).includes("matrix.part_extra != 'false'"), firstPart === true, 'once, not in each part');
-      // A step for each Clippy, so that a red one doesn't hide the next.
-      const checks = all.slice(at + 1, at + 1 + clippy.length);
-      // Without the files cargo-xwin would fetch its own, past the shared folder.
-      for (const s of checks) assert.ok(conjuncts(s.if).includes("steps.windows-files.outcome == 'success'"), s.if);
-      const folders = (s) => [...s.run.matchAll(/XWIN_CACHE_DIR="?(\$RUNNER_TEMP\/[\w-]+)/g)].map((m) => m[1]);
+      assert.equal(conjuncts(files.if).includes(fullRun), byDay === true, 'not where the job has a Windows leg of its own');
+      // A step for each, so that a red one doesn't hide the next. One after the other: two starts of cargo-xwin in one folder get in each other's way.
+      const checks = all.slice(at + 1, at + 1 + clippy.length + (look ? 1 : 0));
       const given = [...files.run.matchAll(/"(\$RUNNER_TEMP\/[\w-]+)"/g)].map((m) => m[1]);
-      assert.deepEqual(folders(checks[0]), given, 'the folders that were made are the ones in use');
-      for (const s of checks.slice(1)) assert.deepEqual(folders(s), given.slice(0, 1), 'the next Clippy comes later, in the folder of the first');
-      assert.equal(new Set(given).size, look ? 2 : 1, 'one for each look');
+      assert.equal(given.length, 1, files.run);
+      for (const s of checks) {
+        // Without the files cargo-xwin would fetch its own, past the shared folder.
+        assert.ok(conjuncts(s.if).includes("steps.windows-files.outcome == 'success'"), s.if);
+        assert.deepEqual([...s.run.matchAll(/XWIN_CACHE_DIR="?(\$RUNNER_TEMP\/[\w-]+)/g)].map((m) => m[1]), given, 'the folder that was made is the one in use');
+        assert.ok(!s.run.includes('--beside'), s.run);
+      }
       const ran = checks.flatMap((s) => [...s.run.matchAll(/ -- (cargo xwin .*)/g)].map((m) => m[1]));
       assert.deepEqual(ran, clippy.map((f) => `cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets ${f}--locked -- -D warnings`));
-      if (look) assert.ok(checks[0].run.includes(`dev check dropped-errors ${look}"`), checks[0].run);
+      if (look) assert.ok(checks[1].run.trim().endsWith(`dev check dropped-errors ${look} --target-dir "\${PADDOCK_BUILD_FOLDER:?}"`), checks[1].run);
     });
   }
+  test('app-gates: the programs alone, from the one list of the contract (run 14340)', () => {
+    const all = stepsOf(loadAction('app-gates'));
+    const at = all.findIndex((s) => s.run?.includes('hostRustChecks --windows'));
+    assert.ok(at > all.findIndex((s) => s.id === 'windows-files'), 'after the files');
+    assert.ok(conjuncts(all[at].if).includes("steps.windows-files.outcome == 'success'"), all[at].if);
+    assert.ok(all[at].run.includes('XWIN_CACHE_DIR="$RUNNER_TEMP/xwin-clippy"'), all[at].run);
+  });
   test('an app that does not ask for it, and a rerun of failed tests, get none', () => {
     const files = stepsOf(loadAction('app-gates')).find((s) => s.id === 'windows-files');
     for (const c of ["inputs.windows-clippy == 'true'", "inputs.tests-only != 'true'", "inputs.rust == 'true'"]) assert.ok(conjuncts(files.if).includes(c), c);
@@ -1111,7 +1123,7 @@ test("app-gates runs every command list through `./dev ci run <app> <phase>` (th
   assert.doesNotMatch(gates, /run-commands\.sh/, 'the script is gone: the executor replaced it');
   assert.doesNotMatch(gates, /COMMANDS:/, 'the lists are read from the contract, not passed through the environment');
   const phases = [...gates.matchAll(/\.\/dev ci run "\$APP" (\w+)/g)].map((m) => m[1]);
-  assert.deepEqual(phases, ['prepare', 'checks', 'rustChecks', 'hostRustChecks'], 'prepare, checks, rust-checks and host-rust-checks');
+  assert.deepEqual(phases, ['prepare', 'checks', 'rustChecks', 'hostRustChecks', 'hostRustChecks'], 'prepare, checks, rust-checks and host-rust-checks, on Linux for Windows and then on the hosts');
   assert.ok(!existsSync(join(PADDOCK, 'conformance', 'ci', 'run-commands.sh')), 'deleted');
 });
 

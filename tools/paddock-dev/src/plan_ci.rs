@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 
 /// The runner that carries an app's prepare steps and checks (the others run only the Rust gates).
 pub const LINUX: &str = "ubuntu-latest";
+const WINDOWS: &str = "windows-latest";
 
 /// What `matrix` was asked.
 #[derive(Default, Clone, Copy)]
@@ -324,7 +325,12 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
                 "host_rust_checks".into(),
                 json!(if linux { String::new() } else { join("hostRustChecks", "\n") }),
             );
-            leg.insert("windows_clippy".into(), flag(truthy(app.get("windowsClippy"))));
+            // Linux reads the code for Windows too, unless this run has the app's Windows leg, which reads it in full (roadmap 2062).
+            let on_windows = opts.full_os && rust && truthy(app.get("cargo")) && oses.iter().any(|o| o == WINDOWS);
+            leg.insert(
+                "windows_clippy".into(),
+                flag(truthy(app.get("windowsClippy")) && !(linux && on_windows)),
+            );
             leg.insert(
                 "notices".into(),
                 flag(linux && truthy(app.get("notices")) && (opts.full_os || licence_list_is_due(plan, name))),
@@ -913,6 +919,25 @@ mod tests {
         let bad = graph_with(vec![("x", json!({"cargo": ".", "os": ["macos-latest"]}))], Graph::new());
         let err = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &bad, MatrixOpts::default()).unwrap_err();
         assert!(err.contains("must include ubuntu-latest"), "{err}");
+    }
+
+    /// Roadmap 2062: by day Linux reads an app's code for Windows; in a full run the app's Windows leg does, and Linux only for an app without one.
+    #[test]
+    fn linux_reads_the_code_for_windows_unless_this_run_has_the_apps_windows_leg() {
+        let (both, alone) = (json!([LINUX, WINDOWS]), json!([LINUX, "macos-latest"]));
+        let table = [
+            ("by day", &both, true, false, vec!["true", "true"]),
+            ("at night", &both, true, true, vec!["false", "true"]),
+            ("at night, no Windows leg", &alone, true, true, vec!["true", "true"]),
+            ("at night, not asked for", &both, false, true, vec!["false", "false"]),
+        ];
+        for (what, os, asked, full_os, want) in table {
+            let g = graph_with(vec![("x", json!({"cargo": ".", "os": os, "windowsClippy": asked}))], Graph::new());
+            let p = plan(&["x"], json!({"x": ["rust"]}), json!({}));
+            let legs = matrix(&p, &g, MatrixOpts { narrow: false, full_os }).unwrap();
+            let got: Vec<&str> = legs.iter().filter_map(|l| l["windows_clippy"].as_str()).collect();
+            assert_eq!(got, want, "{what}");
+        }
     }
 
     #[test]

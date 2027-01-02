@@ -11,8 +11,10 @@
 Microsoft's SDK and C library may also lie on CI's Linux machine, in one folder of their own in a fixed version, fetched from Microsoft by CI. They never go into an image, an artifact or a store.
 
 Clippy for Windows and the look for dropped errors by type run on Linux in landings and trials, in the tool, `crates`, the kit (with both sets of features) and the active apps that ask for it.
+For an app, each program is also checked alone (the `hostRustChecks` of its contract): in run 14340 Clippy was green, and a crate of Dyno alone did not compile for Windows.
 Tried on 1 January 2027 in run 15406: green in the tool, `crates`, the kit and Dyno, and Clippy saw a planted fault in each
-([benchmarks](../../benchmarks.md#2027-01-01-clippy-for-windows-on-cis-linux-machine-roadmap-2062)). At night and for a release they run on Windows, as before, and not on Linux.
+([benchmarks](../../benchmarks.md#2027-01-01-clippy-for-windows-on-cis-linux-machine-roadmap-2062)). In the nightly, a release and a tag they run on
+Windows, as before, and on Linux only for an app that has no Windows job.
 
 ## Why the folder may be shared
 
@@ -21,7 +23,14 @@ roadmap 2004 dropped. The tests themselves always run on Windows.
 
 ## When
 
-Windows loses the two checks in landings and trials after three green trials in which both sides ran and agreed (runs: to be filled in).
+Landings and trials lose their Windows jobs (roadmap 2144) after three green runs in which both sides ran and gave the same answer, and after a planted fault that each look saw on
+both sides:
+
+| Run | Commit | Tool | `crates` | Kit | An app |
+|---|---|---|---|---|---|
+| to be filled in | | | | | |
+| to be filled in | | | | | |
+| to be filled in | | | | | |
 
 ## What it gives up
 
@@ -29,4 +38,4 @@ A difference between the two systems' compilers shows up at night, not in the la
 
 ## Way back
 
-Take back the one commit that removed the steps.
+Give landings and trials their Windows jobs back: take back the one commit of roadmap 2144 that left them out. The looks on Linux can stay or go, they need nothing from it.

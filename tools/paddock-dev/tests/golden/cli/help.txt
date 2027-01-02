@@ -560,6 +560,7 @@ Options:
       --max-secs <MAX_SECS>  The most seconds one line may run before its process tree is ended [default: 10800]
       --kind <KIND>          What the lines are for, in the record of a job that keeps one: setup, compile, test, check, installer or other [default: other]
       --obey-file-rights     As in `ci step`: the system refuses the lines what the rights of a file forbid, also where the job is root on Linux
+      --windows              Read what Windows builds, from another system: each line of the phase has to be a `cargo check` and runs as `cargo xwin check` for Windows. In a job of CI `./dev ci windows-files` comes first
       --root <ROOT>          The repository root (default: the folder with a `.git` above the current one)
   -h, --help                 Print help
 
