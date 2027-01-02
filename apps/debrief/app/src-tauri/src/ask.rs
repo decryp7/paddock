@@ -468,12 +468,6 @@ pub fn ask(app: &App, label: &str, cmd: &str, body: Value, op: Option<&str>) -> 
             arg(&body, "path")?,
         ))),
         "research_browser_close" => reply(block(crate::browser::commands::research_browser_close(app.clone(), win.clone()))),
-        "resolve_close" => reply(block(crate::window_manager::resolve_close(
-            app.clone(),
-            win.clone(),
-            arg(&body, "choice")?,
-            arg(&body, "remember")?,
-        ))),
         "save_profile" => reply(block(crate::profile::save_profile(
             app.clone(),
             app.state(),

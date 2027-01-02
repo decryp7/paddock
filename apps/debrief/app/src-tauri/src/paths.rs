@@ -741,7 +741,7 @@ mod tests {
         assert!(WindowGrants::of(app.handle(), "w-3").read_file(&s(&file), &[]).is_ok());
         assert!(WindowGrants::of(app.handle(), "w-3").write(&s(&file), &[]).is_err());
         // Dropped files.
-        crate::window_manager::dropped(app.handle(), "w-2", std::slice::from_ref(&file));
+        crate::window_manager::dropped(app.handle(), "w-2", vec![s(&file)]);
         assert!(WindowGrants::of(app.handle(), "w-2").read_file(&s(&file), &[]).is_ok());
         // The command refuses what nobody chose, through the IPC as the webview calls it.
         let main = crate::test_support::window(&app, "main");

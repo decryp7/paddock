@@ -52,7 +52,7 @@ pub enum Order {
     Hide {
         window: String,
     },
-    /// Close it as its close button does: [`crate::window_manager::close_requested`] is asked first.
+    /// Close it as its close button does: the kit asks what belongs to that, also whether the last one ends the program.
     Close {
         window: String,
     },

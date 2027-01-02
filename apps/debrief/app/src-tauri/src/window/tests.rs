@@ -522,3 +522,83 @@ fn the_systems_end_does_the_last_work(cx: &mut TestAppContext) {
         goes.set(true);
     });
 }
+
+/// Debrief with a window in which files are open already, and two files for it.
+fn with_files(cx: &TestAppContext, home: &Path) -> (Debrief, TestAppContext, Vec<std::path::PathBuf>) {
+    let cx = run(cx, begun(&[], home), &Rc::default());
+    let app = cx.read(|cx| desk::app(cx).clone());
+    app.state::<Windows>().get(MAIN).unwrap().queue(vec!["/open/already".into()]);
+    let files = ["csv", "no-such-file"].map(|name| crate::test_support::samples().join(name));
+    (app, cx, files.to_vec())
+}
+
+fn waiting_in(label: &str, app: &Debrief) -> Vec<String> {
+    app.state::<Windows>().get(label).unwrap().take_pending()
+}
+
+#[gpui::test]
+fn dropped_files_go_to_the_window_and_what_can_not_be_read_is_told(cx: &mut TestAppContext) {
+    paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+    let home = crate::test_support::TempDir::new("program-drop");
+    let (app, cx, files) = with_files(cx, &home.0);
+    let page = drawn("main", &cx).unwrap();
+    let mut visual = gpui::VisualTestContext::from_window(page.window(), &cx);
+    let position = gpui::point(gpui::px(400.0), gpui::px(300.0));
+    visual.simulate_event(gpui::FileDropEvent::Entered {
+        position,
+        paths: gpui::ExternalPaths(files.iter().cloned().collect()),
+    });
+    visual.simulate_event(gpui::FileDropEvent::Submit { position });
+    paddock_testkit::wait_until("the messages", || {
+        cx.run_until_parked();
+        page.shows("One of the dropped files can't be read, so it was not opened.")
+            && page.shows("2 files wait here: Debrief can't open them yet.")
+    });
+    let there = crate::instance::existing(&files[..1]).remove(0);
+    assert_eq!(waiting_in(MAIN, &app), ["/open/already", &there]);
+    assert!(crate::paths::WindowGrants::of(&app, MAIN).read_file(&there, &[]).is_ok());
+    cx.quit();
+}
+
+#[gpui::test]
+fn with_ask_each_time_the_window_asks_and_the_files_go_where_the_person_says(cx: &mut TestAppContext) {
+    paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+    let home = crate::test_support::TempDir::new("program-ask");
+    let (app, cx, files) = with_files(cx, &home.0);
+    let stored = cx.update(|cx| {
+        let values = serde_json::json!({ "openFilesIn": "ask" });
+        paddock_desktop::settings::change(crate::window_prefs::WINDOW_SECTION, values, cx)
+    });
+    paddock_testkit::wait_until("the setting", || {
+        cx.run_until_parked();
+        app.state::<SharedPrefs>().get().open_files_in == OpenFilesIn::Ask
+    });
+    drop(stored);
+    let there = crate::instance::existing(&files[..1]).remove(0);
+    let window = drawn("main", &cx).unwrap().window().window_id();
+    for (answer, label, wanted) in [
+        ("here", MAIN, vec!["/open/already".to_string(), there.clone()]),
+        ("new", "w-2", vec![there.clone()]),
+    ] {
+        let asked = Open {
+            what: OpenRequest {
+                paths: files[..1].to_vec(),
+                links: Vec::new(),
+            },
+            ..Open::default()
+        };
+        app.desk().reveal(MAIN).unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| program::open(asked, cx));
+        paddock_testkit::wait_until("the question", || {
+            cx.run_until_parked();
+            cx.read(|cx| paddock_desktop::dialogs::blocking(window, cx)).is_some()
+        });
+        let question = cx.read(|cx| paddock_desktop::dialogs::blocking(window, cx)).unwrap();
+        Page::new("question", question, &cx).click(answer);
+        cx.run_until_parked();
+        assert_eq!(waiting_in(label, &app), wanted, "{answer}");
+        app.state::<Windows>().get(MAIN).unwrap().queue(vec!["/open/already".into()]);
+    }
+    cx.quit();
+}
