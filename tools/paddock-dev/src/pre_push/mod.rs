@@ -226,7 +226,11 @@ fn remove_checkout(git: &Git, tree: &Path, place: &str) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         Ok::<_, String>(crate::worktree::git::parse_worktrees(&all).iter().skip(1).any(|w| is_it(&w.path)))
     };
-    if { eprintln!("planted 6: nobody asks git whose folder it is"); false } && !listed()? {
+    if {
+        eprintln!("planted 6: nobody asks git whose folder it is");
+        false
+    } && !listed()?
+    {
         return match there(tree.symlink_metadata()) {
             There::No => Ok(()),
             There::Yes(_) => Err("git lists no worktree there. Look whether anybody needs the folder, and delete it by hand".into()),

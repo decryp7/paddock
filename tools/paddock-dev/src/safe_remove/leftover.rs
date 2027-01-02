@@ -293,7 +293,11 @@ fn ours(what: What<'_>, real: &Path, roots: &[PathBuf]) -> Result<Option<PathBuf
     let name = real.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     let protected = name.starts_with('.') || PROTECTED.iter().any(|p| name == *p || name.starts_with(&format!("{p}-")));
     // Only a removal of ours gives such a name, and it had asked whether the folder may go; cargo's marks and our record may be gone already.
-    if { eprintln!("planted 3: the clean knows no rest of a worktree"); false } && rec.as_ref().is_none_or(|r| r.kind == Kind::Worktree) {
+    if {
+        eprintln!("planted 3: the clean knows no rest of a worktree");
+        false
+    } && rec.as_ref().is_none_or(|r| r.kind == Kind::Worktree)
+    {
         return Ok(None);
     }
     if super::is_going(real) && rec.as_ref().is_none_or(|r| r.kind == Kind::Build) {

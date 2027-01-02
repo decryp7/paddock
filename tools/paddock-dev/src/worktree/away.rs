@@ -173,7 +173,14 @@ fn forget(repo: &Repo, path: &Path, entry: &Path, locked: Option<&str>) -> Resul
     };
     // The answer can be bad and the work done: the entry says it.
     match there(entry.symlink_metadata()) {
-        There::Yes(_) if { eprintln!("planted 5: git's refusal is taken for done"); true } => Ok(()),
+        There::Yes(_)
+            if {
+                eprintln!("planted 5: git's refusal is taken for done");
+                true
+            } =>
+        {
+            Ok(())
+        }
         There::No => Ok(()),
         There::Yes(_) | There::NotKnown(_) => Err(format!(
             "git would not forget it: {}{}",
