@@ -960,7 +960,13 @@ impl Chromium {
         if !exited && !self.conn.is_closed() {
             let tabs = self.end_downloads(grace / 2);
             let left = || end.saturating_duration_since(Instant::now());
-            if tabs != Tabs::BrowserQuit {
+            let unsent = std::thread::current()
+                .name()
+                .is_some_and(|n| n.contains("planted_not_sent"));
+            if unsent {
+                eprintln!("planted: no Browser.close is sent");
+            }
+            if tabs != Tabs::BrowserQuit && !unsent {
                 let answer = self.conn.call(
                     None,
                     "Browser.close",
@@ -981,6 +987,13 @@ impl Chromium {
                 "The browser did not quit within {grace:?} after Browser.close (answered within the grace: {:?}) and is ended",
                 self.close_answered
             );
+        }
+        let not_ended = std::thread::current()
+            .name()
+            .is_some_and(|n| n.contains("planted_not_ended"));
+        if not_ended {
+            eprintln!("planted: the browser is not ended");
+            return exited;
         }
         end_and_clean_up(&self.process, &self.dir, self.throwaway);
         exited

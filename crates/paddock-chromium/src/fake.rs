@@ -105,11 +105,17 @@ pub enum UserAction {
     FloodAfterDownload,
     /// `Browser.setDownloadBehavior` fails. Written before the page is attached.
     RefuseDownloadBehavior,
+    /// Planted: a `Browser.close` is noted 5 s after it arrived.
+    ReadLate,
+    /// Planted: a `Browser.close` is never noted.
+    NoNote,
 }
 
 impl UserAction {
     fn word(self) -> &'static str {
         match self {
+            UserAction::ReadLate => "read-late",
+            UserAction::NoNote => "no-note",
             UserAction::CloseWindow => "close-window",
             UserAction::Quit => "quit",
             UserAction::DropConnection => "drop-connection",
@@ -369,6 +375,8 @@ pub fn serve_if_requested() {
 }
 
 /// The user's actions so far (the fake is its own process, so process-wide flags are its state).
+static READ_LATE: AtomicBool = AtomicBool::new(false);
+static NO_NOTE: AtomicBool = AtomicBool::new(false);
 static WINDOW_CLOSED: AtomicBool = AtomicBool::new(false);
 static CONNECTION_DROPPED: AtomicBool = AtomicBool::new(false);
 static LOADS_STALLED: AtomicBool = AtomicBool::new(false);
@@ -470,6 +478,8 @@ fn apply_control() {
     PAGE_DOWNLOADS.store(page_downloads, Ordering::SeqCst);
     for w in words.get(start..).unwrap_or("").lines() {
         match w.trim() {
+            "read-late" => READ_LATE.store(true, Ordering::SeqCst),
+            "no-note" => NO_NOTE.store(true, Ordering::SeqCst),
             "close-window" => WINDOW_CLOSED.store(true, Ordering::SeqCst),
             "drop-connection" => CONNECTION_DROPPED.store(true, Ordering::SeqCst),
             "stall-loads" => LOADS_STALLED.store(true, Ordering::SeqCst),
@@ -621,7 +631,15 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
             continue;
         };
         let method = req["method"].as_str().unwrap_or("");
-        record_call(method);
+        if method == "Browser.close" && READ_LATE.load(Ordering::SeqCst) {
+            record_call("planted: the close is noted 5 s late");
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        if method == "Browser.close" && NO_NOTE.load(Ordering::SeqCst) {
+            record_call("planted: the close is not noted");
+        } else {
+            record_call(method);
+        }
         if method == "Debug.hang" {
             // Never answered (a reply nobody waits for is sent instead): the caller's time limit ends the wait.
             let _ = ws.send(Message::text(r#"{"id": 4294967295, "result": {}}"#));

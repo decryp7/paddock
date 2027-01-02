@@ -2214,3 +2214,167 @@ fn the_browser_gets_a_fresh_temp_folder_inside_its_profile() {
     assert_eq!(Path::new(&temp), kept.join(BROWSER_TEMP));
     assert!(!kept.join(BROWSER_TEMP).join("old").try_exists().unwrap());
 }
+
+#[test]
+fn planted_late_old_form() {
+    let f = Fixture::new(Mode::IgnoreClose, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::ReadLate).unwrap();
+    let dir = b.profile_dir().to_path_buf();
+    assert_eq!(b.close_answered(), None, "no close sent yet");
+    assert!(
+        // conformance: expiry-under-test — the browser must not exit in this grace; the close then ends it
+        !b.close_gracefully(Duration::from_millis(200)),
+        "it had to be ended"
+    );
+    // It took the request and did not exit: the fake's own record shows the request arrived (awaited on that condition, never on the
+    // grace: whether its answer got back inside 200 ms depends on the machine's load, run 11309 job 82322 "crate (ubuntu-latest, 2/3)"
+    // read Some(false) on a starved runner). A close was sent, so the answer is some (`close_answered_of` maps it, tested below).
+    eprintln!(
+        "the fake noted {:?}, runs: {}",
+        f.fake.calls(),
+        b.is_running()
+    );
+    wait_until("the fake browser received Browser.close", || {
+        f.fake.calls().iter().any(|c| c == "Browser.close")
+    });
+    assert!(b.close_answered().is_some(), "a close was sent");
+    assert!(!b.is_running());
+    assert!(!dir.try_exists().unwrap());
+}
+
+#[test]
+fn planted_late_new_form() {
+    let f = Fixture::new(Mode::IgnoreClose, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::ReadLate).unwrap();
+    let dir = b.profile_dir().to_path_buf();
+    // The test asks first, with all the time it needs, so the browser has taken a close and stayed before the grace begins. Whether it
+    // also reads the close of that grace depends on the machine: nothing here waits for it, because an ended browser notes nothing any
+    // more (run 16059, job 104718 "crate (ubuntu-latest, 2/3)": 300 s of waiting for a note after the browser had been ended).
+    b.conn
+        .call(
+            None,
+            "Browser.close",
+            json!({}),
+            paddock_testkit::HANG_GUARD,
+        )
+        .expect("the browser answers the close that it ignores");
+    assert!(f.fake.calls().contains(&"Browser.close".to_string()));
+    assert_eq!(b.close_answered(), None, "close_gracefully sent none yet");
+    assert!(
+        // conformance: expiry-under-test — the browser must not exit in this grace; the close then ends it
+        !b.close_gracefully(Duration::from_millis(200)),
+        "it had to be ended"
+    );
+    eprintln!(
+        "the fake noted {:?}, runs: {}",
+        f.fake.calls(),
+        b.is_running()
+    );
+    assert!(b.close_answered().is_some(), "a close was sent");
+    assert!(!b.is_running());
+    assert!(!dir.try_exists().unwrap());
+}
+
+#[test]
+fn planted_not_ended() {
+    let f = Fixture::new(Mode::IgnoreClose, 1);
+    let mut b = f.launch();
+    let dir = b.profile_dir().to_path_buf();
+    // The test asks first, with all the time it needs, so the browser has taken a close and stayed before the grace begins. Whether it
+    // also reads the close of that grace depends on the machine: nothing here waits for it, because an ended browser notes nothing any
+    // more (run 16059, job 104718 "crate (ubuntu-latest, 2/3)": 300 s of waiting for a note after the browser had been ended).
+    b.conn
+        .call(
+            None,
+            "Browser.close",
+            json!({}),
+            paddock_testkit::HANG_GUARD,
+        )
+        .expect("the browser answers the close that it ignores");
+    assert!(f.fake.calls().contains(&"Browser.close".to_string()));
+    assert_eq!(b.close_answered(), None, "close_gracefully sent none yet");
+    assert!(
+        // conformance: expiry-under-test — the browser must not exit in this grace; the close then ends it
+        !b.close_gracefully(Duration::from_millis(200)),
+        "it had to be ended"
+    );
+    assert!(b.close_answered().is_some(), "a close was sent");
+    assert!(!b.is_running());
+    assert!(!dir.try_exists().unwrap());
+}
+
+#[test]
+fn planted_not_sent() {
+    let f = Fixture::new(Mode::IgnoreClose, 1);
+    let mut b = f.launch();
+    let dir = b.profile_dir().to_path_buf();
+    // The test asks first, with all the time it needs, so the browser has taken a close and stayed before the grace begins. Whether it
+    // also reads the close of that grace depends on the machine: nothing here waits for it, because an ended browser notes nothing any
+    // more (run 16059, job 104718 "crate (ubuntu-latest, 2/3)": 300 s of waiting for a note after the browser had been ended).
+    b.conn
+        .call(
+            None,
+            "Browser.close",
+            json!({}),
+            paddock_testkit::HANG_GUARD,
+        )
+        .expect("the browser answers the close that it ignores");
+    assert!(f.fake.calls().contains(&"Browser.close".to_string()));
+    assert_eq!(b.close_answered(), None, "close_gracefully sent none yet");
+    assert!(
+        // conformance: expiry-under-test — the browser must not exit in this grace; the close then ends it
+        !b.close_gracefully(Duration::from_millis(200)),
+        "it had to be ended"
+    );
+    assert!(b.close_answered().is_some(), "a close was sent");
+    assert!(!b.is_running());
+    assert!(!dir.try_exists().unwrap());
+}
+
+#[test]
+fn planted_no_note() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::NoNote).unwrap();
+    assert!(
+        f.fake.args().contains(&NO_TESTING_FIELD_TRIALS.to_string()),
+        "a Chromium build starts without its testing config"
+    );
+    assert_eq!(
+        b.helper_starts().unwrap(),
+        None,
+        "a reply without histograms"
+    );
+    f.fake.histograms(None).unwrap();
+    assert_eq!(
+        b.helper_starts().unwrap(),
+        None,
+        "a browser without the method"
+    );
+    f.fake
+        .histograms(Some(&json!({"histograms": [
+            {"name": "ChildProcess.Launched.UtilityProcessHash", "count": 2},
+            {"name": "ChildProcess.LaunchFailed.UtilityProcessErrorCode", "count": 1}
+        ]})))
+        .unwrap();
+    assert_eq!(
+        b.helper_starts().unwrap(),
+        Some(HelperStarts {
+            started: 2,
+            failed: 1,
+            ..HelperStarts::default()
+        })
+    );
+    // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    // The browser notes the close before it exits and has exited: the note is there now or never, so nothing waits for it. Whether its
+    // answer was heard in the two seconds that the call allows depends on the machine (`close_answered_of` has the table of that).
+    assert!(f.fake.calls().contains(&"Browser.close".to_string()));
+    assert!(b.close_answered().is_some(), "a close was sent");
+    assert!(
+        matches!(b.helper_starts(), Err(Error::Closed)),
+        "a closed browser is an error"
+    );
+}
