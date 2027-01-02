@@ -432,15 +432,10 @@ fn helper_starts_come_from_the_browser_or_say_nothing() {
     );
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
     assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
-    // The answer through the real call path: the browser obeyed, and the call had the whole guard to hear it.
-    wait_until("the fake browser received Browser.close", || {
-        f.fake.calls().iter().any(|c| c == "Browser.close")
-    });
-    assert_eq!(
-        b.close_answered(),
-        Some(true),
-        "an obeying browser answers the close"
-    );
+    // The browser notes the close before it exits and has exited: the note is there now or never, so nothing waits for it. Whether its
+    // answer was heard in the two seconds that the call allows depends on the machine (`close_answered_of` has the table of that).
+    assert!(f.fake.calls().contains(&"Browser.close".to_string()));
+    assert!(b.close_answered().is_some(), "a close was sent");
     assert!(
         matches!(b.helper_starts(), Err(Error::Closed)),
         "a closed browser is an error"
@@ -888,18 +883,24 @@ fn a_browser_that_ignores_close_is_ended_after_the_grace() {
     let f = Fixture::new(Mode::IgnoreClose, 1);
     let mut b = f.launch();
     let dir = b.profile_dir().to_path_buf();
-    assert_eq!(b.close_answered(), None, "no close sent yet");
+    // The test asks first, with all the time it needs, so the browser has taken a close and stayed before the grace begins. Whether it
+    // also reads the close of that grace depends on the machine: nothing here waits for it, because an ended browser notes nothing any
+    // more (run 16059, job 104718 "crate (ubuntu-latest, 2/3)": 300 s of waiting for a note after the browser had been ended).
+    b.conn
+        .call(
+            None,
+            "Browser.close",
+            json!({}),
+            paddock_testkit::HANG_GUARD,
+        )
+        .expect("the browser answers the close that it ignores");
+    assert!(f.fake.calls().contains(&"Browser.close".to_string()));
+    assert_eq!(b.close_answered(), None, "close_gracefully sent none yet");
     assert!(
         // conformance: expiry-under-test — the browser must not exit in this grace; the close then ends it
         !b.close_gracefully(Duration::from_millis(200)),
         "it had to be ended"
     );
-    // It took the request and did not exit: the fake's own record shows the request arrived (awaited on that condition, never on the
-    // grace: whether its answer got back inside 200 ms depends on the machine's load, run 11309 job 82322 "crate (ubuntu-latest, 2/3)"
-    // read Some(false) on a starved runner). A close was sent, so the answer is some (`close_answered_of` maps it, tested below).
-    wait_until("the fake browser received Browser.close", || {
-        f.fake.calls().iter().any(|c| c == "Browser.close")
-    });
     assert!(b.close_answered().is_some(), "a close was sent");
     assert!(!b.is_running());
     assert!(!dir.try_exists().unwrap());
