@@ -19,6 +19,16 @@ pub enum Runtime {
     Framework32,
 }
 
+impl Runtime {
+    const ALL: &[Runtime] = &[
+        Runtime::Modern,
+        #[cfg(windows)]
+        Runtime::Framework64,
+        #[cfg(windows)]
+        Runtime::Framework32,
+    ];
+}
+
 /// A runtime with the compiled sample.
 pub struct Cell {
     pub runtime: Runtime,
@@ -378,13 +388,7 @@ fn signal(status: &std::process::ExitStatus) -> Option<i32> {
 /// without that line this test ends in a panic, because its name isn't one of a test that compiles.
 #[test]
 fn on_windows_nothing_starts_outside_a_run_that_was_begun() {
-    for runtime in [
-        Runtime::Modern,
-        #[cfg(windows)]
-        Runtime::Framework64,
-        #[cfg(windows)]
-        Runtime::Framework32,
-    ] {
+    for &runtime in Runtime::ALL {
         let why = Cell::on(true, runtime, None).err().expect("refused");
         assert!(why.contains("DEBRIEF_EXACT_RUN names no folder"), "{runtime:?}: {why}");
     }
