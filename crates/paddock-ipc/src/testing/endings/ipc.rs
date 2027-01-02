@@ -637,13 +637,15 @@ fn read_each_push(owner: &Peer, y: &mut Stream) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A step before the clock first moves: it may read from the peer's side, and returns what it read.
+pub type BeforeClockMoves = Box<dyn FnOnce(&mut Stream, &FakeClock) -> Vec<u8>>;
+
 /// What a test puts between two steps of [`stall`], to make an order that a busy machine can produce. By default nothing.
 pub struct StallOrder {
     /// Runs on the sender after each push that got its place.
     pub after_push: Box<dyn Fn(&FakeClock) + Send>,
-    /// Runs once, when a send waits on the clock and before the clock first moves. It may read from the peer's side; it
-    /// returns what it read.
-    pub before_clock_moves: Box<dyn FnOnce(&mut Stream, &FakeClock) -> Vec<u8>>,
+    /// Runs once, when a send waits on the clock.
+    pub before_clock_moves: BeforeClockMoves,
 }
 
 impl Default for StallOrder {
