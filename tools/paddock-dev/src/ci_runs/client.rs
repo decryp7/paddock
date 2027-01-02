@@ -1112,10 +1112,6 @@ impl<'a> Client<'a> {
     /// is there. That is asked once per run: most jobs send no file, and a reader asks for each of them by name.
     fn artifact_list(&mut self, run: u64, name: Option<&str>) -> Result<Option<Vec<ArtifactInfo>>, String> {
         let raw = self.whole(&self.artifacts_of(run, name))?;
-        let empty = raw.as_ref().is_some_and(Vec::is_empty);
-        if empty && !self.there.contains(&run) && self.one_run(run)?.is_none() {
-            return Ok(None);
-        }
         let artifact = |x: &Value| ArtifactInfo {
             id: x["id"].as_u64().unwrap_or(0),
             name: x["name"].as_str().unwrap_or("").to_string(),
