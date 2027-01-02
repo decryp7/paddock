@@ -6,6 +6,7 @@ use paddock_dev::packages::net::{Net, NoReply, Reply, create_release, link_packa
 use paddock_dev::packages::rules::*;
 use paddock_env::MapVars;
 use paddock_secrets::Secret;
+use paddock_testkit::TestCommand;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -293,6 +294,42 @@ fn a_crate_changed_under_a_published_version_is_named_with_the_tag_that_publishe
     assert!(unbumped_text(None).unwrap().starts_with("not measured"));
 }
 
+/// With the real git: the stand-in above gives its tags in the order the program expects, whatever the program asks for. `a` came up as
+/// 1.0.0 with v0.9.0 and had other files at v0.10.0. By the alphabet v0.10.0 is the older one, and the change would not be seen.
+#[test]
+fn the_tags_are_compared_from_the_oldest_number_on() {
+    let git = |dir: &Path, args: &[&str]| {
+        let ran = TestCommand::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(ran.status.success(), "git {args:?}: {ran:?}");
+    };
+    let root = tempfile::tempdir().unwrap();
+    git(root.path(), &["init", "-q", "-b", "main"]);
+    let release = |files: &[(&str, &str)], tag: &str| {
+        for (name, text) in files {
+            let file = root.path().join("crates").join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        git(root.path(), &["add", "-A"]);
+        git(root.path(), &["commit", "-q", "-m", tag]);
+        git(root.path(), &["tag", tag]);
+    };
+    // The first release had a workspace without a crate.
+    release(&[("Cargo.toml", "[workspace]\n")], "v0.1.0");
+    let manifest = "[package]\nname = \"a\"\nversion = \"1.0.0\"\n";
+    release(&[("a/Cargo.toml", manifest), ("a/lib.rs", "// one\n")], "v0.9.0");
+    release(&[("a/lib.rs", "// two\n")], "v0.10.0");
+    let row = Row {
+        name: "a".into(),
+        version: "1.0.0".into(),
+        action: "skip",
+        reason: ALREADY_PUBLISHED.into(),
+    };
+    let found =
+        paddock_dev::packages::io::unbumped_crates(&mut paddock_dev::packages::io::RealProcs, root.path(), std::slice::from_ref(&row));
+    assert_eq!(found, Ok(Some(vec![(row, "v0.9.0".to_string())])));
+}
+
 /// A line that cannot be read is no crate less: the crate would count as one that was never published.
 #[test]
 fn an_answer_of_git_that_is_not_as_asked_is_an_error() {
@@ -369,27 +406,49 @@ fn mask_hides_every_secret() {
 
 // ---- links ----
 
-type Answer = Box<dyn FnMut(&str) -> Result<Reply, String>>;
+type Answer = (&'static str, String, Result<Reply, String>);
 type Call = (String, Vec<String>, Vec<(String, String)>);
 
+/// A server that has an answer for the calls a test names by method and whole address; any other one is not found, as on the real one.
 struct FakeNet {
     calls: Vec<(String, String, Option<String>, Option<String>)>,
-    answer: Answer,
+    answers: Vec<Answer>,
 }
 
 impl FakeNet {
-    fn new(answer: impl FnMut(&str) -> Result<Reply, String> + 'static) -> FakeNet {
+    fn new(answers: impl IntoIterator<Item = Answer>) -> FakeNet {
         FakeNet {
             calls: Vec::new(),
-            answer: Box::new(answer),
+            answers: answers.into_iter().collect(),
         }
     }
+
+    fn answer(&self, method: &str, url: &str) -> Result<Reply, NoReply> {
+        match self.answers.iter().find(|(m, u, _)| *m == method && u == url) {
+            None => reply(404, ""),
+            Some((_, _, Ok(r))) => reply(r.status, &r.body),
+            Some((_, _, Err(why))) => Err(why.clone()),
+        }
+        .map_err(NoReply::None)
+    }
+}
+
+const RELEASES: &str = "https://dev.decryptology.net/api/v1/repos/decryp7/paddock/releases";
+
+/// Where a crate is linked to the repository.
+fn link(name: &str) -> String {
+    format!("https://dev.decryptology.net/api/v1/packages/decryp7/cargo/{name}/-/link/paddock")
+}
+
+/// The crate's file in the registry's index.
+fn index(name: &str) -> String {
+    format!("https://dev.decryptology.net/api/packages/decryp7/cargo/pa/dd/{name}")
 }
 
 impl Net for FakeNet {
     fn get(&mut self, url: &str, a: Option<&Secret>) -> Result<Reply, NoReply> {
         self.calls.push(("GET".into(), url.into(), a.map(|s| s.expose().to_string()), None));
-        (self.answer)(url).map_err(NoReply::None)
+        self.answer("GET", url)
     }
     fn post(&mut self, url: &str, a: Option<&Secret>, json: Option<&str>) -> Result<Reply, NoReply> {
         self.calls.push((
@@ -398,7 +457,7 @@ impl Net for FakeNet {
             a.map(|s| s.expose().to_string()),
             json.map(str::to_string),
         ));
-        (self.answer)(url).map_err(NoReply::None)
+        self.answer("POST", url)
     }
 }
 
@@ -448,13 +507,14 @@ fn the_publish_credential_is_used_basic_auth_first_then_a_package_token_then_the
 
 #[test]
 fn created_and_already_linked_answers_are_fine_and_every_package_gets_one_post() {
-    let mut net = FakeNet::new(|url| {
-        if url.contains("/paddock-jobs/") {
-            reply(201, "")
-        } else {
-            reply(400, "{\"message\":\"package is already linked to a repository\"}")
-        }
-    });
+    let mut net = FakeNet::new([
+        ("POST", link("paddock-jobs"), reply(201, "")),
+        (
+            "POST",
+            link("paddock-shell"),
+            reply(400, "{\"message\":\"package is already linked to a repository\"}"),
+        ),
+    ]);
     let (mut log, mut warn) = (Vec::new(), Vec::new());
     let res = link_packages(
         &mut net,
@@ -472,7 +532,7 @@ fn created_and_already_linked_answers_are_fine_and_every_package_gets_one_post()
         [("POST", Some("Basic c2VjcmV0")), ("POST", Some("Basic c2VjcmV0"))]
     );
     assert!(warn.is_empty());
-    let mut ok204 = FakeNet::new(|_| reply(204, ""));
+    let mut ok204 = FakeNet::new([("POST", link("paddock-jobs"), reply(204, ""))]);
     assert!(
         link_packages(
             &mut ok204,
@@ -487,13 +547,10 @@ fn created_and_already_linked_answers_are_fine_and_every_package_gets_one_post()
 
 #[test]
 fn a_failed_link_warns_and_never_fails_and_the_warning_never_shows_the_credential() {
-    let mut net = FakeNet::new(|url| {
-        if url.contains("/paddock-jobs/") {
-            reply(403, "denied for c2VjcmV0")
-        } else {
-            Err("connect ECONNREFUSED".into())
-        }
-    });
+    let mut net = FakeNet::new([
+        ("POST", link("paddock-jobs"), reply(403, "denied for c2VjcmV0")),
+        ("POST", link("paddock-shell"), Err("connect ECONNREFUSED".into())),
+    ]);
     let mut warn = Vec::new();
     let res = link_packages(
         &mut net,
@@ -515,7 +572,7 @@ fn a_failed_link_warns_and_never_fails_and_the_warning_never_shows_the_credentia
 
 #[test]
 fn without_any_credential_each_link_is_a_warning_and_nothing_is_sent() {
-    let mut net = FakeNet::new(|_| reply(201, ""));
+    let mut net = FakeNet::new([]);
     let mut warn = Vec::new();
     let res = link_packages(&mut net, &rows(), &MapVars::new(), &mut |_| {}, &mut |l| warn.push(l.to_string()));
     assert_eq!(res.iter().map(|r| r.ok).collect::<Vec<_>>(), [false, false]);
@@ -528,17 +585,14 @@ fn without_any_credential_each_link_is_a_warning_and_nothing_is_sent() {
 #[test]
 fn registry_reads_give_versions_404_is_new_and_an_unreachable_one_warns_or_fails_a_publish() {
     let crates = [krate("paddock-jobs", &[]), krate("paddock-new", &[]), krate("paddock-down", &[])];
-    let answer = |url: &str| -> Result<Reply, String> {
-        if url.ends_with("pa/dd/paddock-jobs") {
-            reply(200, "{\"vers\":\"0.1.0\"}\n")
-        } else if url.ends_with("pa/dd/paddock-new") {
-            reply(404, "")
-        } else {
-            reply(503, "")
-        }
+    let net = || {
+        FakeNet::new([
+            ("GET", index("paddock-jobs"), reply(200, "{\"vers\":\"0.1.0\"}\n")),
+            ("GET", index("paddock-down"), reply(503, "")),
+        ])
     };
     let mut warns = Vec::new();
-    let got = registry_versions(&mut FakeNet::new(answer), &crates, false, &mut |l| warns.push(l.to_string())).unwrap();
+    let got = registry_versions(&mut net(), &crates, false, &mut |l| warns.push(l.to_string())).unwrap();
     assert_eq!(got["paddock-jobs"], BTreeSet::from(["0.1.0".to_string()]));
     assert!(got["paddock-new"].is_empty());
     assert!(!got.contains_key("paddock-down"));
@@ -546,7 +600,7 @@ fn registry_reads_give_versions_404_is_new_and_an_unreachable_one_warns_or_fails
         warns,
         ["warning: cannot ask the registry about paddock-down (HTTP 503); assuming it is not published"]
     );
-    let e = registry_versions(&mut FakeNet::new(answer), &crates, true, &mut |_| {}).unwrap_err();
+    let e = registry_versions(&mut net(), &crates, true, &mut |_| {}).unwrap_err();
     assert_eq!(e, "cannot ask the registry about paddock-down: HTTP 503");
 }
 
@@ -582,7 +636,7 @@ fn the_version_check_of_a_tag_stops_on_a_changed_crate_and_when_the_registry_giv
     }
     let check = |tree: &'static str, status: u16| {
         let opts = parse_args(&args(&["--versions"])).unwrap();
-        let mut net = FakeNet::new(move |_| reply(status, "{\"vers\":\"0.1.0\"}\n"));
+        let mut net = FakeNet::new([("GET", index("paddock-jobs"), reply(status, "{\"vers\":\"0.1.0\"}\n"))]);
         let root = tempfile::tempdir().unwrap();
         paddock_dev::packages::run(&opts, root.path(), &MapVars::new(), &mut OneCrate(tree), &mut net, &mut |_| {})
     };
@@ -633,13 +687,11 @@ fn a_release_of_the_crates_needs_no_ui_folder_and_only_the_tag_of_the_shared_ver
             .with("CI", "true")
             .with("GITHUB_REF", git_ref)
             .with("PACKAGE_AUTH", "c2VjcmV0");
-        let mut net = FakeNet::new(|url| {
-            if url.contains("/cargo/pa/dd/") || url.contains("/releases/tags/") {
-                reply(404, "")
-            } else {
-                reply(201, "{}")
-            }
-        });
+        let mut net = FakeNet::new([
+            ("POST", link("paddock-jobs"), reply(201, "{}")),
+            ("POST", link("paddock-shell"), reply(201, "{}")),
+            ("POST", RELEASES.into(), reply(201, "{}")),
+        ]);
         let (mut procs, mut out) = (TwoCrates(Vec::new()), Vec::new());
         let opts = parse_args(&args(flags)).unwrap();
         let ended = paddock_dev::packages::run(&opts, root.path(), &vars, &mut procs, &mut net, &mut |l| out.push(l.to_string()));
@@ -665,18 +717,12 @@ fn a_release_of_the_crates_needs_no_ui_folder_and_only_the_tag_of_the_shared_ver
 #[test]
 fn an_existing_release_is_left_alone_and_a_new_one_lists_what_was_published() {
     let vars = MapVars::new().with("GITEA_TOKEN", "g");
-    let mut exists = FakeNet::new(|_| reply(200, "{}"));
+    let mut exists = FakeNet::new([("GET", format!("{RELEASES}/tags/v0.2.0"), reply(200, "{}"))]);
     let mut log = Vec::new();
     create_release(&mut exists, "0.2.0", &rows(), &vars, &mut |l| log.push(l.to_string())).unwrap();
     assert_eq!(log, ["release v0.2.0 already exists"]);
     assert_eq!(exists.calls.len(), 1);
-    let mut fresh = FakeNet::new(|url| {
-        if url.contains("/releases/tags/") {
-            reply(404, "")
-        } else {
-            reply(201, "{}")
-        }
-    });
+    let mut fresh = FakeNet::new([("POST", RELEASES.into(), reply(201, "{}"))]);
     create_release(&mut fresh, "0.2.0", &rows(), &vars, &mut |l| log.push(l.to_string())).unwrap();
     let post = fresh.calls.iter().find(|c| c.0 == "POST").unwrap();
     assert_eq!(post.2.as_deref(), Some("token g"));
@@ -688,13 +734,7 @@ fn an_existing_release_is_left_alone_and_a_new_one_lists_what_was_published() {
             .unwrap()
             .contains("- crate `paddock-jobs` 0.1.0\n- crate `paddock-shell` 0.2.0")
     );
-    let mut denied = FakeNet::new(|url| {
-        if url.contains("/releases/tags/") {
-            reply(404, "")
-        } else {
-            reply(403, "")
-        }
-    });
+    let mut denied = FakeNet::new([("POST", RELEASES.into(), reply(403, ""))]);
     assert!(
         create_release(&mut denied, "0.2.0", &[], &vars, &mut |_| {})
             .unwrap_err()
