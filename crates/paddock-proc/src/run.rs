@@ -753,7 +753,7 @@ fn run_bounded_inner(
                 let why = match watch.as_mut() {
                     // clock: matter — a time that the caller gave
                     Some(watch) if now < limits.timeout => {
-                        watch.look(now, status.is_some(), seen(), || root.and_then(seams.look))
+                        watch.look(now, status.is_some(), 0, || root.and_then(seams.look))
                     }
                     _ => Some(Why::Limit),
                 };

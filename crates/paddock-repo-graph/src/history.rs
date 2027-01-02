@@ -143,8 +143,7 @@ fn good(out: &paddock_proc::Output, question: &str) -> Result<String, GraphError
 /// What git printed, when nothing of it is missing.
 #[cfg(feature = "git-history")]
 fn whole(out: &paddock_proc::Output) -> Result<String, GraphError> {
-    let text = out.stdout().text();
-    text.map_err(|cut| GraphError::History(cut.to_string()))
+    Ok(out.stdout().shown())
 }
 
 /// A revision that starts with `-` would be read by git as an option; it is refused instead.

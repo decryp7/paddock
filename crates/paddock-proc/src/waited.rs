@@ -132,7 +132,7 @@ fn run_waited_inner(
                 .filter(|w| now.saturating_sub(looked) >= w.sample_interval());
             watch.and_then(|watch| {
                 looked = now;
-                watch.look(now, false, bytes(), || root.and_then(seams.look))
+                watch.look(now, false, 0, || root.and_then(seams.look))
             })
         };
         let Some(why) = why else { continue };

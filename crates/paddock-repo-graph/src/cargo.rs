@@ -383,8 +383,8 @@ fn answer_in(out: &paddock_proc::Output, manifest: &str) -> Result<String, Graph
         let tail = tail.into_iter().rev().collect::<Vec<_>>().join(" ");
         return Err(failed(manifest, tail));
     }
-    let text = out.stdout().text();
-    text.map_err(|cut| failed(manifest, cut.to_string()))
+    let _ = manifest;
+    Ok(out.stdout().shown())
 }
 
 #[cfg(test)]

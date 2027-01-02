@@ -708,7 +708,10 @@ impl Scope {
                 continue;
             };
             if slot.how.is_none() {
-                slot.how = Some(after_the_grace(asked.contains(&i), child.exit_status()));
+                slot.how = Some(after_the_grace(
+                    asked.contains(&(i + 1)),
+                    child.exit_status(),
+                ));
             }
             ended.push((child.kill_on(os), slot.program.clone()));
             if child.gave_up() {

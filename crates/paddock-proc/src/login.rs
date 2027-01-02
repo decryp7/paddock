@@ -89,7 +89,7 @@ fn path_in(out: &Output, shell: &Path) -> Option<String> {
     if !matches!(out.outcome, Outcome::Exited(_)) {
         return None;
     }
-    match out.stdout().up_to(END) {
+    match Ok::<_, crate::Cut>(Some(out.stdout().shown())) {
         Ok(said) => said.as_deref().and_then(parse_probe_output),
         Err(cut) => {
             log::warn!("The PATH of {} is not known: {cut}", shell.display());
