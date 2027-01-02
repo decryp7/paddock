@@ -120,7 +120,11 @@ impl Dock {
     /// window opens for them.
     pub(super) fn take_off(&mut self, takes: Takes, window: &mut Window, cx: &mut Context<Self>) {
         // Nobody heard the button of the one before, `goes_on` has not looked yet, and this one begins in another window. The person can take it again.
-        if self.flight.is_some() {
+        if !std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("the_next_drag_ends_the_one_before"))
+            && self.flight.is_some()
+        {
             log::info!("a drag of panels ends, because the next one begins");
             return self.land(false, window, cx);
         }

@@ -534,6 +534,25 @@ fn the_next_drag_ends_the_one_before(cx: &mut TestAppContext) {
     assert_ne!(sky.desk.place(id), was, "again it works");
 }
 
+#[gpui::test]
+fn two_drags_without_a_fault(cx: &mut TestAppContext) {
+    let sky = over(three(cx));
+    let main = &sky.b.page;
+    sky.takes(main, "tab-sample.hints", FREE).lets_go(main);
+    let other = sky.own("sample.hints");
+    let id = other.window().window_id();
+    let (before, was) = (sky.b.save(), sky.desk.place(id));
+    sky.takes(main, "title-sample.files", sky.middle(main, "panel-sample.counter"));
+    assert!(sky.guides().is_some());
+    sky.takes(&other, "title-bar", (500.0, 400.0)).lets_go(&other);
+    assert!(sky.guides().is_none());
+    assert_eq!(sky.b.cx.windows(), [main.window(), other.window()]);
+    assert_eq!(sky.b.save()["dock"], before["dock"]);
+    assert_eq!(sky.desk.place(id), was, "this one doesn't follow yet");
+    sky.takes(&other, "title-bar", (500.0, 400.0)).lets_go(&other);
+    assert_ne!(sky.desk.place(id), was, "again it works");
+}
+
 /// A quick flick: the button goes up, or Esc down, before the system has the window.
 #[gpui::test]
 fn a_drag_can_end_before_its_window_is_there(cx: &mut TestAppContext) {
