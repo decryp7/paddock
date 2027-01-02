@@ -170,6 +170,43 @@ fn a_landing_above_the_tested_commit_is_not_named() {
     assert_eq!((since.landings, said.len()), (vec!["222222222 landing 12".to_string()], 0));
 }
 
+/// Nothing failed in a cancelled job, so nobody is asked for a fix, which `nightly-ack` would refuse. It is said instead.
+#[test]
+fn a_cancelled_job_is_not_known_and_asks_for_no_fix() {
+    let red = |job: &str| nightly_hold::RedJob {
+        job: job.into(),
+        error: "why".into(),
+    };
+    let told = |red: Vec<nightly_hold::RedJob>, acks: &[(&str, Ack)]| {
+        let mut f = server(&[(11, WORKFLOW, "failure", Did::Tested("failure"))]);
+        let read = newest(&mut Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t"));
+        let newest = Nightly {
+            red,
+            ..read.unwrap().unwrap()
+        };
+        let acks = acks.iter().map(|(job, ack)| (job.to_string(), ack.clone())).collect();
+        open_reds(Some(newest), &acks, &mut |_, _| Ok(false))
+    };
+    let (failed, cancelled) = (red("a"), red("crate (windows-latest) (cancelled: not measured)"));
+    let why = told(vec![cancelled.clone()], &[]).unwrap_err();
+    assert!(
+        why.starts_with("run 11 did not test everything, because 1 of its jobs was cancelled: crate (windows-latest). The next run"),
+        "{why}"
+    );
+    assert_eq!(
+        told(vec![failed.clone(), cancelled.clone()], &[]),
+        Ok(Some((11, 1))),
+        "only the failed one asks"
+    );
+    let fix = Ack {
+        commit: Some(sha(12)),
+        run: Some(11),
+        ..Ack::default()
+    };
+    assert_eq!(told(vec![failed.clone()], &[("a", fix.clone())]), Ok(None));
+    assert!(told(vec![failed, cancelled], &[("a", fix)]).is_err());
+}
+
 /// A red stays in sight behind a landing that had nothing to do on Windows, until a good run follows or its fix is on its way.
 #[test]
 fn a_red_run_is_told_until_it_is_repaired() {

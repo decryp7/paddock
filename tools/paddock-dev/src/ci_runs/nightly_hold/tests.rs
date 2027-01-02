@@ -1497,10 +1497,35 @@ fn only_cancelled_jobs_are_not_known_and_a_reason_for_that_run_lets_the_landing_
     assert!(matches!(hold(&["crate (windows-latest)"], &["dyno"], Some(30)), Hold::Held { jobs, .. } if jobs.len() == 1));
 }
 
+/// The overview and the fix items read the night this way. They name a job that never ran, also when another one failed.
+#[test]
+fn a_red_night_names_the_job_that_never_ran() {
+    let all = [
+        ("crate (ubuntu-latest)", None),
+        ("crate (macos-latest)", None),
+        ("app dyno (ubuntu-latest)", Some("dyno")),
+    ];
+    let night = |mac: &str| {
+        let jobs = vec![
+            job(31, "plan (affected projects)", "success"),
+            job(32, "crate (ubuntu-latest)", "success"),
+            job(33, "crate (macos-latest)", mac),
+            job(34, "app dyno (ubuntu-latest)", "failure"),
+        ];
+        let mut f = serve(&[listed(30, NIGHTLY, "schedule", NIGHT_AT)], &[(30, jobs)]);
+        f.log(31, &scope("ci.yml", &all));
+        let n = latest(&mut client(&mut f)).unwrap().unwrap();
+        (n.red.len(), n.not_tested)
+    };
+    assert_eq!(
+        night("skipped"),
+        (1, vec!["crate (macos-latest) (never ran: not measured)".to_string()])
+    );
+    assert_eq!(night("success"), (1, Vec::new()));
+}
+
 /// Review RN1: each refusal names a next step that works, one after the other, until the branch may land. The night comes from the real reader, the
 /// records go through the files that `nightly-ack` writes. The steps are written by hand: `fix <job>` records a fix, `reason` a reason for the run.
-///
-/// Not here: a job that never ran beside a failed one. Nobody notices it yet (roadmap 2133).
 #[test]
 fn every_mix_of_red_jobs_names_the_steps_that_let_the_branch_land() {
     const LINUX: &str = "crate (ubuntu-latest)";
@@ -1518,6 +1543,8 @@ fn every_mix_of_red_jobs_names_the_steps_that_let_the_branch_land() {
     const FAILED: &str = "failure";
     const CANCELLED: &str = "cancelled";
     const SKIPPED: &str = "skipped";
+    /// The run doesn't list it.
+    const GONE: &str = "gone";
     struct Row {
         /// The jobs that didn't pass.
         night: &'static [(&'static str, &'static str)],
@@ -1580,6 +1607,22 @@ fn every_mix_of_red_jobs_names_the_steps_that_let_the_branch_land() {
             &["fix crate (ubuntu-latest)"],
         ),
         row(&[(LINUX, SKIPPED), (MAC, CANCELLED)], &[], &[], &["reason"]),
+        // A job that never ran beside a failed one is not hidden by it, whosever the two are.
+        row(
+            &[(LINUX, FAILED), (MAC, SKIPPED)],
+            &[],
+            &[],
+            &["fix crate (ubuntu-latest)", "reason"],
+        ),
+        row(&[(LINUX, FAILED), (MAC, GONE)], &[], &["fix crate (ubuntu-latest)"], &["reason"]),
+        row(&[(DEBRIEF, FAILED), (LINUX, SKIPPED)], &["dyno"], &[], &["reason"]),
+        row(
+            &[(DEBRIEF, FAILED), (DYNO, SKIPPED)],
+            &["debrief"],
+            &[],
+            &["fix app debrief (ubuntu-latest)"],
+        ),
+        row(&[(DEBRIEF, FAILED), (DYNO, SKIPPED)], &["dyno"], &[], &["reason"]),
         // One app.
         row(&[(DEBRIEF, FAILED), (DEBRIEF_WIN, CANCELLED)], &["dyno"], &[], &[]),
         row(
@@ -1661,6 +1704,7 @@ fn every_mix_of_red_jobs_names_the_steps_that_let_the_branch_land() {
             jobs.extend(
                 (32..)
                     .zip(ALL)
+                    .filter(|(_, (name, _))| states.get(name) != Some(&GONE))
                     .map(|(id, (name, _))| job(id, name, states.get(name).unwrap_or(&"success"))),
             );
             let mut f = serve(&[listed(30, NIGHTLY, "schedule", NIGHT_AT)], &[(30, jobs)]);

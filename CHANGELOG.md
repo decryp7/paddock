@@ -9,6 +9,11 @@ Conventional Commits; one semver tag for the whole repo.
 - A run that was cancelled before a job ran gave "0 failing" and exit 0. Now `./dev ci triage` says how the run ended and that nothing was measured, with exit 6.
 - The flake history is asked only for apps of this repository. It took the first word of a workflow's name for an app, such as "run" of `run-test.yml`.
 
+### Smaller answers of the tools that say what isn't known (roadmap 2133)
+
+- `./dev next` asks for no fix of a job that was cancelled in the run on real Windows after a landing. It says that the run didn't test everything.
+- A job of the night that never ran is named, also when another job failed. The failed one used to hide it.
+
 ### A single test run waits only for what takes its place (roadmap 2133)
 
 - `./dev ci run-test --os windows` no longer waits for a landing, which has had no job on Windows since 2 January 2027. It still waits for a run of rule 54, and for one whose workflow can't be read.

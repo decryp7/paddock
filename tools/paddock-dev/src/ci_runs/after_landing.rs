@@ -120,7 +120,7 @@ pub fn newest(client: &mut Client) -> Result<Option<Nightly>, String> {
     Ok(None)
 }
 
-/// How many red jobs of `newest` have no fix on its way, with the run; `None`: none. A fix is recorded as for the nightly
+/// How many failed jobs of `newest` have no fix on its way, with the run; `None`: none. A fix is recorded as for the nightly
 /// (`./dev ci nightly-ack "<job>" --run <id>`), and the jobs have the same names there, so one record counts for both.
 pub fn open_reds(
     newest: Option<Nightly>,
@@ -130,8 +130,17 @@ pub fn open_reds(
     let Some(n) = newest.filter(|n| !n.red.is_empty()) else {
         return Ok(None);
     };
-    match nightly_hold::judge_red("after a landing", n.run, &n.sha, n.created_ms, &n.red, acks, in_tree) {
-        Hold::Clear(_) => Ok(None),
+    // Nothing failed in a cancelled job, so no fix can be asked for. It tested nothing either.
+    let (cancelled, failed): (Vec<_>, Vec<_>) = n.red.into_iter().partition(nightly_hold::RedJob::did_not_fail);
+    match nightly_hold::judge_red("after a landing", n.run, &n.sha, n.created_ms, &failed, acks, in_tree) {
+        Hold::Clear(_) if cancelled.is_empty() => Ok(None),
+        Hold::Clear(_) => Err(format!(
+            "run {} did not test everything, because {} of its jobs {} cancelled: {}. The next run after a landing, or the night, tests that again",
+            n.run,
+            cancelled.len(),
+            if cancelled.len() == 1 { "was" } else { "were" },
+            cancelled.iter().map(|j| j.name()).collect::<Vec<_>>().join(", ")
+        )),
         Hold::Held { run, jobs, .. } => Ok(Some((run, jobs.len()))),
         Hold::NotMeasured(why) => Err(why),
     }

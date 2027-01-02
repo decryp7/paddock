@@ -60,13 +60,16 @@ pub struct RedJob {
 }
 
 impl RedJob {
-    /// The job's name as the run knows it, without the words that [`super::dispatch_guards::failed_jobs`] puts behind a cancelled one.
-    fn name(&self) -> &str {
-        self.job.strip_suffix(super::dispatch_guards::CANCELLED).unwrap_or(&self.job)
+    /// The job's name as the run knows it, without the words behind one that was cancelled ([`super::dispatch_guards::failed_jobs`]) or never ran.
+    pub(super) fn name(&self) -> &str {
+        let without = |words| self.job.strip_suffix(words);
+        without(super::dispatch_guards::CANCELLED)
+            .or_else(|| without(NEVER_RAN))
+            .unwrap_or(&self.job)
     }
 
-    /// Whether the job was cancelled. Nothing failed in it, so there is nothing to repair.
-    fn was_cancelled(&self) -> bool {
+    /// Whether the job was cancelled or never ran. Nothing failed in it, so there is nothing to repair.
+    pub(super) fn did_not_fail(&self) -> bool {
         self.name() != self.job
     }
 }
@@ -261,7 +264,7 @@ pub fn judge_red(
 ///
 /// A red job of the foundation holds every landing. One of an app holds only a branch that changes that app (decision 2159 of 2027-01-02):
 /// `changed` says which apps it changes ([`apps_changed`]), and is asked only when an app is red. A failed job asks for its
-/// fix. In a cancelled one there is nothing to repair: once every failed job has its fix, the night doesn't know, and the way out is that of a night
+/// fix. In one that was cancelled or never ran there is nothing to repair: once every failed job has its fix, the night doesn't know, and the way out is that of a night
 /// that can't be judged.
 pub fn judge(
     latest: Result<Option<Nightly>, Unread>,
@@ -345,15 +348,15 @@ pub fn judge(
             short(&n.sha)
         ))
     } else {
-        let (cancelled, failed): (Vec<RedJob>, Vec<RedJob>) = red.into_iter().partition(RedJob::was_cancelled);
+        let (unended, failed): (Vec<RedJob>, Vec<RedJob>) = red.into_iter().partition(RedJob::did_not_fail);
         let of_failed = (!failed.is_empty()).then(|| match acks() {
             Ok(acks) => judge_red("nightly", n.run, &n.sha, n.created_ms, &failed, &acks, in_tree),
             Err(why) => Hold::NotMeasured(format!("the fixes recorded for red nightly jobs cannot be read ({why})")),
         });
         match of_failed {
-            Some(hold) if cancelled.is_empty() || !matches!(hold, Hold::Clear(_)) => hold,
+            Some(hold) if unended.is_empty() || !matches!(hold, Hold::Clear(_)) => hold,
             _ => {
-                let jobs: Vec<&str> = cancelled.iter().map(|j| j.job.as_str()).collect();
+                let jobs: Vec<&str> = unended.iter().map(|j| j.job.as_str()).collect();
                 Hold::NotMeasured(format!("nightly run {} did not finish: {}", n.run, jobs.join("; ")))
             }
         }
@@ -396,7 +399,16 @@ impl Hold {
 /// each red job's first error. `Ok(None)`: none among the newest runs.
 pub fn latest(client: &mut Client) -> Result<Option<Nightly>, String> {
     match super::dispatch_guards::newest_night(client, true).map_err(|u| u.why)? {
-        Some((r, jobs)) => Ok(Some(of_run(client, &r, &super::dispatch_guards::failed_jobs(&jobs), Vec::new())?)),
+        Some((r, jobs)) => {
+            let failed = super::dispatch_guards::failed_jobs(&jobs);
+            let expected = if failed.is_empty() {
+                Default::default() // all that it planned ran, else it is not read
+            } else {
+                super::verdict::run_expected(client, &jobs)
+            };
+            let never = never_ran(&expected, &jobs).into_iter().map(|j| j.job).collect();
+            Ok(Some(of_run(client, &r, &failed, never)?))
+        }
         None => Ok(None),
     }
 }
@@ -451,7 +463,8 @@ pub fn latest_for_hold(client: &mut Client, apps: &BTreeSet<String>, now_ms: u64
         return too_old.map_or(Ok(Some(n)), |why| Err(at(why)));
     }
     let expected = super::verdict::run_expected(client, &jobs);
-    for job in std::mem::take(&mut n.red) {
+    let never = never_ran(&expected, &jobs);
+    for job in std::mem::take(&mut n.red).into_iter().chain(never) {
         match crate::active_apps::app_of_job(r.workflow(), job.name(), apps, &expected) {
             Some(app) => n.app_red.entry(app).or_default().push(job),
             None => n.red.push(job),
@@ -461,6 +474,27 @@ pub fn latest_for_hold(client: &mut Client, apps: &BTreeSet<String>, now_ms: u64
         Some(why) if n.red.is_empty() => Err(at(why)),
         _ => Ok(Some(n)),
     }
+}
+
+/// Behind the name of a job that the night planned and that never ran.
+const NEVER_RAN: &str = " (never ran: not measured)";
+
+/// The jobs that the plan expected (`expected`) and that neither ended nor were cancelled, or that the run doesn't list at all. A failed job
+/// beside them must not hide them: nobody else says that nothing was tested there.
+fn never_ran(expected: &crate::run_scope::ExpectedMap, jobs: &[super::client::TimedJob]) -> Vec<RedJob> {
+    use crate::job_outcome::JobOutcome::{Cancelled, Failed, Passed};
+    let told = |name: &str| {
+        jobs.iter()
+            .any(|j| crate::run_scope::strip_caller(&j.name) == name && matches!(j.outcome, Passed | Failed | Cancelled))
+    };
+    expected
+        .keys()
+        .filter(|name| !told(name))
+        .map(|name| RedJob {
+            job: format!("{name}{NEVER_RAN}"),
+            error: "never ran: not measured".into(),
+        })
+        .collect()
 }
 
 /// The finished run `info` with its failed jobs (`failed`, as [`super::dispatch_guards::failed_jobs`] names them) and their first
@@ -750,7 +784,7 @@ pub fn record_ack(state: &Path, source: &str, nightly: &Nightly, job: &str, ack:
             if red.is_empty() { "none".to_string() } else { red.join(", ") }
         ));
     }
-    if nightly.red.iter().any(|j| j.job == job && j.was_cancelled()) {
+    if nightly.red.iter().any(|j| j.job == job && j.did_not_fail()) {
         return Err(format!(
             "{job:?} did not fail, so there is no fix to record. Next: when nothing else holds the landing, record why this night may go without it: `./dev ci nightly-ack --unmeasured \"<why>\" --run {}`",
             nightly.run
