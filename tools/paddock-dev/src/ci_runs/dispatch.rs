@@ -19,8 +19,11 @@
 //!   `behind landing <branches> (local)`.
 //! - **a run that goes first** (a landing's, a rule 54 throwaway) queued or running on the server ([`LandingFirstProbe`]): one of the same
 //!   workflow (trial 9247 took all six Linux slots of d-gtr9 while train run 9248 queued), or of ANY workflow that uses a single-machine
-//!   runner class (macOS, Windows) this workflow uses too (two Windows stress runs held the one Windows runner for 35 minutes while a
-//!   landing's jobs queued, 2026-12-22). A workflow file of such a run that cannot be read holds the dispatch too (fail closed, logged).
+//!   runner class (macOS, Windows) this workflow uses too (two stress runs held one machine for 35 minutes while a landing's jobs
+//!   queued, 2026-12-22). A workflow file of such a run that cannot be read holds the dispatch too (fail closed, logged).
+//!
+//! A landing has no job on Windows ([`taken_by_a_landing`]), so neither its lock nor its run holds a dispatch for Windows only; a rule 54
+//! run does, because its workflow has such jobs.
 //!
 //! The classes are the ones [`classes_of`] reads, the same reader that [`log_in_flight`] uses (one reader, ER-22), narrowed by the
 //! request's `os` input only for a job whose `runs-on` or matrix reads `inputs.os` ([`classes_for`]); they are computed once in [`run`].
@@ -208,6 +211,14 @@ pub(super) fn unfinished_runs(client: &mut Client<'_>) -> Result<Vec<RunInfo>, S
     Ok(out)
 }
 
+/// Those of `classes` that a landing has jobs on, as the planner says it ([`crate::plan_ci::Systems`]).
+fn taken_by_a_landing(classes: &BTreeSet<RunnerClass>) -> BTreeSet<RunnerClass> {
+    let systems = crate::plan_ci::Systems::WithoutWindows;
+    let taken = crate::plan_ci::OS_LEGS.iter().filter(|os| systems.has(os));
+    let taken: BTreeSet<RunnerClass> = taken.filter_map(|os| class_of(os)).collect();
+    classes.intersection(&taken).copied().collect()
+}
+
 /// Waits while a landing run of the same workflow is queued or running: a trial, a member or a manual run yields to the landing
 /// (2026-11-27, the "landings first" rule: trial 9247 held d-gtr9's six slots and two of the Windows runner's three while train run 9248
 /// queued, 117 s or more on its critical path). Only a dispatch that is no landing's asks; a landing never waits for a trial.
@@ -238,7 +249,13 @@ impl LandingFirstProbe<'_, '_> {
             return Some(String::new());
         }
         match classes_of(r.workflow(), self.read) {
-            Ok(theirs) => theirs.intersection(&self.wanted).next().is_some().then(String::new),
+            Ok(theirs) => {
+                let theirs = match super::role::of_run(r) {
+                    super::role::Role::Landing => taken_by_a_landing(&theirs),
+                    _ => theirs,
+                };
+                (!theirs.is_disjoint(&self.wanted)).then(String::new)
+            }
             Err(e) => Some(format!(
                 "; its workflow could not be read ({e}), so it counts as sharing the runner"
             )),
@@ -260,8 +277,8 @@ impl Probe for LandingFirstProbe<'_, '_> {
         format!("the landing run of {} to finish", self.workflow)
     }
     fn poll(&mut self) -> Result<Poll, String> {
-        // A dispatch that shares no single-machine class with a landing (a Linux-only stress run) has nothing to take from it locally.
-        if !self.wanted.is_empty() {
+        // A dispatch that shares no single-machine class with a landing (a stress run on Linux or Windows) has nothing to take from it locally.
+        if !taken_by_a_landing(&self.wanted).is_empty() {
             match self.local.look() {
                 Landing::None => {}
                 Landing::Running(who) => return Ok(self.pending(format!("landing {who} (local)"))),
@@ -1711,14 +1728,14 @@ mod tests {
         runs
     }
 
-    /// 2026-12-22: two Windows stress runs held the one Windows runner for 35 minutes while a landing's jobs queued. A stress run (any
-    /// workflow that uses the same single-machine class) now waits behind a landing that is queued or running; shape 1 of the fixture.
+    /// 2026-12-22: two stress runs held a system's one runner for 35 minutes while a landing's jobs queued. A stress run (any workflow that
+    /// uses the same single-machine class) waits behind a landing that is queued or running; shape 1 of the fixture.
     #[test]
     fn a_stress_run_waits_for_a_landing_that_uses_the_same_single_machine_runner() {
-        // The landing's workflow (planned.yml: macOS and Windows legs) is queued; the stress workflow (matrix.yml) has a
-        // Windows leg: it is not sent, and the log names the run it waits behind.
+        // The landing's workflow (planned.yml) is queued; the stress workflow (linux-and-mac.yml) has a macOS leg: it is not sent, and the log
+        // names the run it waits behind.
         let mut http = Script::new(vec![landing_of(11400, "planned.yml", "refs/heads/feat/2026-12-22-a", "queued")]);
-        let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
+        let (r, log) = go_ref(&mut http, "linux-and-mac.yml", "refs/heads/run-test/x");
         assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }), "{log}");
         assert!(log.contains("landing run 11400") && log.contains("planned.yml"), "{log}");
         assert!(http.posts.is_empty(), "nothing is dispatched while the landing holds the runner");
@@ -1727,13 +1744,13 @@ mod tests {
             landing_of(11400, "planned.yml", "refs/heads/feat/2026-12-22-a", "in_progress"),
             runs(&[]),
         ]);
-        let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
+        let (r, log) = go_ref(&mut http, "linux-and-mac.yml", "refs/heads/run-test/x");
         assert!(
             matches!(r.unwrap(), Dispatched::Yes { waited, doubt: None } if waited >= Duration::from_secs(15)),
             "{log}"
         );
         assert!(
-            log.contains("matrix.yml waited") && log.contains("behind") && log.contains("run 11400"),
+            log.contains("linux-and-mac.yml waited") && log.contains("behind") && log.contains("run 11400"),
             "{log}"
         );
         assert_eq!(http.posts.len(), 1);
@@ -1755,8 +1772,8 @@ mod tests {
         assert_eq!(r.unwrap(), SENT, "{log}");
     }
 
-    /// A `run-test` dispatch picks its runner from its `os` input: a Linux one shares no class with a landing and goes at once; a Windows
-    /// one waits; a workflow that does not read `inputs.os` keeps all its classes even when an `os` is sent.
+    /// A `run-test` dispatch picks its runner from its `os` input: a Linux one shares no class with a landing and goes at once, a Windows
+    /// one too (a landing has no job there); a macOS one waits; a workflow that does not read `inputs.os` keeps all its classes even when an `os` is sent.
     #[test]
     fn a_stress_runs_classes_come_from_its_os_input() {
         let landing = || Script::new(vec![landing_of(11400, "planned.yml", "refs/heads/feat/2026-12-22-a", "queued")]);
@@ -1793,8 +1810,19 @@ mod tests {
         let (r, log) = go_os(&mut landing(), "osinput.yml", "linux");
         assert!(matches!(r, Ok(Ok(d)) if d.is_zero()), "a Linux stress run does not wait: {log}");
         let (r, log) = go_os(&mut landing(), "osinput.yml", "windows");
-        assert!(matches!(r, Ok(Err(Dispatched::StillBusy { .. }))), "a Windows one does: {log}");
-        let (r, log) = go_os(&mut landing(), "matrix.yml", "linux");
+        assert!(matches!(r, Ok(Ok(d)) if d.is_zero()), "a landing has no job on Windows: {log}");
+        let (r, log) = go_os(&mut landing(), "osinput.yml", "macos");
+        assert!(matches!(r, Ok(Err(Dispatched::StillBusy { .. }))), "a macOS one does: {log}");
+        // A run of rule 54 has jobs on Windows, and a run whose workflow can't be read may have some.
+        let rule54 = "refs/heads/throwaway/rule54-x-0000000-dyno";
+        for (run, why) in [
+            (run_of(11402, "planned.yml", rule54, "queued"), "rule 54"),
+            (landing_of(11403, "gone.yml", "refs/heads/feat/a", "queued"), "not readable"),
+        ] {
+            let (r, log) = go_os(&mut Script::new(vec![run]), "osinput.yml", "windows");
+            assert!(matches!(r, Ok(Err(Dispatched::StillBusy { .. }))), "{why}: {log}");
+        }
+        let (r, log) = go_os(&mut landing(), "linux-and-mac.yml", "linux");
         assert!(
             matches!(r, Ok(Err(Dispatched::StillBusy { .. }))),
             "a workflow that ignores inputs.os keeps its classes: {log}"
@@ -1838,30 +1866,29 @@ mod tests {
     #[test]
     fn a_stress_run_waits_for_a_landing_that_holds_the_local_lock_before_its_run_exists() {
         let mut http = Script::new(vec![runs(&[])]);
-        let (r, log) = yield_local(&mut http, "matrix.yml", None, Landing::Running("fix/a feat/b".into()));
+        let (r, log) = yield_local(&mut http, "linux-and-mac.yml", None, Landing::Running("fix/a feat/b".into()));
         assert!(matches!(r, Ok(Err(Dispatched::StillBusy { .. }))), "{log}");
         assert!(log.contains("landing fix/a feat/b (local)"), "{log}");
         assert!(http.posts.is_empty());
         // Control: the same dispatch with no landing and an empty list goes at once.
-        let (r, log) = yield_local(&mut Script::new(vec![runs(&[])]), "matrix.yml", None, Landing::None);
+        let (r, log) = yield_local(&mut Script::new(vec![runs(&[])]), "linux-and-mac.yml", None, Landing::None);
         assert!(matches!(r, Ok(Ok(d)) if d.is_zero()), "{log}");
         // A lock that cannot be read counts as a landing (fail closed) and says why.
         let (r, log) = yield_local(
             &mut Script::new(vec![runs(&[])]),
-            "matrix.yml",
+            "linux-and-mac.yml",
             None,
             Landing::Unreadable("file locking is not supported".into()),
         );
         assert!(matches!(r, Ok(Err(Dispatched::StillBusy { .. }))), "{log}");
         assert!(log.contains("could not be ruled out: file locking is not supported"), "{log}");
-        // A dispatch that shares no single-machine class with a landing (a Linux stress run, a Linux-only workflow) takes nothing from it.
-        let (r, log) = yield_local(
-            &mut Script::new(vec![runs(&[])]),
-            "osinput.yml",
-            Some("linux"),
-            Landing::Running("fix/a".into()),
-        );
-        assert!(matches!(r, Ok(Ok(d)) if d.is_zero()), "{log}");
+        // A dispatch that shares no single-machine class with a landing (a stress run on Linux or Windows, a Linux-only workflow) takes nothing
+        // from it.
+        for os in ["linux", "windows"] {
+            let http = &mut Script::new(vec![runs(&[])]);
+            let (r, log) = yield_local(http, "osinput.yml", Some(os), Landing::Running("fix/a".into()));
+            assert!(matches!(r, Ok(Ok(d)) if d.is_zero()), "{os}: {log}");
+        }
         let (r, log) = yield_local(
             &mut Script::new(vec![runs(&[])]),
             "linux.yml",
@@ -1876,7 +1903,15 @@ mod tests {
     fn the_wait_for_the_local_landing_ends_with_it_and_names_it() {
         let polls = std::cell::Cell::new(0);
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
-        let mut req = parse_request("matrix.yml", "refs/heads/run-test/x", &[], "5m", Some("15s"), LocalLanding::none()).unwrap();
+        let mut req = parse_request(
+            "linux-and-mac.yml",
+            "refs/heads/run-test/x",
+            &[],
+            "5m",
+            Some("15s"),
+            LocalLanding::none(),
+        )
+        .unwrap();
         req.local_landing = LocalLanding::new(move || {
             polls.set(polls.get() + 1);
             if polls.get() < 4 {
@@ -1932,7 +1967,7 @@ mod tests {
             landing_of(11601, "planned.yml", "refs/heads/feat/2026-12-22-e", "queued"),
             runs(&[]),
         ]);
-        let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
+        let (r, log) = go_ref(&mut http, "linux-and-mac.yml", "refs/heads/run-test/x");
         assert!(matches!(r.unwrap(), Dispatched::Yes { .. }), "{log}");
         assert!(
             log.contains("behind") && log.contains("run 11600") && log.contains("last behind") && log.contains("run 11601"),
@@ -1996,7 +2031,7 @@ mod tests {
         let mut http = Script::new(vec![runs(&[])]);
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
         let local = LocalLanding::new(|| Landing::Running("fix/a".into()));
-        let req = parse_request("matrix.yml", "refs/heads/run-test/x", &[], "1m", Some("15s"), local).unwrap();
+        let req = parse_request("mac.yml", "refs/heads/run-test/x", &[], "1m", Some("15s"), local).unwrap();
         let target = Target {
             server: SERVER,
             repo: REPO,

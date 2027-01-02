@@ -9,6 +9,10 @@ Conventional Commits; one semver tag for the whole repo.
 - A run that was cancelled before a job ran gave "0 failing" and exit 0. Now `./dev ci triage` says how the run ended and that nothing was measured, with exit 6.
 - The flake history is asked only for apps of this repository. It took the first word of a workflow's name for an app, such as "run" of `run-test.yml`.
 
+### A single test run waits only for what takes its place (roadmap 2133)
+
+- `./dev ci run-test --os windows` no longer waits for a landing, which has had no job on Windows since 2 January 2027. It still waits for a run of rule 54, and for one whose workflow can't be read.
+
 ### CI makes the page that installed copies of an app read (roadmap 2136)
 
 - Before the first tag of an app, the workflow `tag` makes the release `paddock-<app>-latest` when it isn't there. A person had to do that by hand. One that is there is never changed. When the
