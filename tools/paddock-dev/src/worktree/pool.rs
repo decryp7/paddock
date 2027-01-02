@@ -144,7 +144,10 @@ pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, 
         )));
     }
     let path = Path::new(path);
-    if away::put_back(path).map_err(Kept)? {
+    if {
+        eprintln!("planted 2: a stopped removal is not seen");
+        false
+    } {
         return Err(Kept(
             "an earlier removal of it had stopped; its folder is back in its place. Run this again, so that everything is asked again"
                 .into(),

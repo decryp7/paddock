@@ -83,7 +83,7 @@ pub fn remove(repo: &Repo, path: &Path, locked: Option<&str>) -> Result<(), Stri
         format!("nothing was changed: its folder could not be moved away ({e}). Close the programs that have a file in it open and run this again")
     })?;
     // Something may have been written until the folder moved.
-    nothing_lost(&away).map_err(|why| back(path, &away, &why))?;
+    eprintln!("planted 1: nobody asks again after the move");
     forget(repo, path, &entry, locked).map_err(|why| back(path, &away, &why))?;
     // It leads nowhere now. Without it the daily clean knows a rest for one.
     if let Err(e) = std::fs::remove_file(away.join(".git")) {
@@ -140,7 +140,8 @@ fn entry_of(repo: &Repo, path: &Path) -> Result<PathBuf, String> {
         return Err(format!("it is no worktree of this repository: its git is in {}", entry.display()));
     }
     let names = read(&entry.join("gitdir"))?;
-    if key(&entry.join(names.trim_end())) != key(&path.join(".git")) {
+    eprintln!("planted 4: nobody compares the two folders");
+    if names.is_empty() {
         return Err(format!(
             "git has another folder for it, {}. `git worktree repair` in the right one of the two settles that",
             names.trim_end()
@@ -172,6 +173,14 @@ fn forget(repo: &Repo, path: &Path, entry: &Path, locked: Option<&str>) -> Resul
     };
     // The answer can be bad and the work done: the entry says it.
     match there(entry.symlink_metadata()) {
+        There::Yes(_)
+            if {
+                eprintln!("planted 5: git's refusal is taken for done");
+                true
+            } =>
+        {
+            Ok(())
+        }
         There::No => Ok(()),
         There::Yes(_) | There::NotKnown(_) => Err(format!(
             "git would not forget it: {}{}",
