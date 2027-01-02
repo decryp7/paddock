@@ -5966,3 +5966,20 @@ other job ran on Windows; each run started after the one before it had ended.
 - **Same results:** every check said the same both times.
 - **What holds it back now:** the three licence lists use most of the processors for about 25 s, and the checks that run tests wait for room meanwhile (`ci-run-golden` 41 s with that wait, 6 s without).
 - **Not measured:** a changed file whose compile result isn't in sccache yet; the warm-up, in the old order, took 274 s with up to 12 compilers.
+
+## The long tests of a removal and the 13,000 names of git on Windows (2027-01-02, roadmap 2025)
+
+Seconds in the job `paddock-dev (windows-latest)`, from the logs of two landings. Run 15683 is before the change (a stop at 900 s was 13 s away), 15873 after it. The machine also works for
+other jobs, so the last three tests, which nobody changed, show how much faster it was by itself: 1.3 to 2.1 times.
+
+| Test | 15683 | 15873 | times faster |
+|---|---|---|---|
+| `a_removal_that_stops_after_any_step_is_finished_by_a_later_one` | 865 | 268 | 3.2 |
+| `build_after_a_removal_that_stopped_makes_the_right_program` | 887 | 284 | 3.1 |
+| `tree_every_path_has_a_key_of_its_own_that_git_takes` | 820 | 1.6 | 510 |
+| `build_in_an_untouched_folder_starts_nothing` (new) | – | 29 | – |
+| unchanged: `a_config_that_only_names_the_build_folder_does_not_change_the_hash` | 488 | 383 | 1.3 |
+| unchanged: `a_library_without_a_server_goes_the_whole_way` | 403 | 233 | 1.7 |
+| unchanged: `each_question_keeps_the_folder_also_when_it_has_no_answer` | 355 | 171 | 2.1 |
+
+So the two removal tests need about half of their time, not a third, when the machine is equally busy: one run each, no series.
