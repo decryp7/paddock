@@ -594,6 +594,8 @@ pub struct Client<'a> {
     server: String,
     repo: String,
     token: String,
+    /// The runs that the server has shown. Only this is kept: a run that wasn't there, or couldn't be asked for, is asked again.
+    there: HashSet<u64>,
 }
 
 impl<'a> Client<'a> {
@@ -604,6 +606,7 @@ impl<'a> Client<'a> {
             server: server.to_string(),
             repo: repo.to_string(),
             token: token.to_string(),
+            there: HashSet::new(),
         }
     }
 
@@ -623,14 +626,21 @@ impl<'a> Client<'a> {
 
     /// One run by id; `Ok(None)` when the server has no such run (404).
     pub fn run(&mut self, id: u64) -> Result<Option<RunInfo>, String> {
+        Ok(self.one_run(id)?.map(|v| RunInfo::from_json(&v)))
+    }
+
+    fn one_run(&mut self, id: u64) -> Result<Option<Value>, String> {
         let url = format!("{}/runs/{id}", self.api());
-        Ok(self.retry(|c| c.http.get_json(&url, &c.token))?.map(|v| RunInfo::from_json(&v)))
+        let run = self.retry(|c| c.http.get_json(&url, &c.token))?;
+        if run.is_some() {
+            self.there.insert(id);
+        }
+        Ok(run)
     }
 
     /// The times of one run, for the timeline; `Ok(None)` when the server has no such run (404).
     pub fn run_times(&mut self, id: u64) -> Result<Option<RunTimes>, String> {
-        let url = format!("{}/runs/{id}", self.api());
-        Ok(self.retry(|c| c.http.get_json(&url, &c.token))?.map(|v| RunTimes::from_json(&v)))
+        Ok(self.one_run(id)?.map(|v| RunTimes::from_json(&v)))
     }
 
     /// The jobs of a run's last attempt with their times, for the timeline: all of them or an error; `Ok(None)` when the server has no
@@ -1088,18 +1098,24 @@ impl<'a> Client<'a> {
         numbers.into_iter().map(page).collect()
     }
 
-    /// The artifacts of a run named `name`, all of them or an error; `Ok(None)` when the server has no such run (404).
+    /// The artifacts of a run named `name`, all of them or an error; `Ok(None)` when the server has no such run.
     pub fn run_artifacts(&mut self, run: u64, name: &str) -> Result<Option<Vec<ArtifactInfo>>, String> {
         self.artifact_list(run, Some(name))
     }
 
-    /// Every artifact of a run; `Ok(None)` when the server has no such run (404).
+    /// Every artifact of a run; `Ok(None)` when the server has no such run.
     pub fn all_run_artifacts(&mut self, run: u64) -> Result<Option<Vec<ArtifactInfo>>, String> {
         self.artifact_list(run, None)
     }
 
+    /// The server gives an empty list for a run that it doesn't have (run 15574, 2 January 2027), so an empty one is believed only when the run
+    /// is there. That is asked once per run: most jobs send no file, and a reader asks for each of them by name.
     fn artifact_list(&mut self, run: u64, name: Option<&str>) -> Result<Option<Vec<ArtifactInfo>>, String> {
         let raw = self.whole(&self.artifacts_of(run, name))?;
+        let empty = raw.as_ref().is_some_and(Vec::is_empty);
+        if empty && !self.there.contains(&run) && self.one_run(run)?.is_none() {
+            return Ok(None);
+        }
         let artifact = |x: &Value| ArtifactInfo {
             id: x["id"].as_u64().unwrap_or(0),
             name: x["name"].as_str().unwrap_or("").to_string(),
@@ -1562,6 +1578,7 @@ mod tests {
     fn what_a_run_sent_is_read_to_its_end_or_not_at_all() {
         let of = format!("{REPO}/actions/runs/7");
         let mut f = Fake::default();
+        f.json(&of, json!({"id": 7}));
         for id in 1..=57 {
             f.artifact(
                 &of,
@@ -1581,6 +1598,42 @@ mod tests {
             f.json(&format!("{of}/artifacts?name=last&limit=50&page=1"), cut);
             assert!(named(&mut f, "last").unwrap_err().contains("never as a whole"));
         }
+    }
+
+    /// The server's list for a run that it doesn't have is empty, not a 404 (run 15574).
+    #[test]
+    fn a_run_that_is_not_there_is_not_a_run_without_files() {
+        let of = |run: u64| format!("{REPO}/actions/runs/{run}");
+        let mut f = Fake::default();
+        f.json(&of(7), json!({"id": 7}));
+        assert_eq!(at(&mut f).all_run_artifacts(7), Ok(Some(vec![])));
+        assert_eq!(at(&mut f).all_run_artifacts(8), Ok(None));
+        assert_eq!(at(&mut f).run_artifacts(8, "one"), Ok(None));
+        f.error(&of(9), "curl exited with 22: error: 502");
+        assert!(at(&mut f).run_artifacts(9, "one").unwrap_err().contains("502"));
+    }
+
+    #[test]
+    fn whether_a_run_is_there_is_asked_only_for_an_empty_list_and_once() {
+        let of = |run: u64| format!("{REPO}/actions/runs/{run}");
+        let mut f = Fake::default();
+        f.json(&of(7), json!({"id": 7}));
+        f.artifact(&of(8), json!({"id": 1, "name": "one", "expired": false}));
+        let asked = |f: &Fake, run: u64| f.requested().iter().filter(|url| **url == of(run)).count();
+        let mut c = at(&mut f);
+        for job in 0..10 {
+            assert_eq!(c.run_artifacts(7, &format!("job-{job}")), Ok(Some(vec![])));
+        }
+        assert_eq!(c.run_artifacts(8, "one").unwrap().unwrap().len(), 1);
+        // One that isn't there may come yet, so that answer isn't kept.
+        assert_eq!([c.run_artifacts(9, "one"), c.run_artifacts(9, "one")], [Ok(None), Ok(None)]);
+        assert_eq!([7, 8, 9].map(|run| asked(&f, run)), [1, 0, 2]);
+
+        // Who has read the run already asks nothing more.
+        let mut c = at(&mut f);
+        assert!(c.run(7).unwrap().is_some());
+        assert_eq!(c.run_artifacts(7, "one"), Ok(Some(vec![])));
+        assert_eq!(asked(&f, 7), 2);
     }
 
     #[test]

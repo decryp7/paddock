@@ -1793,6 +1793,23 @@ fn failed_job_id(name: &str, run: u64, job: &str) -> u64 {
         .unwrap()
 }
 
+/// A recorded run that sent no file has an empty list. One that the server doesn't have gets the same list from it (run 15574), and here it is
+/// told apart. Job 1 of each is asked for as the readers do it.
+#[test]
+fn a_recorded_run_without_files_is_there_and_an_unknown_one_is_not() {
+    use crate::ci_runs::job_record::{Found, fetch};
+    let (sent_nothing, unknown) = (9180, 1);
+    let mut f = serve("green-full-v3");
+    assert_eq!(client(&mut f).all_run_artifacts(sent_nothing), Ok(Some(vec![])));
+    assert_eq!(client(&mut f).all_run_artifacts(unknown), Ok(None));
+    let mut why = |run| match fetch(&mut client(&mut f), run, 1, "plan") {
+        Found::Missing(why) => why,
+        other => panic!("run {run}: {other:?}"),
+    };
+    assert_eq!(why(sent_nothing), "run 9180 has no artifact job-record-plan-a1");
+    assert_eq!(why(unknown), "the server has no run 1");
+}
+
 #[test]
 fn a_recorded_plan_record_artifact_is_read_back() {
     use crate::ci_runs::artifact::{ARTIFACT_NAME, scope_of_run};
