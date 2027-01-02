@@ -1111,7 +1111,7 @@ Options:
           Instead of tests: Clippy over the workspace on the Linux machine, with the push check's settings and in its forms (the kit with and without `test-support`). The findings come back as text with file and line: exit 5 with findings, 6 when it could not look. It counts for no push and no landing. The code that only Windows builds is not looked at yet, and the report says so
 
   -p, --package <NAME>
-          With `--clippy`: only this package of the workspace; give it again for another one. Without it: the whole workspace
+          Only this package of the workspace, for tests or `--clippy`; give it again for another one. Without it: the whole workspace. For one test it builds and writes far less. Features can differ from a landing's build then, and a test that starts a program of another package needs that one named too
 
       --rehearsal
           Take the path of a release tag without a tag: `./dev` comes from main's store alone or is built, the build folder is new and empty, and the run fails when that did not happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release
