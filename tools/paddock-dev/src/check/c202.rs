@@ -1439,7 +1439,7 @@ impl Check for C202 {
         expect.push(("crates/paddock-b/tests/it/main.rs", 1));
         expect.push(("tools/paddock-dev/src/held.rs", 3));
         expect.push((CONFIG, 1));
-        expect.extend([4, 5, 6, 9, 12, 13, 14, 15, 17].map(|line| ("apps/debrief/crates/debrief-ai/src/lib.rs", line)));
+        expect.extend([4, 5, 6, 9, 12, 13, 14, 15, 17].map(|line| ("apps/debrief/app/src/lib.rs", line)));
         Control {
             files: vec![
                 (
@@ -1465,7 +1465,7 @@ impl Check for C202 {
                     "pub trait Query {\n    fn summary(&self) -> StoreResult<SummaryReply>;\n    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply>;\n    fn dir(&self) -> PathBuf;\n}\n",
                 ),
                 (
-                    "apps/debrief/crates/debrief-ai/src/lib.rs",
+                    "apps/debrief/app/src/lib.rs",
                     "fn a(store: &dyn Store) {\n    let _ = std::fs::read_to_string(p).ok();\n    let n = text.parse().unwrap_or(1);\n    store.summary().ok();\n    store.with(|s| s.summary()).map(|s| s.fields).unwrap_or_default();\n    let Ok(s) = store.read(&q) else { return };\n    let n = store.summary()?.to.unwrap_or(0);\n    let m = file.read(&mut b).ok();\n    if let Ok(s) = store.summary() {}\n    // conformance: dropped-error \u{2014} only a suggestion\n    let s = store.summary().ok();\n    let s = store.summary().unwrap_or_else(|_| none());\n    let _ = store.summary();\n    match store.summary() { Ok(s) => {}, Err(_) => {} }\n    store.summary().is_ok();\n    let s = store.summary().unwrap_or_else(|why| said(why));\n    let n = list.parts().0.len();\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        store.summary().ok();\n    }\n}\n",
                 ),
                 (

@@ -885,9 +885,10 @@ fn live() -> RunResult {
 const PORTS: &str = "apps/debrief/crates/debrief-core/src/ports/query.rs";
 const QUESTIONS: &str = "pub trait Query {\n    fn summary(&self) -> StoreResult<SummaryReply>;\n    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply>;\n    fn dir(&self) -> PathBuf;\n}\n";
 
-/// The lines that C202 names in one file of Debrief with this body, beside ports with the questions `summary` and `read`.
+/// The lines that C202 names in one file of Debrief with this body, beside ports with the questions `summary` and `read`. The file stands
+/// in the app's folder, but not where the app has its code today: code that moves is still read.
 fn in_debrief(body: &str) -> Vec<usize> {
-    let file = "apps/debrief/app/src-tauri/src/notes.rs";
+    let file = "apps/debrief/app/src/notes.rs";
     let text = format!("fn f(store: &dyn Store) {{\n{body}\n}}\n");
     let found = found(&[(PORTS, QUESTIONS), (file, &text)]);
     found.into_iter().inspect(|f| assert_eq!(f.0, file, "{f:?}")).map(|f| f.1).collect()
@@ -954,7 +955,20 @@ fn debrief_without_the_questions_of_its_store_is_not_measured() {
 }
 
 #[test]
-fn live_c202_debrief_drops_no_answer_of_its_store_and_was_read() {
+fn debrief_without_its_app_or_its_crates_is_not_measured() {
+    let of = |files: &[(&str, &str)]| -> Vec<String> {
+        let found = report(files, Stage::Landing).findings.into_iter();
+        found.filter(|f| f.outcome == Some(Outcome::NotMeasured)).map(|f| f.file).collect()
+    };
+    let (ports, app) = ((PORTS, QUESTIONS), ("apps/debrief/app/src/main.rs", "fn main() {}\n"));
+    assert_eq!(of(&[ports]), ["apps/debrief/app/"]);
+    assert_eq!(of(&[ports, app]), [""; 0]);
+    let elsewhere = ("apps/debrief/window/src/main.rs", "fn main() {}\n");
+    assert_eq!(of(&[ports, elsewhere]), ["apps/debrief/app/"]);
+}
+
+#[test]
+fn live_c202_debrief_drops_no_answer_of_its_store() {
     let found = live();
     let of_debrief: Vec<_> = found.findings.iter().filter(|f| f.file.starts_with("apps/debrief/")).collect();
     assert!(of_debrief.is_empty(), "{of_debrief:#?}");
