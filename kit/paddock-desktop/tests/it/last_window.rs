@@ -3,10 +3,10 @@
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{AppContext, Context, IntoElement, Render, Task, TestAppContext, Window};
-use paddock_desktop::dialogs;
+use paddock_desktop::dialogs::{self, Choice, Question};
 use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::tray::{self, Memory, Program, TrayView, item};
-use paddock_desktop::windows::{self, Ended, LastWork, OnClose};
+use paddock_desktop::windows::{self, By, Ended, LastWork, OnClose, Step};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -19,9 +19,18 @@ impl Render for Content {
     }
 }
 
+fn unsaved() -> Question {
+    Question {
+        title: "Close the file?".into(),
+        message: "It has changes that are not saved.".into(),
+        choices: vec![Choice::new("discard", "Discard changes").destroys()],
+    }
+}
+
 /// A program with a setting for its last window, and a main window.
 struct App {
     cx: TestAppContext,
+    icon: Rc<Memory>,
     setting: Rc<Cell<OnClose>>,
     remembered: Rc<RefCell<Vec<OnClose>>>,
     /// How often its last work ran. After that nobody can refuse any more.
@@ -42,6 +51,7 @@ impl App {
     fn new(cx: &TestAppContext, setting: OnClose, icon: Icon) -> Self {
         let app = Self {
             cx: start(cx, Look::new(Accent::GRAPHITE), |_| {}),
+            icon: Rc::default(),
             setting: Rc::new(Cell::new(setting)),
             remembered: Rc::default(),
             ended: Rc::default(),
@@ -49,9 +59,9 @@ impl App {
         };
         let (prefer, remembered) = (app.setting.clone(), app.remembered.clone());
         let (ended, fails) = (app.ended.clone(), app.fails.clone());
+        let memory = app.icon.clone();
         app.cx.update(|cx| {
             if icon != Icon::None {
-                let memory = Rc::new(Memory::default());
                 memory.refused.set(icon == Icon::Refused);
                 let program = Program {
                     show: Box::new(|_| {}),
@@ -113,6 +123,30 @@ impl App {
         let main = self.window("main").unwrap().window();
         let refuse = |window: &mut Window, cx: &mut gpui::App| windows::before_close(window, cx, |_, _| Some(Task::ready(false)));
         self.cx.update(|cx| main.update(cx, |_, window, cx| refuse(window, cx))).unwrap();
+    }
+
+    /// From now on the main window has something unsaved. It asks after a while, as one that looks at its files first.
+    fn holds_something_unsaved(&self) {
+        let main = self.window("main").unwrap().window();
+        let ask = move |_: &mut Window, cx: &mut gpui::App| {
+            Some(cx.spawn(async move |cx| {
+                // clock: data — GPUI's clock, which only the test moves on
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let asked = cx.update(|cx| dialogs::ask(main, unsaved(), cx));
+                asked.await.unwrap().is_some()
+            }))
+        };
+        self.cx
+            .update(|cx| main.update(cx, |_, window, cx| windows::before_close(window, cx, ask)))
+            .unwrap();
+    }
+
+    /// Quit in the icon's menu.
+    fn quits(&self) {
+        self.icon.choose("Quit");
+        self.cx.run_until_parked();
+        self.cx.executor().advance_clock(Duration::from_secs(1));
+        self.cx.run_until_parked();
     }
 
     fn question(&self) -> Option<Page> {
@@ -257,4 +291,48 @@ fn a_main_window_that_the_system_takes_away_counts_too(cx: &mut TestAppContext) 
         app.cx.run_until_parked();
         assert_eq!(app.now(), (false, false, ends), "{setting:?}");
     }
+}
+
+/// The person works in another program and chooses Quit in the icon's menu. The question comes later than the click, and has to be seen.
+#[gpui::test]
+fn the_question_after_quit_in_the_menu_stands_in_front(cx: &mut TestAppContext) {
+    let app = App::new(cx, OnClose::Quit, Icon::Seen);
+    app.holds_something_unsaved();
+    let steps = || app.cx.update(windows::steps);
+    steps();
+    // The main window and then the question over it, each asked for and put in front.
+    let both = [
+        Step::Asked(By::Menu),
+        Step::Asked(By::Menu),
+        Step::Ahead(By::Menu),
+        Step::Ahead(By::Menu),
+    ];
+    app.quits();
+    let question = app.question().expect("it asks");
+    assert_eq!(steps(), both);
+    assert_eq!(app.cx.read(|cx| cx.active_window()), Some(question.window()));
+    // Whoever went on to another program and chooses Quit once more sees the same question.
+    app.quits();
+    assert_eq!(steps(), both);
+    assert_eq!(app.question().map(|q| q.window()), Some(question.window()));
+    question.click("cancel");
+    assert_eq!(app.now(), (true, false, 0));
+    steps();
+    // The end is called off. What the program asks by itself now leaves the person alone.
+    let main = app.window("main").unwrap().window();
+    app.cx.update(|cx| dialogs::ask(main, unsaved(), cx)).detach();
+    assert!(app.question().is_some());
+    assert_eq!(steps(), []);
+}
+
+/// A window that refuses without a question, as the settings with a value that is wrong: the person sees which one keeps the program.
+#[gpui::test]
+fn a_window_that_refuses_quit_in_the_menu_stands_in_front(cx: &mut TestAppContext) {
+    let app = App::new(cx, OnClose::Quit, Icon::Seen);
+    app.refuse();
+    let steps = || app.cx.update(windows::steps);
+    steps();
+    app.quits();
+    assert_eq!(app.now(), (true, false, 0));
+    assert_eq!(steps(), [Step::Asked(By::Menu), Step::Ahead(By::Menu)]);
 }
