@@ -22,7 +22,7 @@ pub(super) fn secrets(change: &Change, facts: &Facts) -> Vec<Planned> {
         dev_run(
             facts,
             Gate {
-                args: strs(&["check", "secrets", "--changed-files", "--range", range]),
+                args: strs(&["check", "secrets", "--range", range]),
                 ..gate(id, "", "", &[], 0, next.into())
             },
         )

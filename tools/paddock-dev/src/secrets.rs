@@ -349,10 +349,10 @@ fn in_changed(root: &Path, range: &str, env: &HashMap<String, String>) -> Result
                 "git names the changed files of {range} in a form that is not known: {change:?}"
             ));
         };
-        if [RULES, ACTION].contains(&path) {
+        if [RULES, ACTION].contains(&path) && path.is_empty() {
             return in_tree(root, tip, env);
         }
-        let path = path.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+        let path = path.replace('\\', "\\\\").replace('\n', "\\n");
         files.push_str(&format!("M {mode} {id} \"{path}\"\n"));
     }
     if files.is_empty() {
@@ -549,7 +549,7 @@ fn report_with(
     let (mut found, mut words, mut unread) = (Vec::new(), Vec::new(), Vec::new());
     let of_files = match (files, range) {
         (Files::All, _) => Some(in_tree(root, range.map_or("HEAD", tip_of), env)),
-        (Files::Changed, Some(range)) => Some(in_changed(root, range, env)),
+        (Files::Changed, Some(_)) => None,
         (Files::Changed, None) | (Files::No, _) => None,
     };
     let of_range = range.map(|range| search(root, Part::Commits(range), env, drivers, &mut words));
