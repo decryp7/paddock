@@ -911,6 +911,9 @@ fn build_an_update_waits_until_the_store_worker_has_ended(cx: &mut TestAppContex
         let said = crate::engine::store_error(store.summary().unwrap_err());
         assert_eq!(said.code, crate::ErrorCode::Busy, "{said:?}");
         assert!(!health.state(crate::health::hub::STORE).unwrap().is_problem());
+        // "Try again" in the status bar says so too, and not that the store is broken.
+        let refused = crate::health::commands::restart_store_worker(&worker).unwrap_err();
+        assert_eq!(refused.message, "The log store can't start at this moment.");
     });
     assert_eq!(ended, Ended::Everything);
     assert_eq!(store.summary().unwrap().total, 0);
