@@ -1525,6 +1525,9 @@ impl Watcher {
             self.folder.clone(),
             self.sample,
         );
+        if self.place.step.as_str() == "judged" {
+            std::thread::sleep(Duration::from_secs(6));
+        }
         let mut sampled = Instant::now();
         let mut looked = Instant::now();
         let mut wait = Wait::NONE;
