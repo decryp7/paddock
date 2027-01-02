@@ -4,7 +4,7 @@
 
 use super::pace::{RateLimiter, StepBudget, DEFAULT_ACTIONS_PER_MINUTE, DEFAULT_STEP_LIMIT};
 use super::policy::Grants;
-use super::stay::{decide, Allowed, Answer, Moment, Now, Place, Stayed, Who};
+use super::stay::{decide, Allowed, Answer, Moment, Place, Stayed, Who};
 use super::url::{Site, WebUrl};
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -220,9 +220,10 @@ impl ChatBrowser {
 
     /// Judges the page at `place` ([`super::stay::judge_page`]), and notes where the chat is let stay.
     pub(super) fn judge(&self, moment: Moment, place: &Place) -> Answer {
-        let who = match self.may_act() || (moment, place.now) == (Moment::After, Now::NotKnown) {
-            true => Who::Chat,
-            false => Who::Person,
+        let who = match (self.may_act(), self.read_along()) {
+            (true, _) => Who::Chat,
+            (false, true) => Who::ReadsAlong,
+            (false, false) => Who::Neither,
         };
         let mut s = self.lock();
         let stayed = match &s.stayed {

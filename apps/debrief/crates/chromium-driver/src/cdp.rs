@@ -319,10 +319,6 @@ mod tests {
         (port, h)
     }
 
-    /// Microsoft's Winsock documentation for `SO_RCVTIMEO` (read 2026-11-28, learn.microsoft.com, "Socket options"):
-    /// "If a blocking receive call times out, the connection is in an indeterminate state and should be closed." The
-    /// connection polled its socket with a 20 ms receive timeout and kept using it (paddock-chromium's copy: Windows CI run
-    /// 9276, `Error::Closed`). The mechanism: no receive timeout is ever set.
     #[test]
     fn an_event_that_was_dropped_is_not_known() {
         let mut events = Events::default();
@@ -342,6 +338,10 @@ mod tests {
         assert!(matches!(events.last(1, began), Ok(None)), "all after it are kept");
     }
 
+    /// Microsoft's Winsock documentation for `SO_RCVTIMEO` (read 2026-11-28, learn.microsoft.com, "Socket options"):
+    /// "If a blocking receive call times out, the connection is in an indeterminate state and should be closed." The
+    /// connection polled its socket with a 20 ms receive timeout and kept using it (paddock-chromium's copy: Windows CI run
+    /// 9276, `Error::Closed`). The mechanism: no receive timeout is ever set.
     #[test]
     fn the_socket_has_no_receive_timeout() {
         let (port, server) = serve_one(|mut ws| {

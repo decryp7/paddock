@@ -132,6 +132,12 @@ impl ChromiumPage {
         }
     }
 
+    /// Goes to `url` and reads the page there.
+    pub fn opened(&self, url: &WebUrl) -> Result<PageCapture, BrowserError> {
+        self.navigate(url)?;
+        self.capture()
+    }
+
     fn session(&self) -> Result<Arc<Session>, BrowserError> {
         self.window.renderers.session_in(&self.window.owner, &self.window.lease)
     }
@@ -1249,7 +1255,7 @@ mod tests {
                 ] {
                     match end {
                         Err(BrowserError::AskFirst(url)) => assert!(asks && url.as_str() == elsewhere, "{url}"),
-                        Err(BrowserError::Failed(why)) => assert!(!asks && why.contains("private network"), "{why}"),
+                        Err(BrowserError::Failed(why)) => assert!(!asks && why.contains("may not read the page that is open"), "{why}"),
                         other => panic!("{elsewhere}: {other:?}"),
                     }
                 }
@@ -1261,6 +1267,34 @@ mod tests {
             std::fs::write(&r.fake.url_file, "https://shop.example.com/").unwrap();
             rules.let_stay(&WebUrl::parse("https://shop.example.com/").unwrap());
             page.scroll(ScrollDirection::Down).expect("the person said yes");
+            r.renderers.kill_all();
+        }
+
+        /// What a person loads goes on, also when it takes longer than Debrief waits for it.
+        #[test]
+        fn a_load_of_the_person_goes_on() {
+            use chromium_driver::fake::Click;
+            let r = rig(Mode::Obey, 1);
+            research_step(&r);
+            let stops = || r.fake.calls().iter().filter(|c| *c == "Page.stopLoading").count();
+            r.fake.click_leads_to("https://shop.example.com/", Click::Never).unwrap();
+            r.page.click(&element()).expect("the person's own page");
+            assert_eq!(stops(), 0);
+            // The same load of a chat is ended.
+            let end = chat(&r, &rules_without_a_site()).click(&element());
+            assert!(stops() > 0, "{end:?}");
+            r.renderers.kill_all();
+        }
+
+        /// "Open and let AI read it", while a browser is open already.
+        #[test]
+        fn a_suggested_link_opens_in_the_browser_that_runs() {
+            let r = rig(Mode::Obey, 1);
+            let (_, pid) = research_step(&r);
+            let link = WebUrl::parse("https://docs.example.org/suggested").unwrap();
+            let read = page_with(&r, Lease::default()).opened(&link).expect("it opens and is read");
+            assert_eq!(read.url, link.as_str());
+            assert_eq!(r.renderers.current("main").unwrap().pid(), Some(pid), "the same browser");
             r.renderers.kill_all();
         }
 

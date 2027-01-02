@@ -8,20 +8,22 @@
 //! |---|---|---|---|---|---|
 //! | person | known | any | any | stays | stays |
 //! | person | not known | any | any | not read | not read |
-//! | chat | not known | any | any | not read | leave |
+//! | chat that reads along | known | any | any | stays | stays |
+//! | chat that does neither | known | any | any | not read | stays |
+//! | chat of any kind | not known | any | any | not read | leave |
 //! | chat | empty page | any | any | stays | stays |
-//! | chat | this computer or a private network | any | nowhere yet or same | stays | leave |
-//! | chat | this computer or a private network | any | elsewhere | not read | leave |
+//! | chat | this computer or a private network, or no site | any | nowhere yet | stays | leave |
+//! | chat | this computer or a private network, or no site | any | same | stays | stays |
+//! | chat | this computer or a private network, or no site | any | same site or elsewhere | not read | leave |
 //! | chat | site | this page or this site | any | stays | stays |
 //! | chat | site | nothing | nowhere yet | stays | leave |
 //! | chat | site | nothing | same address | stays | stays |
 //! | chat | site | nothing | same site | stays | leave |
 //! | chat | site | nothing | elsewhere | ask | leave |
-//! | chat | no site | any | nowhere yet or same | stays | as for a site |
-//! | chat | no site | any | elsewhere | not read | leave |
 //!
-//! A chat counts as a person while its agent mode is off or stopped, and as a chat while another chat drives the browser. A step that ends
-//! after Stop on a page that doesn't say where it is is a chat's too. Going to an address and back need no yes. Two looks need none either,
+//! "Chat" is one whose agent mode is on, also while another chat drives the browser. When that is off or stopped, the chat reads along if the
+//! person lets it, and else does neither; which of them holds is asked at the moment of the look, not when the step begins. "Nowhere yet"
+//! means the first page that the chat looks at after its agent mode was switched on. Going to an address and back need no yes. Two looks need none either,
 //! because they say nothing to the AI: whether the page has loaded, and whether it shows a check that only the user can pass.
 
 use super::control::ChatBrowser;
@@ -38,7 +40,12 @@ pub enum Moment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Who {
     Person,
+    /// A chat that drives the browser.
     Chat,
+    /// A chat that may read the person's pages, and does nothing there.
+    ReadsAlong,
+    /// A chat that may do neither now.
+    Neither,
 }
 
 /// Where the page is now.
@@ -87,12 +94,13 @@ pub(super) fn decide(who: Who, moment: Moment, now: Now, allowed: Allowed, staye
     let was_here = matches!(stayed, Stayed::Nowhere | Stayed::Same);
     match (who, now, moment) {
         (Who::Person, Now::NotKnown, _) => NotRead,
-        (Who::Person, _, _) | (Who::Chat, Now::Empty, _) => Stays,
-        (Who::Chat, Now::NotKnown, Moment::Look) => NotRead,
-        (Who::Chat, Now::NotKnown | Now::Private, Moment::After) => Leave,
+        (Who::Chat | Who::ReadsAlong | Who::Neither, Now::NotKnown, Moment::Look) => NotRead,
+        (Who::Chat | Who::ReadsAlong | Who::Neither, Now::NotKnown, Moment::After) => Leave,
+        (Who::Neither, _, Moment::Look) => NotRead,
+        (Who::Person | Who::ReadsAlong | Who::Neither, _, _) | (Who::Chat, Now::Empty, _) => Stays,
         (Who::Chat, Now::Site, _) if allowed != Allowed::Nothing => Stays,
-        (Who::Chat, Now::Site | Now::NoSite, Moment::After) if stayed == Stayed::Same => Stays,
-        (Who::Chat, Now::Site | Now::NoSite, Moment::After) => Leave,
+        (Who::Chat, _, Moment::After) if stayed == Stayed::Same => Stays,
+        (Who::Chat, _, Moment::After) => Leave,
         (Who::Chat, Now::Site, Moment::Look) if stayed == Stayed::Elsewhere => Ask,
         (Who::Chat, Now::Site, Moment::Look) => Stays,
         (Who::Chat, Now::Private | Now::NoSite, Moment::Look) if was_here => Stays,
@@ -166,18 +174,13 @@ pub fn judge_page(rules: Option<&ChatBrowser>, moment: Moment, at: Result<&str, 
             };
         }
     };
-    match (answer, place.web) {
+    match (answer, place.web.filter(|_| place.now == Now::Site)) {
         (Answer::Stays, _) => PageAnswer::Stays(Yes { at: at.to_string() }),
         (Answer::Ask, Some(url)) => PageAnswer::Ask(url),
         (Answer::Leave, Some(url)) => PageAnswer::Leave(format!("blocked: this chat may not visit {}", url.site().as_str())),
         (Answer::Leave, None) => PageAnswer::Leave("blocked: the address of this page names no site that this chat may visit".into()),
-        (Answer::NotRead, Some(url)) => PageAnswer::NotRead(format!(
-            "{} is on this computer or a private network; agent mode never reads there",
-            url.site().as_str()
-        )),
-        (Answer::Ask | Answer::NotRead, None) => {
-            PageAnswer::NotRead("the address of this page names no site, so this chat may not read it".into())
-        }
+        // The AI hears this text, so it doesn't say which page the person has open.
+        (Answer::Ask | Answer::NotRead, _) => PageAnswer::NotRead("this chat may not read the page that is open now".into()),
     }
 }
 
@@ -201,7 +204,7 @@ pub(super) mod tests {
         use Allowed::{Nothing, Redirect, ThisPage, ThisSite};
         const ANY: &[Allowed] = &[Nothing, Redirect, ThisPage, ThisSite];
         let stayed = [Stayed::Nowhere, Stayed::Same, Stayed::SameSite, Stayed::Elsewhere];
-        let rows: [(Who, Now, &[Allowed], &str, &str); 11] = [
+        let rows: [(Who, Now, &[Allowed], &str, &str); 21] = [
             (Who::Person, Now::Site, ANY, "SSSS", "SSSS"),
             (Who::Person, Now::Private, ANY, "SSSS", "SSSS"),
             (Who::Person, Now::NoSite, ANY, "SSSS", "SSSS"),
@@ -209,10 +212,20 @@ pub(super) mod tests {
             (Who::Person, Now::NotKnown, ANY, "NNNN", "NNNN"),
             (Who::Chat, Now::NotKnown, ANY, "NNNN", "LLLL"),
             (Who::Chat, Now::Empty, ANY, "SSSS", "SSSS"),
-            (Who::Chat, Now::Private, ANY, "SSNN", "LLLL"),
+            (Who::Chat, Now::Private, ANY, "SSNN", "LSLL"),
             (Who::Chat, Now::Site, &[Redirect, ThisPage, ThisSite], "SSSS", "SSSS"),
             (Who::Chat, Now::Site, &[Nothing], "SSSA", "LSLL"),
             (Who::Chat, Now::NoSite, ANY, "SSNN", "LSLL"),
+            (Who::ReadsAlong, Now::Site, ANY, "SSSS", "SSSS"),
+            (Who::ReadsAlong, Now::Private, ANY, "SSSS", "SSSS"),
+            (Who::ReadsAlong, Now::NoSite, ANY, "SSSS", "SSSS"),
+            (Who::ReadsAlong, Now::Empty, ANY, "SSSS", "SSSS"),
+            (Who::ReadsAlong, Now::NotKnown, ANY, "NNNN", "LLLL"),
+            (Who::Neither, Now::Site, ANY, "NNNN", "SSSS"),
+            (Who::Neither, Now::Private, ANY, "NNNN", "SSSS"),
+            (Who::Neither, Now::NoSite, ANY, "NNNN", "SSSS"),
+            (Who::Neither, Now::Empty, ANY, "NNNN", "SSSS"),
+            (Who::Neither, Now::NotKnown, ANY, "NNNN", "LLLL"),
         ];
         let mut asked = 0;
         for (who, now, allowed, look, after) in rows {
@@ -232,7 +245,7 @@ pub(super) mod tests {
                 }
             }
         }
-        assert_eq!(asked, 2 * 2 * 5 * 4 * 4, "every combination once");
+        assert_eq!(asked, 4 * 2 * 5 * 4 * 4, "every combination once");
     }
 
     #[test]
@@ -277,7 +290,11 @@ pub(super) mod tests {
     #[test]
     fn a_chat_stays_where_it_was_let_stay_and_nowhere_else() {
         let rules = driving();
-        assert_eq!(letter(&rules, Moment::Look, DOCS), 'S', "open when agent mode was switched on");
+        assert_eq!(
+            letter(&rules, Moment::Look, DOCS),
+            'S',
+            "the first page it looks at after the switch"
+        );
         for same in [DOCS, "https://docs.example.org/a#part", "https://docs.example.org/a#"] {
             assert_eq!(letter(&rules, Moment::After, same), 'S', "{same}");
         }
@@ -297,13 +314,24 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn without_agent_mode_the_person_s_pages_are_theirs() {
+    fn without_agent_mode_a_chat_reads_along_or_gets_no_look() {
         let rules = ChatBrowser::new(AgentLimits::default());
-        assert_eq!(letter(&rules, Moment::Look, "http://127.0.0.1:9/a"), 'S');
-        assert_eq!(letter(&rules, Moment::After, "file:///x"), 'S');
-        rules.set_agent(true, AgentLimits::default());
-        rules.stop();
-        assert_eq!(letter(&rules, Moment::After, ELSEWHERE), 'S');
+        for begin in [
+            |_: &ChatBrowser| {},
+            |rules: &ChatBrowser| {
+                rules.set_agent(true, AgentLimits::default());
+                rules.stop();
+            },
+        ] {
+            begin(&rules);
+            for (reads_along, look) in [(false, 'N'), (true, 'S'), (false, 'N')] {
+                rules.set_read_along(reads_along);
+                for at in [DOCS, ELSEWHERE, "http://127.0.0.1:9/a", "file:///x"] {
+                    assert_eq!(letter(&rules, Moment::Look, at), look, "{at}, reads along: {reads_along}");
+                    assert_eq!(letter(&rules, Moment::After, at), 'S', "{at} stays open");
+                }
+            }
+        }
         let gone = judge_page(Some(&rules), Moment::After, Err("no answer"));
         assert!(
             matches!(&gone, PageAnswer::Leave(why) if why.contains("did not say where it is (no answer)")),

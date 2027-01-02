@@ -392,7 +392,7 @@ impl<'a> BrowserTools<'a> {
             looked => return looked,
         };
         let ask = Ask {
-            kind: AskKind::NewSite,
+            kind: AskKind::ReadPage,
             site: Some(url.site()),
             url: Some(url.as_str().to_string()),
             element: None,
@@ -404,7 +404,13 @@ impl<'a> BrowserTools<'a> {
             url: self.url_leaks(url.as_str()),
             ..Leaks::default()
         };
-        match self.ask(ask, &leaks) {
+        let decision = self.ask(ask, &leaks);
+        let outcome = match decision {
+            Decision::Deny => ActionOutcome::Denied,
+            Decision::AllowSite | Decision::Allow => ActionOutcome::Approved,
+        };
+        self.log(&AgentAction::Read, Some(url.site().to_string()), outcome, 0);
+        match decision {
             Decision::Deny => return Err(BrowserError::AskFirst(url)),
             Decision::AllowSite => self.env.control.allow_site(url.site()),
             Decision::Allow => self.env.control.let_stay(&url),

@@ -273,11 +273,8 @@ pub async fn browser_open_and_read(app: App, win: CurrentWindow, session_id: Str
     crate::error::lift(
         crate::runtime::spawn_blocking(move || {
             let owner = w.label().to_string();
-            let page = super::reader_page(&a, &owner)
-                .or_else(|| super::visible_page(&a, &owner))
-                .ok_or_else(|| "the browser could not be started".to_string())?;
-            debrief_ai::browser::PageDriver::navigate(&page, &u).map_err(err)?;
-            let capture = page.capture().map_err(err)?;
+            let page = super::visible_page(&a, &owner).ok_or_else(|| "the browser could not be started".to_string())?;
+            let capture = page.opened(&u).map_err(err)?;
             let title = capture.title.clone();
             h.attach(&owner, &chat, capture);
             crate::activity::domain_event("browser.openAndRead", None, &[("Site", u.site().as_str())]);
