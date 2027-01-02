@@ -66,7 +66,7 @@ fn repair_store(app: &App) -> Result<(), Cause> {
 
 /// Forgets the worker's crash history and starts it, waiting for it to answer. The supervisor lives in the shell, so this does
 /// not need the store (or anything the broken worker held) to work.
-fn restart_store_worker(worker: &debrief_store_client::StoreWorker) -> Result<(), Cause> {
+pub(crate) fn restart_store_worker(worker: &debrief_store_client::StoreWorker) -> Result<(), Cause> {
     worker.reset();
     worker.worker_status().map(|_| ()).map_err(|e| {
         if let StoreError::Busy(why) = e {
@@ -134,6 +134,14 @@ pub fn refresh_ai_engine(app: &App, status: &crate::ai::AiStatus) {
     h.ai(ai_health_of(status), status.reason.as_deref());
 }
 
+/// Why the worker failed. Nothing when it only may not start at this moment: that is no failure, and the next look asks again.
+fn why_it_failed(e: &StoreError) -> Option<(crate::engine::store_failure::StoreFailure, String)> {
+    match e {
+        StoreError::Busy(_) => None,
+        e => Some(crate::engine::classify_worker_failure(&e.to_string())),
+    }
+}
+
 /// One look at the supervisors: the store worker, and Pitwall for the AI assistant.
 fn probe(app: &App, health: &Health) {
     if let Some(worker) = app.state::<AppState>().performance.worker() {
@@ -154,13 +162,8 @@ fn probe(app: &App, health: &Health) {
             ),
             StoreProbe::Restart => {
                 // The crash ledger bounds this: after repeated crashes the supervisor quarantines the worker.
-                match worker.worker_status() {
-                    // It may not start at this moment, and the next look asks again.
-                    Ok(_) | Err(StoreError::Busy(_)) => {}
-                    Err(e) => {
-                        let (failure, detail) = crate::engine::classify_worker_failure(&e.to_string());
-                        health.store_failed(failure, &detail);
-                    }
+                if let Some((failure, detail)) = worker.worker_status().err().and_then(|e| why_it_failed(&e)) {
+                    health.store_failed(failure, &detail);
                 }
             }
         }
