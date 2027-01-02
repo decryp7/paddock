@@ -272,7 +272,7 @@ pub fn start(
             &app,
             crate::notify::NotificationKind::CrashDetected,
             !in_tray,
-            "Debrief did not close properly",
+            CUT_OFF,
             "Open Debrief to restore your last session.",
         );
     }
@@ -280,6 +280,9 @@ pub fn start(
     crate::startup_timings::mark(&app, Mark::SetupDone);
     Ok(app)
 }
+
+/// Debrief's own mark was still there. That is no crash for certain: a computer that shuts down may not wait until Debrief is done.
+pub(crate) const CUT_OFF: &str = "Debrief ended before it was done";
 
 /// Whether the first window stays hidden: at login, or because the person wants it so. Without a tray icon it is shown, because there would be no way back to it.
 fn starts_hidden(wants_tray: bool, tray_available: bool) -> bool {
@@ -297,10 +300,10 @@ pub(crate) fn session_notices(app: &App, previous_crash: bool, waiting: usize, s
             format!("session:crash:{}", run),
             NoticeSource::Session,
             NoticeSeverity::Warning,
-            "Debrief did not close properly",
+            CUT_OFF,
             NoticeScope::App,
         )
-        .body("Your last session can be restored; jobs that were running are listed as interrupted, with Retry.");
+        .body("A computer that shuts down can cause this too. Your work can be restored as it was saved last; jobs that were running are listed as interrupted, with Retry.");
         crate::notification_centre::post(app, None, n, None);
     } else if waiting > 0 {
         let n = NewNotice::new(
@@ -515,11 +518,7 @@ mod tests {
         )
         .unwrap();
         let (app, _) = started(&dir.0, Vec::new(), true);
-        assert!(
-            titles(&app).contains(&"Debrief did not close properly".to_string()),
-            "{:?}",
-            titles(&app)
-        );
+        assert!(titles(&app).contains(&CUT_OFF.to_string()), "{:?}", titles(&app));
         let offered = app.state::<Lifecycle>().session_path(MAIN).expect("a session to restore");
         let offered = debrief_core::project::ProjectFile::load(&offered).unwrap();
         assert_eq!(offered.store.as_deref().map(std::path::Path::new), Some(store.as_path()));
@@ -591,7 +590,7 @@ mod tests {
         stopped(&app);
         // The end waits two seconds for it, a slow disk may take longer.
         paddock_testkit::wait_until("the message to be written", || {
-            std::fs::read_to_string(&file).is_ok_and(|text| text.contains("Debrief did not close properly"))
+            std::fs::read_to_string(&file).is_ok_and(|text| text.contains(CUT_OFF))
         });
     }
 }
