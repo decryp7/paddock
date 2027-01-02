@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A message that only counts (roadmap 1115)
+
+- `paddock-health`: `NewNotice::counted(times, since)` says how often something happened since the last post. While nobody has read the message, a repeat only raises its number
+  (`Posted::silent`): the kit's message stays in the corner until somebody closes it, and the system tells of it once. Debrief had this in its own list, for a program that ends again and again.
+
 ### The plan is red for a project that nobody tests (roadmap 2076)
 
 - `./dev plan --ci` stops when a `[[project]]` of `docs/repo-graph.toml` has no CI job and doesn't say why (`no_job = "..."`), and when an app's contract gives CI nothing to run and
