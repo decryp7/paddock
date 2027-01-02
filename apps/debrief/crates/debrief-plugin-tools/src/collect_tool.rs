@@ -133,6 +133,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// The Cancel of the call reaches the collection: it ends, and leaves nothing in the folder.
+    #[test]
+    fn a_cancelled_call_ends_its_collection() {
+        struct Cancelled;
+        impl debrief_plugin_api::tools::Waiter for Cancelled {
+            fn cancelled(&self) -> bool {
+                true
+            }
+            fn waits_for(&self, _: Option<&str>) {}
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let tool = DiagnosticsTool::new(Arc::new(FakeRunner::new(|p, _| Err(CommandError::NotFound(p.into())))));
+        let tasks = Arc::new(Tasks::default());
+        let ctx = ToolCtx::new(None, tasks.clone()).with_waiter(Some(Arc::new(Cancelled)));
+        let plan = json!({ "name": "case", "eventLogs": [], "environment": false }).to_string();
+        let error = tool
+            .invoke("collect", json!({ "plan": plan, "outDir": dir.path() }), &ctx)
+            .unwrap_err();
+        assert!(error.to_string().contains("the collection was cancelled"), "{error:#}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert_eq!(tasks.0.lock().unwrap().last().unwrap(), "-collect");
+    }
+
     #[test]
     fn an_existing_bundle_is_replaced_only_when_confirmed() {
         use debrief_core::overwrite::FILE_EXISTS_SUFFIX;
