@@ -79,7 +79,7 @@ fn a_send_that_gets_its_place_just_before_the_clock_moves_leaves_the_next_one_to
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicUsize::new(0)),
     );
-    let (hold, count) = (held.clone(), holds.clone());
+    let (hold, count, seen) = (held.clone(), holds.clone(), holds.clone());
     let order = ipc::StallOrder {
         after_push: Box::new(move |clock| {
             if hold.load(Ordering::SeqCst) && clock.monotonic().is_zero() {
@@ -93,7 +93,12 @@ fn a_send_that_gets_its_place_just_before_the_clock_moves_leaves_the_next_one_to
             held.store(true, Ordering::SeqCst);
             let mut read = Vec::new();
             let mut some = [0u8; 4096];
-            while clock.pending() > 0 {
+            // Until the sender is held, not until nothing waits: between two sends nothing waits either.
+            while seen.load(Ordering::SeqCst) == 0 {
+                if clock.pending() == 0 {
+                    std::thread::yield_now();
+                    continue;
+                }
                 let n = peer.read(&mut some).expect("the owner has more to send");
                 assert!(n > 0, "the owner ended before its send got a place");
                 read.extend_from_slice(&some[..n]);
