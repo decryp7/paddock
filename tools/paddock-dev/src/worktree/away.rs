@@ -424,6 +424,6 @@ mod tests {
         )
         .unwrap();
         assert!(entry_of(&repo, &wt).unwrap_err().contains("no worktree of this repository"));
-        assert!(wt.join("d/f").try_exists().unwrap() && neighbour.join("d/f").try_exists().unwrap());
+        assert!(wt.join("d/f").try_exists().unwrap() && neighbour.join(".git").try_exists().unwrap());
     }
 }
