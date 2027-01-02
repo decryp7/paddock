@@ -494,6 +494,11 @@ pub(crate) fn run_wrapper_with_cargo(
     run_wrapper_args(f, home, &["hello"], extra_env, cargo)
 }
 
+/// Where `dev` looks for the kept compile cache in these tests: a folder that no machine has. Without the variable, and with an empty one too,
+/// it takes the machine's own `/sccache`, with a lock that real builds hold (ER-14).
+#[cfg(unix)]
+pub(crate) const NO_KEPT_CACHE: (&str, &str) = ("PADDOCK_SCCACHE_MOUNT", "/nonexistent/volume");
+
 /// [`run_wrapper_with_cargo`] with arguments of the test's own.
 #[cfg(unix)]
 fn run_wrapper_args(
@@ -516,6 +521,7 @@ fn run_wrapper_args(
         .env("CARGO_HOME", f.cargo_home.path())
         // The toolchain install lock lives in RUSTUP_HOME: never the user's.
         .env("RUSTUP_HOME", f.cargo_home.path().join("rustup"))
+        .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
         .env_remove("RUSTC")
         .env_remove("CARGO_BUILD_RUSTC")
         .env_remove("CARGO_TARGET_DIR")
@@ -530,6 +536,10 @@ fn run_wrapper_args(
         .env_remove("PADDOCK_DEV_SELFBUILD_CACHE");
     // The value `UNSET` removes the variable (a test of a variable the harness itself sets).
     for (k, v) in extra_env {
+        assert!(
+            *k != NO_KEPT_CACHE.0 || !(v.is_empty() || v == UNSET),
+            "{k} without a value is the machine's own /sccache: use NO_KEPT_CACHE"
+        );
         if v == UNSET {
             cmd.env_remove(k);
         } else {
@@ -1330,6 +1340,7 @@ fn on_a_ci_runner_the_tool_never_lives_on_the_kept_mount_and_an_explicit_home_st
             .env("CARGO_HOME", f.cargo_home.path())
             .env("RUSTC", &rustc)
             .env("GITHUB_ACTIONS", "true")
+            .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
             .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
             // The variable of the wrapper before ADR 0111: it names a mount that exists and is writable, and is now ignored.
             .env("PADDOCK_CI_MOUNT", &mount);
@@ -1520,6 +1531,7 @@ fn run_overlapping(rustcs: &[&str], expected: usize, shared_target: bool) -> (te
                 .env("CARGO_HOME", f.cargo_home.path())
                 .env("RUSTC", rustc)
                 .env("GITHUB_ACTIONS", "true")
+                .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
                 .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
                 .env("PADDOCK_DEV_HOME", mount.join("paddock-dev"))
                 .env("BARRIER", &barrier);
@@ -1641,6 +1653,7 @@ fn two_wrappers(one_hash: bool) {
             .env("CARGO_HOME", f.cargo_home.path())
             .env("RUSTC", &a)
             .env("GITHUB_ACTIONS", "true")
+            .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
             .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
             .env("PADDOCK_DEV_HOME", mount.join("paddock-dev"))
             .env(
@@ -1796,6 +1809,7 @@ fn a_ci_run_without_a_kept_mount_says_so() {
         .env("CARGO_HOME", f.cargo_home.path())
         .env("RUSTC", rustc)
         .env("GITHUB_ACTIONS", "true")
+        .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
         .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
         .env("PADDOCK_CI_MOUNT", scratch.path().join("missing"))
         .env_remove("PADDOCK_DEV_HOME")
@@ -3373,7 +3387,7 @@ fn a_self_build_shows_no_key_to_cargo() {
     let keys = || KEYS.map(|k| (k, format!("seen-{k}")));
     for (way, more, seen) in [
         ("with the compile cache", None, "wrapper=sccache"),
-        ("without it", Some(("PADDOCK_SCCACHE_MOUNT", String::new())), "wrapper=unset"),
+        ("without it", Some((NO_KEPT_CACHE.0, NO_KEPT_CACHE.1.to_string())), "wrapper=unset"),
         ("a fresh build", Some(("PADDOCK_DEV_FRESH", "1".to_string())), "wrapper=unset"),
     ] {
         let env: Vec<(&str, String)> = keys().into_iter().chain(more).collect();
@@ -3417,11 +3431,10 @@ fn the_compile_cache_does_not_change_the_hash() {
 #[cfg(unix)]
 #[test]
 fn an_explicit_wrapper_and_every_release_or_missing_volume_case_leave_the_build_as_it_was() {
-    let none = |s: &str| ("PADDOCK_SCCACHE_MOUNT", s.to_string());
     let cases: Vec<(&str, Vec<(&str, String)>)> = vec![
         ("explicit wrapper", vec![("RUSTC_WRAPPER", "/opt/my-wrapper".to_string())]),
         ("not a CI job", vec![("GITHUB_ACTIONS", "false".to_string())]),
-        ("no kept volume", vec![none("/nonexistent/volume")]),
+        ("no kept volume", vec![(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1.to_string())]),
         ("a release or rule 54 run", vec![("PADDOCK_DEV_DOWNLOAD", "0".to_string())]),
         ("a tag run", vec![("GITHUB_REF", "refs/tags/v1.2.3".to_string())]),
         ("a tag rehearsal", vec![("PADDOCK_TAG_REHEARSAL", "1".to_string())]),
