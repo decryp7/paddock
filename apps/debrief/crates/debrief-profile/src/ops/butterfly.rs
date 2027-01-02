@@ -3,10 +3,12 @@
 
 use crate::api::{Butterfly, ButterflyRequest, ButterflyRow, GroupBy};
 use crate::error::{ProfileError, Result};
+use crate::limits::lists::{CALLEES, CALLERS};
 use crate::model::{Profile, NONE};
 use crate::ops::common::{frame_dto, function_key, pct, pick_metric, values};
 use crate::ops::hotspots::{group, row};
 use crate::ops::tree::{CallTree, CompiledView};
+use paddock_limits::{Bounded, Cut, FieldPath, Order, SortKey};
 use rustc_hash::FxHashMap;
 
 pub fn butterfly(profile: &Profile, tree: &CallTree, view: &CompiledView, req: &ButterflyRequest) -> Result<Butterfly> {
@@ -59,7 +61,7 @@ pub fn butterfly(profile: &Profile, tree: &CallTree, view: &CompiledView, req: &
     let function = row(profile, &groups, g, k, tree.grand[k]);
     let whole = groups.total_of(g, k);
 
-    let mut caller_rows: Vec<ButterflyRow> = callers
+    let caller_rows: Vec<ButterflyRow> = callers
         .into_values()
         .map(|(f, v)| ButterflyRow {
             frame: f.map(|f| frame_dto(profile, f)),
@@ -67,7 +69,7 @@ pub fn butterfly(profile: &Profile, tree: &CallTree, view: &CompiledView, req: &
             values: values(&tree.metrics, &v),
         })
         .collect();
-    let mut callee_rows: Vec<ButterflyRow> = callees
+    let callee_rows: Vec<ButterflyRow> = callees
         .into_values()
         .map(|(f, v)| ButterflyRow {
             frame: Some(frame_dto(profile, f)),
@@ -84,14 +86,21 @@ pub fn butterfly(profile: &Profile, tree: &CallTree, view: &CompiledView, req: &
             na.cmp(nb)
         })
     };
-    caller_rows.sort_by(order);
-    callee_rows.sort_by(order);
-    caller_rows.truncate(req.limit);
-    callee_rows.truncate(req.limit);
+    let largest = |mut rows: Vec<ButterflyRow>, row, of| {
+        rows.sort_by(order);
+        let total = rows.len() as u64;
+        rows.truncate(req.limit);
+        let key = SortKey {
+            field: FieldPath::lit("pct"),
+            order: Order::Desc,
+        };
+        let cut = Cut::counted_top(row, FieldPath::lit(of), rows.len() as u64, total, key, 0);
+        Bounded::with(rows, cut)
+    };
     Ok(Butterfly {
         function,
-        callers: caller_rows,
-        callees: callee_rows,
+        callers: largest(caller_rows, &CALLERS, "callers"),
+        callees: largest(callee_rows, &CALLEES, "callees"),
         metric,
     })
 }
@@ -124,21 +133,31 @@ mod tests {
         assert_eq!(b.function.self_values[&MetricId::Samples], 3);
         let callers: Vec<(Option<&str>, u64)> = b
             .callers
+            .without_cuts("they are asked for below")
             .iter()
             .map(|r| (r.frame.as_ref().map(|f| f.name.as_str()), r.values[&MetricId::Samples]))
             .collect();
         assert_eq!(callers, [(Some("b"), 3), (Some("a"), 2), (None, 1)]);
-        assert_eq!(b.callers[0].pct, 50.0);
-        assert_eq!(b.callees.len(), 1);
-        assert_eq!(b.callees[0].frame.as_ref().unwrap().name, "wait");
+        let (callers, cuts) = b.callers.parts();
+        assert_eq!((callers[0].pct, cuts), (50.0, &[][..]));
+        let (callees, _) = b.callees.parts();
+        assert_eq!(callees.len(), 1);
+        assert_eq!(callees[0].frame.as_ref().unwrap().name, "wait");
         let mut bad = req.clone();
         bad.frame = 999;
         assert!(butterfly(&p, &t, &CompiledView::all(), &bad).is_err());
         let mut none = req.clone();
         none.metric = Some(MetricId::AllocBytes);
         assert!(butterfly(&p, &t, &CompiledView::all(), &none).is_err());
-        let one = ButterflyRequest { limit: 1, ..req };
-        assert_eq!(butterfly(&p, &t, &CompiledView::all(), &one).unwrap().callers.len(), 1);
+        let said = |limit| {
+            let b = butterfly(&p, &t, &CompiledView::all(), &ButterflyRequest { limit, ..req.clone() }).unwrap();
+            let (rows, cuts) = b.callers.into_parts();
+            (rows.len(), cuts.iter().map(Cut::describe).collect::<Vec<_>>())
+        };
+        assert_eq!(said(3), (3, vec![]));
+        let (rows, cuts) = said(2);
+        assert_eq!(rows, 2);
+        assert_eq!(cuts, ["callers: showing the top 2 by pct descending of 3 (profile.callers)"]);
     }
 
     #[test]

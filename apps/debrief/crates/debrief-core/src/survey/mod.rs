@@ -63,6 +63,8 @@ pub struct SurveyLimits {
     pub total: usize,
     pub groups: usize,
     pub time: Duration,
+    /// Files that one question to the store can name. A group with more is asked for in parts.
+    pub files_at_once: usize,
 }
 
 impl SurveyLimits {
@@ -76,6 +78,7 @@ impl SurveyLimits {
             per_group: req.max_events_per_group.unwrap_or(2_000).clamp(10, Self::MAX_PER_GROUP),
             total: req.max_events.unwrap_or(20_000).clamp(10, Self::MAX_TOTAL),
             groups: Self::GROUPS,
+            files_at_once: crate::query::MAX_QUERY_SOURCES,
             time: Duration::from_millis(req.max_millis.unwrap_or(5_000).clamp(100, Self::MAX_MILLIS)),
         }
     }

@@ -111,7 +111,7 @@ fn timings_at_fifty_thousand_entities() {
     ];
     for q in queries {
         let t = Instant::now();
-        std::hint::black_box(r.resolve(q, 5, None));
+        std::hint::black_box(r.resolve(q, None));
         let d = t.elapsed();
         worst = worst.max(d);
         total += d;

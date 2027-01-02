@@ -12,6 +12,7 @@ description = "Debrief profiling engine: the common profile model (CPU, allocati
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [dependencies]
+paddock-limits = { path = "../../../../crates/paddock-limits" }
 # The app-wide memory budget the open captures are kept within, and released from (MEM-2).
 debrief-budget = { path = "../debrief-budget" }
 log.workspace = true

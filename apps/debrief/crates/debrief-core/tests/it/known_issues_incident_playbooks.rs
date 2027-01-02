@@ -97,8 +97,7 @@ fn the_incident_summary_is_computed_by_the_engine_with_evidence() {
             text: KNOWLEDGE,
         }],
     )
-    .unwrap()
-    .matches;
+    .unwrap();
     let opts = IncidentOptions {
         id: "incident-1".into(),
         notes: "Customer reported failures at 09:35.".into(),
@@ -336,6 +335,19 @@ fn a_filter_step_reports_a_bad_query_and_counts_the_rows_of_a_table() {
     assert!(table.count.unwrap() >= 1 && table.sample_ids.is_empty(), "{table:?}");
 }
 
+/// A table that is shown in part says so.
+#[test]
+fn a_query_step_says_how_many_of_its_rows_are_shown() {
+    let s = store();
+    let rows = |n: usize| {
+        let ql = format!("| stats count() as n by @message | sort n desc | head {n}");
+        let r = run_step(s, &step("q", Action::Query { ql })).unwrap();
+        (r.rows.len(), r.summary)
+    };
+    assert_eq!(rows(20), (20, "The query returned 20 rows.".into()));
+    assert_eq!(rows(21), (20, "The query returned 21 rows. The first 20 are shown.".into()));
+}
+
 fn problem(name: &str, kind: debrief_core::ingest::ProblemKind, count: u64, detail: Option<&str>) -> debrief_core::ports::DiagnosticRow {
     debrief_core::ports::DiagnosticRow {
         source: None,
@@ -372,6 +384,148 @@ fn what_could_not_be_read_is_named_and_not_left_out() {
         (title.as_str(), detail.as_str()),
         ("Could not be read: import problems", "busy: reading in")
     );
+}
+
+/// What the report says that it lacks, as title and detail.
+fn missing(store: &dyn debrief_core::ports::Store, opts: IncidentOptions) -> Vec<(String, String)> {
+    let r = build_incident_report(store, &IncidentOptions { id: "i".into(), ..opts }).unwrap();
+    blocks(&r)
+        .into_iter()
+        .filter_map(|(section, b)| match b {
+            Block::Finding { title, detail, .. } if section == "Not in this report" => Some((title.clone(), detail.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
+    all.iter().map(|(a, b)| ((*a).into(), (*b).into())).collect()
+}
+
+/// 1115
+#[test]
+fn a_list_of_the_report_that_is_cut_says_how_many_there_are() {
+    use debrief_core::analysis::{Anomaly, AnomalyKind};
+    use debrief_core::ingest::ProblemKind;
+    use debrief_core::known_issues::{IssueMatch, IssueReport, KnownIssue, Matcher};
+    use debrief_core::ports::Bounded;
+    let empty = WorkspaceStore::new(Workspace::new(Profile::default_profile()).unwrap());
+    let moments = |n: i64| {
+        let mut wrapped = Delegating::new(&empty);
+        wrapped.anomalies = Some(Bounded::complete(
+            (0..n)
+                .map(|i| Anomaly {
+                    kind: AnomalyKind::Silence,
+                    instance: None,
+                    span: TimeSpan::holding(i, i),
+                    score: 1.0,
+                    message: format!("gap {i}"),
+                    sample_ids: vec![],
+                })
+                .collect(),
+        ));
+        missing(&wrapped, IncidentOptions::default())
+    };
+    assert_eq!(moments(20), []);
+    assert_eq!(
+        moments(21),
+        pairs(&[(
+            "Only partly shown: key moments",
+            "items: showing the first 20 of 21 (incident.moments)"
+        )])
+    );
+
+    let problems = |n: usize| {
+        let mut rows = vec![problem("x.log", ProblemKind::LineNotParsed, 1, None); n];
+        rows.push(problem("none.log", ProblemKind::LineNotParsed, 0, None));
+        missing(&Delegating::with_problems(&empty, Ok(rows)), IncidentOptions::default())
+    };
+    assert_eq!(problems(10), [], "a problem that never happened is not left out");
+    assert_eq!(
+        problems(11),
+        pairs(&[(
+            "Only partly shown: import problems",
+            "items: showing the first 10 of 11 (incident.problems)"
+        )])
+    );
+
+    let issues = |n: usize| {
+        let one = IssueMatch {
+            issue: KnownIssue {
+                id: "t".into(),
+                title: "T".into(),
+                matcher: Matcher::Query {
+                    ql: "level >= error".into(),
+                },
+                fix: "F".into(),
+                file: "a.md".into(),
+            },
+            origin: Origin::Rule,
+            query: "level >= error".into(),
+            count: 1,
+            sample_ids: vec![],
+        };
+        let issues = IssueReport {
+            matches: vec![one; n],
+            ..Default::default()
+        };
+        missing(
+            &empty,
+            IncidentOptions {
+                issues,
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(issues(10), []);
+    assert_eq!(
+        issues(11),
+        pairs(&[(
+            "Only partly shown: known issues",
+            "items: showing the first 10 of 11 (incident.issues)"
+        )])
+    );
+
+    let notes = |n: usize| {
+        missing(
+            &empty,
+            IncidentOptions {
+                notes: "é".repeat(n),
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(notes(65_536), []);
+    assert_eq!(
+        notes(65_537),
+        pairs(&[(
+            "Only partly shown: notes",
+            "characters: showing the first 65,536 of 65,537 (incident.notes)"
+        )])
+    );
+}
+
+/// 1115
+#[test]
+fn a_known_issue_that_nobody_looked_for_is_named_in_the_report() {
+    let hundred = "```known-issue\ntitle: T\npattern: zzz-no-such-text-zzz\nfix: y\n```\n".repeat(100);
+    let files = [("orders.md", KNOWLEDGE), ("a.md", &hundred), ("b.md", &hundred)].map(|(name, text)| KnowledgeText { name, text });
+    let issues = match_known_issues(store(), &files).unwrap();
+    assert_eq!((issues.truncated, issues.warnings.len()), (3, 2), "{:?}", issues.warnings);
+    let warnings = issues.warnings.clone();
+    let said = missing(
+        store(),
+        IncidentOptions {
+            issues,
+            ..Default::default()
+        },
+    );
+    let mut wanted = pairs(&[(
+        "Not looked for: 3 known issues",
+        "Your knowledge files name more than 200 known issues. Only the first ones are looked for.",
+    )]);
+    wanted.extend(warnings.into_iter().map(|why| ("A known issue could not be used".into(), why)));
+    assert_eq!(said, wanted);
 }
 
 #[test]

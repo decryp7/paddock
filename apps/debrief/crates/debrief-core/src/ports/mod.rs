@@ -51,8 +51,8 @@ pub use paddock_limits::{Bounded, Cut, Page, Total};
 use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
-    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
+    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, LastWordsRequest, MomentRequest, MomentSummary,
+    ParsePreview, ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
 };
 use crate::batch::{EventBatch, EventId, SourceId};
 use crate::exceptions::ExceptionGroup;
@@ -251,7 +251,8 @@ pub trait Analysis: Send + Sync {
     fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>>;
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>>;
     /// The instances whose last events hold a fatal event or an exception, whatever came of them: live tail judges that itself.
-    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>>;
+    /// Each end names the file it stands in.
+    fn last_words(&self, req: &LastWordsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>>;
     fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>>;
     /// Every event (whatever the query) whose field equals the value, in time order.
     fn correlate(&self, req: &CorrelateRequest) -> StoreResult<AnalysisRun<Bounded<Vec<EventId>>>>;

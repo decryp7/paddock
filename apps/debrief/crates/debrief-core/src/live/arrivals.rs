@@ -16,7 +16,7 @@
 //! window, an end that is written then is found only once the old time is reached.
 
 use super::Moment;
-use crate::api::SourceInfo;
+use crate::api::{LogLook, SourceInfo};
 use crate::ports::{WhoWrote, Wrote};
 use crate::query::MAX_QUERY_SOURCES;
 use crate::time_span::TimeSpan;
@@ -66,13 +66,6 @@ pub(super) struct Logs {
 
 /// The logs that have new lines, each with the time from which on a look reads it.
 pub(super) type Asked = BTreeMap<String, i64>;
-
-/// Which lines to read: a range of time in the sources with these ids.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Question {
-    pub span: TimeSpan,
-    pub sources: Vec<u32>,
-}
 
 /// The name of a source's logical log: rolled files of one log are one log here.
 pub(super) fn log_of(source: &SourceInfo) -> String {
@@ -148,7 +141,7 @@ impl Logs {
     }
 
     /// What to ask for the lines of a log, from a time on (none: from its beginning).
-    pub(super) fn question(&self, log: &str, from: Option<i64>, sources: &[SourceInfo]) -> Question {
+    pub(super) fn question(&self, log: &str, from: Option<i64>, sources: &[SourceInfo]) -> LogLook {
         let newest = self.logs.get(log).map_or(i64::MAX, |l| l.newest);
         let mut of: Vec<(i64, u32)> = sources
             .iter()
@@ -158,7 +151,8 @@ impl Logs {
         // A question can't name more than that: then the newest ones.
         of.sort_unstable();
         let old = of.len().saturating_sub(MAX_QUERY_SOURCES);
-        Question {
+        LogLook {
+            instances: Vec::new(),
             span: from.map_or(TimeSpan::up_to(newest), |from| TimeSpan::holding(from, newest)),
             sources: of.split_off(old).into_iter().map(|(_, id)| id).collect(),
         }
@@ -564,9 +558,10 @@ pub(super) mod tests {
         assert_eq!(asked, Asked::from([("a.log".to_string(), 1_900)]));
         assert_eq!(
             next.question("a.log", Some(1_900), &more),
-            Question {
+            LogLook {
                 span: TimeSpan::holding(1_900, 2_000),
-                sources: vec![0]
+                sources: vec![0],
+                instances: vec![]
             }
         );
         assert!(logs.go_on(&later, 100).1.is_empty());

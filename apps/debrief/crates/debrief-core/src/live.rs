@@ -25,7 +25,7 @@
 
 use crate::analysis::util::{fmt_clock, fmt_duration};
 use crate::analysis::{Anomaly, AnomalyKind, LastWords, SAME_END};
-use crate::api::{QueryRequest, Severity, SourceInfo};
+use crate::api::{LastWordsRequest, LogLook, QueryRequest, Severity, SourceInfo};
 use crate::batch::SourceId;
 use crate::ports::{
     Analysis, Ingest, Profiles, Query as QueryPort, ReadQuery, ReadReply, StoreResult, Tail, TailAppend, TailFile, TailRead, WhoWrote,
@@ -38,7 +38,7 @@ use crate::workspace::{
     TailOptions, TailReport, TailStatus, TailTotals, WatchMode, UNWATCHED,
 };
 use anyhow::{anyhow, Result};
-use arrivals::{log_of, Arrivals, Logs, Question, Silent};
+use arrivals::{log_of, Arrivals, Logs, Silent};
 use endings::{End, Endings, Told};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
@@ -206,15 +206,12 @@ fn first_events(store: &(impl LivePorts + ?Sized), span: TimeSpan, groups: Vec<S
     store.read(&ReadQuery::first(query, limit))
 }
 
-fn last_words(store: &(impl LivePorts + ?Sized), question: Question, groups: Vec<String>) -> StoreResult<Vec<LastWords>> {
-    let found = store.last_words(&QueryRequest {
-        query: Query {
-            time: Times::During(question.span),
-            sources: question.sources,
-            groups,
-            ..Query::default()
-        },
-    })?;
+/// All of them in one question, however many logs were written to.
+fn last_words(store: &(impl LivePorts + ?Sized), logs: Vec<LogLook>) -> StoreResult<Vec<LastWords>> {
+    if logs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found = store.last_words(&LastWordsRequest { logs })?;
     let (ends, cuts) = found.result.into_parts();
     for cut in cuts {
         log::warn!("live alerts: not every end of a program is looked at; {}", cut.describe());
@@ -814,17 +811,21 @@ impl LiveSession {
             Some(s) => Ok((End::of(&w, &log_of(s), s.offset_ms), w)),
             None => Err(anyhow!("the store read a log again in the meantime")),
         };
-        let mut found = Vec::new();
-        for (log, from) in &asked {
-            let question = next.logs.question(log, Some(*from), sources);
-            // per-item: one question for each log that was written to; the times of two logs say nothing of each other.
-            found.extend(last_words(store, question, vec![])?);
-        }
+        let logs = asked.iter().map(|(log, from)| next.logs.question(log, Some(*from), sources));
+        let found = last_words(store, logs.collect())?;
         next.take(now, &asked, found.into_iter().map(named).collect::<Result<_>>()?);
-        for (end, w) in next.falling_silent(&self.arrivals, now) {
-            // per-item: an instance falls silent once. How long it was ever silent before, only its whole log knows.
-            let whole = last_words(store, next.logs.question(&end.log, None, sources), vec![w.instance])?;
-            let mut whole: BTreeMap<End, LastWords> = whole.into_iter().map(named).collect::<Result<_>>()?;
+        // How long an instance was ever silent before, only its whole log knows.
+        let silent = next.falling_silent(&self.arrivals, now);
+        let mut whole: BTreeMap<&str, LogLook> = BTreeMap::new();
+        for (end, w) in &silent {
+            let log = whole.entry(&end.log).or_insert_with(|| next.logs.question(&end.log, None, sources));
+            if !log.instances.contains(&w.instance) {
+                log.instances.push(w.instance.clone());
+            }
+        }
+        let whole = last_words(store, whole.into_values().collect())?;
+        let mut whole: BTreeMap<End, LastWords> = whole.into_iter().map(named).collect::<Result<_>>()?;
+        for (end, _) in silent {
             let words = whole.remove(&end);
             next.answer(end, words);
         }

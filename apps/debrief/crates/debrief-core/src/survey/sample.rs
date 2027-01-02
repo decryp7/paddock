@@ -37,10 +37,45 @@ pub struct Sampled {
     pub truncated: bool,
 }
 
+struct File {
+    id: u32,
+    events: usize,
+    from: Option<i64>,
+}
+
+/// As many files as one question can name, and how many events they have.
+struct Part {
+    sources: Vec<u32>,
+    events: usize,
+}
+
+/// The files by the time in which they begin, in parts of `most`: so a place in the group is about as far on in its time.
+fn in_parts(mut files: Vec<File>, most: usize) -> Vec<Part> {
+    files.sort_by_key(|f| (f.from, f.id));
+    let parts = files.chunks(most.max(1));
+    parts
+        .map(|files| Part {
+            sources: files.iter().map(|f| f.id).collect(),
+            events: files.iter().map(|f| f.events).sum(),
+        })
+        .collect()
+}
+
+/// The part in which the event at `place` of the group stands, and its place in there.
+fn part_at(parts: &[Part], mut place: usize) -> Option<(&Part, usize)> {
+    for part in parts {
+        if place < part.events {
+            return Some((part, place));
+        }
+        place -= part.events;
+    }
+    None
+}
+
 struct GroupAcc {
     importer: String,
     name: String,
-    ids: Vec<u32>,
+    files: Vec<File>,
     events: usize,
     from: Option<i64>,
     to: Option<i64>,
@@ -58,12 +93,16 @@ pub(super) fn collect<S: SurveyStore + ?Sized>(
         let g = by_key.entry((s.importer.clone(), s.group.clone())).or_insert_with(|| GroupAcc {
             importer: s.importer.clone(),
             name: s.group.clone(),
-            ids: Vec::new(),
+            files: Vec::new(),
             events: 0,
             from: None,
             to: None,
         });
-        g.ids.push(s.id);
+        g.files.push(File {
+            id: s.id,
+            events: s.records,
+            from: s.from,
+        });
         g.events += s.records;
         g.from = min_opt(g.from, s.from);
         g.to = max_opt(g.to, s.to);
@@ -85,15 +124,17 @@ pub(super) fn collect<S: SurveyStore + ?Sized>(
         }
         let want = if out.truncated { 0 } else { limits.per_group.min(remaining) };
         let before = out.events.len();
+        let files = acc.files.len();
         if want > 0 {
-            read_group(store, &acc.ids, acc.events, want, index, &mut out.events, control)?;
+            let parts = in_parts(acc.files, limits.files_at_once);
+            read_group(store, &parts, acc.events, want, index, &mut out.events, control)?;
         }
         let sampled = out.events.len() - before;
         out.groups.push(SourceGroup {
             id: format!("{}:{}", acc.importer, acc.name),
             importer: acc.importer,
             name: acc.name,
-            files: acc.ids.len(),
+            files,
             events: acc.events,
             sampled,
             from: acc.from,
@@ -106,17 +147,13 @@ pub(super) fn collect<S: SurveyStore + ?Sized>(
 
 fn read_group<S: SurveyStore + ?Sized>(
     store: &S,
-    ids: &[u32],
+    parts: &[Part],
     events: usize,
     want: usize,
     group: usize,
     out: &mut Vec<Sample>,
     control: &SurveyControl,
 ) -> Result<(), SurveyError> {
-    let query = Query {
-        sources: ids.iter().copied().take(crate::query::MAX_QUERY_SOURCES).collect(),
-        ..Query::default()
-    };
     let slices = if events <= want { 1 } else { SLICES };
     let base = want / slices;
     for i in 0..slices {
@@ -125,7 +162,14 @@ fn read_group<S: SurveyStore + ?Sized>(
         let mut taken = 0;
         let per_slice = base + usize::from(i < want % slices);
         while taken < per_slice {
-            let req = ReadQuery::first(query.clone(), (per_slice - taken).min(PAGE)).from_place((offset + taken) as u64);
+            let Some((part, place)) = part_at(parts, offset + taken) else {
+                break;
+            };
+            let query = Query {
+                sources: part.sources.clone(),
+                ..Query::default()
+            };
+            let req = ReadQuery::first(query, (per_slice - taken).min(PAGE)).from_place(place as u64);
             let page = store.read(&req).map_err(|e| SurveyError::Invalid(format!("{e:#}")))?;
             if page.rows.is_empty() {
                 break;

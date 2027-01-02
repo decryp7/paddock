@@ -1505,6 +1505,7 @@ dependencies = [
  "debrief-budget",
  "debrief-dump",
  "debrief-symbols",
+ "paddock-limits",
  "postcard",
  "proptest",
  "serde",
@@ -1968,6 +1969,7 @@ version = "0.1.0"
 dependencies = [
  "debrief-budget",
  "log",
+ "paddock-limits",
  "postcard",
  "proptest",
  "regex",

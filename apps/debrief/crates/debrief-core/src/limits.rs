@@ -114,6 +114,8 @@ rows! {
     LANE_SOURCES: First = "timeline.sources", 16;
     /// Marks on the history of the first page.
     HOME_MARKS: First = "home.marks", crate::home::MAX_HOME_MARKS as u64;
+    /// Anomalies marked on the history of the first page, those with the highest score.
+    HOME_ANOMALIES: TopBy = "home.anomalies", crate::home::MAX_HOME_MARKS as u64;
     /// Fields that the store's page lists, those of the most events.
     STORE_FIELDS: TopBy = "store.fields", 2_000;
     /// Fields that the store keeps numbers of, in each of its files.
@@ -150,6 +152,32 @@ rows! {
     OFFSET_EVENTS: First = "offsets.events", 5_000_000;
     /// Ids that are compared to suggest clock offsets.
     OFFSET_IDS: Maybe = "offsets.ids", 500_000;
+    /// Values that a person's words can mean, the best matches; a question can ask for fewer.
+    FOUND_VALUES: TopBy = "find.values", crate::find::MAX_VALUES as u64;
+    /// Events around the time of a screenshot that are compared with it, the earliest ones.
+    RELATED_NEAR: First = "related.near", 2_000;
+    /// Events with one of the words of a screenshot that are compared with it, the earliest ones.
+    RELATED_FOUND: First = "related.found", 200;
+    /// Words of a screenshot that are searched for, the strongest ones.
+    RELATED_WORDS: First = "related.words", 12;
+    /// Events linked to a screenshot, the best matches; a question can ask for fewer.
+    RELATED_LINKS: TopBy = "related.links", 100;
+    /// Alerts or annotations that a tile of a dashboard shows; the tile can ask for fewer.
+    TILE_ITEMS: First = "tiles.items", 200;
+    /// Rows that a tile of a dashboard shows; the tile can ask for fewer.
+    TILE_ROWS: First = "tiles.rows", crate::dashboard::MAX_TABLE_ROWS as u64;
+    /// What plugins found in a range of time, the earliest first.
+    ANNOTATIONS: First = "annotations.found", 20_000;
+    /// Key moments in an incident report, in the order of time.
+    INCIDENT_MOMENTS: First = "incident.moments", 20;
+    /// Import problems in an incident report; a question can ask for fewer.
+    INCIDENT_PROBLEMS: First = "incident.problems", 20;
+    /// Known issues in an incident report; a question can ask for fewer.
+    INCIDENT_ISSUES: First = "incident.issues", 20;
+    /// Known issues in an incident report that could not be used.
+    INCIDENT_WARNINGS: First = "incident.warnings", 20;
+    /// Characters of the notes in an incident report.
+    INCIDENT_NOTES: First = "incident.notes", 65_536;
 }
 
 /// Makes every row known to what reads answers from another process: then an unknown name in such an answer can't keep out one of
@@ -165,6 +193,15 @@ pub const fn highest(name: &'static str) -> SortKey {
         field: FieldPath::lit(name),
         order: Order::Desc,
     }
+}
+
+/// The first `most` items of `list`, and why the others are missing: what it says already, and that it was cut here.
+pub fn shorter<T>(list: Bounded<Vec<T>>, most: usize, row: &CutRow<First>, of: FieldPath) -> Bounded<Vec<T>> {
+    let (mut items, cuts) = list.into_parts();
+    let all = items.len() as u64;
+    items.truncate(most);
+    let list = Bounded::counted(items, all, row, of);
+    cuts.into_iter().fold(list, |list, cut| list.and(Some(cut)))
 }
 
 /// How many items there are, the ones left out included. [`Total::AtLeast`]: nobody counted them all.
