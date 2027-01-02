@@ -9,6 +9,7 @@
 //! `names_remove_alias`; `find_values` (in `search_everything`) answers through [`WindowNames::search`].
 
 use crate::app::App;
+use crate::config_store;
 use crate::engine::StoreId;
 use crate::error::{CmdError, ErrorCode};
 use crate::jobs::queue::JobEnd;
@@ -17,7 +18,7 @@ use crate::windows::{CurrentWindow, WindowState, Windows};
 use crate::CmdResult;
 use debrief_core::catalogue::CatalogueStatusRequest;
 use debrief_core::find::Resolved;
-use debrief_core::names::book::{NameBook, UserFact, MAX_TERM_CHARS};
+use debrief_core::names::book::{BookFile, NameBook, UserFact, MAX_FACTS, MAX_TERM_CHARS};
 use debrief_core::names::{Names, RebuildControl, RebuildEnd, RebuildPhase, RebuildProgress};
 use debrief_core::ports::Store;
 use debrief_core::search_all::SearchSource;
@@ -71,7 +72,8 @@ pub enum RebuildOutcome {
 #[derive(Default)]
 struct Inner {
     names: Arc<Names>,
-    file: Option<PathBuf>,
+    /// The one that the book was read from: it doesn't write over what it could not read.
+    file: Option<BookFile>,
     /// The workspace version of the table now in use.
     built_for: Mutex<Option<Version>>,
     /// Requests that found a rebuild queued and left it to that job, since the last job ended (the job's log line says).
@@ -104,16 +106,17 @@ fn job_phase(p: RebuildProgress) -> (&'static str, PhaseScale, u64, u64) {
 }
 
 impl WindowNames {
-    /// The layer with its book read from `file` (a missing or damaged file gives an empty book and a log line).
+    /// The layer with its book read from `file` (one that can't be used gives an empty book, the user is told once, and each [`save`](Self::save)
+    /// says why it stays as it is).
     pub fn open(file: Option<PathBuf>) -> WindowNames {
         let names = Arc::new(Names::default());
-        if let Some(f) = &file {
-            let (book, note) = NameBook::load(f);
-            if let Some(n) = note {
-                log::warn!("{n}");
-            }
+        let file = file.map(|path| {
+            let file = BookFile::new(&path);
+            let (book, problem) = file.load();
+            config_store::note(&path, problem.as_ref());
             names.set_book(book);
-        }
+            file
+        });
         WindowNames(Arc::new(Inner {
             names,
             file,
@@ -125,18 +128,16 @@ impl WindowNames {
         &self.0.names
     }
 
-    /// Writes the book (user corrections and old AI aliases). A failure is logged: the session keeps working.
-    pub fn save(&self) {
-        let Some(file) = &self.0.file else { return };
-        if let Some(dir) = file.parent() {
-            if let Err(e) = std::fs::create_dir_all(dir) {
-                log::warn!("the name book folder cannot be created: {e}");
-                return;
-            }
-        }
-        if let Err(e) = self.0.names.read(|b, _| b.save(file)) {
-            log::warn!("the name book cannot be saved: {e}");
-        }
+    /// Writes the book (user corrections and old AI aliases). What the user has to know of it: that it was not saved and why, or that the
+    /// book is almost full. The session keeps working either way.
+    #[must_use]
+    pub fn save(&self) -> Option<String> {
+        self.0.names.read(|b, _| {
+            let saved = self.0.file.as_ref().map_or(Ok(()), |file| file.save(b));
+            let Err(why) = saved else { return b.limit() };
+            log::warn!("the name book cannot be saved: {why}");
+            Some(format!("This counts until you close Debrief, because it could not be saved: {why}"))
+        })
     }
 
     /// Whether the table matches the workspace (one cheap summary call; nothing is rebuilt).
@@ -607,6 +608,8 @@ pub struct RemoveAlias {
 #[serde(rename_all = "camelCase")]
 pub struct FactReply {
     pub fact: Option<u64>,
+    /// What the user has to know of the save.
+    pub note: Option<String>,
 }
 
 /// What `names_undo` took back.
@@ -614,6 +617,8 @@ pub struct FactReply {
 #[serde(rename_all = "camelCase")]
 pub struct UndoReply {
     pub undone: Option<UserFact>,
+    /// What the user has to know of the save.
+    pub note: Option<String>,
 }
 
 /// What `names_remove_alias` did.
@@ -621,6 +626,8 @@ pub struct UndoReply {
 #[serde(rename_all = "camelCase")]
 pub struct RemovedReply {
     pub removed: bool,
+    /// What the user has to know of the save.
+    pub note: Option<String>,
 }
 
 fn invalid(message: impl Into<String>) -> CmdError {
@@ -660,9 +667,17 @@ fn feedback(
 ) -> CmdResult<FactReply> {
     let text = phrase("the words", &request.text)?;
     let group = known_group(state.names.names(), &request.group)?;
-    let fact = state.names.names().write(|b| apply(b, &text, &group, request.global));
-    state.names.save();
-    Ok(FactReply { fact })
+    let (fact, full) = state.names.names().write(|b| {
+        let fact = apply(b, &text, &group, request.global);
+        (fact, b.facts().len() >= MAX_FACTS)
+    });
+    let note = state.names.save();
+    match (fact, full) {
+        (None, true) => Err(invalid(format!(
+            "Debrief keeps at most {MAX_FACTS} corrections of names, and has that many. Undo the latest one, then try again"
+        ))),
+        _ => Ok(FactReply { fact, note }),
+    }
 }
 
 /// "Yes, that is what I meant": the words now mean the entity (outranks everything, including the AI's aliases).
@@ -678,8 +693,8 @@ pub async fn names_reject(state: CurrentWindow, request: NameFeedback) -> CmdRes
 /// Takes back the user's latest correction.
 pub async fn names_undo(state: CurrentWindow) -> CmdResult<UndoReply> {
     let undone = state.names.names().write(NameBook::undo);
-    state.names.save();
-    Ok(UndoReply { undone })
+    let note = state.names.save();
+    Ok(UndoReply { undone, note })
 }
 
 /// Removes an AI-suggested alias (it is not suggested again by the same model).
@@ -687,10 +702,8 @@ pub async fn names_remove_alias(state: CurrentWindow, request: RemoveAlias) -> C
     let alias = phrase("the alias", &request.alias)?;
     let group = known_group(state.names.names(), &request.group)?;
     let removed = state.names.names().write(|b| b.remove_ai_alias(&group, &alias));
-    if removed {
-        state.names.save();
-    }
-    Ok(RemovedReply { removed })
+    let note = removed.then(|| state.names.save()).flatten();
+    Ok(RemovedReply { removed, note })
 }
 
 #[cfg(test)]
@@ -730,7 +743,7 @@ mod tests {
             .names()
             .write(|b| b.accept("gfx", "executable|graphic builder", false))
             .is_some());
-        win.save();
+        assert_eq!(win.save(), None);
         let again = WindowNames::open(Some(file.clone()));
         assert_eq!(again.names().read(|b, _| b.facts().len()), 1);
         // A damaged file gives an empty book, not a failure.
@@ -739,7 +752,56 @@ mod tests {
         // A missing file and no file at all too.
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(WindowNames::open(Some(file)).names().read(|b, _| b.groups().len()), 0);
-        WindowNames::open(None).save();
+        assert_eq!(WindowNames::open(None).save(), None);
+    }
+
+    #[test]
+    fn a_full_book_refuses_a_correction_and_says_so() {
+        let dir = temp("full");
+        let file = dir.join(BOOK_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let fact = |id| format!(r#"{{"id":{id},"kind":{{"kind":"merge","a":"x","b":"x"}},"global":false}}"#);
+        let facts: Vec<String> = (0..MAX_FACTS).map(fact).collect();
+        let facts = facts.join(",");
+        let book = format!(r#"{{"version":1,"base":[],"ai":{{}},"removedAi":[],"facts":[{facts}],"nextId":{MAX_FACTS}}}"#);
+        std::fs::write(&file, book).unwrap();
+        let mut state = crate::windows::tests::window_state("names-full", debrief_core::PluginRegistry::new());
+        state.names = WindowNames::open(Some(file));
+        with_group(&state.names, "graphicbuilder.exe", 9);
+        let request = NameFeedback {
+            text: "gfx".into(),
+            group: "executable|graphic builder".into(),
+            global: false,
+        };
+        let why = feedback(&state, &request, NameBook::accept).unwrap_err();
+        assert!(why.to_string().contains("at most 10000 corrections"), "{why}");
+    }
+
+    #[test]
+    fn a_book_that_cannot_be_read_stays_and_each_correction_says_that_it_was_not_saved() {
+        let dir = temp("unreadable");
+        let file = dir.join(BOOK_FILE);
+        // A folder in its place can't be read on any system.
+        std::fs::create_dir_all(&file).unwrap();
+        let win = WindowNames::open(Some(file.clone()));
+        let told: Vec<_> = config_store::take_troubles(&dir).into_iter().map(|t| t.path).collect();
+        assert_eq!(told, std::slice::from_ref(&file), "the user is told at the start");
+        with_group(&win, "graphicbuilder.exe", 9);
+        let term = |t: &str| win.names().write(|b| b.accept(t, "executable|graphic builder", false)).unwrap();
+        term("gfx");
+        let note = win.save().unwrap();
+        assert!(
+            note.contains("until you close Debrief") && note.contains("could not be read"),
+            "{note}"
+        );
+        // The file is back, and holds what this window never read.
+        std::fs::remove_dir(&file).unwrap();
+        let other = WindowNames::open(Some(file.clone()));
+        assert_eq!(other.save(), None);
+        let before = std::fs::read(&file).unwrap();
+        term("builder");
+        assert!(win.save().unwrap().contains("could not be saved"));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
     }
 
     #[test]

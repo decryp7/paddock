@@ -772,13 +772,15 @@ fn timespan_ms(s: &str) -> Option<f64> {
 /// Outlines a generated badge can use.
 pub const BADGE_SHAPES: &[&str] = &["circle", "square", "diamond", "hexagon"];
 
-fn is_badge(b: &str) -> bool {
+/// Whether a text can be the letters of a marker.
+pub fn is_badge(b: &str) -> bool {
     let b = b.trim();
     let n = b.chars().count();
     (1..=3).contains(&n) && b.chars().all(|c| !c.is_control() && !c.is_whitespace())
 }
 
-fn is_hex_color(c: &str) -> bool {
+/// Whether a text is a colour: `#RGB` or `#RRGGBB`.
+pub fn is_hex_color(c: &str) -> bool {
     c.strip_prefix('#')
         .is_some_and(|h| matches!(h.len(), 3 | 6) && h.chars().all(|ch| ch.is_ascii_hexdigit()))
 }

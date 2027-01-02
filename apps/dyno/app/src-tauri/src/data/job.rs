@@ -488,7 +488,7 @@ mod tests {
         for _ in 0..3 {
             let begun = told(&stage, begins(&stage)).unwrap();
             assert!(brought(told(&stage, begun.ends)).unwrap().is_ok());
-            stage.cx.run_until_parked();
+            stage.rests();
             assert!(!is_told());
         }
         let shared = stage.agent.shared();

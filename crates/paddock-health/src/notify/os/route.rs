@@ -3,7 +3,7 @@
 //! runs in the shell (rule 19: never through the service that is down), anything else goes to the window or to the app's
 //! own handler for that kind of action.
 
-use super::toast::Slot;
+use super::toast::{Slot, Tag};
 use crate::model::is_service_id;
 use crate::notify::centre::{Notice, NoticeAction, NoticeId};
 
@@ -27,10 +27,11 @@ impl Target {
 }
 
 /// A click reported by the OS.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Click {
-    /// The message the toast was about.
-    pub notice: NoticeId,
+    /// The message the toast was about, as the OS got it. A toast may be older than this run of the app, and its number may belong to another
+    /// message by now: act only when [`Tag::of`] the message is equal.
+    pub tag: Tag,
     /// What was clicked.
     pub target: Target,
 }

@@ -505,6 +505,7 @@ impl AgentLink {
                 // On a worker, never the caller's thread or the owner's: the hook may open System Settings or wait on
                 // systemctl (ER-17). The link looks at the world only after it; a panicking hook still lets it begin.
                 let events = self.events.clone();
+                // thread: the link hears the end as an event.
                 let worker = std::thread::Builder::new().name("dyno-before-first".into()).spawn(move || {
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(hook)).is_err() {
                         log::error!("The work before the agent link's first look panicked; the link starts without it");
@@ -725,6 +726,7 @@ impl AgentLink {
             return;
         }
         let me = self.clone();
+        // thread: it asks the agent for what it sends later; no window waits for the thread.
         let spawned = std::thread::Builder::new()
             .name("dyno-detail".into())
             .spawn(move || me.subscribe_until_nothing_is_due());

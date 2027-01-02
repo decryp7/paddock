@@ -53,8 +53,8 @@ impl Matcher {
         match self {
             Matcher::Query { ql } => ql.trim().to_string(),
             Matcher::Pattern { pattern } => {
-                let q = pattern.replace('\\', "\\\\").replace('"', "\\\"");
-                format!("@message ~ \"{q}\" or @exception ~ \"{q}\"")
+                let q = crate::ql::write::quote(pattern);
+                format!("@message ~ {q} or @exception ~ {q}")
             }
         }
     }

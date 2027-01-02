@@ -13,6 +13,7 @@ use debrief_agent::run::{is_run_name, list_runs, read_manifest, RunManifest, Run
 use debrief_agent::schema::{schema, AgentSchema};
 use debrief_agent::{AgentConfig, AgentConfigFile, Issue};
 use debrief_core::overwrite::check_overwrite;
+use paddock_env::{there, There};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -67,10 +68,23 @@ fn base_of(path: &Path) -> &Path {
     path.parent().unwrap_or(Path::new("."))
 }
 
+/// Whether the file is there. Not being able to look is an error, never "no".
+fn is_there(path: &Path) -> CmdResult<bool> {
+    match there(path.metadata()) {
+        There::Yes(_) => Ok(true),
+        There::No => Ok(false),
+        There::NotKnown(e) => Err(unread(path, &e.to_string())),
+    }
+}
+
+fn unread(path: &Path, why: &str) -> crate::CmdError {
+    format!("cannot read {}: {why}. Check its rights, or choose another file", path.display()).into()
+}
+
 pub fn load_doc(path: Option<&str>, dirs: &Dirs) -> CmdResult<AgentConfigDoc> {
     let path = resolve_path(path, dirs)?;
     let path_s = path.to_string_lossy().into_owned();
-    if !path.exists() {
+    if !is_there(&path)? {
         return Ok(AgentConfigDoc {
             path: path_s,
             exists: false,
@@ -129,22 +143,32 @@ fn fresh_text(config: &AgentConfigFile) -> CmdResult<String> {
     Ok(format!("{header}{}", config.to_toml()?))
 }
 
-/// The text of the file being replaced; `None` when there is none, or it is too large or not
-/// text (it is then replaced by a fresh document).
+/// The text of the file being replaced; `None` when there is none, or it is not text (it is then replaced by a fresh document, because
+/// it was no configuration). One that can't be read or is too large is never replaced: nobody knows what it holds.
 fn existing_text(path: &Path) -> CmdResult<Option<String>> {
-    if !std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_CONFIG_BYTES) {
-        return Ok(None);
+    use std::io::Read as _;
+    let file = match there(std::fs::File::open(path)) {
+        There::Yes(file) => file,
+        There::No => return Ok(None),
+        There::NotKnown(e) => return Err(unread(path, &e.to_string())),
+    };
+    let mut bytes = Vec::new();
+    let read = file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes);
+    read.map_err(|e| unread(path, &e.to_string()))?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(crate::CmdError::from(format!(
+            "{} was not replaced: it is larger than {} KB, so it is no configuration of the agent. Move it away, or choose another file",
+            path.display(),
+            MAX_CONFIG_BYTES / 1024
+        )));
     }
-    crate::error::lift(
-        std::fs::read(path)
-            .map(|bytes| String::from_utf8(bytes).ok())
-            .map_err(|e| format!("cannot read {}: {e}", path.display())),
-    )
+    // conformance: dropped-error — what is not text is no TOML, and the user said yes to replacing it
+    Ok(String::from_utf8(bytes).ok())
 }
 
 fn load_valid(path: Option<&str>, dirs: &Dirs) -> CmdResult<AgentConfig> {
     let path = resolve_path(path, dirs)?;
-    if !path.exists() {
+    if !is_there(&path)? {
         return Err(crate::CmdError::from(format!(
             "{} does not exist yet; save the schedules first",
             path.display()
@@ -337,22 +361,34 @@ mod tests {
         assert_eq!(saved, mine.replace("tickSecs = 15", "tickSecs = 60"));
         assert_eq!(load_doc(None, &d).unwrap().config.unwrap(), cfg);
 
-        // A file that is not TOML (or not text, or too large) is replaced by a fresh document.
-        for junk in [
-            b"version = ".to_vec(),
-            vec![0xff, 0xfe, 0x00],
-            vec![b'#'; MAX_CONFIG_BYTES as usize + 1],
-        ] {
+        // A file that is not TOML (or not text) is replaced by a fresh document.
+        for junk in [b"version = ".to_vec(), vec![0xff, 0xfe, 0x00]] {
             std::fs::write(&file, junk).unwrap();
             assert!(save_doc(None, &cfg, true, &d).unwrap().is_empty());
             let saved = std::fs::read_to_string(&file).unwrap();
             assert!(saved.starts_with("# debrief-agent configuration"), "{saved}");
             assert_eq!(load_doc(None, &d).unwrap().config.unwrap(), cfg);
         }
+        // One that is too large stays, whatever it holds.
+        let large = vec![b'#'; MAX_CONFIG_BYTES as usize + 1];
+        std::fs::write(&file, &large).unwrap();
+        assert!(save_doc(None, &cfg, true, &d).unwrap_err().contains("was not replaced"));
+        assert!(std::fs::read(&file).unwrap() == large);
         // A folder in the way cannot be read.
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
         assert!(save_doc(None, &cfg, true, &d).unwrap_err().contains("cannot read"));
+    }
+
+    /// A name with a zero byte can't be looked at on any system.
+    #[test]
+    fn a_file_that_cannot_be_looked_at_is_no_missing_one() {
+        let path = Path::new("a\0.toml");
+        assert!(is_there(path).unwrap_err().contains("cannot read"));
+        assert!(existing_text(path).unwrap_err().contains("cannot read"));
+        let t = TempDir::new("agent-there");
+        assert!(!is_there(&t.0.join("none.toml")).unwrap());
+        assert!(is_there(&t.0).unwrap());
     }
 
     #[test]

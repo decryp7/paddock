@@ -8,10 +8,18 @@ use gpui::test_support::pictures::{NotMeasured, Studio, run};
 use gpui::theme::{Accent, Look};
 use gpui::{Font, FontStyle, FontWeight, font, px};
 
+mod editor;
+
 fn main() {
     run(
         env!("CARGO_PKG_NAME"),
-        &[("every_weight_is_a_file_of_its_own", every_weight_is_a_file_of_its_own)],
+        &[
+            ("every_weight_is_a_file_of_its_own", every_weight_is_a_file_of_its_own),
+            (
+                "a_mark_and_a_part_are_drawn_in_each_look",
+                editor::a_mark_and_a_part_are_drawn_in_each_look,
+            ),
+        ],
     );
 }
 

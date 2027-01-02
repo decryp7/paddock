@@ -33,7 +33,7 @@ pub enum Tok {
     Word(String),
     /// "..." or '...'.
     Str(String),
-    /// `...` (a field name, taken literally).
+    /// `...` (a field name, taken literally; a backtick in it is written twice).
     Tick(String),
     Op(CmpOp),
     Bang,
@@ -112,11 +112,7 @@ fn lex_with(text: &str, arith: bool) -> Result<Vec<Token>, QlError> {
             b'<' if next == Some(b'=') => (Tok::Op(CmpOp::Le), 2),
             b'<' => (Tok::Op(CmpOp::Lt), 1),
             b'"' | b'\'' => lex_string(text, i)?,
-            b'`' => match text[i + 1..].find('`') {
-                None => return Err(QlError::new("unterminated field name (missing closing `)", i, text.len() - i)),
-                Some(0) => return Err(QlError::new("empty field name", i, 2)),
-                Some(n) => (Tok::Tick(text[i + 1..i + 1 + n].to_string()), n + 2),
-            },
+            b'`' => lex_tick(text, i)?,
             _ => {
                 let mut j = i;
                 while j < b.len() && (!is_delim(b[j], arith) || (arith && exponent_sign(b, i, j))) {
@@ -133,6 +129,30 @@ fn lex_with(text: &str, arith: bool) -> Result<Vec<Token>, QlError> {
         i += len;
     }
     Ok(out)
+}
+
+/// A field name in backticks starting at `start`. Two backticks together stand for one in the name, as in MySQL.
+fn lex_tick(text: &str, start: usize) -> Result<(Tok, usize), QlError> {
+    let mut name = String::new();
+    let mut at = start + 1;
+    while let Some(n) = text[at..].find('`') {
+        name.push_str(&text[at..at + n]);
+        at += n + 1;
+        if !text[at..].starts_with('`') {
+            return if name.is_empty() {
+                Err(QlError::new("empty field name", start, at - start))
+            } else {
+                Ok((Tok::Tick(name), at - start))
+            };
+        }
+        name.push('`');
+        at += 1;
+    }
+    Err(QlError::new(
+        "unterminated field name (missing closing `)",
+        start,
+        text.len() - start,
+    ))
 }
 
 /// Quoted string starting at `start`. Only `\"`, `\'` and `\\` are escapes; any other
@@ -219,6 +239,29 @@ mod tests {
             ]
         );
         assert_eq!(toks("`odd name` é"), vec![Tok::Tick("odd name".into()), Tok::Word("é".into())]);
+    }
+
+    #[test]
+    fn a_backtick_in_a_field_name_is_written_twice() {
+        let tick = |s: &str| Tok::Tick(s.into());
+        let cases = [
+            ("`we``ird x`", vec![tick("we`ird x")]),
+            ("`a```", vec![tick("a`")]),
+            ("```a`", vec![tick("`a")]),
+            ("````", vec![tick("`")]),
+            // With a space between them they are two names, as they always were.
+            ("`a` `b`", vec![tick("a"), tick("b")]),
+        ];
+        for (text, want) in cases {
+            assert_eq!(toks(text), want, "{text}");
+            assert_eq!(
+                lex_calc(text).unwrap().into_iter().map(|t| t.tok).collect::<Vec<_>>(),
+                want,
+                "{text}"
+            );
+        }
+        let e = lex("x `a``").unwrap_err();
+        assert_eq!((e.offset, e.len), (2, 4), "nothing closes this name");
     }
 
     #[test]

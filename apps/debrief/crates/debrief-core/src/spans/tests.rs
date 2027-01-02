@@ -449,6 +449,37 @@ fn drafts_on_patterns_plan_marker_rules() {
 }
 
 #[test]
+fn an_edit_keeps_what_the_form_does_not_show() {
+    let c = compiled(
+        "[[marker]]\nkind='svc-start'\ncolor='#111111'\nbadge='UP'\nshape='hexagon'\ndescription='mine'\nwhen=[{field='Level',op='eq',value='x'}]\n\
+         [[marker]]\nkind='stop'\n[[span]]\nkind='svc'\nstart='svc-start'\nstop='stop'\nenabled=false\nrestart_on_start=false",
+    );
+    let edit = SpanDraft {
+        restart_on_start: None,
+        ..draft(pattern("up"), markers(&["stop"]), "instance")
+    };
+    let (errors, warnings, checked) = draft::check(&edit, &c.profile, &c.markers);
+    assert!(errors.is_empty(), "{errors:?}");
+    let same_name = "saving replaces the existing run rule \"svc\", which is switched off; the new one will be switched off too";
+    assert!(warnings.iter().any(|warning| warning == same_name), "{warnings:?}");
+    let plan = checked.unwrap().plan;
+    assert_eq!(
+        plan.span,
+        serde_json::json!({ "kind": "svc", "label": "Service", "start": "svc-start", "stop": "stop", "per": "instance", "color": "#3987e5",
+            "max_duration": "8h", "restart_on_start": false, "enabled": false })
+    );
+    let marker: crate::profile::MarkerCfg = serde_json::from_value(plan.markers[0].clone()).unwrap();
+    let look = [&marker.color, &marker.badge, &marker.shape, &marker.description].map(|text| text.as_deref());
+    assert_eq!(look, [Some("#111111"), Some("UP"), Some("hexagon"), Some("mine")]);
+    assert_eq!((marker.label.as_deref(), marker.lifecycle), (Some("Service: start"), true));
+    // What it looks for is what the form says, and nothing of before.
+    assert_eq!(
+        (marker.when.len(), plan.markers[0]["when"][0]["value"].as_str()),
+        (1, Some("(?i)up"))
+    );
+}
+
+#[test]
 fn draft_errors_are_per_field() {
     let c = compiled("");
     let fields = |d: SpanDraft| {

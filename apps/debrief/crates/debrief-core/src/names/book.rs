@@ -10,18 +10,25 @@
 //!   globally ([`UserFact::global`]; the caller stores global facts in one file and passes them to
 //!   [`NameBook::adopt_global`]).
 //!
-//! The book is a versioned JSON file; a missing or corrupt file falls back to an empty book.
+//! The book is a versioned JSON file ([`BookFile`]). One that can't be used gives an empty book and the reason, and is never written over.
 
 use super::group::{NameGroup, Spelling};
 use crate::catalogue::Scope;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::PathBuf;
+
+use paddock_env::{EnvError, Problem, VersionedFile};
 
 /// File format version.
 pub const BOOK_VERSION: u32 = 1;
 /// Most user facts kept.
 pub const MAX_FACTS: usize = 10_000;
+/// From so many facts on the user hears that there is an end.
+const MANY_FACTS: usize = MAX_FACTS / 10 * 9;
+/// Largest file read and written. A full book, [`crate::catalogue::MAX_NAMES`] names and [`MAX_FACTS`] facts, has room in it: the test
+/// `a_full_book_is_saved_and_read_again` says how large that is.
+const MAX_BOOK_BYTES: u64 = 64 << 20;
 /// Longest user-written term or name (characters).
 pub const MAX_TERM_CHARS: usize = 128;
 
@@ -66,7 +73,6 @@ pub struct UserFact {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NameBook {
-    pub version: u32,
     base: Vec<NameGroup>,
     ai: BTreeMap<String, AiEntry>,
     /// `group id` + `\t` + alias of AI aliases the user removed.
@@ -95,7 +101,6 @@ pub struct Prepared {
 impl Default for NameBook {
     fn default() -> Self {
         NameBook {
-            version: BOOK_VERSION,
             base: Vec::new(),
             ai: BTreeMap::new(),
             removed_ai: BTreeSet::new(),
@@ -371,41 +376,41 @@ impl NameBook {
         self.ai.len()
     }
 
-    // Files --------------------------------------------------------------------------------------------------------
-
-    /// Reads a book; a missing, unreadable or newer-version file gives an empty book and, when the file exists, a note.
-    pub fn load(path: &Path) -> (NameBook, Option<String>) {
-        let Ok(bytes) = std::fs::read(path) else {
-            return (NameBook::default(), None);
-        };
-        match serde_json::from_slice::<NameBook>(&bytes) {
-            Ok(mut b) if b.version == BOOK_VERSION => {
-                b.refresh();
-                (b, None)
-            }
-            Ok(_) => (
-                NameBook::default(),
-                Some("the name book was written by another version; starting empty".into()),
-            ),
-            Err(e) => (
-                NameBook::default(),
-                Some(format!("the name book is unreadable ({e}); starting empty")),
-            ),
-        }
-    }
-
-    /// Writes the book atomically.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        Ok(paddock_env::write_atomic(
-            path,
-            &serde_json::to_vec(self).map_err(std::io::Error::other)?,
-            false,
-        )?)
+    /// That there is an end to what the user can teach the book, said before it is reached.
+    pub fn limit(&self) -> Option<String> {
+        (self.facts.len() >= MANY_FACTS).then(|| {
+            format!(
+                "You have made {} corrections of names, and Debrief keeps at most {MAX_FACTS}. At that number it takes no more until you undo the latest one.",
+                self.facts.len()
+            )
+        })
     }
 
     /// The scope of `group` and whether it can have AI aliases (entities of any kind, not field values).
     pub fn wants_ai(g: &NameGroup) -> bool {
         matches!(g.scope, Scope::Entity(_))
+    }
+}
+
+/// The file of a name book. Keep the one that was read: it remembers that it could not use what lies there, and then doesn't write over it.
+pub struct BookFile(VersionedFile<NameBook>);
+
+impl BookFile {
+    pub fn new(path: impl Into<PathBuf>) -> BookFile {
+        BookFile(VersionedFile::new(path, BOOK_VERSION).max_bytes(MAX_BOOK_BYTES))
+    }
+
+    /// The book, and why it is not what the file holds. A missing file is an empty book.
+    pub fn load(&self) -> (NameBook, Option<Problem>) {
+        let mut loaded = self.0.load();
+        // The groups that a search reads are not in the file.
+        loaded.value.refresh();
+        (loaded.value, loaded.problem)
+    }
+
+    /// Writes the book whole. Refused, with the reason and the next step, when the file holds something that could not be read.
+    pub fn save(&self, book: &NameBook) -> Result<(), EnvError> {
+        self.0.save(book)
     }
 }
 
@@ -571,35 +576,125 @@ mod tests {
         assert!(two.facts()[0].global);
     }
 
-    #[test]
-    fn files_round_trip_and_bad_files_fall_back() {
-        let dir_scratch = tempfile::tempdir().unwrap();
-        let dir = dir_scratch.path().join(format!("debrief-names-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("book.json");
-        let (empty, note) = NameBook::load(&p);
-        assert!(empty.groups().is_empty() && note.is_none());
+    /// A book with one correction, and its file as it lies on the disk.
+    fn saved(dir: &std::path::Path) -> (PathBuf, Vec<u8>) {
+        let path = dir.join("book.json");
         let mut b = book();
         b.accept("gfx", A, false).unwrap();
-        b.save(&p).unwrap();
-        let (back, note) = NameBook::load(&p);
-        assert!(note.is_none());
-        assert_eq!(back.groups().len(), 2);
-        assert_eq!(back.facts().len(), 1);
-        std::fs::write(&p, b"{not json").unwrap();
-        let (bad, note) = NameBook::load(&p);
-        assert!(bad.groups().is_empty() && note.unwrap().contains("unreadable"));
-        std::fs::write(
-            &p,
-            serde_json::to_vec(&NameBook {
-                version: 99,
-                ..NameBook::default()
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        assert!(NameBook::load(&p).1.unwrap().contains("another version"));
-        std::fs::remove_dir_all(&dir).ok();
+        BookFile::new(&path).save(&b).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        (path, bytes)
+    }
+
+    #[test]
+    fn a_book_is_read_back_with_its_groups_and_a_missing_one_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let (none, problem) = BookFile::new(dir.path().join("none.json")).load();
+        assert!(none.groups().is_empty() && problem.is_none());
+        let (path, _) = saved(dir.path());
+        let (back, problem) = BookFile::new(path).load();
+        assert_eq!((back.groups().len(), back.facts().len(), problem), (2, 1, None));
         assert!(NameBook::wants_ai(&g("a", &[("a", 1)])));
+    }
+
+    #[test]
+    fn a_book_of_an_earlier_debrief_opens_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.json");
+        // As it was written before the version stood beside the fields: in one line.
+        let fact = r#"{"id":4,"kind":{"kind":"alias","group":"executable|a","term":"gfx"},"global":false}"#;
+        let old = format!(r#"{{"version":1,"base":[],"ai":{{}},"removedAi":[],"facts":[{fact}],"nextId":5}}"#);
+        std::fs::write(&path, old).unwrap();
+        let (back, problem) = BookFile::new(path).load();
+        assert_eq!((back.user_terms(A), problem), (vec![("gfx".to_string(), 4)], None));
+    }
+
+    #[test]
+    fn a_book_that_cannot_be_read_is_not_written_over_also_when_it_can_be_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, good) = saved(dir.path());
+        std::fs::remove_file(&path).unwrap();
+        // A folder in its place can't be read on any system.
+        std::fs::create_dir(&path).unwrap();
+        let file = BookFile::new(&path);
+        let (mut b, problem) = file.load();
+        assert!(
+            b.facts().is_empty() && matches!(problem, Some(Problem::Unreadable { .. })),
+            "{problem:?}"
+        );
+        b.accept("new", A, false).unwrap();
+        assert!(file.save(&b).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, &good).unwrap();
+        assert!(file.save(&b).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+    }
+
+    #[test]
+    fn a_damaged_book_is_kept_and_one_of_a_newer_debrief_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, _) = saved(dir.path());
+        std::fs::write(&path, b"{not json").unwrap();
+        let file = BookFile::new(&path);
+        let Some(Problem::Damaged { kept_as: Some(kept), .. }) = file.load().1 else {
+            panic!("damaged")
+        };
+        file.save(&book()).unwrap();
+        assert_eq!(std::fs::read(kept).unwrap(), b"{not json");
+        let newer = r#"{"version": 99, "facts": "other"}"#;
+        std::fs::write(&path, newer).unwrap();
+        let file = BookFile::new(&path);
+        assert!(matches!(file.load().1, Some(Problem::Newer { found: 99, .. })));
+        assert!(file.save(&book()).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+    }
+
+    #[test]
+    fn a_full_book_is_saved_and_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = NameBook::default();
+        let groups = (0..crate::catalogue::MAX_NAMES).map(|i| {
+            let name = format!("service-with-a-long-name-{i:05}.exe");
+            g(&name, &[(&name, 1_000_000)])
+        });
+        b.rebuild(groups.collect());
+        b.facts = (0..MAX_FACTS as u64)
+            .map(|id| UserFact {
+                id,
+                kind: FactKind::Alias {
+                    group: A.into(),
+                    term: "x".repeat(MAX_TERM_CHARS),
+                },
+                global: false,
+            })
+            .collect();
+        let file = BookFile::new(dir.path().join("book.json"));
+        file.save(&b).unwrap();
+        // Once more, as each correction does: it reads and keeps the one before.
+        let began = std::time::Instant::now();
+        file.save(&b).unwrap();
+        let size = std::fs::metadata(dir.path().join("book.json")).unwrap().len();
+        println!("a full book: {size} bytes, one more save {:?}", began.elapsed());
+        // The suggestions of a model come on top: twice the size still has room.
+        assert!(size * 2 < MAX_BOOK_BYTES, "{size}");
+        let (back, problem) = file.load();
+        assert_eq!(
+            (back.groups().len(), back.facts().len(), problem),
+            (b.groups().len(), MAX_FACTS, None)
+        );
+    }
+
+    #[test]
+    fn the_end_of_what_the_book_keeps_is_said_before_it_is_reached() {
+        let mut b = book();
+        let fact = |id| UserFact {
+            id,
+            kind: FactKind::Merge { a: A.into(), b: A.into() },
+            global: false,
+        };
+        b.facts = (0..8_999).map(fact).collect();
+        assert_eq!(b.limit(), None);
+        b.accept("gfx", A, false).unwrap();
+        assert!(b.limit().unwrap().contains("made 9000 corrections"));
     }
 }

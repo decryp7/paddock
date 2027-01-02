@@ -75,6 +75,8 @@ pub fn check(draft: &SpanDraft, profile: &Profile, markers: &[Marker]) -> (Vec<S
     let kind = draft.kind.trim().to_string();
     let label = draft.label.trim().to_string();
     let mut new_markers: Vec<Value> = Vec::new();
+    // What the form doesn't show stays as it is.
+    let older = profile.span.iter().find(|rule| rule.kind == kind);
 
     let mut side = |trigger: &Trigger, field: SpanField, role: &str, color: &str| -> (Vec<String>, Option<Matcher>) {
         match trigger {
@@ -112,14 +114,23 @@ pub fn check(draft: &SpanDraft, profile: &Profile, markers: &[Marker]) -> (Vec<S
                             format!("(?i){pattern}")
                         };
                         let name = if label.is_empty() { kind.clone() } else { label.clone() };
-                        new_markers.push(json!({
+                        let mut marker = json!({
+                            "color": color,
+                            "description": format!("The {role} of a \"{name}\" run (created by the Runs editor)"),
+                        });
+                        let said = json!({
                             "kind": marker_kind,
                             "label": format!("{name}: {role}"),
                             "lifecycle": true,
-                            "color": color,
-                            "description": format!("The {role} of a \"{name}\" run (created by the Runs editor)"),
                             "when": [{ "field": "@message", "op": "matches", "value": value }],
-                        }));
+                        });
+                        let before = profile.marker.iter().find(|rule| rule.kind == marker_kind).map(|rule| json!(rule));
+                        for table in before.iter().chain([&said]) {
+                            for (key, value) in table.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null()) {
+                                marker[key] = value.clone();
+                            }
+                        }
+                        new_markers.push(marker);
                         (vec![marker_kind], Some(Matcher::Regex(re)))
                     }
                     Err(e) => {
@@ -144,8 +155,10 @@ pub fn check(draft: &SpanDraft, profile: &Profile, markers: &[Marker]) -> (Vec<S
         per: draft.per.trim().to_string(),
         color: draft.color.clone().filter(|c| !c.trim().is_empty()),
         max_duration: draft.max_duration.clone().filter(|d| !d.trim().is_empty()),
-        restart_on_start: draft.restart_on_start.unwrap_or(true),
-        enabled: true,
+        restart_on_start: draft
+            .restart_on_start
+            .unwrap_or_else(|| older.is_none_or(|rule| rule.restart_on_start)),
+        enabled: older.is_none_or(|rule| rule.enabled),
     };
     // Trigger problems are reported above, with friendlier wording.
     errors.extend(
@@ -169,8 +182,13 @@ pub fn check(draft: &SpanDraft, profile: &Profile, markers: &[Marker]) -> (Vec<S
             ),
         });
     }
-    if profile.span.iter().any(|s| s.kind == kind) {
-        warnings.push(format!("saving replaces the existing run rule \"{kind}\""));
+    if let Some(older) = older {
+        let off = if older.enabled {
+            ""
+        } else {
+            ", which is switched off; the new one will be switched off too"
+        };
+        warnings.push(format!("saving replaces the existing run rule \"{kind}\"{off}"));
     } else if profile.span.len() >= config::MAX_SPAN_RULES {
         errors.push(SpanIssue {
             field: SpanField::General,
@@ -241,6 +259,9 @@ fn span_table(cfg: &SpanCfg) -> Value {
     }
     if !cfg.restart_on_start {
         t.insert("restart_on_start".into(), json!(false));
+    }
+    if !cfg.enabled {
+        t.insert("enabled".into(), json!(false));
     }
     Value::Object(t)
 }

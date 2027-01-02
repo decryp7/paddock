@@ -1,0 +1,33 @@
+[package]
+name = "debrief-view"
+description = "Debrief's window on the GPUI kit: the timeline, the grid and the pages."
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[features]
+# A source with prepared counts, and the kit's windows in memory. Never in a shipped program.
+test-support = ["paddock-kit/test-support"]
+
+[dependencies]
+debrief-core = { path = "../debrief-core" }
+debrief-plugin-api = { path = "../debrief-plugin-api" }
+futures = "0.3"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+jiff.workspace = true
+log.workspace = true
+paddock-desktop = { path = "../../../../kit/paddock-desktop" }
+paddock-kit = { path = "../../../../kit/paddock-kit" }
+regex.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The self dev-dependency that turns `test-support` on for this package's own tests and examples (rule 99). Without it CI leaves them out.
+debrief-view = { path = ".", features = ["test-support"] }
+
+[lints]
+workspace = true

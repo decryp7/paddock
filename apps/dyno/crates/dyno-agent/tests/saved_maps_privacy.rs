@@ -40,6 +40,21 @@ impl log::Log for Capture {
     fn flush(&self) {}
 }
 
+/// Prints what the agent logged when the test fails, so that one red run says why.
+struct SaysWhy;
+
+impl Drop for SaysWhy {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let lines = LINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            eprintln!("what the agents logged, the last of {} lines:", lines.len());
+            for line in &lines[lines.len().saturating_sub(400)..] {
+                eprintln!("  {line}");
+            }
+        }
+    }
+}
+
 fn start(dirs: &Dirs) -> Running {
     let fake = Fake::new();
     fake.add_process(process(100, "calm", 1.0));
@@ -75,6 +90,7 @@ fn level(dirs: &Dirs, scan: u64) -> bool {
 fn the_log_of_a_whole_run_over_saved_maps_names_no_path_and_no_folder() {
     log::set_logger(&Capture).unwrap();
     log::set_max_level(log::LevelFilter::Trace);
+    let _says_why = SaysWhy;
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let dirs = Dirs::at(tmp.path().join("data"));
     let work = std::fs::canonicalize(tmp.path()).unwrap().join("__PRIVATE_work__");
@@ -111,9 +127,17 @@ fn the_log_of_a_whole_run_over_saved_maps_names_no_path_and_no_folder() {
         level(&dirs, s.scan);
     }
 
-    // A restart offers the saved maps; asking for a level loads each.
+    // A restart offers the saved maps; asking for a level loads each. Somebody still holds the old agent, as a call that the stop leaves
+    // behind does; its file is closed all the same.
+    let held = running.shared.clone();
     running.stop();
+    let old = held.cache.as_ref().unwrap();
+    assert!(
+        matches!(old.forget_now(0), Err(dyno_agent::cache::CacheError::Ended)),
+        "a stopped agent still has the file open"
+    );
     running = start(&dirs);
+    drop(held);
     let offered = scans(&running, &dirs);
     assert_eq!(offered.len(), 16, "one saved map per target, 16 targets");
     assert!(offered

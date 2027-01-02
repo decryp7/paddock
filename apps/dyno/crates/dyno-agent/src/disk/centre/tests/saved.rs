@@ -20,7 +20,7 @@ fn attach(r: &Rig, dir: &Path, free: Arc<dyn FreeSpace>, settings: CacheSettings
     )
     .cache
     .expect("the cache starts");
-    r.centre.attach_cache(Some(cache.clone()));
+    r.centre.attach_cache(Some(cache.clone())).unwrap();
     cache
 }
 
@@ -56,11 +56,11 @@ fn a_finished_scan_is_saved_when_its_pass_ends() {
     let d = paddock_testkit::private_tempdir().unwrap();
     let r = rig(fs.clone(), vec![vol("Macintosh HD", &fs.root(), VolumeLocation::Internal)]);
     let cache = attach(&r, d.path(), Arc::new(Roomy), CacheSettings::default());
-    assert!(cache.list().is_empty());
+    assert!(cache.list().unwrap().is_empty());
     let s = r.centre.start(volume_target()).unwrap();
     let done = wait_final(&r, s.scan);
     cache.flush();
-    let rows = cache.list();
+    let rows = cache.list().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].params.target_key, "volume:Macintosh HD");
     assert_eq!(rows[0].params.scanned_at, done.scanned_at.unwrap().millis());
@@ -93,7 +93,7 @@ fn a_cancelled_scan_is_saved_and_says_it_is_partial() {
     final_status(&r, s.scan);
     cache.flush();
     gate.open();
-    let rows = cache.list();
+    let rows = cache.list().unwrap();
     assert_eq!(rows.len(), 1, "a first scan that was cancelled is kept, as partial");
     let stored: DiskScanStatus = serde_json::from_str(&rows[0].params.status).unwrap();
     assert_eq!(stored.state, ScanState::Cancelled);
@@ -144,7 +144,7 @@ fn a_saved_map_has_the_net_change_in_used_space_since_it_was_scanned() {
     let s = r.centre.start(volume_target()).unwrap();
     wait_final(&r, s.scan);
     cache.flush();
-    assert_eq!(cache.list()[0].params.used_bytes_then, Some(500 * MB));
+    assert_eq!(cache.list().unwrap()[0].params.used_bytes_then, Some(500 * MB));
     let (r2, _c) = restarted(r, &fs, d.path(), None);
     assert_eq!(r2.centre.scans()[0].changed_bytes, None, "the volume list is not known yet");
     r2.centre.volumes();
@@ -297,7 +297,7 @@ fn a_save_does_not_hold_the_index_so_a_query_on_the_same_scan_completes_meanwhil
     assert!(e.kept.pending(), "its save has not ended, so it is not unloaded for room");
     gate.open();
     cache.flush();
-    assert_eq!(cache.list().len(), 1);
+    assert_eq!(cache.list().unwrap().len(), 1);
     assert!(!e.kept.pending());
     assert!(e.kept.row().is_some());
 }
@@ -343,7 +343,7 @@ fn rescan_keeps_the_saved_map_until_the_new_pass_is_done_and_then_replaces_it() 
     let first = scanned_and_saved(&fs, d.path(), None);
     let (r, cache) = restarted(first, &fs, d.path(), None);
     let old = r.centre.scans()[0].clone();
-    let old_row = cache.list()[0].clone();
+    let old_row = cache.list().unwrap()[0].clone();
     let gate = Gate::new();
     let g = gate.clone();
     fs.on_read(move |p| {
@@ -370,7 +370,7 @@ fn rescan_keeps_the_saved_map_until_the_new_pass_is_done_and_then_replaces_it() 
     let after = r.centre.scans();
     assert_eq!(after.len(), 1, "the new scan took its place");
     assert_eq!(after[0].scan, started.scan);
-    let rows = cache.list();
+    let rows = cache.list().unwrap();
     assert_eq!(rows.len(), 1);
     assert_ne!(rows[0].id, old_row.id, "the row was replaced");
     assert_eq!(
@@ -389,7 +389,7 @@ fn a_cancelled_rescan_keeps_the_saved_map_and_saves_nothing() {
     let first = scanned_and_saved(&fs, d.path(), None);
     let (r, cache) = restarted(first, &fs, d.path(), None);
     let old = r.centre.scans()[0].clone();
-    let old_row = cache.list()[0].clone();
+    let old_row = cache.list().unwrap()[0].clone();
     let gate = Gate::new();
     let g = gate.clone();
     fs.on_read(move |p| {
@@ -407,7 +407,7 @@ fn a_cancelled_rescan_keeps_the_saved_map_and_saves_nothing() {
     assert_eq!(final_status(&r, started.scan).state, ScanState::Cancelled);
     cache.flush();
     gate.open();
-    let rows = cache.list();
+    let rows = cache.list().unwrap();
     assert_eq!(rows, vec![old_row], "the saved row is exactly as it was");
     let ids: Vec<u64> = r.centre.scans().iter().map(|s| s.scan).collect();
     assert!(ids.contains(&old.scan), "the old map is still listed");
@@ -426,7 +426,11 @@ fn a_map_of_a_different_disk_is_not_offered_and_comes_back_with_its_disk() {
     let id = lock(&r.centre.scans)[0].scan;
     let e = r.centre.children(id, None, 0, 10, 0.0).unwrap_err();
     assert!(e.message.contains("different disk"), "{}", e.message);
-    assert_eq!(cache.list().len(), 1, "it stays in the cache, in case the other disk returns");
+    assert_eq!(
+        cache.list().unwrap().len(),
+        1,
+        "it stays in the cache, in case the other disk returns"
+    );
     let mut a = vol("Macintosh HD", &fs.root(), VolumeLocation::Internal);
     a.volume.identity = Some("DISK-A".into());
     *lock(&r.lister.0) = vec![a];
@@ -471,11 +475,11 @@ fn forgetting_removes_the_row_and_the_entry() {
     let ids: Vec<u64> = r.centre.scans().iter().map(|s| s.scan).collect();
     r.centre.forget_saved(ids[3]).unwrap();
     assert_eq!(r.centre.scans().len(), 15);
-    assert_eq!(cache.list().len(), 15);
+    assert_eq!(cache.list().unwrap().len(), 15);
     assert_eq!(r.centre.children(ids[3], None, 0, 1, 0.0).unwrap_err().code, ErrorCode::NotFound);
     r.centre.forget_all_saved().unwrap();
     assert!(r.centre.scans().is_empty());
-    assert!(cache.list().is_empty());
+    assert!(cache.list().unwrap().is_empty());
 }
 
 #[test]
@@ -505,7 +509,7 @@ fn a_map_too_big_for_the_limit_says_so_in_its_status() {
         .expect("an event says why it was not kept");
     assert_eq!(told.not_saved, Some(NotSaved::TooBig));
     assert_eq!(told.state, ScanState::Done);
-    assert!(cache.list().is_empty());
+    assert!(cache.list().unwrap().is_empty());
     assert_eq!(r.centre.scans()[0].not_saved, Some(NotSaved::TooBig));
 }
 
@@ -545,7 +549,7 @@ fn a_damaged_saved_map_answers_scan_again_and_is_dropped_alone() {
     }
     assert_eq!(bad, 1);
     cache.flush();
-    assert_eq!(cache.list().len(), 15);
+    assert_eq!(cache.list().unwrap().len(), 15);
     assert_eq!(r.centre.scans().len(), 15);
 }
 
@@ -565,16 +569,16 @@ fn switching_the_setting_off_forgets_every_saved_map_and_on_again_saves_new_ones
         })
         .unwrap();
     assert!(r.centre.scans().is_empty(), "the saved map left the list");
-    assert!(cache.list().is_empty(), "and the cache");
+    assert!(cache.list().unwrap().is_empty(), "and the cache");
     let s = r.centre.start(volume_target()).unwrap();
     wait_final(&r, s.scan);
     cache.flush();
-    assert!(cache.list().is_empty(), "nothing is saved while it is off");
+    assert!(cache.list().unwrap().is_empty(), "nothing is saved while it is off");
     r.centre.apply_saved_maps(SavedMapsSettings::default()).unwrap();
     let s = r.centre.start(volume_target()).unwrap();
     wait_final(&r, s.scan);
     cache.flush();
-    assert_eq!(cache.list().len(), 1);
+    assert_eq!(cache.list().unwrap().len(), 1);
 }
 
 /// They could not be deleted when saving was switched off, and Dyno was started again since.
@@ -591,9 +595,9 @@ fn maps_that_stayed_are_forgotten_at_the_next_start() {
     };
     let r = rig(fs.clone(), vec![vol("Macintosh HD", &fs.root(), VolumeLocation::Internal)]);
     let cache = attach(&r, d.path(), Arc::new(Roomy), CacheSettings::from(off));
-    assert_eq!((cache.list().len(), r.centre.scans().len()), (1, 1), "it stayed");
+    assert_eq!((cache.list().unwrap().len(), r.centre.scans().len()), (1, 1), "it stayed");
     r.centre.apply_saved_maps(off).unwrap();
-    assert!(cache.list().is_empty() && r.centre.scans().is_empty());
+    assert!(cache.list().unwrap().is_empty() && r.centre.scans().is_empty());
 }
 
 #[test]
@@ -614,5 +618,22 @@ fn the_size_limit_setting_reaches_the_cache() {
     let s = r.centre.start(volume_target()).unwrap();
     wait_final(&r, s.scan);
     cache.flush();
-    assert_eq!(cache.list().len(), 1);
+    assert_eq!(cache.list().unwrap().len(), 1);
+}
+
+/// The map's table is away for a moment: it answers why, stays in the list, and opens as soon as it can be read.
+#[test]
+fn a_saved_map_that_cannot_be_read_now_stays_in_the_list() {
+    let d = paddock_testkit::private_tempdir().unwrap();
+    sixteen(d.path());
+    let r = rig(Arc::new(FakeFs::new()), vec![]);
+    let cache = attach(&r, d.path(), Arc::new(Roomy), CacheSettings::default());
+    let id = r.centre.scans()[0].scan;
+    let raw = rusqlite::Connection::open(cache.path()).unwrap();
+    raw.execute_batch("ALTER TABLE disk_chunks RENAME TO away").unwrap();
+    let said = r.centre.children(id, None, 0, 10, 0.0).unwrap_err().message;
+    assert!(said.contains("could not be read now"), "{said}");
+    assert_eq!(r.centre.scans().len(), 16);
+    raw.execute_batch("ALTER TABLE away RENAME TO disk_chunks").unwrap();
+    assert!(r.centre.children(id, None, 0, 10, 0.0).is_ok());
 }

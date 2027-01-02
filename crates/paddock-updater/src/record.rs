@@ -1,8 +1,8 @@
 //! `updates.json` in the app's config folder: when the app last checked (so the daily automatic
-//! check survives restarts), an install that failed while quitting (shown at the next start), the last version whose
-//! release notes were shown, and the last version whose services were registered (rule 24). Versioned; a missing,
-//! oversized, newer or corrupt file means "nothing recorded" (defaults), never an error. A file that is there and cannot be
-//! read is something else: nothing is known then, so it is not written over.
+//! check survives restarts), an install that failed while quitting (shown at the next start), and the last version
+//! whose services were registered (rule 24). Versioned; a field that is not known is passed over, such as `whatsNewSeen`
+//! from an older version. A missing, oversized, newer or corrupt file means "nothing recorded" (defaults), never an
+//! error. A file that is there and cannot be read is something else: nothing is known then, so it is not written over.
 
 use crate::error::UpdateError;
 use crate::packaging::Packaging;
@@ -27,8 +27,6 @@ pub struct Record {
     /// Seconds since 1970 of the last finished check.
     pub last_checked: Option<u64>,
     pub failed_install: Option<FailedInstall>,
-    /// The last version whose release notes the user was shown (or which started for the first time).
-    pub whats_new_seen: Option<String>,
     /// The last version whose services were registered successfully (rule 24: once per version change).
     pub services_version: Option<String>,
     /// A per-machine update handed to the elevated installer and not yet seen to finish (ADR 0053 section 4.1 step 2): the
@@ -43,7 +41,6 @@ impl Default for Record {
             version: VERSION,
             last_checked: None,
             failed_install: None,
-            whats_new_seen: None,
             services_version: None,
             handoff: None,
         }
@@ -138,7 +135,7 @@ impl RecordStore {
 
     /// Changes the record and writes it (temporary file and rename). A record that cannot be read is not written over: the
     /// change is made to the defaults for the answer alone, and the error is returned, as the one of a failed write is.
-    /// Losing it only means an extra check or notes shown again.
+    /// Losing it only means an extra check.
     pub fn update<T>(&self, change: impl FnOnce(&mut Record) -> T) -> (T, std::io::Result<()>) {
         let _g = self.guard();
         match self.read() {

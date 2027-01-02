@@ -2,6 +2,7 @@
 //! half-written queries.
 
 use super::lexer::{lex, Tok, Token};
+use super::write::{self, WORDS};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -23,8 +24,10 @@ pub struct Completion {
     pub insert: String,
 }
 
-const STAGES: [&str; 6] = ["where", "stats", "sort", "head", "limit", "fields"];
-const AGGS: [&str; 9] = ["count", "count_distinct", "avg", "min", "max", "sum", "p50", "p95", "p99"];
+/// The names of the stages behind a `|`.
+pub const STAGES: [&str; 6] = ["where", "stats", "sort", "head", "limit", "fields"];
+/// The functions of `stats`.
+pub const AGGS: [&str; 9] = ["count", "count_distinct", "avg", "min", "max", "sum", "p50", "p95", "p99"];
 const OPERATORS: [&str; 10] = ["=", "!=", ">", ">=", "<", "<=", "~", "!~", "contains", "in"];
 const PSEUDO: [&str; 11] = [
     "@level",
@@ -60,17 +63,11 @@ fn items(labels: &[&str], kind: CompletionKind) -> Vec<Completion> {
 
 fn fields(names: &[String]) -> Vec<Completion> {
     let mut v = items(&PSEUDO, CompletionKind::Field);
-    v.extend(names.iter().map(|n| {
-        let label = if n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')) {
-            n.clone()
-        } else {
-            format!("`{n}`")
-        };
-        Completion {
-            insert: label.clone(),
-            label,
-            kind: CompletionKind::Field,
-        }
+    // A field without a name can't be written, so it isn't offered.
+    v.extend(names.iter().filter_map(|name| write::field(name).ok()).map(|label| Completion {
+        insert: label.clone(),
+        label,
+        kind: CompletionKind::Field,
     }));
     v
 }
@@ -87,8 +84,7 @@ fn is_word(t: &Token, kw: &str) -> bool {
 }
 
 fn is_field_token(t: &Token) -> bool {
-    matches!(&t.tok, Tok::Tick(_))
-        || matches!(&t.tok, Tok::Word(w) if !["and", "or", "not", "contains", "in", "by", "as", "asc", "desc"].iter().any(|k| w.eq_ignore_ascii_case(k)))
+    matches!(&t.tok, Tok::Tick(_)) || matches!(&t.tok, Tok::Word(w) if !WORDS.iter().any(|k| w.eq_ignore_ascii_case(k)))
 }
 
 fn level_values(field: Option<&Token>) -> Vec<Completion> {

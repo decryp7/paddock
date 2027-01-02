@@ -237,6 +237,7 @@ impl SwitchWorker {
             }
         }
         let (busy, queue, slot, waiting) = (self.busy.clone(), self.queued.clone(), self.cancel.clone(), self.waiting.clone());
+        // thread: the change is a job, and the windows hear of jobs through the bridge.
         let spawned = std::thread::Builder::new().name("dyno-login-switch".into()).spawn(move || {
             let mut next = Some(change);
             while let Some(change) = next.take() {

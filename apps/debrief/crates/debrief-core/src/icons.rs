@@ -137,6 +137,30 @@ mod tests {
     }
 
     #[test]
+    fn an_icon_has_few_levels_and_few_parts() {
+        let nested = |n: usize| format!("<svg>{}<path d=\"M0 0\"/>{}</svg>", "<g>".repeat(n), "</g>".repeat(n));
+        let parts = |n: usize| format!("<svg>{}</svg>", "<g/>".repeat(n - 1));
+        assert!(sanitize_svg(&nested(7)).is_ok() && sanitize_svg(&parts(400)).is_ok());
+        // All of them are far below 16 KB.
+        for bad in [nested(8), nested(2_000), parts(401)] {
+            assert!(bad.len() < MAX_ICON_BYTES);
+            let why = sanitize_svg(&bad).unwrap_err().to_string();
+            assert_eq!(why, "SVG icons are limited to 8 levels and 400 parts");
+        }
+        // What is dropped anyway doesn't count.
+        let dropped = format!("<svg><metadata>{}{}</metadata></svg>", "<g>".repeat(500), "</g>".repeat(500));
+        assert_eq!(sanitize_svg(&dropped).unwrap(), "<svg></svg>");
+    }
+
+    #[test]
+    fn markup_that_ends_too_early_is_refused() {
+        for bad in ["<svg><path>", "<svg>", "<svg><script>"] {
+            let why = sanitize_svg(bad).unwrap_err().to_string();
+            assert_eq!(why, "not valid SVG: an element isn't closed", "{bad}");
+        }
+    }
+
+    #[test]
     fn png_checks() {
         let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nrest");
         assert!(validate_png(&png).unwrap().starts_with("data:image/png;base64,"));

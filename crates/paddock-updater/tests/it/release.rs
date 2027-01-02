@@ -4,7 +4,7 @@ use paddock_updater::UpdateKey;
 use paddock_updater::manifest::{self, Target};
 use paddock_updater::packaging::Packaging;
 use paddock_updater::release::{
-    Package, UPDATES, check, image_name, is_for_everybody, latest, notes,
+    Package, UPDATES, check, image_name, is_for_everybody, latest, notes, page,
 };
 use paddock_updater::signing::{SigningKey, comment};
 use semver::Version;
@@ -227,4 +227,21 @@ fn the_notes_are_the_dated_part_of_the_version_and_without_it_there_is_no_releas
 fn only_a_whole_version_is_for_everybody() {
     assert!(is_for_everybody(&version()));
     assert!(!is_for_everybody(&"1.2.0-rc.1".parse().unwrap()));
+}
+
+/// An installed copy knows one address, that of the list, and finds its own release's page from it.
+#[test]
+fn the_page_of_a_release_stands_beside_the_list_of_updates() {
+    let list = "https://a.test/we/ours/releases/download/paddock-try-latest/latest.json";
+    for (version, tag) in [
+        ("1.2.0", "try-v1.2.0"),
+        ("1.2.0-rc.1", "try-v1.2.0-rc.1"),
+        ("1.2.0+5", "try-v1.2.0%2B5"),
+    ] {
+        let expected = format!("https://a.test/we/ours/releases/tag/{tag}");
+        assert_eq!(page(list, "try", version), Ok(expected));
+    }
+    for (list, version) in [("https://a.test/latest.json", "1.2.0"), (list, "someday")] {
+        assert!(page(list, "try", version).is_err(), "{list} {version}");
+    }
 }
