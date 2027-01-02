@@ -9,7 +9,7 @@
 
 use crate::frame::{Frame, window_options};
 use crate::screens;
-use crate::windows::{self, OpenError};
+use crate::windows::{self, By, OpenError};
 use futures::channel::oneshot;
 use gpui::base::ElementExt;
 use gpui::button::{Button, Kind};
@@ -253,10 +253,11 @@ fn open<V: Render>(
     build: impl FnOnce(&mut Window, &mut App) -> (Entity<V>, Below) + 'static,
 ) -> Task<Answer<V>> {
     let (tell, told) = oneshot::channel();
+    let by = windows::asked_to_ask(cx);
     // A task of its own: it frees the parent also when nobody waits for the answer any more. And it starts after the present step, because
     // the parent can't be asked where it is while it handles a click.
     cx.spawn(async move |cx| {
-        let answer = show(parent, kind, title, cx, build).await;
+        let answer = show(parent, kind, title, by, cx, build).await;
         // Whoever asked may have stopped waiting.
         if tell.send(answer).is_err() {
             log::debug!("nobody waits for the answer any more");
@@ -271,11 +272,12 @@ async fn show<V: Render>(
     parent: AnyWindowHandle,
     kind: contract::Kind,
     title: SharedString,
+    by: Option<By>,
     cx: &mut AsyncApp,
     build: impl FnOnce(&mut Window, &mut App) -> (Entity<V>, Below) + 'static,
 ) -> Answer<V> {
     let id = parent.window_id();
-    let (options, most) = cx.update(|cx| reserve(parent, kind, cx))?;
+    let (options, most) = cx.update(|cx| reserve(parent, kind, by, cx))?;
     let (answer, answered) = oneshot::channel();
     let opening = cx.update(|cx| {
         windows::open(options, cx, move |window, cx| {
@@ -303,6 +305,8 @@ async fn show<V: Render>(
         // The parent closed before the dialog listened for that.
         if !cx.windows().contains(&parent) {
             windows::close_window(opened.window, cx);
+        } else if let Some(by) = by {
+            bring(parent, opened.window, by, cx);
         }
         opened.view.read(cx).body.clone()
     });
@@ -313,11 +317,14 @@ async fn show<V: Render>(
 }
 
 /// Makes the parent wait, and says where its dialog opens and how high it may be.
-fn reserve(parent: AnyWindowHandle, kind: contract::Kind, cx: &mut App) -> Result<(WindowOptions, Pixels), NotAsked> {
+fn reserve(parent: AnyWindowHandle, kind: contract::Kind, by: Option<By>, cx: &mut App) -> Result<(WindowOptions, Pixels), NotAsked> {
     once(cx);
     let id = parent.window_id();
     let opening = cx.try_global::<Waiting>().is_some_and(|w| w.0.get(&id) == Some(&None));
     if opening || focus_blocking(id, cx) {
+        if let Some((by, dialog)) = by.zip(blocking(id, cx)) {
+            bring(parent, dialog, by, cx);
+        }
         return Err(NotAsked::Busy);
     }
     let asked = parent.update(cx, |_, w, cx| (screens::rect(w.bounds()), screens::of_window(w, cx)));
@@ -381,6 +388,23 @@ fn focus_blocking(window: WindowId, cx: &mut App) -> bool {
         gpui::if_there(dialog.update(cx, |_, w, _| w.activate_window()));
     });
     true
+}
+
+/// Brings a dialog to the front, over its window, for a person who may work in another program.
+fn bring(parent: AnyWindowHandle, dialog: AnyWindowHandle, by: By, cx: &mut App) {
+    windows::for_a_person(by, cx, |cx| {
+        windows::bring(parent, cx);
+        windows::bring(dialog, cx);
+    });
+}
+
+/// Brings every open dialog to the front, each over its window.
+pub(crate) fn to_front(by: By, cx: &mut App) {
+    for window in cx.windows() {
+        if let Some(dialog) = blocking(window.window_id(), cx) {
+            bring(window, dialog, by, cx);
+        }
+    }
 }
 
 /// Lies over a window that waits for a dialog: it takes every click, and the dialog gets the focus back.

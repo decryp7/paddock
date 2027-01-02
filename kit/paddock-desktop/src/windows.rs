@@ -12,7 +12,7 @@ pub use crate::ending::{Ended, Follows, IfEnds, IfStays, LastWork, Worked, befor
 pub use crate::ending::{not_stored, pretend_stuck};
 use crate::last_window;
 pub use crate::last_window::{OnClose, main, on_last_close};
-pub use front::{By, for_a_person};
+pub use front::{By, asked, for_a_person};
 #[cfg(any(test, feature = "test-support"))]
 pub use front::{Step, steps};
 use futures::FutureExt;
@@ -209,6 +209,11 @@ pub fn show<V: Render>(
     };
     cx.default_global::<Windows>().named.insert(name, named);
     showing
+}
+
+/// Who asked for what leads to a question now: in this step, or with the end of the program that is under way.
+pub(crate) fn asked_to_ask(cx: &App) -> Option<By> {
+    front::asked(cx).or_else(|| cx.try_global::<Windows>()?.ending.asked())
 }
 
 /// The open window with this name.
@@ -449,6 +454,12 @@ pub(crate) async fn may_all_close(cx: &mut AsyncApp) -> Option<Agreed> {
         if let Some(asked) = asked
             && !asked.await
         {
+            // It may have refused without a question, and then it says itself why.
+            cx.update(|cx| {
+                if let Some(by) = asked_to_ask(cx) {
+                    for_a_person(by, cx, |cx| bring(window, cx));
+                }
+            });
             return None;
         }
     }
