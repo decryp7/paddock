@@ -520,17 +520,24 @@ impl<'a> Git<'a> {
             args: args.join(" "),
             stderr: why,
         };
-        let beside = self.beside_the_checkout(args).map_err(&fail)?;
-        let from = beside.as_ref().map_or(args.to_vec(), |(_, place)| {
-            place.iter().map(String::as_str).chain(args.iter().copied()).collect()
-        });
-        let cmd = self.command_for(&from, &parent);
-        let limits = Limits::hang_guarded().max_output(self.max_output);
-        let ran = match input {
-            Some(input) => paddock_proc::run_bounded_with_input(cmd, input, limits),
-            None => run_bounded(cmd, limits),
+        let real = || {
+            let beside = self.beside_the_checkout(args)?;
+            let from = beside.as_ref().map_or(args.to_vec(), |(_, place)| {
+                place.iter().map(String::as_str).chain(args.iter().copied()).collect()
+            });
+            let cmd = self.command_for(&from, &parent);
+            let limits = Limits::hang_guarded().max_output(self.max_output);
+            let ran = match input.clone() {
+                Some(input) => paddock_proc::run_bounded_with_input(cmd, input, limits),
+                None => run_bounded(cmd, limits),
+            };
+            ran.map_err(|e| format!("could not run: {e}"))
         };
-        let out = ran.map_err(|e| fail(format!("could not run: {e}")))?;
+        #[cfg(test)]
+        let ran = crate::git_played::answer(args, &self.root, input.as_deref(), &real).unwrap_or_else(real);
+        #[cfg(not(test))]
+        let ran = real();
+        let out = ran.map_err(fail)?;
         if let Some(why) = out.unfinished() {
             return Err(fail(why.to_string()));
         }

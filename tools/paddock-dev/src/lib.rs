@@ -95,6 +95,8 @@ pub mod git;
 pub mod git_ask;
 pub mod git_diff;
 pub mod git_env;
+#[cfg(test)]
+pub(crate) mod git_played;
 pub mod hook;
 pub mod host_tests;
 pub mod http;
