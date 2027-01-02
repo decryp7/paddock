@@ -1,5 +1,5 @@
-//! The error paths of every check that reads an allow list through the shared reader (`check::allow_list`,
-//! `conformance/src/util/allow-list.mjs`), on both hosts: a broken allow file is one unwaivable check-broken finding and nothing else,
+//! The error paths of every check that reads an allow list through the shared reader (`check::allow_list`), against what
+//! the JavaScript host said while it had that reader: a broken allow file is one unwaivable check-broken finding and nothing else,
 //! and a file the check cannot read is a not-measured error at that file. ER-21 class "the two hosts diverge on an error path" (C125,
 //! 865498235; C121 and C124 on train 12): the outcome is owned by the reader, and this test runs for each check that names an allow list,
 //! so a new user of the reader is covered without a new test.
@@ -70,7 +70,7 @@ fn file_and_outcome(v: &Value) -> Vec<(String, Option<String>)> {
 }
 
 /// The allow-list users the two hosts disagree on, among the checks that have a twin on the other host: `rust` and `js` are each
-/// host's `(check, allow file)` pairs and `rust_ids` the ids of the Rust registry. A JavaScript-only check (no Rust twin, such as C30)
+/// host's `(check, allow file)` pairs and `rust_ids` the ids of the Rust registry. A JavaScript-only check (no Rust twin)
 /// keeps its allow list on its own host and is not asked for on the other; a twinned check that names one on one host only, or another
 /// file, is a difference.
 fn twinned_differences(rust: &[(String, String)], js: &[(String, String)], rust_ids: &[String]) -> Vec<String> {
@@ -105,9 +105,9 @@ fn the_checks_that_name_an_allow_list_are_the_ones_the_js_host_recorded() {
 fn a_javascript_only_allow_list_is_not_asked_for_on_rust_but_a_twin_missing_one_side_fails() {
     let pair = |id: &str, f: &str| (id.to_string(), f.to_string());
     let rust_ids = vec!["C121".to_string(), "C131".to_string()];
-    // C30 has no Rust twin: its JavaScript allow list is not required on Rust.
+    // C999 stands for a check without a Rust twin: its JavaScript allow list is not required on Rust.
     let rust = vec![pair("C121", "a.json")];
-    let js = vec![pair("C121", "a.json"), pair("C30", "c.json")];
+    let js = vec![pair("C121", "a.json"), pair("C999", "c.json")];
     assert!(twinned_differences(&rust, &js, &rust_ids).is_empty());
     // C131 is twinned: an allow list on one host only, either way, or under another file, is a difference.
     let js_only = vec![pair("C121", "a.json"), pair("C131", "b.json")];

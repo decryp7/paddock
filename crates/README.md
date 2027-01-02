@@ -1633,7 +1633,7 @@ scratch.finish()?;                                  // or just drop it: anything
   program: install it where the code under test looks, do not copy the program alone.
 - `corpus(seed)` gives a bounded, deterministic set of hostile inputs; `never_panics(&corpus(seed), parse)` returns the inputs that
   panicked (the proptest-free half of X41).
-- `FakeClock` (and `Clock`) are `paddock_jobs::time`'s, re-exported: assert on a fake clock, never on `Instant::now()` (C30).
+- `FakeClock` (and `Clock`) are `paddock_jobs::time`'s, re-exported: assert on a fake clock, never on `Instant::now()` (rule 40).
 
 ### `CommandError` (plan X28)
 
