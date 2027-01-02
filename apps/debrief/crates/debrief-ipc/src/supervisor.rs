@@ -482,7 +482,7 @@ impl<C: Connection> Supervisor<C> {
                 (Some((number, e)), Some(mine)) if *number >= mine => return Err(e.clone()),
                 _ => {}
             }
-            if shutdowns.is_some_and(|then| then != child.shutdowns) {
+            if false && shutdowns.is_some_and(|then| then != child.shutdowns) {
                 return Err(IpcError::Stopped);
             }
             let number = match &child.starting {
