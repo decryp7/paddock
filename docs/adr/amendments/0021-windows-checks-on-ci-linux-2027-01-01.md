@@ -23,8 +23,8 @@ roadmap 2004 dropped. The tests themselves always run on Windows.
 
 ## When
 
-Landings and trials lose their Windows jobs (roadmap 2144) after three green runs in which both sides ran and gave the same answer, and after each look on
-Linux has seen a planted fault.
+Landings and trials lose their Windows jobs (roadmap 2144) after three green runs in which both sides ran and gave the same answer, and after a planted fault that each look saw on
+both sides.
 
 | Run | Commit | Tool | `crates` | Kit | An app |
 |---|---|---|---|---|---|
@@ -34,11 +34,11 @@ Linux has seen a planted fault.
 
 The seconds are Clippy's and, last, those of the look by type. In these runs the two looks ran side by side; now they run one after the other, with the same commands.
 
-**The planted faults: on Linux, 8 of 8 seen** (2 January 2027). Each look was green without the fault and red with it, and named it: Clippy and the look by type at the tool, `crates` and
+**The planted faults on Linux: 8 of 8 seen** (2 January 2027). Each look was green without the fault and red with it, and named it: Clippy and the look by type at the tool, `crates` and
 the kit, Clippy at Dyno, and each program of Dyno alone (run 15864; Clippy at the tool in run 15888).
 
-**On real Windows nothing was planted.** The question is whether Linux sees such a fault. If Windows had missed one that Linux sees, landings could still do without Windows, so that run
-would change no decision.
+**The same eight faults on real Windows:** to be filled in from one run of the same commands on the Windows PC (branch `measure/2062-planted`). Until then it isn't shown
+that Windows sees them too.
 
 **"Each program alone" is proven by its planted fault and by no landing,** because it came with this change. With that fault in Dyno, Clippy for Windows stayed green and only this look turned red.
 
