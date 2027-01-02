@@ -71,6 +71,24 @@ fn left_out(logs: &[SourceInfo], files: &[UnrecognizedFile]) -> Option<String> {
     })
 }
 
+/// What an answer to the question above means.
+fn judge(answer: StoreResult<ReadReply>) -> InLogs {
+    let reply = match answer {
+        Ok(reply) => reply,
+        Err(e) => return InLogs::NotKnown(format!("the search in the logs failed: {e}").into()),
+    };
+    if !reply.rows.is_empty() {
+        return InLogs::Found;
+    }
+    match reply.matches {
+        Total::Exact { n: 0 } if reply.reading_in => InLogs::NotKnown("logs are still being read in".into()),
+        Total::Exact { n: 0 } => InLogs::NotInLogs(AllLooked(())),
+        Total::Exact { .. } | Total::AtLeast { .. } | Total::Unknown => {
+            InLogs::NotKnown("the search in the logs did not look at everything".into())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::page::DataVersion;

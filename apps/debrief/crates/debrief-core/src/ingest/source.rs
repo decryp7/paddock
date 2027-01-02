@@ -263,8 +263,9 @@ fn import_source<R: Read + Seek>(
     let caught = crate::guard::catch("Debrief", || {
         let mut read = || -> Result<(BatchedSource, usize, OrdinalKind)> {
             if let Some(split) = split.filter(|s| s.applies(&plan, size)) {
-                if let Some(r) = super::parallel::read_split(env, &ctx, &plan, path, id, &src.name, split)? {
-                    return Ok(r);
+                if let Some((batched, skipped)) = super::parallel::read_split(env, &ctx, &plan, path, id, &src.name, split)? {
+                    // Only files that are read by lines are split.
+                    return Ok((batched, skipped, OrdinalKind::Line));
                 }
             }
             read_events(env, &ctx, &plan, &mut reader, size, id, &src.name, sink)

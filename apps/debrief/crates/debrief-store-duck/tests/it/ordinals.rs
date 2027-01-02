@@ -4,7 +4,7 @@ use crate::common::{test_options, TempDir};
 use debrief_core::importers::{BinaryImporter, ImportCtx, Imported, OrdinalKind};
 use debrief_core::model::Record;
 use debrief_core::ports::page::PageAnchor;
-use debrief_core::ports::{EventView, Filter, Ingest, ReadQuery, ScreenStore};
+use debrief_core::ports::{EventView, Filter, Ingest, Query, ReadQuery, ScreenStore};
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{PluginRegistry, Profile, Workspace};
 use debrief_store_duck::DuckStore;

@@ -535,6 +535,7 @@ fn import_problems_are_listed_with_their_severity_count_and_detail() {
         problem("web01.log", ProblemKind::LineTooLong, 4, Some("longest line 2 MB")),
         problem("clean.log", ProblemKind::LineNotParsed, 0, None),
         problem("odd.bin", ProblemKind::UnknownFormat, 1, None),
+        problem("old.log", ProblemKind::LeftOut, 0, Some("the first 2 MB were not read")),
     ];
     let wrapped = Delegating::with_problems(store(), Ok(rows));
     let r = build_incident_report(
@@ -561,7 +562,7 @@ fn import_problems_are_listed_with_their_severity_count_and_detail() {
             StoredBlock::Unknown(_) => None,
         })
         .collect();
-    assert_eq!(findings.len(), 2, "a problem with a zero count is left out: {findings:?}");
+    assert_eq!(findings.len(), 3, "a problem with a zero count is left out: {findings:?}");
     assert!(
         findings[0].1.starts_with("web01.log: ") && findings[0].1.ends_with("(4)"),
         "{findings:?}"
@@ -569,6 +570,8 @@ fn import_problems_are_listed_with_their_severity_count_and_detail() {
     assert_eq!(findings[0].2, "longest line 2 MB");
     assert!(findings[1].1.starts_with("odd.bin: "), "{findings:?}");
     assert_eq!(findings[1].2, "", "no detail is an empty one");
+    // A part that was left out on purpose stays in the list, and it is no fault.
+    assert_eq!(findings[2], ("info", "old.log: leftOut", "the first 2 MB were not read"));
     assert!(findings.iter().all(|f| ["critical", "warning", "info"].contains(&f.0)));
 }
 
