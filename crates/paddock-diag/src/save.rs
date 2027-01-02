@@ -208,7 +208,8 @@ impl Diagnostics {
             now: paddock_log::now_utc(&*self.clock),
         };
         for section in &self.sections {
-            let told = paddock_jobs::caught(|| section.reported(&cx));
+            let told =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| section.reported(&cx)));
             if told.is_err() {
                 // The panic hook logged the cause.
                 log::error!(
