@@ -350,6 +350,10 @@ mod tests {
             std::fs::write(&committed, &a).unwrap();
         }
         let on_disk = std::fs::read(&committed).unwrap_or_default();
+        let hex: String = a.iter().map(|b| format!("{b:02x}")).collect();
+        for part in hex.as_bytes().chunks(2000) {
+            eprintln!("ZIP {}", String::from_utf8_lossy(part));
+        }
         let _ = std::fs::remove_dir_all(&base);
         assert!(
             on_disk == a,
