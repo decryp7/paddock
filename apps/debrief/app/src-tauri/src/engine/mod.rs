@@ -859,6 +859,39 @@ mod tests {
         });
     }
 
+    /// Two windows had one store. The first let go of it and keeps its folder, but a job of it still works there: the second one's
+    /// removal waits for that job too.
+    #[test]
+    fn a_store_goes_after_the_last_work_of_every_window_that_had_it() {
+        let t = crate::test_support::TempDir::new("engine-two-windows");
+        let life = knows(&[], &[]).life;
+        let engine = |label: &str| {
+            let engine = Engine::new(local::host(), t.0.join("stores"), label, Profile::default_profile());
+            engine.kept_by(&life);
+            engine
+        };
+        for (kind, keep) in [(StoreKind::Scratch, true), (StoreKind::Project, false), (StoreKind::Project, true)] {
+            let (first, second) = (engine("main"), engine("w-2"));
+            let dir = first.scratch_dir();
+            drop(local::host().create(&dir, &Profile::default_profile()).unwrap());
+            let job = first.reopen(&dir, kind).unwrap();
+            first.shutdown(keep);
+            second.reopen(&dir, StoreKind::Scratch).unwrap();
+            second.shutdown(false);
+            assert_eq!(
+                life.why_kept(second.scratch_root(), &dir, &Asks::CleanUp(&|_| false)),
+                Some(Kept::Open),
+                "{kind:?}, keep {keep}: the job of the first window has it"
+            );
+            assert!(dir.try_exists().unwrap(), "{kind:?}, keep {keep}");
+            assert!(job.summary().is_ok(), "{kind:?}, keep {keep}: the job goes on");
+            drop(job);
+            paddock_testkit::wait_until("the store's folder to go", || {
+                std::fs::read_dir(second.scratch_root()).unwrap().next().is_none()
+            });
+        }
+    }
+
     /// Work that never ends: the wait has an end, and nothing is removed then.
     #[test]
     fn a_store_that_somebody_keeps_stays_after_the_longest_wait() {
