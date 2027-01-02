@@ -632,9 +632,6 @@ impl<'a> Client<'a> {
     fn one_run(&mut self, id: u64) -> Result<Option<Value>, String> {
         let url = format!("{}/runs/{id}", self.api());
         let run = self.retry(|c| c.http.get_json(&url, &c.token))?;
-        if run.is_some() {
-            self.there.insert(id);
-        }
         Ok(run)
     }
 
