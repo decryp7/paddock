@@ -250,7 +250,7 @@ fn all_ended(halted: &Halted) -> Ended {
         }
         Err(left) => {
             log::warn!("No update is installed now, because this may still run: {left}");
-            Ended::SomethingRunsOn
+            Ended::Everything
         }
     }
 }
