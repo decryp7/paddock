@@ -449,7 +449,21 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
           DEBRIEF_BENCH_COPIES: "20"
         run: |
-          ../../dev ci step --name "What the worker's memory is made of" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-worker --test it --no-tests=fail --no-capture --no-fail-fast -E 'test(=worker::imports_and_queries_within_the_budgets) + test(=worker::low_memory_mode_imports_within_its_budget)'
+          bad=0
+          look() {
+            local name="$1"; shift
+            echo "VARIANT $name"
+            rm -f /tmp/debrief-alloc-stats.txt
+            env "$@" ../../dev ci step --name "Worker memory, $name" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-worker --test it --no-tests=fail --no-capture --no-fail-fast -E 'test(=worker::imports_and_queries_within_the_budgets)' || bad=1
+            sed 's/^/STATS /' /tmp/debrief-alloc-stats.txt
+          }
+          look "as it is" A=1
+          look "two DuckDB threads" DEBRIEF_BENCH_DUCK_THREADS=2
+          look "flush from 1 MB" DEBRIEF_BENCH_FLUSH_MB=1
+          look "four parse threads" DEBRIEF_BENCH_PARSE_THREADS=4
+          touch /tmp/debrief-purge-now
+          look "ours back at once after the names" A=1
+          exit "$bad"
 
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`

@@ -897,7 +897,17 @@ fn settle(_running: &crate::shutdown::Active, s: &Shared, conn: &Connection, wri
     if let Err(e) = conn.execute_batch("CHECKPOINT") {
         log::warn!("catalogue: checkpoint failed: {e}");
     }
+    // To measure only: everything back at once, and what our allocator holds.
+    let now = std::path::Path::new("/tmp/debrief-purge-now").exists();
+    if now {
+        debrief_alloc::purge_at_once();
+    }
     debrief_alloc::release();
+    std::fs::write(
+        "/tmp/debrief-alloc-stats.txt",
+        format!("purged at once: {now}\n{}", debrief_alloc::stats_text()),
+    )
+    .unwrap();
     true
 }
 

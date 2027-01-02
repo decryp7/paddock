@@ -215,6 +215,10 @@ fn worker_in(mode: MemoryMode) -> StoreWorker {
     // Normal mode only: low memory mode keeps its own, smaller parse pool.
     if mode == MemoryMode::Normal {
         cfg.tuning.parse_threads = bench_parse_threads();
+        let number = |name: &str| std::env::var(name).ok().map(|v| v.parse::<u64>().unwrap());
+        cfg.tuning.duck_threads = number("DEBRIEF_BENCH_DUCK_THREADS").map(|n| n as usize);
+        cfg.tuning.allocator_flush_mb = number("DEBRIEF_BENCH_FLUSH_MB");
+        eprintln!("SPLIT tuning: {:?}", cfg.tuning);
     }
     StoreWorker::new(cfg).unwrap()
 }
