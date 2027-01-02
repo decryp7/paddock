@@ -14,6 +14,9 @@ fn xml(channel: &str, id: u64, provider: &str, event_id: u32, level: u8) -> Stri
     )
 }
 
+/// Streams say on the first that they hang, and do so until the other side of the second ends.
+type Hang = (std::sync::mpsc::Sender<()>, Arc<Mutex<std::sync::mpsc::Receiver<()>>>);
+
 #[derive(Default)]
 struct Log {
     /// Channel name to its stored events (record id, xml).
@@ -27,8 +30,7 @@ struct Log {
     during_backfill: Vec<(String, u64)>,
     calls: Vec<String>,
     panic_in_stream: bool,
-    /// Streams sleep this long instead of honouring the wait.
-    hang: Option<Duration>,
+    hang: Option<Hang>,
 }
 
 #[derive(Clone, Default)]
@@ -81,13 +83,14 @@ impl EventStream for Stream {
     fn next_batch(&mut self, max: usize, wait: Duration) -> Result<Batch, EventLogError> {
         let (panic, hang) = {
             let l = self.log.lock();
-            (l.panic_in_stream, l.hang)
+            (l.panic_in_stream, l.hang.clone())
         };
         if panic {
             panic!("event log adapter bug");
         }
-        if let Some(h) = hang {
-            std::thread::sleep(h);
+        if let Some((hangs, until)) = hang {
+            let _ = hangs.send(());
+            let _ = until.lock().unwrap().recv_timeout(paddock_testkit::HANG_GUARD);
         }
         if self.stale_after.is_some_and(|n| self.delivered >= n) {
             self.stale_after = None;
@@ -653,6 +656,7 @@ fn stop_is_bounded_even_when_the_event_log_hangs() {
     let log = FakeLog::with(&[("System", 1)]);
     let sink = Arc::new(MemSink::default());
     let mut lim = limits();
+    // conformance: expiry-under-test — the reader is held until the stop has run out of this
     lim.stop_timeout = Duration::from_millis(100);
     let f = Follower::start(
         Arc::new(log.clone()),
@@ -664,12 +668,14 @@ fn stop_is_bounded_even_when_the_event_log_hangs() {
     )
     .unwrap();
     wait_until("live", || f.status().channels[0].state == ChannelState::Live);
-    log.lock().hang = Some(Duration::from_secs(2));
-    std::thread::sleep(Duration::from_millis(50));
-    let t = Instant::now();
+    let (hangs, hung) = std::sync::mpsc::channel();
+    let (let_go, until) = std::sync::mpsc::channel();
+    log.lock().hang = Some((hangs, Arc::new(until.into())));
+    paddock_testkit::recv("the reader hangs in the event log", &hung);
+    // It returns although nobody has let the reader go.
     let e = f.stop().unwrap_err().to_string();
-    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     assert!(e.contains("did not stop within"), "{e}");
+    drop(let_go);
 }
 
 #[test]
