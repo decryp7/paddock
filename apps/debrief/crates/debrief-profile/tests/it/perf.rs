@@ -5,7 +5,7 @@
 //! `cargo test --release -p debrief-profile --test it perf:: -- --nocapture`.
 //! Debug builds (the normal `cargo test`) run a fifth of the samples and only
 //! print the times: there a busy machine would decide (ER-12). The targets
-//! are asserted in the optimised build, which `debrief-bench.yml` runs.
+//! are asserted in the optimised build, which `debrief.yml` runs.
 
 use debrief_profile::api::*;
 use debrief_profile::*;

@@ -302,4 +302,4 @@ nodes, 16 threads, and stacks 8–38 frames deep. Release build, Apple silicon:
 | Findings with a baseline | 365 ms |
 
 Debug builds run a fifth of the samples and only print the times. The budgets are asserted in the optimised build
-(`.gitea/workflows/debrief-bench.yml`).
+(`.gitea/workflows/debrief.yml`, step "Profile budgets").

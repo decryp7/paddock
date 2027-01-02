@@ -2,7 +2,7 @@
 # (apps/debrief/paddock.ci.json; roadmap 2043): a landing that reaches Debrief runs them, and the nightly does. Here stands what no landing waits
 # for, always the whole of it:
 #   rust-test    the whole suite once more on Linux, with the app's own numbers of threads (the nightly uses the tests' own), then the look for
-#                folders left behind, and the memory budget of a release build;
+#                folders left behind, and the budgets of a release build: memory, and the profile operations;
 #   plugin-sdk   five new plugin projects are built, one is tested, packed and signed.
 # A fault here holds no landing; `./dev ci fix-items --weekly` lists it.
 
@@ -231,6 +231,13 @@ jobs:
           code=0
           ../../dev ci step --name "Memory budget" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-duck --test analysis_memory --no-capture || code=$?
           "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-exit --code "$code" --name "Memory budget"
+
+      # Every other run of this test is a debug build, which only prints the times (ER-12). Here the budgets are asserted, on 1M samples.
+      - name: Profile budgets
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ../../dev ci step --name "Profile budgets" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-profile --test it --no-tests=fail --no-capture perf::
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()

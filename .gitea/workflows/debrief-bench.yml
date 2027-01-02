@@ -307,11 +307,6 @@ jobs:
           ../../dev ci step --name "Import and index at 10M events" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-duck --test bench --run-ignored only --no-tests=fail --no-capture
           ../../dev ci step --name "Reads at 10M events" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-duck --test bench_reads --run-ignored only --no-tests=fail --no-capture
 
-      # A debug build only prints these times (ER-12), so here is the one place that asserts them.
-      - name: Profile operations on 1M samples (budgets asserted)
-        run: |
-          ../../dev ci step --name "Profile operations on 1M samples" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-profile --test it --no-tests=fail --no-capture perf::
-
       - name: The worker's memory budgets (20 copies of the samples)
         env:
           DEBRIEF_BENCH_COPIES: "20"
