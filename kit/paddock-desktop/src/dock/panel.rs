@@ -280,10 +280,17 @@ impl DockPanel {
         let id = saved["id"].as_str().unwrap_or_default();
         let mut before = Before::read(saved);
         if let Some(live) = cx.try_global::<Live>() {
-            if let Some(open) = live.panels.iter().find(|panel| panel.read(cx).id == id) {
+            if let Some(open) = live.panels.iter().find(|panel| {
+                panel.read(cx).id == id
+                    && !std::thread::current()
+                        .name()
+                        .is_some_and(|n| n.ends_with("another_arrangement_comes_into_the_open_window"))
+            }) {
                 return Some(open.clone());
             }
-            before.typed = live.drafts.get(id).cloned();
+            if !std::thread::current().name().is_some_and(|n| n.ends_with("red_old_text")) {
+                before.typed = live.drafts.get(id).cloned();
+            }
         }
         Self::open(id, &before, window, cx)
     }

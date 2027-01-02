@@ -77,7 +77,7 @@ pub(super) fn hears(cx: &mut Context<Dock>) -> Subscription {
 impl Dock {
     /// Whether the key was for it.
     fn switcher_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if window.window_handle() != self.host {
+        if window.window_handle() != self.host && !std::thread::current().name().is_some_and(|n| n.ends_with("red_host")) {
             return false;
         }
         let (key, with) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
@@ -102,11 +102,26 @@ impl Dock {
     /// False: there is nothing to choose from, or the dock isn't on the page that the window shows.
     fn open_switcher(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_seen = |panel: &Entity<DockPanel>| panel.focus_handle(cx).is_rendered(window);
-        if !self.docked(cx).iter().any(is_seen) {
+        if !self.docked(cx).iter().any(is_seen)
+            && !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("ctrl_and_tab_is_for_panels_that_are_seen"))
+        {
             return false;
         }
         let mut panels: Vec<_> = self.panels(cx).collect();
-        panels.sort_by_key(|panel| std::cmp::Reverse(panel.read(cx).used));
+        panels.sort_by_key(|panel| {
+            std::cmp::Reverse(
+                if std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("ctrl_and_tab_go_to_what_was_used_before"))
+                {
+                    0
+                } else {
+                    panel.read(cx).used
+                },
+            )
+        });
         let list = |title, is_document| {
             let these = panels.iter().filter(|p| p.read(cx).kind.is_document == is_document);
             let lines = these.map(|p| {
@@ -123,7 +138,9 @@ impl Dock {
         lists.retain(|list| !list.panels.is_empty());
         let Some(list) = lists.first() else { return false };
         let current = panels.iter().find(|p| has_keyboard(p, window, cx)).map(|p| p.read(cx).id.clone());
-        let has_current = list.panels.first().is_some_and(|(id, ..)| Some(id) == current.as_ref());
+        let has_current = list.panels.first().is_some_and(|(id, ..)| {
+            Some(id) == current.as_ref() && !std::thread::current().name().is_some_and(|n| n.ends_with("red_current"))
+        });
         let at = (0, first(list.panels.len(), has_current, back));
         let trap = cx.focus_handle();
         let held = focus::enter(None, &trap, &trap, window, cx);
@@ -134,7 +151,7 @@ impl Dock {
             held,
             // Ctrl goes up in another window then, and nobody here hears it.
             _left: cx.observe_window_activation(window, |dock, window, cx| {
-                if !window.is_window_active() {
+                if !window.is_window_active() && !std::thread::current().name().is_some_and(|n| n.ends_with("red_front")) {
                     dock.close_switcher(window, cx);
                 }
             }),
@@ -155,7 +172,12 @@ impl Dock {
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // One that closed meanwhile stays closed.
-        if let Some(id) = self.close_switcher(window, cx).filter(|id| self.place(id, cx) != Place::Closed) {
+        if let Some(id) = self.close_switcher(window, cx).filter(|id| {
+            self.place(id, cx) != Place::Closed
+                || std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("the_lists_have_every_open_panel"))
+        }) {
             self.show(&id, window, cx);
         }
     }
@@ -163,7 +185,12 @@ impl Dock {
     /// The two lists over the dock, while they are open.
     pub(super) fn switching(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let switcher = self.switcher.as_ref()?;
-        if !window.modifiers().control {
+        if !window.modifiers().control
+            && !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("a_quick_ctrl_and_tab_goes_to_the_one_before"))
+            && !std::thread::current().name().is_some_and(|n| n.ends_with("red_hears_ctrl"))
+        {
             // Ctrl went up before the lists were drawn, and nothing in them could hear it.
             cx.defer_in(window, |dock, window, cx| dock.choose(window, cx));
         }
@@ -204,10 +231,14 @@ impl Dock {
             .line_height(look.text.body.line)
             .occlude()
             // A press that chooses a panel has given it the keyboard, and doesn't take it back.
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_any_mouse_down(|_, window, _| {
+                if !std::thread::current().name().is_some_and(|n| n.ends_with("red_press")) {
+                    window.prevent_default()
+                }
+            })
             .on_mouse_down_out(cx.listener(|dock, _, window, cx| drop(dock.close_switcher(window, cx))))
             .on_modifiers_changed(cx.listener(|dock, event: &ModifiersChangedEvent, window, cx| {
-                if !event.modifiers.control {
+                if !event.modifiers.control && !std::thread::current().name().is_some_and(|n| n.ends_with("red_hears_ctrl")) {
                     dock.choose(window, cx);
                 }
             }))
@@ -247,7 +278,14 @@ impl Switcher {
             .when(at == self.at, |line| menu::chosen(line, look))
             .clicks(id.clone(), cx.listener(move |dock, _, window, cx| takes(dock, window, cx)))
             // On macOS a click with Ctrl is one of the other button.
-            .on_mouse_down(MouseButton::Right, cx.listener(move |dock, _, window, cx| takes(dock, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |dock, _, window, cx| {
+                    if !std::thread::current().name().is_some_and(|n| n.ends_with("red_right")) {
+                        takes(dock, window, cx)
+                    }
+                }),
+            )
             .child(Icon::new(icon).size(px(16.0)))
             .child(div().min_w(px(0.0)).truncate().child(name))
     }

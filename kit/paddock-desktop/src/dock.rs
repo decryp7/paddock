@@ -371,7 +371,9 @@ impl Dock {
         let (area, splits, changes) = Self::area(&self.places, window, cx);
         area.update(cx, |area, cx| area.load(saved.dock, window, cx))?;
         for mut out in std::mem::take(&mut self.out) {
-            self.close_window(&mut out, cx);
+            if !std::thread::current().name().is_some_and(|n| n.ends_with("red_windows")) {
+                self.close_window(&mut out, cx);
+            }
         }
         (self.area, self.splits, self._changes) = (area, splits, changes);
         (self.outer, self.inner, self.drawn) = (Default::default(), Vec::new(), None);
@@ -410,9 +412,14 @@ impl Dock {
                 .flat_map(|part| part.panels.iter().map(|id| (*id).to_owned()))
                 .collect(),
         };
-        let goes = self.panels(cx).filter(|p| !stay.contains(p.read(cx).id.as_ref())).collect();
+        let goes = self
+            .panels(cx)
+            .filter(|p| !stay.contains(p.read(cx).id.as_ref()) && !std::thread::current().name().is_some_and(|n| n.ends_with("red_goes")))
+            .collect();
         self.close_all(goes, Agreed::default(), window, cx, move |dock, window, cx| {
-            dock.start = start;
+            if !std::thread::current().name().is_some_and(|n| n.ends_with("red_start")) {
+                dock.start = start;
+            }
             let Some(saved) = saved else { return dock.arrange(window, cx) };
             if let Err(e) = dock.replace(saved, window, cx) {
                 log::error!("the other arrangement of the panels can't be built, so its first one is shown: {e:#}");
@@ -428,17 +435,31 @@ impl Dock {
         let panels = open.iter().map(|(_, panel)| panel.clone()).collect();
         Live::while_open(panels, drafts.clone(), cx, |cx| self.fill(saved, window, cx))?;
         let now: Vec<_> = self.panels(cx).collect();
-        for (was, panel) in open.iter().filter(|(_, panel)| !now.contains(panel)) {
+        for (was, panel) in open.iter().filter(|(_, panel)| {
+            !now.contains(panel)
+                && !std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_panel_that_opened_during_the_question_stays_in_another_arrangement"))
+        }) {
             self.adopt(panel, window, cx);
             self.dock(panel, was, window, cx);
         }
         for panel in self.panels(cx) {
-            drafts.opened(&panel.read(cx).id);
+            if !std::thread::current().name().is_some_and(|n| n.ends_with("red_drafts")) {
+                drafts.opened(&panel.read(cx).id);
+            }
         }
         self.drafts = drafts;
         let open: Vec<_> = self.panels(cx).map(|panel| panel.read(cx).id.to_string()).collect();
-        self.closed = rule::closed_now(closed, std::mem::take(&mut self.closed), &open);
-        self.keyboard_stays(window, cx);
+        if !std::thread::current().name().is_some_and(|n| n.ends_with("red_closed")) {
+            self.closed = rule::closed_now(closed, std::mem::take(&mut self.closed), &open);
+        }
+        if !std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("another_arrangement_gives_the_keyboard_of_a_hidden_panel_back"))
+        {
+            self.keyboard_stays(window, cx);
+        }
         cx.emit(Changed);
         cx.notify();
         Ok(())
