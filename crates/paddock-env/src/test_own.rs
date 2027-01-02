@@ -42,7 +42,7 @@ impl TestStart {
     }
 
     fn among(given: Option<&str>, own: io::Result<SystemTime>) -> TestStart {
-        // conformance: dropped-error — what names no moment leaves the program's own start, which allows less
+        // What names no moment leaves the program's own start, which allows less
         let micros = given.and_then(|g| g.parse().ok());
         let given = micros.and_then(|m| UNIX_EPOCH.checked_add(Duration::from_micros(m)));
         TestStart(own.map(|own| {
@@ -55,7 +55,7 @@ impl TestStart {
     /// The value of [`STARTED_VAR`] for a program that the test starts; `None` when the start isn't known.
     #[must_use]
     pub fn handed_on(&self) -> Option<String> {
-        // conformance: dropped-error — without a value the program goes by its own start, which allows less
+        // Without a value the program goes by its own start, which allows less
         let since = self.0.as_ref().ok()?.duration_since(UNIX_EPOCH).ok()?;
         Some(since.as_micros().to_string())
     }
