@@ -67,6 +67,15 @@ Conventional Commits; one semver tag for the whole repo.
   more than 30 minutes old, only the program's own start counts.
 - On macOS a folder that gets an older change time also gets that birth time. So a test that makes its outermost folder look old can no longer delete in it: make what lies in it look old.
 
+### A red night of an app holds only that app's landings (roadmap 2160)
+
+- A red job of an app in the nightly holds the landing of a branch that changes a file under `apps/<app>/` (texts aside), until its fix is recorded with `./dev ci nightly-ack` or a later night is
+  green. Before, it held none. The foundation's red jobs hold every landing, as before. What main changed since the branch left it is not the branch's change. `./dev land`, `./dev ci landing-held` and
+  the push to main ask the same function, and `./dev next` asks it for each cleared branch.
+- A job of an app that was cancelled counts as that app's. Before, it held everybody. Where only cancelled jobs would hold a branch, there is nothing to repair: the night isn't known, and a reason
+  recorded with `./dev ci nightly-ack --unmeasured "<why>" --run <id>` lets the landing go.
+- When an app is red and it is not known what the branch changes, the landing is not allowed, and the message says why.
+
 ### The plan is red for a project that nobody tests (roadmap 2076)
 
 - `./dev plan --ci` stops when a `[[project]]` of `docs/repo-graph.toml` has no CI job and doesn't say why (`no_job = "..."`), and when an app's contract gives CI nothing to run and

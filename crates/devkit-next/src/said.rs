@@ -239,7 +239,9 @@ fn text(f: &Finding, now: i64) -> String {
                 true => String::new(),
                 false => format!(", and it holds {}", numbers(holds)),
             };
-            format!("the nightly {run} is red, {jobs} of its jobs have no fix recorded{held}")
+            format!(
+                "the nightly {run} is red, at least {jobs} of its jobs have no fix recorded{held}"
+            )
         }
         Kind::AfterLanding { run, jobs } => format!(
             "the run {run} after a landing is red without a recorded fix for {jobs} of its jobs; it holds no landing"
@@ -316,7 +318,8 @@ fn what(n: &NotKnown) -> String {
     match &n.what {
         What::Roadmap => "what the roadmap says".into(),
         What::Landing => "whether a landing runs".into(),
-        What::Nightly => "whether a red nightly holds landings".into(),
+        What::Nightly if n.entries.is_empty() => "whether a red nightly holds landings".into(),
+        What::Nightly => format!("whether a red nightly holds {of}"),
         What::AfterLanding => "whether the run after a landing is red".into(),
         What::Server => "whether the CI server starts waiting jobs".into(),
         What::Clearance => format!("whether the review of {of} still holds"),

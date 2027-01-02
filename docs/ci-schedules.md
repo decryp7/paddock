@@ -188,9 +188,10 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
 - **Tags:** a tag of an app needs a full green run that planned the app (ER-15). tag.yml asks `./dev ci verdict --tag --app <app>`,
   which refuses a green run whose scope lists the app as inactive ("make it active, or tag after a nightly that ran it").
 
-**A red nightly** (the red-nightly hold, decision 932 of 2026-12-23): a red foundation job stops the next landing; a failure in any app, active or not, is that app's fix item (it blocks that app's tag through the rule above, never a landing).
-`active_apps::classify_nightly` sorts a nightly's failed jobs that way (an app's own workflow, a ci.yml `app <name> (...)` leg, a
-nightly `installers (<App>, ...)` job, none since roadmap 1706); the landing hold (`nightly_hold::latest_for_hold`) holds only on the jobs it names as blocking.
+**A red nightly** (the red-nightly hold, decision 932 of 2026-12-23): a red foundation job stops the next landing; a red job of the app in work holds only branches that change
+a file of that app, until its fix is recorded (decision 2159 of 2027-01-02). It also blocks that app's tag, through the rule above. A waiting app runs once a week, and its red holds no landing.
+`active_apps::app_of_job` says whose a failed job of a nightly is (an app's own workflow, a ci.yml `app <name> (...)` leg, a
+nightly `installers (<App>, ...)` job, none since roadmap 1706); the landing hold (`nightly_hold::latest_for_hold`) holds everybody on the foundation's jobs, and a branch that changes an app on that app's jobs too.
 
 **Making an app active** is one line: add it to `active`. The planner reads the set at the run's base too: an app active here and
 not at the base is planned in full, every leg and its Rust half, whatever else the change reached, so the activating commit's own run

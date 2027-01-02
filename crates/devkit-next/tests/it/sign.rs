@@ -18,6 +18,9 @@ impl Eyes for Signs {
     fn nightly(&self) -> Fact<Nightly> {
         Fact::HasNone
     }
+    fn night(&self, _: &str) -> Fact<Nightly> {
+        Fact::HasNone
+    }
     fn after_landing(&self) -> Fact<AfterLanding> {
         Fact::HasNone
     }

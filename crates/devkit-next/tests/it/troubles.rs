@@ -110,6 +110,7 @@ fn stands(kind: &Kind, facts: &mut Facts) {
                 commit: "1a2b3c4".into(),
                 holds: Fact::Is(holds),
                 stopped: Fact::Is(stopped),
+                night: Fact::Is(Nightly::Clear),
             }),
         )
     };

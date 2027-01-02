@@ -54,6 +54,7 @@ fn cleared(id: u32, branch: &str) -> Active {
             commit: "1a2b3c4".into(),
             holds: Fact::Is(true),
             stopped: Fact::Is(None),
+            night: Fact::Is(Nightly::Clear),
         }),
         since: Some(NOW - 7_800),
         red: Fact::Is(None),
@@ -170,6 +171,7 @@ fn every_kind_has_its_words_and_its_data() {
                 commit: "1a2b3c4".into(),
                 holds: Fact::Is(false),
                 stopped: Fact::Is(None),
+                night: Fact::Is(Nightly::Clear),
             }),
             ..cleared(3, "work/3")
         },
@@ -183,7 +185,7 @@ fn every_kind_has_its_words_and_its_data() {
     assert_eq!(
         said(&f),
         "STANDS STILL (5)\n  \
-         the nightly 90 is red, 2 of its jobs have no fix recorded, and it holds 4. Next: file the jobs\n  \
+         the nightly 90 is red, at least 2 of its jobs have no fix recorded, and it holds 4. Next: file the jobs\n  \
          no sign of work on entry 1 for 2 h, it is in building. Next: ask its builder, or give it to somebody; show 1\n  \
          no sign of work on entry 2 for 2 h, it is in review. Next: ask its reviewer, or give it to somebody; show 2\n  \
          entry 3 changed after its review, and nobody seems to work on it. Next: a new review, then cleared 3\n  \
@@ -214,6 +216,7 @@ fn every_kind_has_its_words_and_its_data() {
             commit: "1a2b3c4".into(),
             holds: Fact::Is(true),
             stopped: Fact::Is(Some(NOW - 2_400)),
+            night: Fact::Is(Nightly::Clear),
         }),
         ..cleared(5, "work/5")
     };
