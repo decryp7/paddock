@@ -501,6 +501,40 @@ fn a_file_that_cannot_be_read_and_a_line_held_back_are_not_known() {
     assert!(matches!(in_logs(&store, "no such text"), InLogs::NotInLogs(_)));
 }
 
+/// The file has a new name, and the folder can't be listed at that moment: nobody may say that the file was deleted.
+#[cfg(unix)]
+#[test]
+fn planted_tail_gone() {
+    a_file_that_may_have_a_new_name_is_not_called_deleted();
+}
+
+#[test]
+fn a_file_that_may_have_a_new_name_is_not_called_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!(
+            "what a folder's rights forbid is allowed here (an administrator)",
+            "run the test as a user whose file rights hold"
+        );
+    }
+    let d = Dir::new("new-name-unseen");
+    let a = d.write("logs/a.log", &lines(0..2, "A"));
+    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
+    ws.open(&[d.path("logs")]).unwrap();
+    std::fs::rename(&a, d.path("logs/a.log.1")).unwrap();
+    let rights = |mode| std::fs::set_permissions(d.path("logs"), std::fs::Permissions::from_mode(mode)).unwrap();
+    // The folder can be entered, and not listed.
+    rights(0o300);
+    let r = ws.refresh_tail(std::slice::from_ref(&a)).unwrap();
+    rights(0o700);
+    assert!(r.deleted.is_empty() && r.rotated.is_empty(), "{r:?}");
+    let why = ws.not_read().unwrap();
+    assert!(why.contains("gone or has a new name"), "{why}");
+    let r = ws.refresh_tail(&[]).unwrap();
+    assert_eq!((r.deleted.len(), r.rotated.len()), (0, 1), "{r:?}");
+    assert_eq!(ws.not_read(), None);
+}
+
 /// A folder without rights is no empty folder. It is told once, and no more as soon as it can be listed.
 #[cfg(unix)]
 #[test]

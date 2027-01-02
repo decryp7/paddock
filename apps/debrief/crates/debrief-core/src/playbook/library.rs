@@ -34,9 +34,20 @@ fn read_file(path: &Path) -> Result<Playbook> {
 /// The playbooks in `dir` (a missing folder is an empty library), by title.
 pub fn list_library(dir: &Path) -> Library {
     let mut lib = Library::default();
-    let Ok(rd) = std::fs::read_dir(dir) else { return lib };
-    let mut paths: Vec<PathBuf> = rd
-        .filter_map(|e| e.ok().map(|e| e.path()))
+    let entries = paddock_env::list_folder(dir, |why| {
+        if (std::env::args().any(|a| a.ends_with("planted_playbooks")) && {
+            eprintln!("PLANTED playbooks took effect");
+            true
+        }) {
+            return;
+        }
+        lib.warnings.push(format!(
+            "the folder of the playbooks can't be listed in full, so some may be missing: {why}"
+        ));
+    });
+    let mut paths: Vec<PathBuf> = entries
+        .into_iter()
+        .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .collect();
     paths.sort();
@@ -92,6 +103,24 @@ mod tests {
     fn dir(tag: &str) -> PathBuf {
         let d = crate::test_dirs::scratch_dir(&format!("playbooks-{tag}"));
         d
+    }
+
+    /// A file stands where the folder should be: no system lists it.
+    #[test]
+    fn planted_playbooks() {
+        a_folder_that_cannot_be_listed_is_no_empty_library();
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_no_empty_library() {
+        let scratch = tempfile::tempdir().unwrap();
+        let folder = scratch.path().join("playbooks");
+        std::fs::write(&folder, "no folder").unwrap();
+        let lib = list_library(&folder);
+        assert!(
+            lib.warnings.len() == 1 && lib.warnings[0].contains("some may be missing"),
+            "{lib:?}"
+        );
     }
 
     #[test]

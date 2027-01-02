@@ -715,7 +715,10 @@ impl Inner {
         lock(&self.tallies).forget();
         self.change_unread(&conn, |all| {
             *all = aside.unread;
-            if std::env::args().any(|a| a.ends_with("planted_age_aside")) {
+            if (std::env::args().any(|a| a.ends_with("planted_age_aside")) && {
+                eprintln!("PLANTED age_aside took effect");
+                true
+            }) {
                 all.too_old.clear()
             }
         })?;
@@ -883,10 +886,16 @@ impl Inner {
         self.change_unread(&conn, |all| {
             let looked_again = |p: &Path| walked.iter().any(|w| p.starts_with(w));
             ingest::note_unread(&mut all.files, &unrecognized, looked_again);
-            if !std::env::args().any(|a| a.ends_with("planted_age_forever")) {
+            if !(std::env::args().any(|a| a.ends_with("planted_age_forever")) && {
+                eprintln!("PLANTED age_forever took effect");
+                true
+            }) {
                 all.forget_age(looked_again)
             }
-            if !std::env::args().any(|a| a.ends_with("planted_age_kept")) {
+            if !(std::env::args().any(|a| a.ends_with("planted_age_kept")) && {
+                eprintln!("PLANTED age_kept took effect");
+                true
+            }) {
                 all.too_old.extend(too_old)
             }
         })?;

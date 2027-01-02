@@ -65,7 +65,8 @@ pub fn plan(runs: &[RunEntry], policy: &RetentionPolicy, now_ms: i64) -> Vec<Str
 /// Applies the policy to `output`, keeping `current`. Returns the deleted ids
 /// and the errors met (a folder that cannot be deleted does not stop the rest).
 pub fn apply(output: &Path, policy: &RetentionPolicy, now_ms: i64, current: &str) -> (Vec<String>, Vec<String>) {
-    let entries: Vec<RunEntry> = list_runs(output)
+    let (runs, unread) = list_runs(output);
+    let entries: Vec<RunEntry> = runs
         .into_iter()
         .map(|r| RunEntry {
             protected: r.id == current || r.status == RunStatus::Running,
@@ -75,7 +76,7 @@ pub fn apply(output: &Path, policy: &RetentionPolicy, now_ms: i64, current: &str
         })
         .collect();
     let mut deleted = Vec::new();
-    let mut errors = Vec::new();
+    let mut errors: Vec<String> = unread.into_iter().collect();
     for id in plan(&entries, policy, now_ms) {
         if !is_run_name(&id) || id.contains(['/', '\\']) || id.contains("..") {
             continue;
@@ -159,5 +160,23 @@ mod tests {
         assert!(errors.is_empty());
         assert!(dir.path().join(&ids[0]).exists() && dir.path().join(&ids[3]).exists());
         assert!(dir.path().join("keep-me").exists());
+    }
+
+    /// A file stands where the folder of the runs should be: no system lists it.
+    #[test]
+    fn planted_runs() {
+        runs_that_cannot_be_listed_are_no_empty_list();
+    }
+
+    #[test]
+    fn runs_that_cannot_be_listed_are_no_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = dir.path().join("runs");
+        std::fs::write(&runs, "no folder").unwrap();
+        let (deleted, errors) = apply(&runs, &policy(Some(1), None, None), 0, "");
+        assert!(deleted.is_empty());
+        assert!(errors.len() == 1 && errors[0].contains("runs may be missing"), "{errors:?}");
+        let (size, why) = crate::run::size_of(&runs);
+        assert!(size == 0 && why.is_some_and(|w| w.contains("more room than is shown")));
     }
 }

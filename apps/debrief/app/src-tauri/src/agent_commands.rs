@@ -40,6 +40,8 @@ pub struct RunsListing {
     pub runs: Vec<RunSummary>,
     /// Runs left out beyond the limit.
     pub truncated: usize,
+    /// Why runs may be missing.
+    pub unread: Option<String>,
 }
 
 /// The app's folders the commands default to.
@@ -155,13 +157,14 @@ fn load_valid(path: Option<&str>, dirs: &Dirs) -> CmdResult<AgentConfig> {
 
 pub fn runs(path: Option<&str>, dirs: &Dirs) -> CmdResult<RunsListing> {
     let cfg = load_valid(path, dirs)?;
-    let mut runs = list_runs(&cfg.output_dir);
+    let (mut runs, unread) = list_runs(&cfg.output_dir);
     let truncated = runs.len().saturating_sub(MAX_RUNS);
     runs.truncate(MAX_RUNS);
     Ok(RunsListing {
         output_dir: cfg.output_dir.to_string_lossy().into_owned(),
         runs,
         truncated,
+        unread,
     })
 }
 

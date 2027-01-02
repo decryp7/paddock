@@ -5,7 +5,7 @@
 //! `logman`'s own timeout); recordings end at their duration or on shutdown.
 
 use crate::config::Action;
-use crate::run::{dir_size, ActionRecord, ActionStatus};
+use crate::run::{size_of, ActionRecord, ActionStatus};
 use debrief_collect::{select_logs, Collector, NoProgress};
 use debrief_core::export::ClefFileSink;
 use debrief_core::plugin::Collector as MonitorCollector;
@@ -154,7 +154,7 @@ fn monitor_with(
         Ok(()) => {
             let status = if stopped { ActionStatus::Stopped } else { ActionStatus::Ok };
             let mut rec = ActionRecord::new("monitor", status, None);
-            rec.bytes = dir_size(&out);
+            (rec.bytes, rec.message) = size_of(&out);
             rec.outputs.push("monitor".into());
             rec
         }

@@ -13,7 +13,7 @@ use crate::notify::NotificationKind;
 use crate::windows::{emit_to_window, CurrentWindow};
 use crate::{CmdError, CmdResult};
 use debrief_core::known_issues::{match_known_issues, KnowledgeText};
-use debrief_core::watch::{scan_folder, FileStamp, Skipped, WatchConfig, WatchState};
+use debrief_core::watch::{scan_folder, FileStamp, Scan, Skipped, WatchConfig, WatchState};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -198,9 +198,12 @@ fn poll(app: App, label: String, stop: Arc<AtomicBool>) {
 /// One scan of one folder.
 fn step(app: &App, win: &CurrentWindow, dir: &Path, state: &mut WatchState, now: u64) {
     let compiled = win.host.compiled();
-    let (scan, _cut) = scan_folder(dir, &|rel: &Path| compiled.include.is_match(rel) && !compiled.exclude.is_match(rel));
+    let Scan { files: scan, missed } = scan_folder(dir, &|rel: &Path| compiled.include.is_match(rel) && !compiled.exclude.is_match(rel));
     let ready = state.observe(&scan, now);
     win.watched.note(dir, |f| f.pending = state.pending_len());
+    if let Some(why) = missed {
+        win.watched.note(dir, |f| f.message = why);
+    }
     for (path, why) in &ready.skipped {
         let text = match why {
             Skipped::TooLarge { size } => format!("{} is {} bytes, too large to import automatically", file_name(path), size),

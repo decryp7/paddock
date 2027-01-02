@@ -147,11 +147,12 @@ fn prepare(src: &Source, host: &dyn StoreHost, err: &mut dyn Write) -> Result<(P
     for u in &report.unrecognized {
         let _ = writeln!(err, "{BIN_NAME}: skipped {}: {}", u.name, u.reason);
     }
-    for notice in report
-        .notices
-        .iter()
-        .filter(|_| !std::env::args().any(|a| a.ends_with("planted_age_cli")))
-    {
+    for notice in report.notices.iter().filter(|_| {
+        !(std::env::args().any(|a| a.ends_with("planted_age_cli")) && {
+            eprintln!("PLANTED age_cli took effect");
+            true
+        })
+    }) {
         let _ = writeln!(err, "{BIN_NAME}: {notice}");
     }
     if report.events == 0 && !report.unrecognized.is_empty() && src.store.is_none() {

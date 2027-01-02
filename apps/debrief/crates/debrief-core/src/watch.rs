@@ -297,28 +297,53 @@ impl WatchState {
     }
 }
 
+/// What one look at a watched folder gave.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Scan {
+    pub files: Vec<FileStamp>,
+    /// Why there may be more files than these, for a person. The first reason, if there are some.
+    pub missed: Option<String>,
+}
+
 /// The files under `root` that `accept` takes (given the path relative to `root`), without following symbolic links, at
-/// most [`MAX_SCAN_ENTRIES`] entries and [`MAX_SCAN_DEPTH`] levels deep. The flag says a limit cut the scan. Unreadable
-/// folders and files that vanish during the scan are skipped.
-pub fn scan_folder(root: &Path, accept: &dyn Fn(&Path) -> bool) -> (Vec<FileStamp>, bool) {
+/// most [`MAX_SCAN_ENTRIES`] entries and [`MAX_SCAN_DEPTH`] levels deep. Files that vanish during the scan are left out.
+pub fn scan_folder(root: &Path, accept: &dyn Fn(&Path) -> bool) -> Scan {
     scan_folder_within(root, accept, MAX_SCAN_ENTRIES)
 }
 
 /// [`scan_folder`] with an entry limit of the caller's: the test of the cut uses a small one instead of making
 /// [`MAX_SCAN_ENTRIES`] files (50 001 file creations took 90 s on the loaded CI Mac, run 8061; ADR 0103).
-fn scan_folder_within(root: &Path, accept: &dyn Fn(&Path) -> bool, max_entries: usize) -> (Vec<FileStamp>, bool) {
-    let mut out = Vec::new();
+fn scan_folder_within(root: &Path, accept: &dyn Fn(&Path) -> bool, max_entries: usize) -> Scan {
+    let mut scan = Scan::default();
+    let miss = |missed: &mut Option<String>, path: &Path, why: std::io::Error| {
+        if why.kind() != std::io::ErrorKind::NotFound {
+            missed.get_or_insert_with(|| format!("{} can't be read, so new files there may be missed: {why}", path.display()));
+        }
+    };
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut entries = 0usize;
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&dir) else { continue };
-        for entry in read.flatten() {
+        for entry in paddock_env::list_folder(&dir, |why| {
+            if !(std::env::args().any(|a| a.ends_with("planted_watch")) && {
+                eprintln!("PLANTED watch took effect");
+                true
+            }) {
+                miss(&mut scan.missed, &dir, why)
+            }
+        }) {
             entries += 1;
             if entries > max_entries {
-                return (out, true);
+                scan.missed = Some("the folder has more files than one look reads; the newest may be missed".into());
+                return scan;
             }
-            let Ok(kind) = entry.file_type() else { continue };
             let path = entry.path();
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(why) => {
+                    miss(&mut scan.missed, &path, why);
+                    continue;
+                }
+            };
             if kind.is_dir() {
                 if depth < MAX_SCAN_DEPTH {
                     stack.push((path, depth + 1));
@@ -328,14 +353,20 @@ fn scan_folder_within(root: &Path, accept: &dyn Fn(&Path) -> bool, max_entries: 
                 if !accept(rel) {
                     continue;
                 }
-                let Ok(meta) = entry.metadata() else { continue };
+                let meta = match entry.metadata() {
+                    Ok(meta) => meta,
+                    Err(why) => {
+                        miss(&mut scan.missed, &path, why);
+                        continue;
+                    }
+                };
                 let modified_ms = meta
                     .modified()
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .and_then(|d| i64::try_from(d.as_millis()).ok())
                     .unwrap_or(0);
-                out.push(FileStamp {
+                scan.files.push(FileStamp {
                     path,
                     size: meta.len(),
                     modified_ms,
@@ -343,8 +374,8 @@ fn scan_folder_within(root: &Path, accept: &dyn Fn(&Path) -> bool, max_entries: 
             }
         }
     }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    (out, false)
+    scan.files.sort_by(|a, b| a.path.cmp(&b.path));
+    scan
 }
 
 #[cfg(test)]
@@ -587,8 +618,8 @@ mod tests {
         std::fs::write(dir.join("a.log"), "x").unwrap();
         std::fs::write(dir.join("sub/b.log"), "y").unwrap();
         std::fs::write(dir.join("c.bin"), "z").unwrap();
-        let (files, cut) = scan_folder(&dir, &|rel| rel.extension().is_some_and(|e| e == "log"));
-        assert!(!cut);
+        let Scan { files, missed } = scan_folder(&dir, &|rel| rel.extension().is_some_and(|e| e == "log"));
+        assert_eq!(missed, None);
         let names: Vec<_> = files
             .iter()
             .map(|f| paddock_testkit::path::text(f.path.strip_prefix(&dir).unwrap()))
@@ -597,10 +628,27 @@ mod tests {
         assert!(files.iter().all(|f| f.size == 1 && f.modified_ms > 0));
         assert_eq!(
             scan_folder(&dir.join("missing"), &|_| true),
-            (Vec::new(), false),
+            Scan::default(),
             "a missing folder is empty, not an error"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file stands where the folder should be: no system lists it, not even for an administrator.
+    #[test]
+    fn planted_watch() {
+        a_folder_that_cannot_be_listed_is_told_and_is_no_empty_one();
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_told_and_is_no_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("logs");
+        std::fs::write(&root, "no folder").unwrap();
+        let scan = scan_folder(&root, &|_| true);
+        assert!(scan.files.is_empty());
+        let why = scan.missed.unwrap();
+        assert!(why.contains("logs") && why.contains("new files there may be missed"), "{why}");
     }
 
     #[test]
@@ -615,16 +663,16 @@ mod tests {
         for i in 0..=LIMIT {
             std::fs::write(root.join(format!("{i}.log")), b"").unwrap();
         }
-        let (found, cut) = scan_folder_within(&root, &|_| true, LIMIT);
-        assert!(cut);
-        assert!(found.len() <= LIMIT);
-        let (all, cut) = scan_folder_within(&root, &|_| true, LIMIT + 1);
-        assert!(!cut && all.len() == LIMIT + 1, "{} files, cut {cut}", all.len());
-        let (all, cut) = scan_folder(&root, &|_| true);
-        assert!(
-            !cut && all.len() == LIMIT + 1,
-            "scan_folder uses MAX_SCAN_ENTRIES: {} files, cut {cut}",
-            all.len()
+        let found = scan_folder_within(&root, &|_| true, LIMIT);
+        assert!(found.missed.is_some_and(|why| why.contains("more files than one look reads")));
+        assert!(found.files.len() <= LIMIT);
+        let all = scan_folder_within(&root, &|_| true, LIMIT + 1);
+        assert_eq!((all.files.len(), all.missed), (LIMIT + 1, None));
+        let all = scan_folder(&root, &|_| true);
+        assert_eq!(
+            (all.files.len(), all.missed),
+            (LIMIT + 1, None),
+            "scan_folder uses MAX_SCAN_ENTRIES"
         );
         std::fs::remove_dir_all(&root).ok();
     }

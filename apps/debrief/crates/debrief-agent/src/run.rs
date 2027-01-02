@@ -11,8 +11,6 @@ pub const RUN_SCHEMA: u32 = 1;
 pub const MANIFEST: &str = "manifest.json";
 /// Most run folders listed or considered by retention.
 pub const MAX_RUNS_SCANNED: usize = 10_000;
-/// Deepest folder level counted when sizing a run.
-const MAX_DEPTH: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -211,20 +209,13 @@ pub fn read_manifest(dir: &Path) -> Result<RunManifest, String> {
     Ok(m)
 }
 
-/// Total size of the files under `dir` (bounded depth, links not followed).
-pub fn dir_size(dir: &Path) -> u64 {
-    fn walk(dir: &Path, depth: usize) -> u64 {
-        let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
-        entries
-            .flatten()
-            .map(|e| match e.file_type() {
-                Ok(t) if t.is_dir() && depth < MAX_DEPTH => walk(&e.path(), depth + 1),
-                Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
-                _ => 0,
-            })
-            .sum()
-    }
-    walk(dir, 0)
+/// The size of a run's folder, and what to say when it is not all of it.
+pub(crate) fn size_of(dir: &Path) -> (u64, Option<String>) {
+    let size = debrief_core::folder_size::folder_size(dir);
+    (
+        size.bytes,
+        size.unread.map(|why| format!("the run may take more room than is shown: {why}")),
+    )
 }
 
 /// One run, as listed in the Runs browser.
@@ -255,13 +246,17 @@ fn started_from_name(name: &str) -> i64 {
     debrief_core::strptime::parse_utc_ms(&name[..15], "%Y%m%d-%H%M%S").unwrap_or(0)
 }
 
-/// The runs in `output`, newest first (at most [`MAX_RUNS_SCANNED`]).
-pub fn list_runs(output: &Path) -> Vec<RunSummary> {
-    let Ok(entries) = std::fs::read_dir(output) else {
-        return Vec::new();
-    };
+/// The runs in `output`, newest first (at most [`MAX_RUNS_SCANNED`]), and why there may be more of them.
+pub fn list_runs(output: &Path) -> (Vec<RunSummary>, Option<String>) {
+    let mut unread = None;
+    let entries = paddock_env::list_folder(output, |why| {
+        unread = Some(format!(
+            "the folder {} can't be listed in full, so runs may be missing: {why}",
+            output.display()
+        ));
+    });
     let mut runs: Vec<RunSummary> = entries
-        .flatten()
+        .into_iter()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -271,28 +266,38 @@ pub fn list_runs(output: &Path) -> Vec<RunSummary> {
         .map(|(name, dir)| summarise(&name, &dir))
         .collect();
     runs.sort_by(|a, b| b.started_ms.cmp(&a.started_ms).then_with(|| b.id.cmp(&a.id)));
-    runs
+    (
+        runs,
+        unread.filter(|_| {
+            !(std::env::args().any(|a| a.ends_with("planted_runs")) && {
+                eprintln!("PLANTED runs took effect");
+                true
+            })
+        }),
+    )
 }
 
 fn summarise(name: &str, dir: &Path) -> RunSummary {
     let dir_s = dir.to_string_lossy().into_owned();
     match read_manifest(dir) {
-        Ok(m) => RunSummary {
-            id: name.to_string(),
-            dir: dir_s,
-            schedule: m.schedule,
-            status: m.status,
-            reason: m.reason.label(),
-            started_ms: m.started_ms,
-            duration_ms: m.duration_ms,
-            total_bytes: if m.status == RunStatus::Running {
-                dir_size(dir)
-            } else {
-                m.total_bytes
-            },
-            actions: m.actions.len(),
-            error: m.errors.first().cloned(),
-        },
+        Ok(m) => {
+            let (total_bytes, unread) = match m.status {
+                RunStatus::Running => size_of(dir),
+                _ => (m.total_bytes, None),
+            };
+            RunSummary {
+                id: name.to_string(),
+                dir: dir_s,
+                schedule: m.schedule,
+                status: m.status,
+                reason: m.reason.label(),
+                started_ms: m.started_ms,
+                duration_ms: m.duration_ms,
+                total_bytes,
+                actions: m.actions.len(),
+                error: m.errors.first().cloned().or(unread),
+            }
+        }
         Err(e) => RunSummary {
             id: name.to_string(),
             schedule: name.get(16..).unwrap_or_default().to_string(),
@@ -300,7 +305,7 @@ fn summarise(name: &str, dir: &Path) -> RunSummary {
             reason: String::new(),
             started_ms: started_from_name(name),
             duration_ms: 0,
-            total_bytes: dir_size(dir),
+            total_bytes: size_of(dir).0,
             actions: 0,
             error: Some(e),
             dir: dir_s,
@@ -393,7 +398,8 @@ mod tests {
         std::fs::create_dir(dir.path().join("not-a-run")).unwrap();
         std::fs::write(dir.path().join("20261017-010000-file"), "x").unwrap();
 
-        let runs = list_runs(dir.path());
+        let (runs, unread) = list_runs(dir.path());
+        assert_eq!(unread, None);
         assert_eq!(runs.iter().map(|r| r.schedule.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
         assert_eq!(runs[0].status, RunStatus::Incomplete);
         assert_eq!(runs[0].total_bytes, 5);
@@ -403,7 +409,7 @@ mod tests {
         assert_eq!(runs[2].status, RunStatus::Failed);
         assert_eq!(runs[2].reason, "scheduled (every 1h)");
         assert_eq!(runs[2].error.as_deref(), Some("disk"));
-        assert!(list_runs(&dir.path().join("missing")).is_empty());
+        assert_eq!(list_runs(&dir.path().join("missing")), (Vec::new(), None));
         assert_eq!(RunReason::Manual.label(), "manual");
     }
 

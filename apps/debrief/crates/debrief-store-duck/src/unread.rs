@@ -58,7 +58,10 @@ impl Unread {
         for row in rows {
             let (path, entry) = row.map_err(engine)?;
             if entry == TOO_OLD {
-                if !std::env::args().any(|a| a.ends_with("planted_age_loaded")) {
+                if !(std::env::args().any(|a| a.ends_with("planted_age_loaded")) && {
+                    eprintln!("PLANTED age_loaded took effect");
+                    true
+                }) {
                     left.too_old.insert(path);
                 }
                 continue;

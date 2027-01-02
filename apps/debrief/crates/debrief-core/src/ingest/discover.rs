@@ -91,23 +91,12 @@ pub struct Listing {
 /// The entries of `dir`, and why there may be more of them. What came before an error is kept. A folder that is gone holds
 /// nothing, and what is no folder has no entries: both are an answer, not an error.
 pub(crate) fn list_folder(dir: &Path) -> (Vec<std::fs::DirEntry>, Option<Unread>) {
-    let (entries, why) = match std::fs::read_dir(dir) {
-        Ok(entries) => {
-            let (entries, error) = until_error(entries);
-            (
-                entries,
-                error.map(|e| format!("the folder could be listed only in part, so there may be logs in it that were not read: {e}")),
-            )
-        }
-        Err(e) if is_gone(&e) => (Vec::new(), None),
-        Err(e) => (
-            Vec::new(),
-            Some(format!("the folder can't be listed, so nobody knows which logs it holds: {e}")),
-        ),
-    };
-    let unread = why.map(|reason| Unread {
-        path: dir.to_path_buf(),
-        reason,
+    let mut unread = None;
+    let entries = paddock_env::list_folder(dir, |why| {
+        unread = (!is_gone(&why)).then(|| Unread {
+            path: dir.to_path_buf(),
+            reason: format!("the folder can't be listed in full, so there may be logs in it that were not read: {why}"),
+        });
     });
     (entries, unread)
 }
@@ -133,18 +122,6 @@ pub fn unread_since(file: &Path, name: String, error: &std::io::Error) -> Unreco
         }
         .into_file(&[])
     }
-}
-
-/// What comes before the first error, and the error. Nothing is asked for after it: Windows may give the same one for ever.
-fn until_error<T>(entries: impl Iterator<Item = std::io::Result<T>>) -> (Vec<T>, Option<std::io::Error>) {
-    let mut out = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(entry) => out.push(entry),
-            Err(e) => return (out, Some(e)),
-        }
-    }
-    (out, None)
 }
 
 enum Entry {
@@ -468,23 +445,6 @@ mod tests {
             .map(|f| dir.join(f))
             .collect();
         assert_eq!(found, want);
-    }
-
-    /// What came before the error is read, and the error is not lost. Nothing is asked for after it.
-    #[test]
-    fn a_folder_that_breaks_off_gives_what_came_before_and_says_why() {
-        let broken = || Err(std::io::Error::other("the disk is gone"));
-        let mut asked = 0;
-        let (got, why) = until_error((0..).map(|n| {
-            asked = n;
-            if n < 2 {
-                Ok(n)
-            } else {
-                broken()
-            }
-        }));
-        assert_eq!((got, asked), (vec![0, 1], 2));
-        assert_eq!(why.unwrap().to_string(), "the disk is gone");
     }
 
     /// A name that no system takes stands for a folder without rights: an administrator may list those.
