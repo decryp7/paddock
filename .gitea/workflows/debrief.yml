@@ -237,7 +237,8 @@ jobs:
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: ../../dev ci step --name "Profile budgets" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-profile --test it --no-tests=fail --no-capture perf::
+        run: |
+          ../../dev ci step --name "Profile budgets" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-profile --test it --no-tests=fail --no-capture perf::
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
