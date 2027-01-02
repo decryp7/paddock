@@ -25,7 +25,7 @@ use debrief_ipc::{IpcError, Json, Peer, RemoteError};
 use debrief_plugin_api::manifest::{Manifest, Permission};
 use debrief_plugin_api::protocol::{HostFileRef, HostRequest, PluginRequest, ToolFail, WireEvent, WireViewRecord, WorkFor, READ_CHUNK};
 use debrief_plugin_api::serve::ELEVATED_ROLE;
-use debrief_plugin_api::tools::{FailureReason, OpSpec, ToolTask};
+use debrief_plugin_api::tools::{FailureReason, OpSpec, TaskSink, ToolTask};
 use paddock_limits::{LimitExceeded, Quantity, Scope};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -228,13 +228,21 @@ impl HostServices {
 }
 
 impl HostServices {
+    /// Tells Jobs of a task of `tool`, if the tool was called. The only way to do it: the book is free again before anybody is told, because
+    /// whoever hears it may call a tool, which writes into the book.
+    fn tell(&self, tool: &str, what: impl FnOnce(&dyn TaskSink)) {
+        // A line of its own: inside an `if let` the lock would be held until its end.
+        let ctx = lock(&self.tasks).get(tool).cloned();
+        if let Some(ctx) = ctx {
+            what(&**ctx.sink());
+        }
+    }
+
     /// Tells Jobs that the work in `lost` is over, because its process has ended.
     fn lost(&self, lost: Vec<Held>) {
         for held in lost {
             if let Held::Task { tool, task } = held {
-                if let Some(ctx) = lock(&self.tasks).get(&tool) {
-                    ctx.sink().finished(&tool, &task);
-                }
+                self.tell(&tool, |jobs| jobs.finished(&tool, &task));
             }
         }
     }
@@ -242,9 +250,7 @@ impl HostServices {
     /// The process behind `peer` began a task. Jobs hears that before the task is held, so when the process ends meanwhile, Jobs hears the
     /// end after the start, whoever notices the end first.
     fn task_started(&self, peer: &Peer, work: WorkFor, tool: String, task: &ToolTask) -> Result<(), NotWanted> {
-        if let Some(ctx) = lock(&self.tasks).get(&tool) {
-            ctx.sink().started(&tool, task);
-        }
+        self.tell(&tool, |jobs| jobs.started(&tool, task));
         let held = Held::Task {
             tool,
             task: task.id.clone(),
@@ -355,15 +361,11 @@ impl HostServices {
                 encode_reply(&())
             }
             HostRequest::TaskProgress { tool, task, fraction } => {
-                if let Some(ctx) = lock(&self.tasks).get(&tool) {
-                    ctx.sink().progress(&tool, &task, fraction);
-                }
+                self.tell(&tool, |jobs| jobs.progress(&tool, &task, fraction));
                 encode_reply(&())
             }
             HostRequest::TaskFinished { tool, task } => {
-                if let Some(ctx) = lock(&self.tasks).get(&tool) {
-                    ctx.sink().finished(&tool, &task);
-                }
+                self.tell(&tool, |jobs| jobs.finished(&tool, &task));
                 self.released(ctx.peer(), &Held::Task { tool, task });
                 encode_reply(&())
             }
@@ -1315,7 +1317,7 @@ mod tests {
         }
     }
 
-    impl debrief_plugin_api::tools::TaskSink for LooksAtTheBook {
+    impl TaskSink for LooksAtTheBook {
         fn started(&self, _: &str, _: &ToolTask) {
             self.told("started");
         }
