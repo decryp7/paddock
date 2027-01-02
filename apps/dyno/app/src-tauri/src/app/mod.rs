@@ -18,7 +18,7 @@ use dyno_core::names;
 use dyno_core::protocol::{Reply, Request};
 use futures::FutureExt;
 use gpui::theme::{Accent, Look};
-use gpui::{App, AppContext, Entity, Global, Result, SharedString};
+use gpui::{App, AppContext, Entity, Global, Result, SharedString, Task};
 use paddock_desktop::about::About;
 use paddock_desktop::app::{self, Program, Spec};
 use paddock_desktop::layout::{self, Sizes};
@@ -26,7 +26,7 @@ use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsSettings, SharedOsSettings, SystemClock, Toaster};
 use paddock_desktop::settings::store::SettingsSection;
 use paddock_desktop::tray::{self, Events, Icon};
-use paddock_desktop::windows::{self, Follows, LastWork, OnClose, Showing, Worked};
+use paddock_desktop::windows::{self, Follows, LastWork, OnClose, Out, Showing, Worked};
 use paddock_desktop::{about, health, jobs, logging, palette, report, safe_mode, settings, updates};
 use paddock_service::stop::StopTimings;
 use std::process::ExitCode;
@@ -445,10 +445,14 @@ fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWor
             .detach();
         })),
         if_ends: updates.then(|| -> windows::IfEnds {
-            Box::new(|cx| {
-                let back = service_comes_back(quit::Files::Replaced, cx);
-                // thread: no work is done here; it only hands on that the service was asked.
-                cx.background_spawn(back.map(drop))
+            Box::new(|out, cx| match out {
+                Out::Quit | Out::SystemEnds => {
+                    let back = service_comes_back(quit::Files::Replaced, cx);
+                    // thread: no work is done here; it only hands on that the service was asked.
+                    cx.background_spawn(back.map(drop))
+                }
+                // Dyno or its new version starts, and brings the service back itself.
+                Out::Restart | Out::RestartToUpdate | Out::RestartForSafeMode => Task::ready(()),
             })
         }),
     }

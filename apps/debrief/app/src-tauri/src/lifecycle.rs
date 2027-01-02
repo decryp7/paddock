@@ -1190,8 +1190,22 @@ enum ExitStep {
     Browser,
     Jobs,
     Notifications,
-    /// The mark that Debrief runs goes: the next start then reports no crash.
+    /// Debrief's own mark goes, and that says "its last work is done". The kit's mark says "the program was asked to end, and did": that one goes
+    /// first when the system ends the program, which may not wait. They differ on purpose; what a person is told comes from this one.
     Marker,
+}
+
+impl ExitStep {
+    /// How long the exit waits for it. All of them together stay below [`crate::window::program::LAST`].
+    fn limit(self) -> std::time::Duration {
+        std::time::Duration::from_millis(match self {
+            ExitStep::Plugins => 2500,
+            ExitStep::Browser => 2000,
+            ExitStep::Jobs => 2500,
+            ExitStep::Notifications => 2500,
+            ExitStep::Marker => 0,
+        })
+    }
 }
 
 /// What an exit does, in this order. The notifications come after the jobs, whose end posts messages, and the marker goes last: an
@@ -1220,7 +1234,7 @@ fn take_exit_step(app: &App, step: ExitStep) {
     let a = app.clone();
     match step {
         ExitStep::Plugins => {
-            teardown_step("plugins", TEARDOWN_STEP_LIMIT, move || {
+            teardown_step("plugins", step.limit(), move || {
                 let w = a.state::<Windows>();
                 w.shutdown_plugins();
                 // The plugin processes (they would also exit when Debrief does: their connection closes).
@@ -1229,13 +1243,13 @@ fn take_exit_step(app: &App, step: ExitStep) {
             });
         }
         ExitStep::Browser => {
-            teardown_step("browser", TEARDOWN_STEP_LIMIT, move || crate::browser::shutdown(&a));
+            teardown_step("browser", step.limit(), move || crate::browser::shutdown(&a));
         }
         ExitStep::Jobs => {
-            teardown_step("jobs", TEARDOWN_STEP_LIMIT, move || crate::jobs::shutdown(&a));
+            teardown_step("jobs", step.limit(), move || crate::jobs::shutdown(&a));
         }
         ExitStep::Notifications => {
-            teardown_step("notifications", TEARDOWN_STEP_LIMIT, move || {
+            teardown_step("notifications", step.limit(), move || {
                 // The ones that still wait to be written reach the disk.
                 let c = a.state::<crate::notification_centre::NotificationCentre>();
                 if !c.flush() {
@@ -1496,6 +1510,8 @@ mod tests {
     fn an_exit_stops_the_work_before_it_saves_and_ends_with_the_marker() {
         use ExitStep::*;
         assert_eq!(EXIT_STEPS, [Plugins, Browser, Jobs, Notifications, Marker]);
+        let all: std::time::Duration = EXIT_STEPS.iter().map(|step| step.limit()).sum();
+        assert!(all < crate::window::program::LAST, "the mark is late when every step is: {all:?}");
     }
 
     #[test]

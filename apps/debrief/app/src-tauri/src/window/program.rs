@@ -12,7 +12,7 @@ use paddock_desktop::about::About;
 use paddock_desktop::app::{self, Open, Program, Spec};
 use paddock_desktop::notices::{self, SharedOsSettings, SystemClock, Toaster};
 use paddock_desktop::tray::Native;
-use paddock_desktop::windows::{self, Ended, LastWork, OnClose, Showing};
+use paddock_desktop::windows::{self, Ended, LastWork, OnClose, Out, Showing};
 use paddock_desktop::{about, layout, logging, settings};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -20,8 +20,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// So long the end waits for the browser and for the messages that are not written yet.
-const LAST: Duration = Duration::from_secs(15);
+/// So long the end waits for Debrief's last work, all its steps together ([`crate::lifecycle::exit_teardown`]).
+pub(crate) const LAST: Duration = Duration::from_secs(10);
 
 /// What the kit has to know about Debrief.
 pub const SPEC: Spec = Spec {
@@ -164,16 +164,22 @@ fn remember(answer: OnClose, cx: &mut App) {
     crate::runtime::spawn_blocking(move || window_manager::remember_close(&app, answer));
 }
 
-/// Nothing can be refused any more when this does its work: until then Debrief runs as before.
+/// Until nobody can refuse any more Debrief runs as before, its plugins too. So it doesn't say that everything has ended, and an update isn't
+/// installed on that word.
 fn last_work(cx: &App) -> LastWork {
     let app = desk::app(cx).clone();
     LastWork {
         limit: LAST,
-        task: gpui::Task::ready(Ok(Ended::Everything)),
+        task: gpui::Task::ready(Ok(Ended::SomethingRunsOn)),
         must_end: false,
         if_stays: None,
-        if_ends: Some(Box::new(move |cx| {
-            crate::start::stops(&app);
+        if_ends: Some(Box::new(move |out, cx| {
+            match out {
+                // Each start finds the same, so each way out leaves the same.
+                Out::Quit | Out::Restart | Out::RestartToUpdate | Out::RestartForSafeMode | Out::SystemEnds => {
+                    crate::start::stops(&app);
+                }
+            }
             let ended = crate::runtime::spawn_blocking(move || crate::start::stopped(&app));
             cx.background_spawn(ended.map(|ended| {
                 if let Err(e) = ended {

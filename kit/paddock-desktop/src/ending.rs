@@ -16,6 +16,7 @@ use futures::future::{Either, LocalBoxFuture, Shared, join_all, select};
 use futures::{FutureExt, channel::oneshot};
 use gpui::{App, AppContext, AsyncApp, QuitMode, Result, SharedString, Task};
 use paddock_updater::ExitAction;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -196,6 +197,34 @@ pub(crate) enum Way {
     },
 }
 
+impl Way {
+    fn out(self) -> Out {
+        match self {
+            Self::Quit => Out::Quit,
+            Self::Restart => Out::Restart,
+            Self::Update => Out::RestartToUpdate,
+            Self::SafeMode => Out::RestartForSafeMode,
+            Self::System { .. } => Out::SystemEnds,
+        }
+    }
+}
+
+/// How the program goes, for its last work ([`LastWork::if_ends`]). What is different for one of them stands in one `match` without a `_`: then
+/// a new way out doesn't compile until each program has an answer for it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Out {
+    /// The person quits. An update that waited for this may have been installed.
+    Quit,
+    /// The program starts again, for a setting. That may be the new version of an update that waited.
+    Restart,
+    /// The new version of an update starts.
+    RestartToUpdate,
+    /// The program starts again, in safe mode or as usual after it.
+    RestartForSafeMode,
+    /// The system ends the program, and gives it little time.
+    SystemEnds,
+}
+
 /// What becomes of an update that is ready.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Install {
@@ -300,8 +329,8 @@ pub struct LastWork {
     /// Hears that the program stays although the work was begun: because of it, or because the person wanted to stay after all. What the work
     /// has ended can be started again here.
     pub if_stays: Option<IfStays>,
-    /// The program is gone after this, and nothing starts it again. What the work has ended only for an update can be started again here. The
-    /// program waits for it as long as for the work.
+    /// Runs at every end, whichever way: nobody can stay any more, and the program goes or starts again only after it. What can't be taken back
+    /// belongs here. All of these run at once and share one time, the longest limit among them; one that is late holds up no other.
     pub if_ends: Option<IfEnds>,
 }
 
@@ -309,7 +338,7 @@ pub struct LastWork {
 pub type IfStays = Box<dyn FnOnce(Worked, &mut App)>;
 
 /// See [`LastWork::if_ends`].
-pub type IfEnds = Box<dyn FnOnce(&mut App) -> Task<()>>;
+pub type IfEnds = Box<dyn FnOnce(Out, &mut App) -> Task<()>>;
 
 /// What comes after the program's last work.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -473,14 +502,11 @@ pub(crate) fn end_as(way: Way, cx: &mut App, then: impl FnOnce(&mut App) + 'stat
                 // When that isn't done in time, the text is there at the next start: nothing is lost.
                 store(stores, cx).await;
             }
-            let again = !matches!(way, Way::Quit | Way::System { .. });
-            for (limit, ends) in cx.update(|cx| at_the_end(again, cx)) {
-                // clock: matter — the program goes; the log says what wasn't done
-                let limit = cx.background_executor().timer(limit);
-                if matches!(select(ends, limit).await, Either::Right(_)) {
-                    log::error!("what must go on without the program was not started in time");
-                }
-            }
+            let (limit, ends, left) = cx.update(|cx| at_the_end(way.out(), cx));
+            // clock: matter — the program goes; the log says what wasn't done
+            let limit = cx.background_executor().timer(limit);
+            select(ends, limit).await;
+            left.tell();
         }
         cx.update(|cx| match step {
             Step::Over if starts_itself => cx.quit(),
@@ -538,14 +564,33 @@ async fn stored(cx: &mut AsyncApp) -> bool {
     }
 }
 
-/// Starts what must go on without the program ([`LastWork::if_ends`]), once. `again`: the program or its new version starts, and sees to it.
-fn at_the_end(again: bool, cx: &mut App) -> Vec<(Duration, Task<()>)> {
+/// Whose [`LastWork::if_ends`] hasn't ended yet.
+struct Left(Rc<RefCell<Vec<SharedString>>>);
+
+impl Left {
+    fn tell(&self) {
+        for name in self.0.borrow().iter() {
+            log::error!("{name}: what it does at the end of the program was not done in time");
+        }
+    }
+}
+
+/// Begins what runs at every end ([`LastWork::if_ends`]), once: the time for all of it, its end, and who is late.
+fn at_the_end(out: Out, cx: &mut App) -> (Duration, LocalBoxFuture<'static, ()>, Left) {
     let all = ending(cx).begun.iter_mut().flatten();
-    let all: Vec<_> = all.filter_map(|b| Some((b.limit, b.if_ends.take()?))).collect();
-    all.into_iter()
-        .filter(|_| !again)
-        .map(|(limit, starts)| (limit, starts(cx)))
-        .collect()
+    let all: Vec<_> = all.filter_map(|b| Some((b.name.clone(), b.limit, b.if_ends.take()?))).collect();
+    let limit = all.iter().map(|(_, limit, _)| *limit).max().unwrap_or_default();
+    let left: Rc<RefCell<Vec<_>>> = Rc::new(RefCell::new(all.iter().map(|(name, ..)| name.clone()).collect()));
+    let all = all.into_iter().map(|(name, _, does)| {
+        log::info!("{name}: nobody can stay any more ({out:?})");
+        let (ends, left) = (does(out, cx), left.clone());
+        async move {
+            ends.await;
+            left.borrow_mut().retain(|known| *known != name);
+        }
+    });
+    let all = join_all(all.collect::<Vec<_>>()).map(drop).boxed_local();
+    (limit, all, Left(left))
 }
 
 /// Begins the program's last work, once.
@@ -723,11 +768,10 @@ fn by_the_system(cx: &mut App) {
                 Event::Done
             }
             Step::Over => {
-                for (limit, ends) in at_the_end(false, cx) {
-                    let limit = may_work(waits, ending(cx).budget.last().left, [limit].into_iter());
-                    if !wait(limit, ends, cx) {
-                        log::error!("what must go on without the program was not started in time");
-                    }
+                let (limit, ends, left) = at_the_end(way.out(), cx);
+                let limit = may_work(waits, ending(cx).budget.last().left, [limit].into_iter());
+                if !wait(limit, ends, cx) {
+                    left.tell();
                 }
                 return;
             }
@@ -862,6 +906,71 @@ mod tests {
         let mut budget = Budget::give_up();
         budget.spend(Duration::from_secs(1));
         assert_eq!(budget.last(), of(1, false), "the second time it is asked for, no more is left");
+    }
+
+    /// Each way out does what belongs to every end, and hears which way it is: after the work, and before the program goes or starts again. One
+    /// that hangs takes nothing from the next. The update's own way needs an update: its row stands with the tests of updates.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn every_way_out_does_what_belongs_to_an_end(test: &mut gpui::TestAppContext) {
+        for (way, out) in [
+            (Way::Quit, Out::Quit),
+            (Way::Restart, Out::Restart),
+            (Way::SafeMode, Out::RestartForSafeMode),
+            (Way::System { waits: true }, Out::SystemEnds),
+        ] {
+            let seen = Rc::<RefCell<Vec<String>>>::default();
+            let note = |what: String| seen.borrow_mut().push(what);
+            let (cx, limit) = (test.new_app(), Duration::from_secs(5));
+            cx.executor().set_block_on_ticks(usize::MAX..=usize::MAX);
+            cx.update(|cx| {
+                for (name, hangs) in [("hangs", true), ("agent", false)] {
+                    let seen = seen.clone();
+                    before_end(name, cx, move |_, _| {
+                        seen.borrow_mut().push(format!("{name} works"));
+                        let seen = seen.clone();
+                        LastWork {
+                            limit,
+                            task: Task::ready(Ok(Ended::SomethingRunsOn)),
+                            must_end: false,
+                            if_stays: None,
+                            if_ends: Some(Box::new(move |out, cx| {
+                                cx.spawn(async move |cx| {
+                                    if hangs {
+                                        std::future::pending::<()>().await;
+                                    }
+                                    // clock: data — the work takes a while on GPUI's clock, which only the test moves on
+                                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                                    seen.borrow_mut().push(format!("{name} ends: {out:?}"));
+                                })
+                            })),
+                        }
+                    });
+                }
+            });
+            if matches!(way, Way::System { .. }) {
+                cx.update(by_the_system);
+            } else {
+                let seen = seen.clone();
+                cx.update(|cx| end_as(way, cx, move |_| seen.borrow_mut().push("goes".into())));
+                cx.run_until_parked();
+                for _ in 0..2 {
+                    assert!(!seen.borrow().contains(&"goes".into()), "{way:?}: one is not done yet");
+                    cx.executor().advance_clock(limit / 2);
+                    cx.run_until_parked();
+                }
+            }
+            if matches!(way, Way::System { .. }) {
+                note("goes".into());
+            }
+            let wanted = [
+                "hangs works".into(),
+                "agent works".into(),
+                format!("agent ends: {out:?}"),
+                "goes".into(),
+            ];
+            assert_eq!(*seen.borrow(), wanted, "{way:?}");
+        }
     }
 
     /// The log says of each work how it ended.

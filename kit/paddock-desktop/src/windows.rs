@@ -7,7 +7,7 @@ mod front;
 
 use crate::dock::Agreed;
 use crate::ending::Ending;
-pub use crate::ending::{Ended, Follows, IfEnds, IfStays, LastWork, Worked, before_end, end, quit};
+pub use crate::ending::{Ended, Follows, IfEnds, IfStays, LastWork, Out, Worked, before_end, end, quit};
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::ending::{not_stored, pretend_stuck};
 use crate::last_window;

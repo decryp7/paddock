@@ -11,7 +11,7 @@ use paddock_desktop::menus::{self, Entry, Menu};
 use paddock_desktop::notices::{self, FakeToaster, SharedOsSettings, SystemClock};
 use paddock_desktop::settings::store::{FieldKind, SectionOwner, SettingField, Settings, SettingsSection};
 use paddock_desktop::updates::{self, Channel, Installer, Installs, Product, UpdateKey, UpdaterConfig};
-use paddock_desktop::windows::{Ended, Follows, LastWork};
+use paddock_desktop::windows::{Ended, Follows, LastWork, Out};
 use paddock_desktop::{about, app, browser, dialogs, save, settings, system, windows};
 use paddock_download::{Config, Downloader, Get, HttpConfig, HttpTransport, ProxyMode, Response, Transport, TransportError};
 use paddock_updater::packaging::Packaging;
@@ -861,26 +861,30 @@ fn no_update_is_installed_while_something_runs_on(cx: &mut TestAppContext) {
     }
 }
 
-/// What the work ended for the update starts again when the program is gone for good, and only then: a program that starts sees to it itself.
+/// Only after the install nobody can stay any more. Whatever comes then, the program's own last work runs and hears what it is.
 #[gpui::test]
-fn what_ended_for_an_update_goes_on_after_a_quit(cx: &mut TestAppContext) {
-    for (way, wanted) in [("quit", 1), ("the system", 1), ("update", 0)] {
+fn after_an_install_each_way_out_ends_what_it_has_to(cx: &mut TestAppContext) {
+    for (way, wanted) in [
+        ("quit", Out::Quit),
+        ("the system", Out::SystemEnds),
+        ("update", Out::RestartToUpdate),
+    ] {
         let app = App::new(cx, true);
         app.ready();
-        let (count, installer) = (Rc::new(Cell::new(0)), app.installer.clone());
-        let counts = count.clone();
+        let (heard, installer) = (Rc::new(Cell::new(None)), app.installer.clone());
+        let hears = heard.clone();
         app.cx.clone().update(|cx| {
             windows::before_end("the service", cx, move |_, _| {
-                let (counts, installer) = (counts.clone(), installer.clone());
+                let (hears, installer) = (hears.clone(), installer.clone());
                 LastWork {
                     // clock: data — the limit runs on GPUI's clock, which only the test moves on
                     limit: Duration::from_secs(5),
                     task: gpui::Task::ready(Ok(Ended::Everything)),
                     must_end: false,
                     if_stays: None,
-                    if_ends: Some(Box::new(move |_| {
+                    if_ends: Some(Box::new(move |out, _| {
                         assert_eq!(installer.installed.lock().unwrap().len(), 1, "after the install");
-                        counts.set(counts.get() + 1);
+                        assert_eq!(hears.replace(Some(out)), None, "once");
                         gpui::Task::ready(())
                     })),
                 }
@@ -897,7 +901,7 @@ fn what_ended_for_an_update_goes_on_after_a_quit(cx: &mut TestAppContext) {
         }
         assert_eq!(app.installed().len(), 1);
         app.cx.run_until_parked();
-        assert_eq!(count.get(), wanted, "{way}");
+        assert_eq!(heard.get(), Some(wanted), "{way}");
     }
 }
 
