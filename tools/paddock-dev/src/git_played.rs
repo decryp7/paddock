@@ -224,14 +224,17 @@ struct Watch {
     wrong: Vec<String>,
 }
 
+/// A question of a round: its folder, its words, its input, and how often the round had asked the same before. The number, because the same
+/// words can ask about another thing: an index of its own, which git is told beside them in a file whose name is new in each round.
+type Question = (PathBuf, Vec<String>, Option<Vec<u8>>, usize);
+
 /// What the real git said in earlier rounds, for a test whose every round starts with the same files. A start of git is slow on Windows, so such
 /// a test asks each question once.
 #[derive(Default)]
 pub(crate) struct Heard {
     /// The commands that change something: they are started each time. `None`: every command is.
     changing: Option<&'static [&'static str]>,
-    /// Each question by its folder and its words: a temporary file that git is also told has another name in each round.
-    said: Vec<((PathBuf, Vec<String>), Output)>,
+    said: Vec<(Question, Output)>,
     /// How often the real git was started.
     pub started: usize,
 }
@@ -421,16 +424,14 @@ fn answer(order: &Order, real: &dyn Fn() -> Result<Output, String>) -> Result<Ou
 
 /// The answer of the real git, or what it said to the same question before ([`Heard`]).
 fn hear(order: &Order, real: &dyn Fn() -> Result<Output, String>) -> Result<Output, String> {
-    let (same, known) = WATCHED.with_borrow_mut(|w| {
-        let heard = &mut w.as_mut().expect("it is watched").heard;
+    let (question, same, known) = WATCHED.with_borrow_mut(|w| {
+        let Watch { seen, heard, .. } = w.as_mut().expect("it is watched");
+        let before = seen.iter().filter(|s| Some(*s) == seen.last()).count();
+        let question: Question = (order.folder.clone(), order.words.clone(), order.input.clone(), before);
         let same = heard.changing.is_some_and(|c| !c.contains(&order.words[0].as_str()));
-        let known = heard
-            .said
-            .iter()
-            .find(|((f, w), _)| same && (f, w) == (&order.folder, &order.words))
-            .map(|(_, out)| out.clone());
+        let known = heard.said.iter().find(|(q, _)| same && *q == question).map(|(_, out)| out.clone());
         heard.started += usize::from(known.is_none());
-        (same, known)
+        (question, same, known)
     });
     if let Some(out) = known {
         return Ok(out);
@@ -439,7 +440,7 @@ fn hear(order: &Order, real: &dyn Fn() -> Result<Output, String>) -> Result<Outp
     if same {
         WATCHED.with_borrow_mut(|w| {
             let heard = &mut w.as_mut().expect("it is watched").heard;
-            heard.said.push(((order.folder.clone(), order.words.clone()), out.clone()));
+            heard.said.push((question, out.clone()));
         });
     }
     Ok(out)
@@ -581,6 +582,32 @@ mod tests {
         beside.args(["-C", "x", "-C", "y", "--git-dir=b/.git", "merge-tree"]);
         assert_eq!(Order::of(&beside, None).folder, Path::new("b"));
         assert!(Order::of(&paddock_proc::command("any"), None).settings[0].starts_with("without"));
+    }
+
+    /// The same words are asked again when they came before in the same round: they may ask about another index. A later round hears both.
+    #[test]
+    fn a_question_is_played_by_its_place_in_the_round() {
+        let d = tempfile::tempdir().unwrap();
+        crate::base_ref::fixture::git(d.path(), &["init", "-q"]);
+        let mut heard = Heard::once_but(&["worktree"]);
+        let ask = || Git::new(d.path()).text(&["ls-files", "--others"]).unwrap();
+        let round = |heard: &mut Heard| {
+            watch_hearing(heard, None, || {
+                let first = ask();
+                std::fs::write(d.path().join("new"), "x").unwrap();
+                let second = ask();
+                std::fs::remove_file(d.path().join("new")).unwrap();
+                (first, second)
+            })
+            .0
+        };
+        let wanted = (String::new(), "new\n".to_string());
+        assert_eq!((round(&mut heard), heard.started), (wanted.clone(), 2));
+        assert_eq!(
+            (round(&mut heard), heard.started),
+            (wanted, 2),
+            "nothing is started in the second round"
+        );
     }
 
     /// Each bad end is one to our reading, a warning too; and a call that never came is red.

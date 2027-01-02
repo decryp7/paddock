@@ -618,3 +618,139 @@ fn a_limit_that_stops_a_job_is_kept_in_its_failed_state() {
     );
     assert!(matches!(JobError::from(limit), JobError::Limit { .. }));
 }
+
+/// The clock of the deadlock test. A job reads it while somebody asks how it stands, so the test hears at which moment that is.
+struct TellsWhenAsked {
+    asked: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+}
+
+impl Clock for TellsWhenAsked {
+    fn monotonic(&self) -> Duration {
+        if std::thread::current().name() == Some("asks") {
+            self.asked.lock().unwrap().send(()).unwrap();
+        }
+        Duration::ZERO
+    }
+    fn wall(&self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH
+    }
+    fn wait(&self, _: Duration, cancel: &CancelToken) -> Result<(), Cancelled> {
+        cancel.check()
+    }
+}
+
+/// An app's book of its jobs, as Dyno's agent keeps one: it registers a job with the book held, and the sink writes each end into it.
+/// At the end of a job the sink first waits until a second thread has begun to ask all jobs and a third has begun to register one.
+struct Book {
+    jobs: Arc<std::sync::Mutex<usize>>,
+    asked: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    registered: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    ask: std::sync::mpsc::Sender<()>,
+    register: std::sync::mpsc::Sender<()>,
+    /// Which of the two got on, while this job was telling its end.
+    got_on: std::sync::Mutex<Vec<(&'static str, bool)>>,
+}
+
+impl EventSink for Book {
+    fn emit(&self, snapshot: &JobSnapshot) {
+        if !snapshot.state.is_terminal() {
+            return;
+        }
+        let guard = paddock_env::hang_guard::HANG_GUARD;
+        self.ask.send(()).unwrap();
+        let asked = self.asked.lock().unwrap().recv_timeout(guard).is_ok();
+        self.register.send(()).unwrap();
+        let registered = asked && self.registered.lock().unwrap().recv_timeout(guard).is_ok();
+        self.got_on
+            .lock()
+            .unwrap()
+            .extend([("asked", asked), ("registered", registered)]);
+        // Nobody got on: the one who registers still holds this lock, and would hold up the end of the test too.
+        if registered {
+            *self.jobs.lock().unwrap() -= 1;
+        }
+    }
+}
+
+/// The end of a job is told while one thread runs `ask` and another registers a job with the app's own lock held. All three have to get
+/// through: `ask` waits only for the job that is telling, and holds nothing that the other two need. Returns what `ask` said.
+fn asks_while_a_job_tells_its_end<T: Send + 'static>(
+    ask: impl FnOnce(&JobRegistry) -> T + Send + 'static,
+) -> (T, Arc<JobRegistry>) {
+    use std::sync::mpsc::channel;
+    let (asked_tx, asked_rx) = channel();
+    let (registered_tx, registered_rx) = channel();
+    let (ask_tx, ask_rx) = channel::<()>();
+    let (register_tx, register_rx) = channel::<()>();
+    let jobs = Arc::new(std::sync::Mutex::new(2));
+    let book = Arc::new(Book {
+        jobs: jobs.clone(),
+        asked: std::sync::Mutex::new(asked_rx),
+        registered: std::sync::Mutex::new(registered_rx),
+        ask: ask_tx,
+        register: register_tx,
+        got_on: std::sync::Mutex::default(),
+    });
+    let clock = Arc::new(TellsWhenAsked {
+        asked: std::sync::Mutex::new(asked_tx),
+    });
+    let reg = Arc::new(JobRegistry::with_clock(book.clone(), clock, 0));
+    // Jobs are asked oldest first, so this one tells the clock that the asking has begun, and the next one is the one that ends.
+    let goes_on = reg.register("scan", "Goes on", None);
+    let ends = reg.register("scan", "Ends", None);
+
+    let r = reg.clone();
+    let asks = std::thread::Builder::new()
+        .name("asks".into())
+        .spawn(move || {
+            ask_rx.recv().unwrap();
+            ask(&r)
+        })
+        .unwrap();
+    let r = reg.clone();
+    let registers = std::thread::spawn(move || {
+        register_rx.recv().unwrap();
+        let mut jobs = jobs.lock().unwrap();
+        r.register("scan", "New", None);
+        *jobs += 1;
+        drop(jobs);
+        registered_tx.send(()).unwrap();
+    });
+    ends.run(|_| Ok(())).unwrap();
+    let said = asks.join().unwrap();
+    registers.join().unwrap();
+
+    assert_eq!(
+        *book.got_on.lock().unwrap(),
+        [("asked", true), ("registered", true)],
+        "the registry held its lock while it asked a job"
+    );
+    assert!(!goes_on.reporter().snapshot().state.is_terminal());
+    (said, reg)
+}
+
+#[test]
+fn asking_for_all_jobs_holds_up_neither_an_end_nor_a_new_job() {
+    let (said, _) = asks_while_a_job_tells_its_end(JobRegistry::snapshots);
+    let said: Vec<_> = said
+        .iter()
+        .map(|s| (s.title.as_str(), s.state.is_terminal()))
+        .collect();
+    assert_eq!(
+        said,
+        [("Goes on", false), ("Ends", true)],
+        "the list of the moment when it was asked"
+    );
+}
+
+#[test]
+fn forgetting_the_ended_jobs_holds_up_neither_an_end_nor_a_new_job() {
+    let (forgot, reg) = asks_while_a_job_tells_its_end(JobRegistry::forget_finished);
+    assert_eq!(forgot, 1);
+    let left: Vec<_> = reg.snapshots().into_iter().map(|s| s.title).collect();
+    assert_eq!(
+        left,
+        ["Goes on", "New"],
+        "what goes on and what came meanwhile stay"
+    );
+}

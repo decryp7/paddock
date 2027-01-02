@@ -9,9 +9,7 @@
 # PADDOCK_DEV_FRESH=1 (build from source in a fresh folder without a compiler wrapper).
 # Download: PADDOCK_DEV_DOWNLOAD (1 on, 0 off, `local` off but the shared cache is read; any other value counts as 0; default on only when GITHUB_ACTIONS=true), PADDOCK_DEV_PACKAGES (the Gitea generic
 # package base, default https://dev.decryptology.net/api/packages/paddock-build-inputs/generic), PADDOCK_DEV_TOKEN (read token, else the job's
-# GITHUB_TOKEN; sent through curl's stdin config, never on a command line), PADDOCK_DEV_DOWNLOAD_SILENCE (seconds without one byte, default 300),
-# PADDOCK_DEV_CI_PACKAGES (the CI tier, ADR 0126: the same kind of package under another owner, written only by
-# landing runs; asked after the main store misses, only when set, which ci.yml does on branches and never on main or a tag).
+# GITHUB_TOKEN; sent through curl's stdin config, never on a command line), PADDOCK_DEV_DOWNLOAD_SILENCE (seconds without one byte, default 300).
 # A release (a tag, a rehearsal of one) asks main's store only, keeps the tool in new folders of its own, and builds it there when the store has none.
 set -eu
 
@@ -1612,20 +1610,15 @@ download_prebuilt() {
   echo "dev: downloaded paddock-dev $hash for $host from the $_tier in $(($(date +%s) - _t0)) s, transport checks passed (checksum, embedded hash)." >&2
   return 0
 }
-# The main store first (written only by main), then the CI tier when the run has one (PADDOCK_DEV_CI_PACKAGES: ci.yml sets it on every
-# ref but main and tags; a rehearsal runs on a branch, and a release never asks that tier). One tier answering ends it: the other is never asked. A tier that is down, slow or wrong costs the caller
-# its wait (connect timeout 10 s, then as long as bytes come) and the build.
+# main's store, which only main writes, is the one place that is asked. A store that is down, slow or wrong costs the caller its wait (connect
+# timeout 10 s, then as long as bytes come) and the build.
 download_any() {
   _main=${PADDOCK_DEV_PACKAGES:-https://dev.decryptology.net/api/packages/paddock-build-inputs/generic}
   if [ -n "$exact" ]; then
     download_prebuilt "$_main" "main store" "this run ends, because it may use no other tool"
-    return
-  fi
-  if [ -z "${PADDOCK_DEV_CI_PACKAGES:-}" ] || release_run; then
+  else
     download_prebuilt "$_main" "main store"
-    return
   fi
-  download_prebuilt "$_main" "main store" "trying the ci tier" || download_prebuilt "$PADDOCK_DEV_CI_PACKAGES" "ci tier"
 }
 
 # restart_or_fail <build status> <the wrapper's arguments>: 75 starts the wrapper over once (the compiler changed under the build),

@@ -18,6 +18,8 @@ pub trait Steps {
     fn why_red(&self, run: u64) -> String;
     /// Files the red jobs of the nightly and says how a fix is recorded.
     fn nightly(&self) -> String;
+    /// Files the red jobs of the run after a landing and says how a fix is recorded.
+    fn after_landing(&self, run: u64) -> String;
     /// What to do while parts of the CI server fail.
     fn ill(&self) -> String;
     /// What to do about `run`, which waits for a job that the CI server doesn't start; `works`: it starts the jobs of later runs.
@@ -180,7 +182,7 @@ pub fn json(judged: &Judged, now: i64, without: &Without, steps: &dyn Steps) -> 
 
 fn entries(kind: &Kind) -> Vec<u32> {
     match kind {
-        Kind::Ill { .. } | Kind::Forgotten { .. } => Vec::new(),
+        Kind::Ill { .. } | Kind::Forgotten { .. } | Kind::AfterLanding { .. } => Vec::new(),
         Kind::Nightly { holds: held, .. } | Kind::Free { held, .. } => held.clone(),
         Kind::Cleared { entry, .. }
         | Kind::Stopped { entry }
@@ -192,9 +194,10 @@ fn entries(kind: &Kind) -> Vec<u32> {
 
 fn run(kind: &Kind) -> Option<u64> {
     match kind {
-        Kind::Nightly { run, .. } | Kind::Red { run, .. } | Kind::Forgotten { run, .. } => {
-            Some(*run)
-        }
+        Kind::Nightly { run, .. }
+        | Kind::AfterLanding { run, .. }
+        | Kind::Red { run, .. }
+        | Kind::Forgotten { run, .. } => Some(*run),
         Kind::Free { by, .. } => *by,
         Kind::Ill { .. }
         | Kind::Cleared { .. }
@@ -236,8 +239,13 @@ fn text(f: &Finding, now: i64) -> String {
                 true => String::new(),
                 false => format!(", and it holds {}", numbers(holds)),
             };
-            format!("the nightly {run} is red, {jobs} of its jobs have no fix recorded{held}")
+            format!(
+                "the nightly {run} is red, at least {jobs} of its jobs have no fix recorded{held}"
+            )
         }
+        Kind::AfterLanding { run, jobs } => format!(
+            "the run {run} after a landing is red without a recorded fix for {jobs} of its jobs; it holds no landing"
+        ),
         Kind::Cleared { entry, .. } => {
             format!("entry {entry} is cleared{} and no landing runs", age("for"))
         }
@@ -278,6 +286,7 @@ fn next(f: &Finding, steps: &dyn Steps) -> String {
         Kind::Ill { .. } => steps.ill(),
         Kind::Forgotten { run, works, .. } => steps.forgotten(*run, *works),
         Kind::Nightly { .. } => steps.nightly(),
+        Kind::AfterLanding { run, .. } => steps.after_landing(*run),
         Kind::Cleared {
             entry,
             branch,
@@ -309,7 +318,9 @@ fn what(n: &NotKnown) -> String {
     match &n.what {
         What::Roadmap => "what the roadmap says".into(),
         What::Landing => "whether a landing runs".into(),
-        What::Nightly => "whether a red nightly holds landings".into(),
+        What::Nightly if n.entries.is_empty() => "whether a red nightly holds landings".into(),
+        What::Nightly => format!("whether a red nightly holds {of}"),
+        What::AfterLanding => "whether the run after a landing is red".into(),
         What::Server => "whether the CI server starts waiting jobs".into(),
         What::Clearance => format!("whether the review of {of} still holds"),
         What::Stopped => format!("how the last landing of {of} ended"),

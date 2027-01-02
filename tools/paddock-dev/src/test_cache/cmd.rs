@@ -273,6 +273,12 @@ fn env_get(k: &str) -> Option<String> {
 /// `ci test-cache <action>`. The actions a CI step runs to use the cache (`selfcheck`, `plan`, `record`) end exit 0 with the typed
 /// [`super::held`] outcome when they cannot do their work, never red: the tests ran (user decision 287).
 pub fn command(a: &TestCacheArgs) -> Result<Report, CliError> {
+    if let ("selfcheck" | "plan" | "record", Some(why)) = (a.action.as_str(), super::off_here(&env_get)) {
+        return Ok(Report::new(
+            serde_json::json!({"off": why}),
+            format!("test-cache {}: off ({why})", a.action),
+        ));
+    }
     let done = command_of(a);
     match a.action.as_str() {
         phase @ ("selfcheck" | "plan" | "record") => super::held::or_not_held(phase, &env_get, done),

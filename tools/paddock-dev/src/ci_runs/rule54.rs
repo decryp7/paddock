@@ -95,7 +95,7 @@ pub struct Register {
 }
 
 /// The foundation phase (user decision 431, 2026-12-16): until the foundation is done, each landing's rule 54 builds only the demo apps; the
-/// product apps' release builds run once a night on main (a red one stops the line, decision 410), and a product tag still needs a full
+/// product apps' release builds run once a night on main (a red one holds that app's landings, decision 2159 of 2027-01-02), and a product tag still needs a full
 /// rule 54 on its exact commit. One switch, in [`REGISTER`]: `phase = "foundation"` with the apps it builds, the decision and the day.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Phase {

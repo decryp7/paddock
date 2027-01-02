@@ -117,7 +117,7 @@ pub struct Declared {
     pub workflow: String,
     /// A rerun of an earlier run's failures: never complete, whatever it ran.
     pub rerun: bool,
-    /// The one operating system an `os` run was narrowed to (`linux`, `windows`, `macos`; ci.yml's `os` input): such a run is never
+    /// The one operating system a run was narrowed to (`windows`: the run after a landing): such a run is never
     /// the complete run of its commit, whatever it ran (ER-15: only a complete run counts).
     pub os: Option<String>,
     /// What the run did.
@@ -227,9 +227,7 @@ impl Declared {
             return Err("it is a rerun of an earlier run's failures".into());
         }
         if let Some(os) = &self.os {
-            return Err(format!(
-                "it ran one operating system's part only (the os input: {os}), not every runner"
-            ));
+            return Err(format!("it ran one operating system's part only ({os}), not every runner"));
         }
         if !self.ran.smoke.is_empty() {
             return Err(format!(
@@ -333,7 +331,7 @@ impl Declared {
                 )),
             }
         } else {
-            Err("it was an OS-scoped run (the Windows and macOS legs tested only the packages with OS-specific code, hostTests); a tag needs a full every-OS run (os_full, the nightly or a release's gates)".into())
+            Err("it was an OS-scoped run (without real Windows, or its hosts tested only the packages with OS-specific code, hostTests); a tag needs a full every-OS run (os_full, the nightly or a release's gates)".into())
         }
     }
 }
