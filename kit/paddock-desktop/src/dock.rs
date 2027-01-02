@@ -27,14 +27,13 @@ pub use sizes::Sizes;
 pub use tree::Area;
 
 use crate::{layout, windows};
-use carry::Carry;
 use drafts::{Drafts, Way};
 use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::text::t;
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, ModifiersChangedEvent, ParentElement,
-    Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px,
+    AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    WeakEntity, Window, div, px,
 };
 use hidden::Edge;
 use paddock_panels::MAX_POPOUTS;
@@ -167,9 +166,7 @@ pub struct Dock {
     host: AnyWindowHandle,
     /// How often the keyboard came into a panel: the newest count is the panel used last.
     uses: u64,
-    /// The panels that the person drags.
-    carry: Option<Carry>,
-    _changes: [Subscription; 2],
+    _changes: Subscription,
 }
 
 impl EventEmitter<Changed> for Dock {}
@@ -285,7 +282,6 @@ impl Dock {
             _switches: switcher::hears(cx),
             host: window.window_handle(),
             uses: 0,
-            carry: None,
         };
         let loaded = saved.map(|saved| dock.load(saved, window, cx));
         if let Some(Err(e)) = &loaded {
@@ -311,10 +307,8 @@ impl Dock {
         }
     }
 
-    fn hears_tiles(tiles: &Entity<Tiles>, cx: &mut Context<Self>) -> [Subscription; 2] {
-        // The layer for a divider lies over the icons too.
-        let drawn = cx.observe(tiles, |_, _, cx| cx.notify());
-        [cx.subscribe(tiles, |_, _, _: &Changed, cx| cx.emit(Changed)), drawn]
+    fn hears_tiles(tiles: &Entity<Tiles>, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe(tiles, |_, _, _: &Changed, cx| cx.emit(Changed))
     }
 
     /// Takes a saved arrangement as a whole. Its dock is built beside the one that is there and takes its place in one step; with a fault nothing
@@ -342,11 +336,8 @@ impl Dock {
             self.close_window(&mut out, cx);
         }
         self._changes = Self::hears_tiles(&tiles, cx);
-        (self.tiles, self.flyout, self.carry) = (tiles, None, None);
+        (self.tiles, self.flyout) = (tiles, None);
         (self.closed, self.drafts) = (saved.closed, saved.drafts);
-        for panel in self.docked(cx) {
-            self.adopt(&panel, window, cx);
-        }
         for away in saved.away {
             let Some(panel) = DockPanel::open_saved(&away.panel, window, cx) else {
                 continue;
@@ -396,7 +387,6 @@ impl Dock {
         Live::while_open(panels, drafts.clone(), cx, |cx| self.fill(saved, window, cx))?;
         let now: Vec<_> = self.panels(cx).collect();
         for (was, panel) in open.iter().filter(|(_, panel)| !now.contains(panel)) {
-            self.adopt(panel, window, cx);
             self.dock(panel, was, window, cx);
         }
         for panel in self.panels(cx) {
@@ -418,7 +408,6 @@ impl Dock {
         match place {
             Some(place) => self.put_out(panel, place, was, window, cx),
             None => {
-                self.adopt(&panel, window, cx);
                 self.dock(&panel, &was, window, cx);
             }
         }
@@ -495,9 +484,6 @@ impl Dock {
                 known.extend(self.reopen(id, window, cx).map(|(panel, _)| panel));
             }
         }
-        for panel in &known {
-            self.adopt(panel, window, cx);
-        }
         for closed in &mut self.closed {
             (closed.away, closed.anchor) = (None, Anchor::default());
         }
@@ -564,18 +550,9 @@ impl Dock {
         })
     }
 
-    fn adopt(&self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
-        let (dock, weak) = (cx.entity().downgrade(), panel.downgrade());
-        let used = cx.on_focus_in(&panel.focus_handle(cx), window, move |dock, _, cx| {
-            dock.uses += 1;
-            let now = dock.uses;
-            // One that closed just now needs no count.
-            gpui::if_there(weak.update(cx, |panel, _| panel.used = now));
-        });
-        panel.update(cx, |panel, _| {
-            panel.dock = dock;
-            panel.heard = Some(used);
-        });
+    fn next_use(&mut self) -> u64 {
+        self.uses += 1;
+        self.uses
     }
 
     /// The panel in the dock that was used last gets the keyboard, because the one that had it is no longer seen. When none was used, nobody has
@@ -822,7 +799,7 @@ impl Dock {
     }
 
     fn put_out(&mut self, panel: Entity<DockPanel>, place: Away, anchor: Anchor, window: &mut Window, cx: &mut Context<Self>) {
-        self.adopt(&panel, window, cx);
+        DockPanel::belongs_to(&panel, cx.weak_entity(), WeakEntity::new_invalid(), window, cx);
         if let Away::PoppedOut { bounds, display } = &place {
             window::open(&panel, *bounds, display.as_deref(), window, cx);
         }
@@ -832,6 +809,14 @@ impl Dock {
             anchor,
             window: None,
         });
+    }
+
+    /// Gives the panel a window of its own at this place.
+    fn float(&mut self, id: &str, place: Away, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((panel, anchor)) = self.take(id, window, cx) {
+            self.put_out(panel, place, anchor, window, cx);
+            cx.emit(Changed);
+        }
     }
 
     /// Whether the panel still wants the window that opened for it.
@@ -872,9 +857,7 @@ impl Render for Dock {
             .h_full()
             .overflow_hidden()
             .child(self.tiles.clone())
-            .children(self.shown_hidden(cx))
-            // Its places count from the corner of the panels, and not from the icons beside them.
-            .children(self.carrying(cx));
+            .children(self.shown_hidden(cx));
         let middle = div()
             .flex()
             .flex_1()
@@ -889,14 +872,6 @@ impl Render for Dock {
             .size_full()
             .child(middle)
             .children(self.icons(Edge::Bottom, cx))
-            .children(self.tiles.update(cx, |tiles, cx| tiles.dragging(cx)))
             .children(self.switching(window, cx))
-            // The guides come and go with the key, also while the pointer stands still.
-            .on_modifiers_changed(cx.listener(|dock, event: &ModifiersChangedEvent, _, cx| {
-                if let Some(carry) = &mut dock.carry {
-                    carry.only_floats = event.modifiers.secondary(cx);
-                    cx.notify();
-                }
-            }))
     }
 }

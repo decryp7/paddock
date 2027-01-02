@@ -1,6 +1,7 @@
 //! A panel: one entity, wherever it is, so what is in it moves along.
 
 use super::drafts::{Drafts, Fate, Typed, Way, fate};
+use super::tiles::Tiles;
 use super::{Changed, Dock, Place, Sizes, carry};
 use gpui::button::IconButton;
 use gpui::component::IconName;
@@ -264,10 +265,12 @@ pub(super) struct DockPanel {
     pub(super) kind: Kind,
     body: Rc<dyn Body>,
     pub(super) dock: WeakEntity<Dock>,
+    /// Where it stands beside others. One that hides is in none.
+    tiles: WeakEntity<Tiles>,
     /// The dock's count when the keyboard last came into it. 0: never.
     pub(super) used: u64,
     /// What tells the dock of that.
-    pub(super) heard: Option<Subscription>,
+    heard: Option<Subscription>,
     menu: menu::Open,
     /// Where the button of its menu stands.
     button: Rc<Cell<Bounds<Pixels>>>,
@@ -300,9 +303,22 @@ impl DockPanel {
             menu: None,
             button: Rc::default(),
             dock: WeakEntity::new_invalid(),
+            tiles: WeakEntity::new_invalid(),
             used: 0,
             heard: None,
         }))
+    }
+
+    /// The panel stands in this window from now on, which hears when the keyboard comes into it.
+    pub(super) fn belongs_to(panel: &Entity<Self>, dock: WeakEntity<Dock>, tiles: WeakEntity<Tiles>, window: &mut Window, cx: &mut App) {
+        let (home, weak) = (dock.clone(), panel.downgrade());
+        let heard = window.on_focus_in(&panel.focus_handle(cx), cx, move |_, cx| {
+            let Some(dock) = home.upgrade() else { return };
+            let now = dock.update(cx, |dock, _| dock.next_use());
+            // One that closed just now needs no count.
+            gpui::if_there(weak.update(cx, |panel, _| panel.used = now));
+        });
+        panel.update(cx, |panel, _| (panel.dock, panel.tiles, panel.heard) = (dock, tiles, Some(heard)));
     }
 
     /// Its title: its own, or the one of its kind.
@@ -374,7 +390,7 @@ impl Panel for DockPanel {
             .truncate()
             .child(self.name(cx));
         // Around the text, which hides what stands beside it.
-        let tab = div().relative().child(carry::notes_tab(&self.dock, &self.id)).child(tab);
+        let tab = div().relative().child(carry::notes_tab(&self.tiles, &self.id)).child(tab);
         let tab = tab.id("tab");
         let middle = cx.listener(|panel, event: &ClickEvent, window, cx| {
             if event.is_middle_click() {

@@ -6,7 +6,7 @@ use super::panel::DockPanel;
 use super::sizes::FLOOR;
 use super::tiles::Tiles;
 use super::tree::{self, Area, Side};
-use super::{Away, Changed, Dock, Place, go};
+use super::{Away, Changed, Place, go, in_host};
 use crate::{drag, screens};
 use gpui::component::ActiveTheme;
 use gpui::component::dock::{DockArea, InsertTarget, NodeId, PaneRef, PanelId, panel_handle};
@@ -80,18 +80,18 @@ pub(super) fn notes_group(places: &Places, node: NodeId) -> impl IntoElement + u
 }
 
 /// Notes where the text of a tab stands.
-pub(super) fn notes_tab(dock: &WeakEntity<Dock>, id: &SharedString) -> impl IntoElement + use<> {
-    let (dock, id) = (dock.clone(), id.clone());
+pub(super) fn notes_tab(tiles: &WeakEntity<Tiles>, id: &SharedString) -> impl IntoElement + use<> {
+    let (tiles, id) = (tiles.clone(), id.clone());
     notes(move |bounds, cx| {
-        if let Some(dock) = dock.upgrade() {
-            dock.read(cx).tiles.read(cx).places.borrow_mut().tabs.push((id.clone(), bounds));
+        if let Some(tiles) = tiles.upgrade() {
+            tiles.read(cx).places.borrow_mut().tabs.push((id.clone(), bounds));
         }
     })
 }
 
 /// A title, or a row of tabs, from which panels are dragged.
-pub(super) fn row(dock: &WeakEntity<Dock>, places: &Places, node: NodeId, is_title: bool, content: impl IntoElement) -> Div {
-    let (dock, places) = (dock.clone(), places.clone());
+pub(super) fn row(tiles: &WeakEntity<Tiles>, places: &Places, node: NodeId, is_title: bool, content: impl IntoElement) -> Div {
+    let (tiles, places) = (tiles.clone(), places.clone());
     // A column, as the group is: GPUI Kit's row of tabs gets its height from that.
     div()
         .flex()
@@ -102,8 +102,8 @@ pub(super) fn row(dock: &WeakEntity<Dock>, places: &Places, node: NodeId, is_tit
         // Before the tab hears it: GPUI Kit's tab keeps the press for itself.
         .capture_any_mouse_down(move |event, window, cx| {
             if event.button == MouseButton::Left {
-                // Without its dock it can go nowhere.
-                gpui::if_there(dock.update(cx, |dock, cx| dock.press(node, is_title, event, window, cx)));
+                // Panels that are gone go nowhere.
+                gpui::if_there(tiles.update(cx, |tiles, cx| tiles.press(node, is_title, event, window, cx)));
             }
         })
 }
@@ -305,16 +305,13 @@ impl Tiles {
         }
         cx.emit(Changed);
     }
-}
 
-impl Dock {
     /// The button went down on a title or in a row of tabs.
     fn press(&mut self, node: NodeId, is_title: bool, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.carry = None;
-        let tiles = self.tiles.read(cx);
-        let Some((panels, front)) = tiles.group(node, cx) else { return };
+        let Some((panels, front)) = self.group(node, cx) else { return };
         // One that is shown larger covers all places to which it could go.
-        if tiles.area.read(cx).is_zoomed() {
+        if self.area.read(cx).is_zoomed() {
             return;
         }
         let ids: Vec<_> = panels.iter().map(|p| p.read(cx).id.clone()).collect();
@@ -322,18 +319,18 @@ impl Dock {
             let front = ids.get(front).cloned();
             (ids, front)
         } else {
-            let group = tiles.seen(node, Area::Center, &ids);
+            let group = self.seen(node, Area::Center, &ids);
             let tab = group.and_then(|g| ids.get(g.tab(event.position)?).cloned());
             (tab.iter().cloned().collect(), tab)
         };
         let Some(front) = front else { return };
         if event.click_count == 2 {
             if let ([one], true) = (&ids[..], event.modifiers.secondary(cx)) {
-                go(&cx.weak_entity(), one, Place::PoppedOut, window, cx);
+                go(&self.dock, one, Place::PoppedOut, window, cx);
             }
             return;
         }
-        if !self.tiles.read(cx).is_free(&ids, cx) {
+        if !self.is_free(&ids, cx) {
             return;
         }
         self.carry = Some(Carry {
@@ -354,12 +351,12 @@ impl Dock {
         carry.only_floats = window.modifiers().secondary(cx);
         let way = at - carry.start;
         if carry.loose.is_none() && f32::from(way.x).hypot(way.y.into()) >= CLEAR {
-            let dock = cx.weak_entity();
+            let tiles = cx.weak_entity();
             carry.loose = Some(cx.intercept_keystrokes(move |event, _, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
-                    // A dock that is gone carries nothing.
-                    gpui::if_there(dock.update(cx, |dock, cx| dock.drop_nothing(cx)));
+                    // Panels that are gone are carried nowhere.
+                    gpui::if_there(tiles.update(cx, |tiles, cx| tiles.drop_nothing(cx)));
                 }
             }));
         }
@@ -380,25 +377,27 @@ impl Dock {
         // Meanwhile the program can have closed a panel, or given it a window.
         let docked = self.docked(cx);
         let is_docked = |id: &SharedString| docked.iter().any(|p| p.read(cx).id == *id);
-        if !carry.ids.iter().all(is_docked) || !self.tiles.read(cx).is_free(&carry.ids, cx) {
+        if !carry.ids.iter().all(is_docked) || !self.is_free(&carry.ids, cx) {
             return log::info!("nothing is docked: the panels changed while they were dragged");
         }
         (carry.at, carry.only_floats) = (window.mouse_position(), window.modifiers().secondary(cx));
-        let Some(Look { field, nodes, load }) = self.tiles.read(cx).look(&carry, !self.is_full(), cx) else {
+        let Some(Look { field, nodes, load }) = self.look(&carry, self.may_float(cx), cx) else {
             return;
         };
         match load.aim(&field, carry.at, carry.only_floats) {
             Aim::Stays => {}
             Aim::Floats => self.float(&carry, &field, load.from, window, cx),
-            aim => self
-                .tiles
-                .update(cx, |tiles, cx| tiles.move_to(aim, &carry, &field, &nodes, window, cx)),
+            aim => self.move_to(aim, &carry, &field, &nodes, window, cx),
         }
+    }
+
+    fn may_float(&self, cx: &App) -> bool {
+        self.dock.upgrade().is_some_and(|dock| !dock.read(cx).is_full())
     }
 
     /// Gives the panel a window of its own, with the title bar below the pointer. On another display it opens at the edge of the dock's: GPUI
     /// doesn't say how the displays lie beside each other.
-    fn float(&mut self, carry: &Carry, field: &Field, from: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn float(&self, carry: &Carry, field: &Field, from: Option<usize>, window: &Window, cx: &mut Context<Self>) {
         let size = from.map(|from| field.groups[from].at.size);
         let at = window.bounds().origin + carry.at - point(px(IN_TITLE.0), px(IN_TITLE.1));
         let bounds = size.and_then(|size| {
@@ -417,28 +416,26 @@ impl Dock {
             bounds,
             display: screens::uuid(window, cx),
         };
-        let Some((panel, anchor)) = self.take(&carry.front, window, cx) else {
-            return;
-        };
-        self.put_out(panel, place, anchor, window, cx);
-        cx.emit(Changed);
+        let (dock, id) = (self.dock.clone(), carry.front.clone());
+        // Later: the dock takes it from here.
+        cx.defer(move |cx| in_host(&dock, cx, |dock, window, cx| dock.float(&id, place, window, cx)));
     }
 
     /// The layer with the guides, while something is dragged. Before that it only hears the pointer, so that a click stays one.
     pub(super) fn carrying(&self, cx: &Context<Self>) -> Option<Div> {
         let carry = self.carry.as_ref()?;
-        let hear = drag::hear(cx.entity(), Self::carry_to, Self::let_go_of_panels, |dock, _, cx| {
-            dock.drop_nothing(cx)
+        let hear = drag::hear(cx.entity(), Self::carry_to, Self::let_go_of_panels, |tiles, _, cx| {
+            tiles.drop_nothing(cx)
         });
         let layer = div().absolute().inset_0().child(hear);
         if carry.loose.is_none() {
             return Some(layer);
         }
-        let Some(look) = self.tiles.read(cx).look(carry, !self.is_full(), cx) else {
+        let Some(look) = self.look(carry, self.may_float(cx), cx) else {
             return Some(layer);
         };
         let theme = Theme::get(cx);
-        let zero = self.tiles.read(cx).area.read(cx).bounds().origin;
+        let zero = self.area.read(cx).bounds().origin;
         let put = |at: Bounds<Pixels>| {
             let to = at.origin - zero;
             div().absolute().left(to.x).top(to.y).w(at.size.width).h(at.size.height)

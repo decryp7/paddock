@@ -1,17 +1,18 @@
 //! The panels of one window, beside each other and in tabs. Where they are is known here, and nothing of what is outside the window.
 
-use super::carry::Places;
+use super::carry::{Carry, Places};
 use super::divider::{Drawn, Grabbed, Inner, Outer, Splits};
 use super::panel::DockPanel;
 use super::tree::{self, Anchor, Area};
 use super::{Changed, Dock, skin};
 use gpui::component::dock::{DockArea, DockAreaState, DockEvent, DockLayout, DockPlacement, InsertTarget, NodeId, PanelId, panel_handle};
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, Focusable, IntoElement, ParentElement, Render, Styled, Subscription, WeakEntity,
-    Window, div, px,
+    App, AppContext, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, ModifiersChangedEvent, ParentElement,
+    Render, Styled, Subscription, WeakEntity, Window, div, px,
 };
 
 pub(super) struct Tiles {
+    pub(super) dock: WeakEntity<Dock>,
     pub(super) area: Entity<DockArea>,
     /// The divider that the person drags.
     pub(super) grabbed: Option<Grabbed>,
@@ -21,6 +22,8 @@ pub(super) struct Tiles {
     pub(super) inner: Vec<(NodeId, Inner)>,
     pub(super) splits: Splits,
     pub(super) places: Places,
+    /// The panels that the person drags.
+    pub(super) carry: Option<Carry>,
     /// How they were drawn last.
     pub(super) drawn: Option<Drawn>,
     _changes: Subscription,
@@ -37,7 +40,7 @@ impl Tiles {
 
     fn new(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let places = Places::default();
-        let (area, splits) = skin::area(dock, cx.weak_entity(), &places, window, cx);
+        let (area, splits) = skin::area(dock.clone(), cx.weak_entity(), &places, window, cx);
         let changes = cx.subscribe_in(&area, window, |this, area, event: &DockEvent, window, cx| {
             if matches!(event, DockEvent::LayoutChanged) {
                 area.update(cx, |area, cx| give_room(area, window, cx));
@@ -49,12 +52,14 @@ impl Tiles {
             }
         });
         Self {
+            dock,
             area,
             grabbed: None,
             outer: Default::default(),
             inner: Vec::new(),
             splits,
             places,
+            carry: None,
             drawn: None,
             _changes: changes,
         }
@@ -62,12 +67,24 @@ impl Tiles {
 
     /// Takes the panels from a file.
     pub(super) fn load(&self, saved: DockAreaState, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<()> {
-        self.area.update(cx, |area, cx| area.load(saved, window, cx))
+        self.area.update(cx, |area, cx| area.load(saved, window, cx))?;
+        for panel in self.docked(cx) {
+            self.adopt(&panel, window, cx);
+        }
+        Ok(())
+    }
+
+    /// The panel belongs to this window from now on.
+    fn adopt(&self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
+        DockPanel::belongs_to(panel, self.dock.clone(), cx.weak_entity(), window, cx);
     }
 
     /// Exactly these panels, with the size of each part. What was here before goes.
     pub(super) fn arrange(&mut self, parts: &[(Area, f32, Vec<Entity<DockPanel>>)], window: &mut Window, cx: &mut Context<Self>) {
         (self.outer, self.inner) = (Default::default(), Vec::new());
+        for panel in parts.iter().flat_map(|(.., panels)| panels) {
+            self.adopt(panel, window, cx);
+        }
         self.area.update(cx, |area, cx| {
             for one in Area::ALL {
                 let of = parts.iter().find(|(a, ..)| *a == one);
@@ -160,6 +177,7 @@ impl Tiles {
 
     /// Puts a panel that isn't here where it was, as far as that place is still there.
     pub(super) fn put(&self, panel: &Entity<DockPanel>, was: &Anchor, window: &mut Window, cx: &mut Context<Self>) {
+        self.adopt(panel, window, cx);
         let docked = self.names(cx);
         let still = |names: &[String]| -> Vec<PanelId> { docked.iter().filter(|(_, n)| names.contains(n)).map(|(id, _)| *id).collect() };
         let sizes = panel.read(cx).kind.sizes;
@@ -201,7 +219,20 @@ fn is_covered(panel: &Entity<DockPanel>, area: &DockArea) -> bool {
 
 impl Render for Tiles {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().relative().size_full().child(self.area.clone()).child(self.sees_its_size(cx))
+        div()
+            .relative()
+            .size_full()
+            .child(self.area.clone())
+            .child(self.sees_its_size(cx))
+            .children(self.dragging(cx))
+            .children(self.carrying(cx))
+            // The guides come and go with the key, also while the pointer stands still.
+            .on_modifiers_changed(cx.listener(|tiles, event: &ModifiersChangedEvent, _, cx| {
+                if let Some(carry) = &mut tiles.carry {
+                    carry.only_floats = event.modifiers.secondary(cx);
+                    cx.notify();
+                }
+            }))
     }
 }
 

@@ -140,6 +140,7 @@ impl DockAreaRenderer for Skin {
         Rc::new(Group {
             area: self.area.clone(),
             dock: self.dock.clone(),
+            tiles: self.tiles.clone(),
             places: self.places.clone(),
             plain: self.plain.tab_group_renderer(),
             scroll: ScrollHandle::default(),
@@ -152,6 +153,7 @@ impl DockAreaRenderer for Skin {
 struct Group {
     area: WeakEntity<DockArea>,
     dock: WeakEntity<Dock>,
+    tiles: WeakEntity<Tiles>,
     places: Places,
     plain: Rc<dyn TabGroupRenderer>,
     /// How far its tabs below are scrolled.
@@ -224,7 +226,7 @@ impl TabGroupRenderer for Group {
 impl Group {
     /// From here the panels of the group are dragged.
     fn row(&self, group: &TabGroupContext, is_title: bool, content: impl IntoElement) -> Div {
-        carry::row(&self.dock, &self.places, group.node(), is_title, content)
+        carry::row(&self.tiles, &self.places, group.node(), is_title, content)
     }
 
     /// The title of the panel in front, with the buttons that GPUI Kit has in a row of tabs.
