@@ -1377,13 +1377,12 @@ fn the_window_menu_opens_each_panel_where_it_last_was(cx: &mut TestAppContext) {
         assert_eq!(b.place(id), place, "{id}");
     }
     let out = Page::new("log", b.window_of("sample.log").unwrap(), &b.cx);
+    b.show("sample.log");
+    let front = || b.cx.read(|cx| cx.active_window());
+    assert_eq!(front(), Some(out.window()));
     out.press("secondary-1");
     assert!(b.page.shows("clicks-0"));
-    assert_eq!(
-        b.cx.read(|cx| cx.active_window()),
-        Some(b.page.window()),
-        "its window comes to the front"
-    );
+    assert_eq!(front(), Some(b.page.window()), "its window comes to the front");
 }
 
 /// Also a document, and one after the other. Without one the line is off.
