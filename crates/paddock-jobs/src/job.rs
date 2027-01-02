@@ -130,8 +130,18 @@ impl JobRegistry {
         }
     }
 
+    /// The registry's lock, only for a look into the map or a change of it. Never ask a job anything while you hold it, also not how it
+    /// stands: a job that tells its news holds its own lock and may wait in the app's sink, and the app may hold that sink's lock while
+    /// it registers a job here. Then all three would wait for each other for ever. Use [`contexts`](Self::contexts).
     fn jobs(&self) -> MutexGuard<'_, HashMap<JobId, JobContext>> {
         self.jobs.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The jobs known at this moment, oldest first, to be asked after the lock is free again.
+    fn contexts(&self) -> Vec<JobContext> {
+        let mut all: Vec<JobContext> = self.jobs().values().cloned().collect();
+        all.sort_by_key(JobContext::id);
+        all
     }
 
     /// Makes the next job get id `first`, so an app whose Jobs view also shows another registry's jobs (Dyno's agent) keeps the ids apart.
@@ -202,20 +212,21 @@ impl JobRegistry {
 
     /// Latest snapshot of every known job, ordered by id (for a freshly opened Jobs pane).
     pub fn snapshots(&self) -> Vec<JobSnapshot> {
-        let mut all: Vec<JobSnapshot> = self
-            .jobs()
-            .values()
+        self.contexts()
+            .iter()
             .map(|c| c.reporter.snapshot())
-            .collect();
-        all.sort_by_key(|s| s.id);
-        all
+            .collect()
     }
 
-    /// Forgets jobs that ended; returns how many.
+    /// Forgets jobs that ended; returns how many. One that ends while this runs may stay until the next call.
     pub fn forget_finished(&self) -> usize {
+        // An end is final, so what had ended when it was asked may go now.
+        let mut ended = self.contexts();
+        ended.retain(|c| c.reporter.snapshot().state.is_terminal());
         let mut jobs = self.jobs();
-        let before = jobs.len();
-        jobs.retain(|_, c| !c.reporter.snapshot().state.is_terminal());
-        before - jobs.len()
+        ended
+            .iter()
+            .filter(|c| jobs.remove(&c.id()).is_some())
+            .count()
     }
 }

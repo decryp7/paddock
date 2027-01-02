@@ -10,7 +10,7 @@
 use crate::ci_runs::client::{Client, RunInfo, encode_path};
 use crate::ci_runs::dispatch_guards::passed_over;
 use crate::ci_runs::first_red;
-use crate::ci_runs::nightly_hold::Hold;
+use crate::ci_runs::nightly_hold::{Change, Hold, Nightly as Night, Unread};
 use crate::http::Http;
 use crate::land::records;
 use crate::land_hold::{self, Landing as Lock};
@@ -18,7 +18,7 @@ use crate::runs::watch::{Here, Watcher};
 use crate::shown::safe;
 use crate::worktree::git::{Folder, Repo, WorktreeInfo, canonical, git_at, worktrees};
 use crate::worktree::overlap::status_paths;
-use devkit_next::{CiServer, Eyes, Fact, Landing, Nightly, RedRun, Run, Steps, Without};
+use devkit_next::{AfterLanding, CiServer, Eyes, Fact, Landing, Nightly, RedRun, Run, Steps, Without};
 use devkit_roadmap::Sight;
 use paddock_env::{There, there};
 use paddock_run::mask::Secrets;
@@ -81,6 +81,7 @@ pub struct Server<'a> {
 pub struct Seen {
     commands: OnceCell<Result<Here, String>>,
     checkouts: OnceCell<Result<Vec<WorktreeInfo>, String>>,
+    night: OnceCell<Result<Option<Night>, Unread>>,
     /// By branch.
     runs: RefCell<BTreeMap<String, Result<Vec<RunInfo>, String>>>,
     words: RefCell<Vec<String>>,
@@ -177,6 +178,21 @@ impl Place<'_> {
     }
 }
 
+impl Place<'_> {
+    /// Whether the newest night holds `change`; `None`: any landing, whatever it changes. The server is asked once.
+    fn held_by_the_night(&self, change: Option<&Change<'_>>) -> Fact<Nightly> {
+        let night = self.seen.night.get_or_init(|| {
+            let mut http = self.server.http.borrow_mut();
+            let token = self.server.token.clone();
+            crate::ci_runs::night_for_hold(&mut **http, &self.server.address, &self.server.repo, token, &self.repo.primary)
+        });
+        match nightly_of(crate::ci_runs::nightly_hold_of(night.clone(), &self.repo.primary, change)) {
+            Ok(nightly) => Fact::Is(nightly),
+            Err(why) => self.lost("the newest nightly can't be judged", &why),
+        }
+    }
+}
+
 impl Eyes for Place<'_> {
     fn landing(&self) -> Fact<Landing> {
         if self.without.landing {
@@ -193,12 +209,29 @@ impl Eyes for Place<'_> {
         if self.without.nightly {
             return Fact::HasNone;
         }
+        self.held_by_the_night(None)
+    }
+
+    fn night(&self, commit: &str) -> Fact<Nightly> {
+        if self.without.nightly {
+            return Fact::HasNone;
+        }
+        self.held_by_the_night(Some(&Change {
+            main: "origin/main",
+            head: commit,
+        }))
+    }
+
+    fn after_landing(&self) -> Fact<AfterLanding> {
+        if self.without.nightly {
+            return Fact::HasNone;
+        }
         let mut http = self.server.http.borrow_mut();
         let token = self.server.token.clone();
-        let hold = crate::ci_runs::nightly_hold_through(&mut **http, &self.server.address, &self.server.repo, token, &self.repo.primary);
-        match nightly_of(hold) {
-            Ok(nightly) => Fact::Is(nightly),
-            Err(why) => self.lost("the newest nightly can't be judged", &why),
+        match crate::ci_runs::after_landing_through(&mut **http, &self.server.address, &self.server.repo, token, &self.repo.primary) {
+            Ok(None) => Fact::Is(AfterLanding::Clear),
+            Ok(Some((run, jobs))) => Fact::Is(AfterLanding::Red { run, jobs }),
+            Err(why) => self.lost("the newest run after a landing can't be judged", &why),
         }
     }
 
@@ -445,6 +478,9 @@ impl Steps for Commands {
     }
     fn nightly(&self) -> String {
         "./dev ci fix-items --nightly names the jobs; record each pushed fix with ./dev ci nightly-ack".into()
+    }
+    fn after_landing(&self, run: u64) -> String {
+        format!("./dev ci fix-items --nightly --run {run} names the jobs; record each pushed fix with ./dev ci nightly-ack --run {run}")
     }
     fn ill(&self) -> String {
         // says-none: what the tool does then, not what was found.

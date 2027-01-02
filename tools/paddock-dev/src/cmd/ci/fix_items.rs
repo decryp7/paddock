@@ -413,7 +413,7 @@ mod tests {
             red,
             not_tested: Vec::new(),
             created_ms: None,
-            app_red: Vec::new(),
+            app_red: std::collections::BTreeMap::new(),
         };
         let red = nightly_hold::RedJob {
             job: "Dyno / app dyno (macos-latest)".into(),
@@ -617,7 +617,7 @@ mod tests {
             red,
             not_tested: Vec::new(),
             created_ms: None,
-            app_red: Vec::new(),
+            app_red: std::collections::BTreeMap::new(),
         };
         let red = nightly_hold::RedJob {
             job: "crates".into(),

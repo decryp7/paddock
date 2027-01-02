@@ -974,6 +974,13 @@ fn the_reused_line_names_target_key_and_run() {
     );
 }
 
+/// Only the run after a landing says "off" before it looks for the store; a landing asks it as before.
+#[test]
+fn the_run_after_a_landing_leaves_the_cache_alone_and_says_why() {
+    assert!(super::off_here(&env(&[("PLAN_WINDOWS", "true")])).unwrap().contains("no key"));
+    assert_eq!(super::off_here(&env(&[("PLAN_WINDOWS", ""), ("PLAN_LANDING_BASE", "abc")])), None);
+}
+
 #[test]
 fn tags_releases_the_nightly_and_an_off_dispatch_read_nothing() {
     assert!(read_allowed(&env(&[("GITHUB_REF", "refs/heads/feat/x")])).is_ok());
