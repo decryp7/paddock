@@ -976,7 +976,7 @@ fn spawn(ctl: &Arc<Ctl>, f: impl FnOnce() + Send + 'static) -> Result<(), Downlo
 
 /// Runs `f`, turning a panic into an error.
 fn contained<T>(f: impl FnOnce() -> Result<T, DownloadError>) -> Result<T, DownloadError> {
-    paddock_jobs::caught(f).unwrap_or_else(|p| {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
         Err(io::Error::other(format!("internal error: {}", panic_text(&*p))).into())
     })
 }

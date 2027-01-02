@@ -155,7 +155,9 @@ impl Collected {
         for section in sections {
             let id = section.id().to_string();
             // conformance: dropped-error — the panic hook logged the cause, and the note says that the section is missing
-            let Ok(output) = paddock_jobs::caught(|| section.collect(&cx)) else {
+            let Ok(output) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| section.collect(&cx)))
+            else {
                 out.notes
                     .push(note(format!("The {id} section failed and was left out.")));
                 continue;
