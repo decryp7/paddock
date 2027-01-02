@@ -837,7 +837,7 @@ line, a warning on an older one); no check yet for the rest. Status: in force (u
 handshake limit is only for a connection that belongs to no launch: a listener that faces strangers, or a client of a program it did not start. A run stopped at its
 limit whose program had already exited reports that exit, not a timeout: the verdict comes from the status, never from which clock fired first. Check: the tests of
 `run_bounded` hold the last sentence; no check yet for starts and handshakes. Main does not meet it yet: `HANDSHAKE_TIMEOUT` (10 s) still bounds a launch in
-`crates/paddock-ipc` and in Debrief's `debrief-ipc`. Status: in force (user decision 873, 2026-12-22; decisions 852 and 857 of 2026-12-21, 870 of 2026-12-22).
+Debrief's `debrief-ipc`. Status: in force (user decision 873, 2026-12-22; decisions 852 and 857 of 2026-12-21, 870 of 2026-12-22).
 
 135. **A command that drives CI or replaces CI shell runs once for real on a pushed branch before it lands, and it is generic (ER-62).** The
 hand-off names the real run on each system it applies to; where no trial can reach the path (the bundle job), it names the log lines of the landing run that will
