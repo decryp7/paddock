@@ -12,15 +12,35 @@ use debrief_plugin_api::annotate::{Annotation, AnnotationView, Annotator, Eviden
 use debrief_plugin_api::importer::{ImportCtx, Imported, TextImporter};
 use debrief_plugin_api::manifest::Manifest;
 use debrief_plugin_api::model::Record;
+use debrief_plugin_api::output::OutputFile;
 use debrief_plugin_api::problems::{ProblemKind, Problems};
 use debrief_plugin_api::settings::{Configurable, FieldKind, SectionOwner, SettingField, SettingsSection, ValidValues};
-use debrief_plugin_api::tools::{OpSpec, PathAccess, PathKind, Schema, Tool, ToolCtx, ToolInfo, ToolTask};
+use debrief_plugin_api::tools::{ElevatedOps, OpSpec, PathAccess, PathKind, Schema, Tool, ToolCtx, ToolInfo, ToolTask};
 use debrief_plugin_api::{Contributions, DocumentImporter, Plugin, RangeRead};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 static LEVEL: AtomicI64 = AtomicI64::new(-1);
+/// The way to the elevated process that an earlier call got.
+static KEPT: Mutex<Option<Arc<dyn ElevatedOps>>> = Mutex::new(None);
+/// The file that the elevated process writes in the background.
+static RECORDING: Mutex<Option<Box<dyn OutputFile>>> = Mutex::new(None);
+/// What a call heard that asked for an elevated operation after its Cancel.
+static HEARD: Mutex<Option<String>> = Mutex::new(None);
+
+fn kept<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn task(id: &str) -> ToolTask {
+    ToolTask {
+        id: id.into(),
+        label: id.into(),
+        kind: "fake".into(),
+        stoppable: true,
+    }
+}
 
 struct Fake;
 
@@ -117,7 +137,6 @@ impl DocumentImporter for FakeDumps {
     }
 }
 
-/// Computes a moment first, so a test can see that the call has begun.
 fn computes() {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while std::time::Instant::now() < until {
@@ -125,6 +144,7 @@ fn computes() {
     }
 }
 
+/// Computes a moment first, so a test can see that the call has begun.
 fn hang() -> ! {
     for _ in 0..10_000_000 {
         std::hint::spin_loop();
@@ -152,7 +172,17 @@ impl Tool for FakeTool {
             .op(OpSpec::new("admin", "Needs administrator rights").elevated())
             .op(OpSpec::new("admin-steps", "Reports progress in the elevated process").elevated())
             .op(OpSpec::new("background", "Reports background work that goes on"))
+            .op(OpSpec::new("background-ends", "Ends that work"))
+            .op(OpSpec::new("collects", "Reports work of its own and stands still"))
+            .op(OpSpec::new("keep", "Keeps the way to the elevated process"))
+            .op(OpSpec::new("via-kept", "Uses the way that was kept"))
+            .op(OpSpec::new("unasked", "Asks for an elevated operation for no call"))
+            .op(OpSpec::new("asks-too-late", "Asks for an elevated operation after its Cancel"))
+            .op(OpSpec::new("heard", "What it heard then"))
+            .op(OpSpec::new("admin-records", "Begins a file in the elevated process").elevated())
+            .op(OpSpec::new("admin-saves", "Ends that file").elevated())
             .op(OpSpec::new("admin-hang", "Stands still in the elevated process").elevated())
+            .op(OpSpec::new("admin-spin", "Only computes, in the elevated process").elevated())
             .op(OpSpec::new("computes", "Computes for three seconds"))
             .op(OpSpec::new("admin-computes", "Computes for three seconds in the elevated process").elevated())
             .op(OpSpec::new("via-admin", "Runs an operation in the elevated process").args(Schema::object().open()))
@@ -173,6 +203,13 @@ impl Tool for FakeTool {
             "echo" => Ok(args),
             "pid" => Ok(json!(std::process::id())),
             "hang" => hang(),
+            "admin-spin" => {
+                // Tells that it runs.
+                ctx.task_progress("spin", Some(0.5));
+                loop {
+                    std::hint::spin_loop();
+                }
+            }
             "spin" => loop {
                 std::hint::spin_loop();
             },
@@ -187,13 +224,55 @@ impl Tool for FakeTool {
                 "canElevate": ctx.elevated().is_some(),
             })),
             "background" => {
-                ctx.task_started(ToolTask {
-                    id: "recording".into(),
-                    label: "Recording".into(),
-                    kind: "fake".into(),
-                    stoppable: true,
-                });
+                ctx.task_started(task("recording"));
                 Ok(json!("started"))
+            }
+            "background-ends" => {
+                ctx.task_finished("recording");
+                Ok(json!("ended"))
+            }
+            "collects" => {
+                ctx.task_started(task("collection"));
+                ctx.task_progress("collection", Some(0.5));
+                hang()
+            }
+            "keep" => {
+                *kept(&KEPT) = ctx.elevated().cloned();
+                Ok(json!("kept"))
+            }
+            "via-kept" => {
+                let ops = kept(&KEPT).clone().ok_or_else(|| anyhow::anyhow!("nothing was kept"))?;
+                ops.invoke("fake.tool", "admin-computes", json!({}))
+            }
+            "unasked" => {
+                // A thread of its own works for no call.
+                let ops = ctx.elevated().cloned().ok_or_else(|| anyhow::anyhow!("no elevated process"))?;
+                std::thread::spawn(move || ops.invoke("fake.tool", "admin", json!({})))
+                    .join()
+                    .unwrap_or_else(|_| bail!("the thread panicked"))
+            }
+            "asks-too-late" => {
+                ctx.task_progress("asks", Some(0.5));
+                while !ctx.cancelled() {
+                    std::thread::yield_now();
+                }
+                let ops = ctx.elevated().ok_or_else(|| anyhow::anyhow!("no elevated process"))?;
+                let heard = ops.invoke("fake.tool", "admin", json!({}));
+                *kept(&HEARD) = Some(heard.map_or_else(|e| e.to_string(), |v| v.to_string()));
+                Ok(json!("cancelled"))
+            }
+            "heard" => Ok(json!(kept(&HEARD).clone())),
+            "admin-records" => {
+                let outputs = ctx.outputs().ok_or_else(|| anyhow::anyhow!("no output streams here"))?;
+                let mut file = outputs.create("fake", "recording.bin", 1 << 20)?;
+                std::io::Write::write_all(&mut file, b"begun ")?;
+                *kept(&RECORDING) = Some(file);
+                Ok(json!("records"))
+            }
+            "admin-saves" => {
+                let mut file = kept(&RECORDING).take().ok_or_else(|| anyhow::anyhow!("nothing is recorded"))?;
+                std::io::Write::write_all(&mut file, b"ended")?;
+                Ok(json!(file.finish()?.bytes))
             }
             "admin-hang" => {
                 // Tells that it runs.
@@ -346,6 +425,11 @@ fn main() {
     let stem = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     if stem.ends_with("-silent") {
         // Started, and never connects.
+        park();
+    }
+    if stem.ends_with("-parks") && exe.with_extension("park").exists() {
+        // It stands still while the test wants that. Only the elevated process may write, and says which one it is.
+        let _ = std::fs::write(exe.with_extension("pid"), format!("{}\n", std::process::id()));
         park();
     }
     if stem.ends_with("-slow") {

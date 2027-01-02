@@ -291,15 +291,22 @@ fn a_plugin_that_waits_for_its_elevated_process_does_not_stand_still() {
 /// What an elevated operation does for one call says nothing about another call of the plugin.
 #[test]
 fn another_call_that_stands_still_is_given_up_while_an_elevated_operation_runs() {
-    let b = still_for_a_second();
-    let r = registry(&b);
-    std::thread::scope(|s| {
-        let works = s.spawn(|| asked_with(&r, "via-admin", json!({"op": "admin-computes"}), false).0);
-        let error = asked(&r, "hang", false).0.unwrap_err().to_string();
-        assert!(error.contains("was ended, because it stood still for "), "{error}");
-        assert!(works.join().unwrap().is_err(), "its process was ended");
+    let b = builtins_with(Patience {
+        stall: Duration::from_secs(1),
+        spin: Duration::MAX,
+        tell: Duration::ZERO,
+        ..Patience::default()
     });
-    assert_eq!(standing(&r).0, 1);
+    let r = Arc::new(registry(&b));
+    let (works, _its_answer) = beside(&r, "via-admin", json!({"op": "admin-spin"}));
+    paddock_testkit::wait_until("the elevated operation runs", || works.begun.load(Ordering::SeqCst));
+    let (_hangs, answer) = beside(&r, "hang", json!({}));
+    let error = answer
+        .recv_timeout(paddock_testkit::HANG_GUARD)
+        .expect("the call that stands still is given up")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("was ended, because it stood still for "), "{error}");
 }
 
 #[test]
@@ -323,6 +330,8 @@ struct Switch {
     off: AtomicBool,
     waits: AtomicBool,
     begun: AtomicBool,
+    /// Work that Jobs shows now.
+    shown: Mutex<Vec<String>>,
 }
 
 impl Waiter for Switch {
@@ -335,11 +344,15 @@ impl Waiter for Switch {
 }
 
 impl TaskSink for Switch {
-    fn started(&self, _: &str, _: &ToolTask) {}
+    fn started(&self, _: &str, task: &ToolTask) {
+        self.shown.lock().unwrap().push(task.id.clone());
+    }
     fn progress(&self, _: &str, _: &str, _: Option<f32>) {
         self.begun.store(true, Ordering::SeqCst);
     }
-    fn finished(&self, _: &str, _: &str) {}
+    fn finished(&self, _: &str, task: &str) {
+        self.shown.lock().unwrap().retain(|t| t != task);
+    }
 }
 
 type Answer = std::sync::mpsc::Receiver<Result<serde_json::Value, ToolError>>;
@@ -391,6 +404,128 @@ fn a_cancel_leaves_a_process_with_background_work() {
     assert_eq!(pid(&r), normal);
 }
 
+/// Cancels a call that runs beside the test, and waits until it has ended.
+fn cancelled(call: &Switch, answer: &Answer) {
+    call.off.store(true, Ordering::SeqCst);
+    let answer = answer
+        .recv_timeout(paddock_testkit::HANG_GUARD)
+        .expect("the call ends after its Cancel");
+    assert_eq!(answer, Err(ToolError::Cancelled));
+}
+
+/// A call that reports work of its own is cancelled and doesn't stop: the work ends with it, and Jobs no longer shows it.
+#[test]
+fn a_cancel_ends_the_work_of_its_own_call() {
+    let b = endless();
+    let r = Arc::new(registry(&b));
+    let process = ProcessId::of(pid(&r) as u32).expect("the plugin's process runs");
+    let (call, answer) = beside(&r, "collects", json!({}));
+    paddock_testkit::wait_until("the work goes on", || call.begun.load(Ordering::SeqCst));
+    assert_eq!(*call.shown.lock().unwrap(), ["collection"]);
+    cancelled(&call, &answer);
+    paddock_testkit::wait_until("the work has ended", || process.presence() == Presence::Gone);
+    assert!(call.shown.lock().unwrap().is_empty());
+}
+
+/// A process that stays only for its background work, and still works on a call that was cancelled, ends with that background work.
+#[test]
+fn a_process_that_did_not_stop_ends_with_its_background_work() {
+    let b = endless();
+    let r = registry(&b);
+    let process = ProcessId::of(pid(&r) as u32).expect("the plugin's process runs");
+    assert!(asked(&r, "background", false).0.is_ok());
+    assert_eq!(asked(&r, "hang", true).0, Err(ToolError::Cancelled));
+    assert_eq!(process.presence(), Presence::Running);
+    assert!(asked(&r, "background-ends", false).0.is_ok());
+    paddock_testkit::wait_until("the process has ended", || process.presence() == Presence::Gone);
+    assert!(asked(&r, "pid", false).0.is_ok(), "a fresh one answers");
+}
+
+/// The elevated process writes a file in the background, and an operation of it that somebody cancels does not stop.
+#[test]
+fn a_cancel_leaves_the_file_that_the_elevated_process_writes() {
+    let b = endless();
+    let r = Arc::new(registry(&b));
+    let data = tempfile::tempdir().unwrap();
+    let asks = |op: &str| {
+        let ctx = ToolCtx::new(Some(data.path().to_path_buf()), Arc::new(NoTasks));
+        r.tools().invoke("fake.tool", "via-admin", json!({ "op": op }), &ctx)
+    };
+    assert_eq!(asks("admin-records"), Ok(json!("records")));
+    let (call, answer) = beside(&r, "via-admin", json!({"op": "admin-hang"}));
+    paddock_testkit::wait_until("the elevated operation runs", || call.begun.load(Ordering::SeqCst));
+    cancelled(&call, &answer);
+    assert_eq!(asks("admin-saves"), Ok(json!(11)));
+    let file = data.path().join("captures").join("fake").join("recording.bin");
+    assert_eq!(std::fs::read(file).unwrap(), b"begun ended");
+}
+
+/// A tool keeps its way to the elevated process from one call and uses it in the next: it works for the next one, whose process may then
+/// do nothing for longer than it may stand still.
+#[test]
+fn a_kept_way_to_the_elevated_process_serves_the_call_that_uses_it() {
+    let b = still_for_a_second();
+    let r = registry(&b);
+    assert_eq!(asked(&r, "keep", false).0, Ok(json!("kept")));
+    assert_eq!(asked(&r, "via-kept", false).0, Ok(json!("computed")));
+    assert_eq!(standing(&r), (0, PluginStatus::Active));
+}
+
+/// An elevated operation for no call runs while the elevated process does, and never starts it: that would open a prompt nobody asked for.
+#[test]
+fn an_elevated_operation_that_nobody_asked_for_starts_no_process() {
+    let b = builtins_with(Patience::default());
+    let r = registry(&b);
+    let error = asked(&r, "unasked", false).0.unwrap_err().to_string();
+    assert!(error.contains("its process does not run any more"), "{error}");
+    assert!(asked_with(&r, "via-admin", json!({"op": "admin"}), false).0.is_ok());
+    assert!(asked(&r, "unasked", false).0.is_ok());
+}
+
+/// A plugin that hears the Cancel of its call and then asks for an elevated operation is refused, because of that Cancel.
+#[test]
+fn a_cancelled_call_gets_no_elevated_operation() {
+    let b = endless();
+    let r = Arc::new(registry(&b));
+    let (call, answer) = beside(&r, "asks-too-late", json!({}));
+    paddock_testkit::wait_until("the call runs", || call.begun.load(Ordering::SeqCst));
+    cancelled(&call, &answer);
+    let heard = asked(&r, "heard", false).0.unwrap();
+    assert_eq!(heard, json!("fake.tool admin (elevated): the call was cancelled"));
+}
+
+/// The elevated process never connects. The Cancel of the only call that waits for it ends its start.
+#[test]
+fn a_cancelled_call_leaves_no_start_of_the_elevated_process() {
+    let (dir, b) = starting("parks", debrief_ipc::process::UNTIL_CONNECTED);
+    let r = Arc::new(registry(&b));
+    pid(&r);
+    let program = dir.path().join("debrief-plugin-host-fake-parks");
+    std::fs::write(program.with_extension("park"), "").unwrap();
+    let (call, answer) = beside(&r, "via-admin", json!({"op": "admin"}));
+    let elevated = paddock_testkit_start::recorded::look_pid_file(&program.with_extension("pid")).expect("the elevated process starts");
+    assert!(!elevated.has_ended());
+    cancelled(&call, &answer);
+    paddock_testkit::wait_until("the start has ended", || elevated.has_ended());
+}
+
+/// Somebody waits for the plugin while its permissions change: the call gets the process of the new ones, and nobody hears of a Cancel.
+// On macOS the sandbox of a plugin hides the test's file from it, so it can't stand still here.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_call_that_waits_gets_the_process_of_the_new_permissions() {
+    let (dir, b) = starting("parks", debrief_ipc::process::UNTIL_CONNECTED);
+    let r = Arc::new(registry(&b));
+    let parks = dir.path().join("debrief-plugin-host-fake-parks.park");
+    std::fs::write(&parks, "").unwrap();
+    let (_call, answer) = beside(&r, "pid", json!({}));
+    std::fs::remove_file(&parks).unwrap();
+    b.process(ID).unwrap().set_granted(Vec::new());
+    let answer = answer.recv_timeout(paddock_testkit::HANG_GUARD).expect("the next process answers");
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(standing(&r), (0, PluginStatus::Active));
+}
+
 /// A process that does nothing for a second is given up.
 fn still_for_a_second() -> Builtins {
     builtins_with(Patience {
@@ -410,6 +545,7 @@ fn starting(what: &str, idle: Duration) -> (tempfile::TempDir, Builtins) {
     let (dir, exe) = crate::manifests::fake_as(what);
     let b = Builtins::load_with(Path::new(env!("CARGO_BIN_EXE_debrief-plugin-host-fake")), |spec| {
         spec.exe = exe.clone();
+        spec.elevate = false;
         // conformance: expiry-under-test — a start that stands still is what the first user of this runs out of
         spec.connect_window = idle;
         spec.patience.tell = Duration::ZERO;
@@ -455,6 +591,7 @@ fn endless() -> Builtins {
         stall: Duration::MAX,
         spin: Duration::MAX,
         tell: Duration::ZERO,
+        ..Patience::default()
     })
 }
 

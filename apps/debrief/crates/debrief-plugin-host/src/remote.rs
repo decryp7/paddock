@@ -65,6 +65,8 @@ impl Ctx {
             IpcError::Remote(r) if r.code != code::PANIC => anyhow!("plugin \"{id}\" ({what}): {}", r.message),
             IpcError::Denied(m) => anyhow::Error::new(ToolFailure::denied(m)),
             IpcError::Cancelled => anyhow::Error::new(ImportCancelled),
+            // No failure of the plugin, and nobody cancelled.
+            IpcError::Stopped => anyhow!("plugin \"{id}\" ({what}): {}", IpcError::Stopped),
             e => {
                 let crash = match &e {
                     IpcError::Died(m) => Some(debrief_core::guard::Crashed::new(format!("plugin \"{id}\" ({what})"), m.clone())),
@@ -82,7 +84,7 @@ impl Ctx {
                 };
                 // A panic inside the process may have left it inconsistent: it is restarted on the next call.
                 if matches!(e, IpcError::Remote(_)) {
-                    self.process.shutdown();
+                    self.process.start_over();
                 }
                 self.health.fail(id, &message);
                 match crash {

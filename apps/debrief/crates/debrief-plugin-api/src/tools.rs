@@ -653,6 +653,11 @@ impl ToolCtx {
         self.waiter.as_ref()
     }
 
+    /// Whether nobody wants the answer of the call any more. An operation that takes long asks now and then, and takes back what it has begun.
+    pub fn cancelled(&self) -> bool {
+        self.waiter.as_ref().is_some_and(|w| w.cancelled())
+    }
+
     /// The same context checking path arguments with `paths`.
     pub fn with_paths(mut self, paths: Arc<dyn PathPolicy>) -> ToolCtx {
         self.paths = paths;

@@ -28,7 +28,6 @@ const PLACES: &[(&str, &str)] = &[
     ("plugin-host/process.rs asked", ITS_CALLER),
     ("plugin-host/process.rs call", NOBODY),
     ("plugin-host/process.rs held", HEARS),
-    ("plugin-host/process.rs sent", "only sends; `answer` waits"),
     ("plugin-host/process.rs settings_applied", "belongs to the start, and ends with it"),
     ("plugin-host/process.rs warm_up", "nobody waits; the end of Debrief ends the start"),
     ("plugin-host/profile.rs run_import", NOBODY),
@@ -56,6 +55,8 @@ const PLACES: &[(&str, &str)] = &[
 /// What starts a process or waits for one.
 const WAITS: &[&str] = &[
     ".lease()",
+    ".running()",
+    ".sup.call(",
     "lease_while(",
     ".stream_request(",
     ".request(&",

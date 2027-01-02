@@ -17,6 +17,7 @@
 pub mod builtins;
 pub mod document;
 pub mod installed;
+mod needs;
 mod output;
 pub mod process;
 pub mod profile;

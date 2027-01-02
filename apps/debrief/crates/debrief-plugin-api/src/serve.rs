@@ -363,7 +363,9 @@ impl PluginHandler {
 
     fn tool_ctx(&self, call: &CallCtx, tool: &str, data_dir: Option<String>) -> ToolCtx {
         let peer = call.peer();
-        let ctx = ToolCtx::new(data_dir.map(PathBuf::from), Arc::new(HostTasks(peer.clone()))).with_paths(Arc::new(CheckedByHost));
+        let ctx = ToolCtx::new(data_dir.map(PathBuf::from), Arc::new(HostTasks(peer.clone())))
+            .with_paths(Arc::new(CheckedByHost))
+            .with_waiter(Some(Arc::new(HostWaits(call.cancel_probe()))));
         // The elevated process runs elevated operations itself; it never asks for another one. It never writes at
         // a path either: its output files are streamed to the host.
         let ctx = if self.elevated {
@@ -372,10 +374,7 @@ impl PluginHandler {
                 tool: tool.to_string(),
             }))
         } else {
-            ctx.with_elevated(Arc::new(HostElevated {
-                peer: peer.clone(),
-                call: call.id(),
-            }))
+            ctx.with_elevated(Arc::new(HostElevated(peer.clone())))
         };
         ctx.for_tool(tool)
     }
@@ -402,6 +401,7 @@ impl TaskSink for HostTasks {
     fn started(&self, tool: &str, task: &ToolTask) {
         let _: Result<(), _> = self.0.request(
             &HostRequest::TaskStarted {
+                work: WorkFor::now(&self.0),
                 tool: tool.into(),
                 task: task.clone(),
             },
@@ -432,16 +432,12 @@ impl TaskSink for HostTasks {
 }
 
 /// The plugin's elevated operations, run by the host in the plugin's elevated process.
-struct HostElevated {
-    peer: Peer,
-    /// The host's call that the tool answers.
-    call: u64,
-}
+struct HostElevated(Peer);
 
 impl ElevatedOps for HostElevated {
     fn invoke(&self, tool: &str, op: &str, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
         let req = HostRequest::InvokeElevated {
-            call: self.call,
+            work: WorkFor::now(&self.0),
             tool: tool.into(),
             op: op.into(),
             args: debrief_ipc::Json(args),
@@ -449,7 +445,7 @@ impl ElevatedOps for HostElevated {
         // The host may first show the administrator prompt, and looks itself whether the elevated process still works and whether
         // the call was cancelled. When it gives the call up, it answers; when it ends, the connection closes.
         let reply: Result<debrief_ipc::Json, ToolFail> = self
-            .peer
+            .0
             .request(&req, None)
             .map_err(|e| anyhow::anyhow!("{tool} {op} (elevated): {e}"))?;
         reply.map(debrief_ipc::Json::into_inner).map_err(|f| match f.reason {
@@ -458,6 +454,18 @@ impl ElevatedOps for HostElevated {
             None => anyhow::anyhow!(f.message),
         })
     }
+}
+
+/// The host waits for the call, and says when nobody wants the answer any more.
+struct HostWaits(debrief_ipc::peer::CancelProbe);
+
+impl crate::tools::Waiter for HostWaits {
+    fn cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+
+    /// The host tells the person itself.
+    fn waits_for(&self, _: Option<&str>) {}
 }
 
 /// Paths reach the plugin already checked by the host.

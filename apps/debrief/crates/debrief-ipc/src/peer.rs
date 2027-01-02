@@ -149,6 +149,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+thread_local! {
+    /// The call that this thread answers ([`Peer::answering`]).
+    static ANSWERS: std::cell::RefCell<Option<(Peer, u64)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Two are equal when they are the same connection.
+impl PartialEq for Peer {
+    fn eq(&self, other: &Peer) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
 /// A live connection (cheap to clone). Dropping the last clone does not close it: call [`Peer::close`], or it
 /// closes when the other side goes away.
 #[derive(Clone)]
@@ -336,9 +348,10 @@ impl Peer {
             .unwrap_or_else(|| IpcError::Died(format!("the connection to {} is gone", self.label())))
     }
 
-    /// Whether both are the same connection.
-    pub fn is(&self, other: &Peer) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
+    /// The number of the call of the other side that this thread answers now, if it answers one. A thread that a handler started, and
+    /// whatever goes on after the answer, answers none.
+    pub fn answering(&self) -> Option<u64> {
+        ANSWERS.with_borrow(|a| a.as_ref().filter(|(peer, _)| peer == self).map(|(_, id)| *id))
     }
 
     /// [`Peer::call`] with typed request and reply (postcard).
@@ -431,12 +444,14 @@ impl Peer {
                 id,
                 served,
             };
+            ANSWERS.set(Some((peer.clone(), id)));
             let result = catch_unwind(AssertUnwindSafe(|| handler.call(&ctx, &body))).unwrap_or_else(|p| {
                 Err(RemoteError::new(
                     code::PANIC,
                     format!("it panicked: {}", crate::panic_message(p.as_ref())),
                 ))
             });
+            ANSWERS.set(None);
             lock(&peer.inner.served).remove(&id);
             let reply = match result {
                 Ok(body) => Frame::Reply { id, body },
