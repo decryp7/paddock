@@ -79,6 +79,12 @@ const TRIAL_NEEDS: &[(&str, &[&str])] = &[(
     &["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"],
 )];
 
+/// Which workflow an app had for itself on the day of the recorded trials: Debrief alone, `debrief.yml`. It is written down here and not
+/// read from today's contract, because a recorded run keeps the jobs of its day while the contract goes on (roadmap 2043).
+fn own_workflow_of_that_day(app: &str) -> Option<String> {
+    (app == "debrief").then(|| "debrief.yml".to_string())
+}
+
 /// One recorded shape and what every reader must answer on it.
 struct Shape {
     /// The folder below `tests/fixtures/runs`.
@@ -807,7 +813,6 @@ fn trial_of(s: &Shape, f: &mut Fake) -> verdict::Trial {
         .find(|(n, _)| *n == s.name)
         .map(|(_, a)| a.iter().map(|a| a.to_string()).collect())
         .unwrap_or_default();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     verdict::trial_with_own_workflows(
         &mut client(f),
         s.workflow,
@@ -815,7 +820,7 @@ fn trial_of(s: &Shape, f: &mut Fake) -> verdict::Trial {
         &member,
         &needs,
         None,
-        &|app| verdict::own_workflow(&root, app),
+        &own_workflow_of_that_day,
         &mut |_, _| s.touched.read(),
     )
 }
@@ -920,7 +925,6 @@ fn debrief_only_trial(running: bool) -> verdict::Trial {
         serde_json::from_slice(&std::fs::read(dir_of(name).join(format!("commit-{}.json", run["head_sha"].as_str().unwrap()))).unwrap())
             .unwrap();
     let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     verdict::trial_with_own_workflows(
         &mut client(&mut f),
         "ci.yml",
@@ -928,7 +932,7 @@ fn debrief_only_trial(running: bool) -> verdict::Trial {
         &member,
         &["debrief".to_string()],
         None,
-        &|app| verdict::own_workflow(&root, app),
+        &own_workflow_of_that_day,
         &mut |_, _| Some(Touched::default()),
     )
 }
@@ -1073,6 +1077,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
                 RUN_TEST_PAGE_SHAPE,
                 RUN_TEST_RED_SHAPE,
                 RUN_TEST_BLIND_SHAPE,
+                RUN_TEST_CLIPPY_SHAPE,
                 GREEN_BLIND_SHAPE,
             ]
             .map(str::to_string),
@@ -1424,6 +1429,9 @@ fn a_recorded_red_stress_run_is_read_whole_by_the_reader_of_a_plain_run_too() {
     // The recorder keeps the end of each iteration, by which the failures are counted.
     assert_eq!(crate::log_text::plain(&log).matches("iteration 1/5: ").count(), 1);
 }
+
+/// Run 15592, Clippy over the kit; `run_test/clippy/tests.rs` reads it.
+pub(crate) const RUN_TEST_CLIPPY_SHAPE: &str = "run-test-clippy-green";
 
 /// Run 12634 (Linux, 20 tests): nextest passed all of them, but two could not look, because root may read every folder. Before roadmap 1784
 /// such a run was green.

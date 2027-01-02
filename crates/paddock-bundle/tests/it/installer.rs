@@ -10,7 +10,7 @@ use crate::support::{MANIFEST, Try, drawing, ico};
 use paddock_bundle::Source;
 use paddock_bundle::installer::{Harness, check, make_with};
 use paddock_proc::{Limits, Outcome, Presence, ProcessId, StartTime, command, run_bounded};
-use paddock_testkit::wait::wait_until;
+use paddock_testkit::wait::{wait_for_seen, wait_until};
 use std::collections::BTreeSet;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
@@ -128,6 +128,8 @@ fn not_the_same() -> Vec<(String, String)> {
 impl Drop for Pc {
     fn drop(&mut self) {
         self.show_log();
+        let left = paddock_bundle::stage::files(&self.folder());
+        eprintln!("installed now: {:?}", left.map(|files| files.into_keys()));
         // It may never have been made.
         self.reg("delete", "", &["/f"]);
     }
@@ -231,8 +233,12 @@ impl Pc {
     fn start_uninstall(&self, mut asked: Command) {
         let status = asked.arg("/S").status().unwrap();
         assert!(status.success());
-        wait_until("the uninstaller's last step", || {
-            self.log().iter().any(|line| is_last(line))
+        wait_for_seen("the uninstaller's last step", || {
+            let log = self.log();
+            match log.iter().any(|line| is_last(line)) {
+                true => Ok(()),
+                false => Err(log.last().cloned()),
+            }
         });
     }
 
@@ -277,9 +283,9 @@ impl Pc {
     fn log(&self) -> Vec<String> {
         let text = std::fs::read(self.place("log")).unwrap();
         let text = String::from_utf8_lossy(&text);
-        let lines = text.lines().map(|line| line.trim_end().to_string());
-        // It runs beside the others, so its line may stand anywhere.
-        lines.filter(|line| line != "hold-installing").collect()
+        text.lines()
+            .map(|line| line.trim_end().to_string())
+            .collect()
     }
 
     /// The commands of the stand-in in their order.

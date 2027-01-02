@@ -165,7 +165,7 @@ fn an_unanswered_question_keeps_the_pace(cx: &mut TestAppContext) {
     stage.cx.update(helper::is_not_told);
     was_asked(&stage, "helper::Now");
     stage.later(Duration::from_secs(14));
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!was_asked(&stage, "helper::Now"), "before its time");
     stage.later(Duration::from_secs(1));
     stage.cx.run_until_parked();

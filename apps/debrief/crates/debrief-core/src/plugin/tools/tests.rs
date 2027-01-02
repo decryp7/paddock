@@ -5,7 +5,6 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
 
 /// A tool whose ops exercise every outcome.
 struct Echo {
@@ -34,8 +33,7 @@ impl Tool for Echo {
             .op(OpSpec::new("named", "Named").args(Schema::object().field("name", Schema::text(5))))
             .op(OpSpec::new("fail", "Fail"))
             .op(OpSpec::new("panic", "Panic"))
-            .op(OpSpec::new("slow", "Slow").budget(Some(Duration::from_millis(50))))
-            .op(OpSpec::new("unbounded", "Unbounded").budget(None))
+            .op(OpSpec::new("cancelled", "Cancelled"))
             .op(OpSpec::new("start", "Start"));
         info.platforms = self.platforms.clone();
         info
@@ -43,13 +41,10 @@ impl Tool for Echo {
 
     fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
         match op {
-            "echo" | "named" | "unbounded" => Ok(json!({ "op": op, "args": args, "dir": ctx.data_dir() })),
+            "echo" | "named" => Ok(json!({ "op": op, "args": args, "dir": ctx.data_dir() })),
             "fail" => anyhow::bail!("logman failed: nope"),
             "panic" => panic!("tool bug"),
-            "slow" => {
-                std::thread::sleep(Duration::from_millis(400));
-                Ok(Value::Null)
-            }
+            "cancelled" => Err(crate::ingest::ImportCancelled.into()),
             _ => {
                 ctx.task_started(ToolTask {
                     id: "job".into(),
@@ -273,7 +268,6 @@ fn invoke_validates_and_dispatches() {
     assert_eq!(out, json!({ "op": "named", "args": { "name": "abc" }, "dir": "/data" }));
     // No arguments at all is an empty object.
     assert_eq!(host.invoke("echo", "echo", Value::Null, &ctx()).unwrap()["args"], json!({}));
-    assert_eq!(host.invoke("echo", "unbounded", json!({}), &ctx()).unwrap()["op"], "unbounded");
 
     let e = host.invoke("nope", "x", json!({}), &ctx()).unwrap_err();
     assert_eq!(e, ToolError::UnknownTool("nope".into()));
@@ -282,7 +276,7 @@ fn invoke_validates_and_dispatches() {
     assert!(matches!(&e, ToolError::UnknownOp { op, .. } if op == "dance"));
     assert_eq!(
         e.to_string(),
-        "tool \"echo\" has no operation \"dance\" (it has: echo, named, fail, panic, slow, unbounded, start)"
+        "tool \"echo\" has no operation \"dance\" (it has: echo, named, fail, panic, cancelled, start)"
     );
     let e = host.invoke("echo", "named", json!({ "name": 1 }), &ctx()).unwrap_err();
     assert_eq!(e.to_string(), "echo named: args.name must be text, not a number");
@@ -353,25 +347,14 @@ fn a_panicking_tool_is_contained_and_quarantined() {
 }
 
 #[test]
-fn an_op_past_its_budget_is_abandoned_and_marks_the_plugin_hung() {
+fn a_cancelled_call_is_neither_a_failure_nor_a_fault_of_the_plugin() {
     let (r, host) = host_with(Arc::new(echo("echo")));
-    let started = std::time::Instant::now();
-    let e = host.invoke("echo", "slow", json!({}), &ctx()).unwrap_err().to_string();
-    assert!(started.elapsed() < Duration::from_millis(390), "abandoned, not awaited");
-    assert!(e.contains("(tool echo slow) did not finish within 50 ms"), "{e}");
-    assert!(r.plugins()[0].hung);
-    match &host.list()[0].availability {
-        Availability::PluginUnavailable { reason } => assert!(reason.contains("not responding"), "{reason}"),
-        other => panic!("{other:?}"),
-    }
-    assert!(host.invoke("echo", "echo", json!({}), &ctx()).is_err(), "fails fast while hung");
-    // Once the abandoned call returns, the plugin answers again.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while r.plugins()[0].hung && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(host.invoke("echo", "echo", json!({}), &ctx()).is_ok());
-    assert_eq!(r.plugins()[0].failures, 1);
+    let e = host.invoke("echo", "cancelled", json!({}), &ctx()).unwrap_err();
+    assert_eq!(
+        (e.clone(), e.to_string().as_str()),
+        (ToolError::Cancelled, "the call was cancelled")
+    );
+    assert_eq!(r.plugins()[0].failures, 0);
 }
 
 #[test]
@@ -425,7 +408,10 @@ fn host_registered_tools_are_contained_too() {
     assert_eq!(host.list()[0].availability, Availability::Available);
     let e = host.invoke("echo", "panic", json!({}), &ctx()).unwrap_err().to_string();
     assert!(e.contains("crashed: tool bug"), "{e}");
-    assert!(host.invoke("echo", "slow", json!({}), &ctx()).is_ok(), "no guard, no budget");
+    assert!(
+        host.invoke("echo", "echo", json!({}), &ctx()).is_ok(),
+        "no guard, so it is never switched off"
+    );
     host.stop("echo", "job", &ctx()).unwrap();
 }
 
@@ -442,7 +428,6 @@ fn entries_serialise_for_the_ui() {
             .optional("t", Schema::text(9))
             .optional("a", Schema::Any),
     ));
-    info = info.op(OpSpec::new("forever", "Forever").budget(None));
     let entry = ToolEntry {
         info,
         plugin: "net.decryptology.tools".into(),
@@ -454,8 +439,6 @@ fn entries_serialise_for_the_ui() {
     assert_eq!(v["needsElevation"], true);
     assert_eq!(v["plugin"], "net.decryptology.tools");
     assert_eq!(v["availability"], json!({ "state": "unsupported", "reason": "no" }));
-    assert_eq!(v["ops"][0]["budgetMs"], 30_000);
-    assert_eq!(v["ops"][1]["budgetMs"], Value::Null);
     let args = &v["ops"][0]["args"];
     assert_eq!(args["type"], "object");
     assert_eq!(args["additional"], false);

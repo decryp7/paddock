@@ -12,7 +12,7 @@ use crate::not_opened;
 use crate::system::{self, System};
 use crate::tray;
 use crate::updates::Published;
-use crate::windows::{self, Showing};
+use crate::windows::{self, By, Showing};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::button::{Button, Kind};
@@ -185,6 +185,12 @@ impl Program {
         self.life.mode()
     }
 
+    /// The folder for this run's own state. Ask for it in `start`: the person may choose safe mode after a fault, and that has a folder of its
+    /// own.
+    pub fn state_folder(&self) -> &Path {
+        self.life.dir()
+    }
+
     /// How the last run ended, as far as it can be known.
     pub fn previous_run(&self) -> PreviousRun {
         self.life.previous_run()
@@ -297,6 +303,7 @@ impl Program {
         }
         let first = self.first.take();
         let first_asked = self.open.not_opened.clone();
+        let log = self.log.clone();
         cx.set_global(self);
         let (told, mut held) = first.map(|First { told, held }| (told, held)).unzip();
         cx.on_app_quit(move |cx| {
@@ -312,6 +319,9 @@ impl Program {
         let started = start(cx);
         if let Ok(showing) = &started {
             not_opened::tell(&first_asked, cx);
+            if let Some(log) = log {
+                crate::logging::watch(log, cx);
+            }
             crash::close_after(showing.clone(), cx);
         }
         let failure = started.as_ref().err().map(|e| SharedString::from(format!("{e:#}")));
@@ -324,7 +334,7 @@ impl Program {
                         None if asked.is_nothing() => {}
                         None => {
                             not_opened::tell(&asked.not_opened, cx);
-                            open(asked, cx);
+                            windows::for_a_person(By::SecondStart, cx, |cx| open(asked, cx));
                         }
                     });
                 }
@@ -470,7 +480,7 @@ pub async fn open_urls(mut told: UnboundedReceiver<Vec<String>>, spec: Spec, ope
             .await;
         cx.update(|cx| {
             not_opened::tell(&asked.not_opened, cx);
-            open(asked, cx);
+            windows::for_a_person(By::Link, cx, |cx| open(asked, cx));
         });
     }
 }
@@ -588,6 +598,27 @@ mod tests {
             damaged.contains("FAIL update key: ") && !damaged.contains("key_fingerprint"),
             "{damaged}"
         );
+    }
+
+    /// The page of "What's new" comes from the address that the updater reads, and from nowhere else.
+    #[test]
+    fn what_is_new_stands_on_the_page_of_this_versions_release() {
+        let spec = |key, from| Spec {
+            id: "test",
+            name: "Test",
+            version: "1.2.0",
+            accent: Accent::GRAPHITE,
+            schemes: &[],
+            updates: Published::new("net.example.test", key, from),
+        };
+        let list = "https://test.test/we/ours/releases/download/paddock-test-latest/latest.json";
+        let page = "https://test.test/we/ours/releases/tag/test-v1.2.0";
+        assert_eq!(crate::updates::release_page(&spec(Some(KEY), list)).as_deref(), Some(page));
+        assert!(crate::about::news(&spec(Some(KEY), list)).is_some());
+        // No release has no key, and an address that isn't a release's leads to no page.
+        for other in [spec(None, list), spec(Some(KEY), "https://test.test/latest.json")] {
+            assert!(crate::updates::release_page(&other).is_none() && crate::about::news(&other).is_none());
+        }
     }
 
     /// The updater works with what the self-test says.

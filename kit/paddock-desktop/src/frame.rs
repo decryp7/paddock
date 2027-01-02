@@ -102,6 +102,7 @@ pub struct Frame {
     title_end: Vec<AnyElement>,
     activities: Vec<Activity>,
     sidebar: Option<Entity<Sidebar>>,
+    page: Option<SharedString>,
     status: Option<(AnyElement, AnyElement)>,
     children: Vec<AnyElement>,
 }
@@ -116,6 +117,7 @@ impl Frame {
             title_end: Vec::new(),
             activities: Vec::new(),
             sidebar: None,
+            page: None,
             status: None,
             children: Vec::new(),
         }
@@ -151,6 +153,13 @@ impl Frame {
         self
     }
 
+    /// The name of the page in view, from the program's list, when that isn't the place that is chosen in its bar. Nobody sees it: a test that
+    /// takes a picture compares it with the page that it means.
+    pub fn page(mut self, page: impl Into<SharedString>) -> Self {
+        self.page = Some(page.into());
+        self
+    }
+
     /// The status bar: what it says at its start and at its end.
     pub fn status(mut self, start: impl IntoElement, end: impl IntoElement) -> Self {
         self.status = Some((start.into_any_element(), end.into_any_element()));
@@ -166,6 +175,13 @@ impl ParentElement for Frame {
 
 impl RenderOnce for Frame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        #[cfg(feature = "test-support")]
+        {
+            let bar = || Some(self.sidebar.as_ref()?.read(cx).chosen().into());
+            let activity = || Some(self.activities.iter().find(|a| a.chosen)?.id.to_string().into());
+            let page = self.page.clone().or_else(bar).or_else(activity);
+            gpui::test_support::shown::says(window.window_handle(), page, cx);
+        }
         let right = if self.controls { CONTROLS } else { px(0.0) };
         // A dialog has no commands of its own.
         let palette = self.controls.then(|| palette::draw(self.sidebar.as_ref(), window, cx)).flatten();

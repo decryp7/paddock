@@ -45,6 +45,8 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders",
 # gpui_platform_linux needs them through oo7 and notify-rust, for a keychain and notifications that the kit doesn't use, and has no feature
 # to leave them out. They go out when gpui_platform_linux no longer needs those two; look at each GPUI update.
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+# What the editor calls a completion and the place of an error. The version and the feature are the ones that GPUI Kit uses.
+lsp-types = { version = "0.97.0", features = ["proposed"] }
 anyhow = "1"
 icu_calendar = { version = "2.4", default-features = false }
 icu_datetime = "2.4"

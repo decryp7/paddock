@@ -118,6 +118,7 @@ hand, once per OS, on the release build. Use a VM or a machine you may put to sl
 | 29 | Dark and light themes, system switch | Follows the OS; no unreadable text |
 | 30 | Resize to the minimum (900 x 600) | No clipped controls |
 | 30a | macOS and Windows: click the icon; choose Customize widgets… | The popup opens at the icon and closes on a click beside it; the chosen widgets are in it |
+| 30b | macOS and Windows: open and close the popup ten times in a row, over a window with a plain bright background; once with the system's light look and once with the dark one | The popup is never empty. Only the card is seen: above, below and beside it stand no strip, no shadow and no line around the free space. No test sees this, because it needs a real screen |
 
 ## Safety and robustness
 

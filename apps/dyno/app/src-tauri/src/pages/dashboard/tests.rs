@@ -809,7 +809,7 @@ fn the_options_change_what_the_widget_shows(cx: &mut TestAppContext) {
     let options = opens();
     fills(&options);
     options.click("Cancel");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(blocking().is_none());
     assert_eq!(stored(), first);
     let options = opens();

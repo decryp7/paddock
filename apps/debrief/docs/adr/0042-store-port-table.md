@@ -21,7 +21,7 @@ every method that crosses to the worker. Four callbacks expand the same table:
 - `row_answers!` (client, `answer.rs`) generates the list of what each answer tells about what is missing in it, and refuses
   a row whose answer is a bare list (roadmap 2047).
 
-Row kinds: `call`, `long` (long timeout) and `analysis` (cancellable, streams `QueryProgress`, takes the thread's
+Row kinds: `call`, `long` (long timeout; gone since 2 January 2027: no call has a limit by the clock) and `analysis` (cancellable, streams `QueryProgress`, takes the thread's
 `QueryControl`) are plain rows with one request DTO (or none) and one reply DTO: nothing else to write.
 `custom` rows (import sessions, several arguments, state the client remembers, the worker's memory fill) name a
 `remote_*` client handler and a `serve_*` worker handler; the compiler fails if either is missing. Members of a

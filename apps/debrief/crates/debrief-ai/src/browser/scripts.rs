@@ -1,12 +1,14 @@
 //! The scripts Debrief evaluates in the page (`js/*.js`), with their arguments. Arguments are JSON, so nothing
 //! from the model or a page can break out of the argument object; every script returns
-//! `JSON.stringify({nonce, origin, url, ...})` for a `protocol::ReplyGate` to check.
+//! `JSON.stringify({nonce, origin, url, ...})` for a `protocol::ReplyGate` to check. Each is made with the yes of `stay::judge_page`, for
+//! that one page: when the page is at another address by then, the script does nothing and answers `moved`.
 
 use super::capture::{MAX_BLOCKS, MAX_CAPTURE_CHARS};
 use super::policy::ScrollDirection;
 use super::protocol::Nonce;
 use super::results::{MAX_LINK_TEXT, MAX_RESULT_LINKS};
 use super::snapshot::{Element, MAX_ELEMENTS};
+use super::stay::Yes;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
@@ -24,17 +26,20 @@ fn call(source: &str, args: Value) -> String {
 }
 
 /// The page's readable text (see `capture::capture_from`).
-pub fn capture(nonce: &Nonce) -> String {
+pub fn capture(nonce: &Nonce, page: Yes) -> String {
     // Room for the cap after rendering (headings and fences add a little).
     call(
         CAPTURE,
-        json!({"nonce": nonce.as_str(), "maxBlocks": MAX_BLOCKS, "maxChars": MAX_CAPTURE_CHARS * 2}),
+        json!({"nonce": nonce.as_str(), "at": page.at(), "maxBlocks": MAX_BLOCKS, "maxChars": MAX_CAPTURE_CHARS * 2}),
     )
 }
 
 /// The interactive elements and hand-off signals (see `snapshot::snapshot_from`).
-pub fn snapshot(nonce: &Nonce) -> String {
-    call(SNAPSHOT, json!({"nonce": nonce.as_str(), "maxElements": MAX_ELEMENTS * 2}))
+pub fn snapshot(nonce: &Nonce, page: Yes) -> String {
+    call(
+        SNAPSHOT,
+        json!({"nonce": nonce.as_str(), "at": page.at(), "maxElements": MAX_ELEMENTS * 2}),
+    )
 }
 
 /// The name of the property the results-page collector keeps its DOM observer in: random per process (a letter first,
@@ -46,48 +51,42 @@ fn observer_slot() -> &'static str {
 
 /// Every link of a search results page, in document order, marked when inside `region`, with the page's readiness
 /// (see `results.rs`, `readiness.rs`).
-pub fn result_links(nonce: &Nonce, region: &[&str]) -> String {
+pub fn result_links(nonce: &Nonce, page: Yes, region: &[&str]) -> String {
     call(
         RESULT_LINKS,
-        json!({"nonce": nonce.as_str(), "max": MAX_RESULT_LINKS, "maxText": MAX_LINK_TEXT, "region": region, "slot": observer_slot()}),
+        json!({"nonce": nonce.as_str(), "at": page.at(), "max": MAX_RESULT_LINKS, "maxText": MAX_LINK_TEXT, "region": region, "slot": observer_slot()}),
     )
 }
 
-pub fn click(nonce: &Nonce, element: &Element) -> String {
+pub fn click(nonce: &Nonce, page: Yes, element: &Element) -> String {
     call(
         ACT,
-        json!({"nonce": nonce.as_str(), "op": "click", "ref": element.r, "tag": element.tag}),
+        json!({"nonce": nonce.as_str(), "at": page.at(), "op": "click", "ref": element.r, "tag": element.tag}),
     )
 }
 
-pub fn type_text(nonce: &Nonce, element: &Element, text: &str, submit: bool) -> String {
+pub fn type_text(nonce: &Nonce, page: Yes, element: &Element, text: &str, submit: bool) -> String {
     call(
         ACT,
-        json!({"nonce": nonce.as_str(), "op": "type", "ref": element.r, "tag": element.tag, "text": text, "submit": submit}),
+        json!({"nonce": nonce.as_str(), "at": page.at(), "op": "type", "ref": element.r, "tag": element.tag, "text": text, "submit": submit}),
     )
 }
 
-pub fn scroll(nonce: &Nonce, direction: ScrollDirection) -> String {
+pub fn scroll(nonce: &Nonce, page: Yes, direction: ScrollDirection) -> String {
     let dir = match direction {
         ScrollDirection::Up => "up",
         ScrollDirection::Down => "down",
     };
-    call(ACT, json!({"nonce": nonce.as_str(), "op": "scroll", "dir": dir}))
+    call(ACT, json!({"nonce": nonce.as_str(), "at": page.at(), "op": "scroll", "dir": dir}))
 }
-
-/// Back or forward in the page's history.
-pub fn history(nonce: &Nonce, back: bool) -> String {
-    call(ACT, json!({"nonce": nonce.as_str(), "op": if back { "back" } else { "forward" }}))
-}
-
-/// Fire-and-forget page commands (no reply needed).
-pub const STOP_LOADING: &str = "window.stop()";
-pub const RELOAD: &str = "location.reload()";
 
 #[cfg(test)]
 mod tests {
     use super::super::snapshot::ElementKind;
     use super::*;
+    use crate::browser::stay::tests::yes;
+
+    const AT: &str = "https://docs.example.org/a?q=\"x\"";
 
     fn el() -> Element {
         Element {
@@ -111,12 +110,11 @@ mod tests {
     fn scripts_are_function_calls_with_json_arguments() {
         let n = Nonce::new();
         for s in [
-            capture(&n),
-            snapshot(&n),
-            result_links(&n, &["#rso"]),
-            click(&n, &el()),
-            scroll(&n, ScrollDirection::Up),
-            history(&n, true),
+            capture(&n, yes(AT)),
+            snapshot(&n, yes(AT)),
+            result_links(&n, yes(AT), &["#rso"]),
+            click(&n, yes(AT), &el()),
+            scroll(&n, yes(AT), ScrollDirection::Up),
         ] {
             assert!(
                 s.starts_with("(// Evaluated in the page") && s.contains("function (A)"),
@@ -125,27 +123,36 @@ mod tests {
             );
             assert!(!s.contains('\r'));
             assert_eq!(args(&s)["nonce"], n.as_str());
+            assert_eq!(args(&s)["at"], AT);
+            // The page is checked before anything of it is read or touched.
+            let (before, _) = s
+                .split_once("if (location.href !== A.at) return ret({ error: 'moved' });")
+                .expect("the page is checked");
+            let code = before.split_once("function (A)").expect("the function").1;
+            assert!(!code.contains("document") && !code.contains("window"), "{code}");
         }
-        assert_eq!(args(&capture(&n))["maxChars"], MAX_CAPTURE_CHARS * 2);
-        assert_eq!(args(&click(&n, &el()))["tag"], "input");
-        assert_eq!(args(&result_links(&n, &["#rso", "#search"]))["region"], json!(["#rso", "#search"]));
-        assert_eq!(args(&result_links(&n, &[]))["max"], MAX_RESULT_LINKS);
-        let slot = args(&result_links(&n, &[]))["slot"].as_str().unwrap().to_string();
+        assert_eq!(args(&capture(&n, yes(AT)))["maxChars"], MAX_CAPTURE_CHARS * 2);
+        assert_eq!(args(&click(&n, yes(AT), &el()))["tag"], "input");
+        assert_eq!(
+            args(&result_links(&n, yes(AT), &["#rso", "#search"]))["region"],
+            json!(["#rso", "#search"])
+        );
+        assert_eq!(args(&result_links(&n, yes(AT), &[]))["max"], MAX_RESULT_LINKS);
+        let slot = args(&result_links(&n, yes(AT), &[]))["slot"].as_str().unwrap().to_string();
         assert!(slot.len() > 16 && slot.starts_with('i') && slot.chars().all(|c| c.is_ascii_alphanumeric()));
         assert_eq!(
-            args(&result_links(&Nonce::new(), &["#rso"]))["slot"],
+            args(&result_links(&Nonce::new(), yes(AT), &["#rso"]))["slot"],
             slot.as_str(),
             "one slot per process: the observer a first look installed is found again"
         );
-        assert_eq!(args(&scroll(&n, ScrollDirection::Down))["dir"], "down");
-        assert_eq!(args(&history(&n, false))["op"], "forward");
+        assert_eq!(args(&scroll(&n, yes(AT), ScrollDirection::Down))["dir"], "down");
     }
 
     #[test]
     fn typed_text_cannot_escape_the_arguments() {
         let n = Nonce::new();
         let evil = "\"}); alert(1); ({\"x\": \"</script>\u{2028}";
-        let s = type_text(&n, &el(), evil, true);
+        let s = type_text(&n, yes(AT), &el(), evil, true);
         let a = args(&s);
         assert_eq!(a["text"], evil);
         assert_eq!((a["ref"].as_u64(), a["submit"].as_bool()), (Some(7), Some(true)));

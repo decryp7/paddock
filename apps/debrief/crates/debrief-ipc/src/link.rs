@@ -10,7 +10,6 @@ use crate::frame::{self, Frame, FrameError, ProtocolVersion, TOKEN_BYTES, VERSIO
 use crate::peer::{Duplex, Handler, Peer, PeerOptions};
 use crate::start_look::{StartFailed, TICK};
 use crate::IpcError;
-use paddock_env::hang_guard::HANG_GUARD;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -178,10 +177,11 @@ async fn waited_for<T>(
     loop {
         tokio::select! {
             done = &mut step => return Ok(done),
-            _ = tokio::time::sleep(TICK) => look().map_err(|failed| IpcError::Died(match failed {
-                StartFailed::Exited(how) => how,
-                StartFailed::Stuck(why) => format!("it {not_done}: {why}"),
-            }))?,
+            _ = tokio::time::sleep(TICK) => look().map_err(|failed| match failed {
+                StartFailed::Exited(how) => IpcError::Died(how),
+                StartFailed::Stuck(why) => IpcError::Stuck(format!("it {not_done}: {why}")),
+                StartFailed::Stopped => IpcError::Cancelled,
+            })?,
         }
     }
 }
@@ -236,12 +236,11 @@ pub(crate) async fn platform_handshake(
     frame::write_frame(&mut io, &hello, HANDSHAKE_MAX)
         .await
         .map_err(|e| handshake_error(label, e))?;
-    // The host that started this process answers at once or is busy; when it ends, the connection closes.
-    match tokio::time::timeout(HANG_GUARD, frame::read_frame(&mut io, HANDSHAKE_MAX)).await {
-        Err(_) => Err(IpcError::Protocol(format!("{label} did not answer the handshake"))),
-        Ok(Err(e)) => Err(handshake_error(label, e)),
-        Ok(Ok(Frame::Welcome { version: VERSION, .. })) => Ok(io),
-        Ok(Ok(other)) => Err(IpcError::Protocol(format!("{label} answered the handshake with {other:?}"))),
+    // The host that started this process answers, however busy it is; when it ends, the connection closes.
+    match frame::read_frame(&mut io, HANDSHAKE_MAX).await {
+        Err(e) => Err(handshake_error(label, e)),
+        Ok(Frame::Welcome { version: VERSION, .. }) => Ok(io),
+        Ok(other) => Err(IpcError::Protocol(format!("{label} answered the handshake with {other:?}"))),
     }
 }
 
@@ -406,7 +405,6 @@ mod tests {
     /// The two steps of a start as [`Listener::accept`] waits for them, and how often the child was looked at. `busy`: it uses the processor
     /// meanwhile. A step ends at a look, without a real connection: the paused clock of these tests doesn't wait for one.
     async fn started(idle: Duration, does: Does, busy: bool) -> (Result<(), IpcError>, u32) {
-        use paddock_proc::{Cpu, Liveness};
         let looks = AtomicU32::new(0);
         let mut judge = crate::start_look::StartLook::new("the late child", idle);
         let exits_at = if let Does::Exits(at) = does { at } else { u32::MAX };
@@ -417,7 +415,12 @@ mod tests {
             if n >= exits_at {
                 return Err(StartFailed::Exited("the late child exited while starting (status 7)".into()));
             }
-            judge.look(|| (Liveness::Running, Cpu::Used(Duration::new(0, if busy { n * 1_000 } else { 0 }))))
+            judge.look(|| {
+                Some(paddock_proc::Progress {
+                    cpu_micros: if busy { u64::from(n) } else { 0 },
+                    io_bytes: 0,
+                })
+            })
         };
         let (connects, answers) = match does {
             Does::Answers(connects, answers) => (Some(connects), Some(connects + answers)),
@@ -442,7 +445,7 @@ mod tests {
 
     fn why(r: Result<(), IpcError>) -> String {
         match r {
-            Err(IpcError::Died(why)) => why,
+            Err(IpcError::Died(why) | IpcError::Stuck(why)) => why,
             other => panic!("{other:?}"),
         }
     }
@@ -451,8 +454,8 @@ mod tests {
     /// does. Time is tokio's paused clock, which goes on by itself from look to look.
     #[tokio::test(start_paused = true)]
     async fn a_child_is_waited_for_while_it_works_until_its_handshake_is_done() {
-        let idle = crate::process::DEFAULT_CONNECT_WINDOW;
-        for does in [Does::Answers(0, 12), Does::Answers(40, 0), Does::Answers(40, 40)] {
+        let idle = paddock_proc::STALL;
+        for does in [Does::Answers(0, 400), Does::Answers(400, 0), Does::Answers(400, 400)] {
             let (r, _) = started(idle, does, true).await;
             assert!(r.is_ok(), "{:?}", r.err());
         }
@@ -462,11 +465,11 @@ mod tests {
             said.contains("connected but sent no handshake") && said.contains("has done nothing"),
             "{said}"
         );
-        assert!((600..640).contains(&looks), "{looks}");
+        assert!((12_000..12_040).contains(&looks), "{looks}");
         let (r, looks) = started(idle, Does::Nothing, false).await;
         let said = why(r);
         assert!(said.contains("did not connect") && said.contains("has done nothing"), "{said}");
-        assert!((600..640).contains(&looks), "{looks}");
+        assert!((12_000..12_040).contains(&looks), "{looks}");
     }
 
     /// With a real connection and the real clock: the connection is there before the listener looks for it, and nothing follows.
@@ -483,7 +486,10 @@ mod tests {
             }
         };
         let accepted = listener.accept(None, look, Arc::new(crate::peer::NoCalls), PeerOptions::new("the silent child"));
-        let end = tokio::time::timeout(HANG_GUARD, accepted).await.expect("the wait ends").map(|_| ());
+        let end = tokio::time::timeout(paddock_testkit::HANG_GUARD, accepted)
+            .await
+            .expect("the wait ends")
+            .map(|_| ());
         assert_eq!(why(end), format!("it {NO_HANDSHAKE}: it is silent"));
     }
 

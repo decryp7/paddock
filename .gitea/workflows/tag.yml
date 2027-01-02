@@ -78,7 +78,7 @@ jobs:
       contents: read
       actions: read
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     env:
       TAG: ${{ inputs.tag }}
       SHA: ${{ inputs.sha }}
@@ -152,7 +152,7 @@ jobs:
     permissions:
       contents: read
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     env:
       TAG: ${{ inputs.tag }}
       SHA: ${{ inputs.sha }}

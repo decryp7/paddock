@@ -110,10 +110,18 @@ enum Cmd {
     Stop,
 }
 
+/// What waits for the writer, and whether it still takes anything.
+#[derive(Default)]
+struct Waiting {
+    cmds: VecDeque<Cmd>,
+    /// The writer has closed the file: nobody would ever answer.
+    ended: bool,
+}
+
 /// The bounded queue between the savers and the writer thread.
 #[derive(Default)]
 pub(crate) struct Queue {
-    state: Mutex<VecDeque<Cmd>>,
+    state: Mutex<Waiting>,
     wake: Condvar,
 }
 
@@ -121,6 +129,12 @@ impl Queue {
     /// Adds a save; returns the saves it displaced (an older save of the same target, or the oldest when the queue is full).
     fn push_save(&self, job: SaveJob) -> Vec<SaveJob> {
         let mut q = lock(&self.state);
+        if q.ended {
+            drop(q);
+            (job.done)(SaveOutcome::Failed);
+            return Vec::new();
+        }
+        let q = &mut q.cmds;
         let mut dropped = Vec::new();
         if let Some(at) = q
             .iter()
@@ -143,15 +157,33 @@ impl Queue {
         dropped
     }
 
+    /// Adds a command. Once the writer has ended it goes at once, and whoever waits for its answer hears that.
     fn push(&self, c: Cmd) {
-        lock(&self.state).push_back(c);
-        self.wake.notify_one();
+        let mut q = lock(&self.state);
+        if !q.ended {
+            q.cmds.push_back(c);
+            self.wake.notify_one();
+        }
+    }
+
+    /// The writer has ended: what still waits goes, and its askers hear that.
+    fn end(&self) {
+        let left = {
+            let mut q = lock(&self.state);
+            q.ended = true;
+            std::mem::take(&mut q.cmds)
+        };
+        for c in left {
+            if let Cmd::Save(job) = c {
+                (job.done)(SaveOutcome::Failed);
+            }
+        }
     }
 
     fn pop(&self) -> Cmd {
         let mut q = lock(&self.state);
         loop {
-            if let Some(c) = q.pop_front() {
+            if let Some(c) = q.cmds.pop_front() {
                 return c;
             }
             q = self.wake.wait(q).unwrap_or_else(|p| p.into_inner());
@@ -161,6 +193,7 @@ impl Queue {
     #[cfg(test)]
     pub(crate) fn pending_saves(&self) -> Vec<String> {
         lock(&self.state)
+            .cmds
             .iter()
             .filter_map(|c| match c {
                 Cmd::Save(j) => Some(j.params.target_key.clone()),
@@ -181,7 +214,7 @@ pub struct CacheDeps {
 struct Inner {
     path: PathBuf,
     queue: Arc<Queue>,
-    settings: Mutex<CacheSettings>,
+    settings: Arc<Mutex<CacheSettings>>,
     clock: Arc<dyn Clock>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -207,10 +240,12 @@ impl Cache {
         let opened = match CacheDb::open(&path) {
             Ok(o) => o,
             Err(e) => {
-                log::warn!(Cause = e.to_string(); "Saved views database cannot be used; caching is off for this run; next step: check the cache folder is writable");
+                log::warn!(Cause = e.to_string(); "Saved views database cannot be used; caching is off for this run; next step: check the cache folder can be read and written");
                 return Started {
                     cache: None,
-                    note: Some("Saved disk maps are off for this run: the cache folder cannot be written.".into()),
+                    note: Some(format!(
+                        "Saved disk maps are off for this run: the file in the cache folder can't be used ({e}). Maps that are in it are kept. Check that Dyno may read and write this folder and that the disk has room, then start Dyno again."
+                    )),
                 };
             }
         };
@@ -218,7 +253,10 @@ impl Cache {
             Opened::Ready(db, note) => (db, note.map(str::to_string)),
             Opened::Busy => {
                 log::warn!("Saved views database is in use by another process; caching is off for this run");
-                return Started { cache: None, note: None };
+                return Started {
+                    cache: None,
+                    note: Some("Saved disk maps are off for this run: another program has their file open. The maps are kept. Close it, then start Dyno again.".into()),
+                };
             }
         };
         for target in [path.parent().map(Path::to_path_buf), Some(path.clone())].into_iter().flatten() {
@@ -227,10 +265,11 @@ impl Cache {
             }
         }
         let queue = Arc::new(Queue::default());
+        let settings = Arc::new(Mutex::new(settings));
         let inner = Arc::new(Inner {
             path: path.clone(),
             queue: queue.clone(),
-            settings: Mutex::new(settings),
+            settings: settings.clone(),
             clock: deps.clock.clone(),
             thread: Mutex::new(None),
         });
@@ -238,7 +277,7 @@ impl Cache {
             db: Some(database),
             path,
             queue,
-            settings: Arc::downgrade(&inner),
+            settings,
             clock: deps.clock,
             free: deps.free,
         };
@@ -247,7 +286,12 @@ impl Cache {
             Ok(h) => *lock(&inner.thread) = Some(h),
             Err(e) => {
                 log::warn!(Cause = e.to_string(); "Saved views writer thread did not start; caching is off for this run");
-                return Started { cache: None, note: None };
+                return Started {
+                    cache: None,
+                    note: Some(
+                        "Saved disk maps are off for this run: Dyno could not start the part that keeps them. The maps are kept.".into(),
+                    ),
+                };
             }
         }
         Started {
@@ -256,15 +300,13 @@ impl Cache {
         }
     }
 
-    /// The saved maps (a few rows of JSON; the trees are not read).
-    pub fn list(&self) -> Vec<SavedRow> {
-        db::list_saved(&self.inner.path).unwrap_or_else(|e| {
-            log::warn!(Cause = e.to_string(); "Saved maps could not be listed");
-            Vec::new()
-        })
+    /// The saved maps (a few rows of JSON; the trees are not read). An error: it isn't known which there are.
+    pub fn list(&self) -> Result<Vec<SavedRow>, CacheError> {
+        db::list_saved(&self.inner.path)
     }
 
-    /// Loads a tree on the calling thread. A tree that does not parse is dropped alone and reported as damaged.
+    /// Loads a tree on the calling thread. A tree that does not parse is dropped alone and reported as damaged; one that could not be read
+    /// now stays.
     pub fn load(&self, id: i64) -> Result<DiskIndex, CacheError> {
         let started = Instant::now();
         match db::load_disk(&self.inner.path, id) {
@@ -272,6 +314,10 @@ impl Cache {
                 self.inner.queue.push(Cmd::Touch(id));
                 log::info!(Row = id, Nodes = index.len(), Ms = started.elapsed().as_millis() as u64; "Saved disk map loaded");
                 Ok(index)
+            }
+            Err(e) if !e.is_damage() => {
+                log::warn!(Row = id, Cause = e.to_string(); "Saved disk map could not be read now and is kept; next step: open it again");
+                Err(e)
             }
             Err(e) => {
                 log::warn!(Row = id, Cause = e.to_string(); "Saved disk map could not be loaded and is dropped; next step: scan again");
@@ -353,7 +399,11 @@ impl Cache {
 
     /// A saved document: `(format, saved_at, data)`.
     pub fn view(&self, key: &str) -> Option<(u32, i64, String)> {
-        db::get_view(&self.inner.path, key).ok().flatten()
+        db::get_view(&self.inner.path, key).unwrap_or_else(|e| {
+            // Whoever asks reads the real thing then, as without a saved one.
+            log::warn!(Key = key, Cause = e.to_string(); "A saved view could not be read");
+            None
+        })
     }
 
     /// Waits until everything queued before this call was handled (tests, and the end of a run).
@@ -361,6 +411,12 @@ impl Cache {
         let (tx, rx) = std::sync::mpsc::channel();
         self.inner.queue.push(Cmd::Barrier(tx));
         let _ = rx.recv();
+    }
+
+    /// Writes what waits, closes the file and ends the writer thread. From then on nobody in this program has the file open to write, also
+    /// while somebody still holds this handle: a save is told that it failed, and a wait ends at once.
+    pub fn close(&self) {
+        self.inner.close();
     }
 
     /// The file.
@@ -374,12 +430,24 @@ impl Cache {
     }
 }
 
+impl Inner {
+    fn close(&self) {
+        self.queue.push(Cmd::Stop);
+        // Held until the thread has ended, so that a second caller waits too.
+        let mut thread = lock(&self.thread);
+        if let Some(h) = thread.take() {
+            let began = Instant::now();
+            match h.join() {
+                Ok(()) => log::info!(Ms = began.elapsed().as_millis() as u64; "Saved views database closed"),
+                Err(_) => log::error!("Saved views writer thread ended by a panic; its file is closed"),
+            }
+        }
+    }
+}
+
 impl Drop for Inner {
     fn drop(&mut self) {
-        self.queue.push(Cmd::Stop);
-        if let Some(h) = lock(&self.thread).take() {
-            let _ = h.join();
-        }
+        self.close();
     }
 }
 
@@ -387,7 +455,7 @@ struct Writer {
     db: Option<CacheDb>,
     path: PathBuf,
     queue: Arc<Queue>,
-    settings: std::sync::Weak<Inner>,
+    settings: Arc<Mutex<CacheSettings>>,
     clock: Arc<dyn Clock>,
     free: Arc<dyn FreeSpace>,
 }
@@ -395,16 +463,12 @@ struct Writer {
 impl Writer {
     /// Whether saving is on now: read when the writer pops a save or a view, so the queue orders the read against a `ForgetAll`.
     fn enabled(&self) -> bool {
-        self.settings.upgrade().is_none_or(|i| lock(&i.settings).enabled)
+        lock(&self.settings).enabled
     }
 
     fn limits(&self) -> CacheLimits {
-        let max = self
-            .settings
-            .upgrade()
-            .map_or(CacheSettings::default().max_bytes, |i| lock(&i.settings).max_bytes);
         CacheLimits {
-            max_bytes: max,
+            max_bytes: lock(&self.settings).max_bytes,
             ..CacheLimits::default()
         }
     }
@@ -447,14 +511,23 @@ impl Writer {
                     };
                     self.db = match CacheDb::open(&self.path) {
                         Ok(Opened::Ready(d, _)) => Some(d),
-                        _ => None,
+                        Ok(Opened::Busy) => {
+                            log::warn!("Saved views database is in use by another process; nothing is saved until Dyno starts again");
+                            None
+                        }
+                        Err(e) => {
+                            log::warn!(Cause = e.to_string(); "Saved views database could not be started again; nothing is saved until Dyno starts again");
+                            None
+                        }
                     };
                     log::info!("{how}");
                     let _ = done.send(gone);
                 }
                 Cmd::Touch(id) => {
                     if let Some(d) = &self.db {
-                        let _ = d.touch(id, self.clock.wall_ms());
+                        if let Err(e) = d.touch(id, self.clock.wall_ms()) {
+                            log::warn!(Row = id, Cause = e.to_string(); "It could not be noted that a saved map was shown");
+                        }
                     }
                 }
                 Cmd::View { key, format, data } => {
@@ -508,6 +581,14 @@ impl Writer {
     }
 }
 
+impl Drop for Writer {
+    /// However the thread ends: the file is closed first, then nobody waits for it any more.
+    fn drop(&mut self) {
+        self.db = None;
+        self.queue.end();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::db::tests::{params, tree, Roomy};
@@ -549,7 +630,7 @@ mod tests {
         c.save(job("volume:/", "a", tx));
         let (_, out) = rx.recv().unwrap();
         let SaveOutcome::Saved { id, .. } = out else { panic!("{out:?}") };
-        let rows = c.list();
+        let rows = c.list().unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].saved_at, 1_000, "the fake clock's time, not the machine's");
         assert_eq!(c.load(id).unwrap().to_records(), tree("a", 5).to_records());
@@ -597,9 +678,9 @@ mod tests {
         let (tx, rx) = channel();
         c.save(job("folder:/a", "1", tx));
         rx.recv().unwrap();
-        assert_eq!(c.list().len(), 1);
+        assert_eq!(c.list().unwrap().len(), 1);
         c.forget_all().unwrap();
-        assert!(c.list().is_empty());
+        assert!(c.list().unwrap().is_empty());
         let (tx, rx) = channel();
         c.save(job("folder:/b", "2", tx));
         assert!(
@@ -642,7 +723,7 @@ mod tests {
             ..CacheSettings::default()
         })
         .unwrap();
-        assert!(c.list().is_empty());
+        assert!(c.list().unwrap().is_empty());
         c.save(job("folder:/b", "2", tx));
         assert_eq!(rx.recv().unwrap().1, SaveOutcome::Disabled);
     }
@@ -663,7 +744,7 @@ mod tests {
         });
         c.flush();
         assert_eq!(rx.recv().unwrap().1, SaveOutcome::Disabled);
-        assert!(c.list().is_empty(), "no row on disk");
+        assert!(c.list().unwrap().is_empty(), "no row on disk");
     }
 
     /// The same for a saved view (the counter catalog, the software list).
@@ -697,7 +778,7 @@ mod tests {
         }
         assert!(c.load(id).is_err());
         c.flush();
-        assert!(c.list().is_empty(), "the damaged row is gone");
+        assert!(c.list().unwrap().is_empty(), "the damaged row is gone");
     }
 
     #[test]
@@ -716,6 +797,54 @@ mod tests {
             },
         );
         assert!(s.cache.is_none());
+        assert!(s.note.is_some_and(|n| n.contains("another program has their file open")));
+    }
+
+    /// Somebody still holds the handle: the file is closed all the same, and nobody waits for an answer that never comes.
+    #[test]
+    fn a_closed_cache_has_let_go_of_the_file_while_somebody_holds_it() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let c = start(d.path(), Arc::new(FakeClock::new(1)));
+        let (tx, rx) = channel();
+        c.save(job("folder:/a", "1", tx.clone()));
+        let other = c.clone();
+        c.close();
+        assert!(matches!(rx.recv().unwrap().1, SaveOutcome::Saved { .. }), "what waited was written");
+        let wal = db::files_of(c.path())[1].clone();
+        assert!(!wal.exists(), "the last connection took the log file with it");
+        other.save(job("folder:/b", "2", tx));
+        assert_eq!(rx.recv().unwrap().1, SaveOutcome::Failed);
+        other.flush();
+        assert!(matches!(other.forget_now(1), Err(CacheError::Ended)));
+        assert!(matches!(other.forget_all(), Err(CacheError::Ended)));
+        other.close();
+        assert_eq!(
+            start(d.path(), Arc::new(FakeClock::new(1))).list().unwrap().len(),
+            1,
+            "the next one has the map"
+        );
+    }
+
+    /// A column that only the reading needs is away for a moment, as for a disk that doesn't answer: nothing in the file is damaged, and the
+    /// map could be deleted.
+    #[test]
+    fn a_map_that_cannot_be_read_now_stays_and_the_list_is_not_known() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let c = start(d.path(), Arc::new(FakeClock::new(1)));
+        let (tx, rx) = channel();
+        c.save(job("folder:/a", "1", tx));
+        let SaveOutcome::Saved { id, .. } = rx.recv().unwrap().1 else {
+            panic!()
+        };
+        let raw = rusqlite::Connection::open(c.path()).unwrap();
+        raw.execute_batch("ALTER TABLE disk_saved RENAME COLUMN nodes TO away").unwrap();
+        let why = c.load(id).err().unwrap();
+        assert!(!why.is_damage() && why.to_string().contains("no such column"), "{why}");
+        assert!(c.list().is_err(), "not known is not none");
+        c.flush();
+        raw.execute_batch("ALTER TABLE disk_saved RENAME COLUMN away TO nodes").unwrap();
+        assert_eq!(c.list().unwrap().len(), 1, "it is kept");
+        assert!(c.load(id).is_ok());
     }
 
     #[test]

@@ -36,8 +36,8 @@ pub use system_page::open_system_settings;
 pub use testing::FakeToaster;
 pub use time::{ClockTime, FixedOffset, LocalTime, QuietHours, SystemLocalTime};
 pub use toast::{
-    ActionLabels, MAX_TOAST_BODY, MAX_TOAST_TITLE, OsToast, PAYLOAD_KEY, Slot, ToastButton,
-    toast_for,
+    ActionLabels, MAX_TOAST_BODY, MAX_TOAST_TITLE, OsToast, PAYLOAD_KEY, Slot, Tag, ToastButton,
+    ToastCause, toast_for,
 };
 
 use crate::Clock;
@@ -83,7 +83,7 @@ pub trait Toaster: Send + Sync {
     fn show(&self, toast: &OsToast) -> Result<(), ToastError>;
 
     /// The cause of this message is over: takes its toast away, where the system can. The default leaves it.
-    fn withdraw(&self, _notice: NoticeId, _cause: &str) {}
+    fn withdraw(&self, _tag: &Tag) {}
 
     /// Starts reporting clicks on this app's toasts to `sink` (once, at start-up, before the first toast). The default
     /// reports nothing: the click-through then falls back to "the app got the focus soon after a toast".
@@ -135,7 +135,7 @@ pub struct OsNotifier {
     toaster: Arc<dyn Toaster>,
     labels: ActionLabels,
     /// Causes whose toast quiet hours held back, for the digest.
-    held: Mutex<HashSet<String>>,
+    held: Mutex<HashSet<ToastCause>>,
 }
 
 impl OsNotifier {
@@ -189,6 +189,7 @@ impl OsNotifier {
             level,
             ..self.settings.get()
         };
+        let tag = Tag::of(notice);
         let now = self.clock.wall_ms();
         if let Err(skip) = screen(&settings, notice.severity, seen, self.local.clock_time(now)) {
             if skip == Skip::QuietHours {
@@ -197,7 +198,7 @@ impl OsNotifier {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if held.len() < MAX_HELD {
-                    held.insert(notice.cause.clone());
+                    held.insert(tag.cause().clone());
                 }
             }
             return Outcome::Skipped(skip);
@@ -207,7 +208,7 @@ impl OsNotifier {
                 .limiter
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match limiter.allow(&settings, notice.severity, &notice.cause, now) {
+            match limiter.allow(&settings, notice.severity, tag.cause(), now) {
                 Ok(r) => r,
                 Err(limited) => return Outcome::Skipped(limited.into()),
             }
@@ -257,7 +258,12 @@ impl OsNotifier {
             .limiter
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let held_back = limiter.check(&settings, NoticeSeverity::Info, DIGEST_CAUSE, now);
+        let held_back = limiter.check(
+            &settings,
+            NoticeSeverity::Info,
+            &ToastCause::of_app(DIGEST_CAUSE),
+            now,
+        );
         // conformance: dropped-error — a limit that holds the digest back is no failure: what is held stays for the next try
         held_back.ok()?;
         u32::try_from(n).ok()
@@ -286,7 +292,7 @@ impl OsNotifier {
             match limiter.allow(
                 &settings,
                 NoticeSeverity::Info,
-                DIGEST_CAUSE,
+                &ToastCause::of_app(DIGEST_CAUSE),
                 self.clock.wall_ms(),
             ) {
                 Ok(r) => r,

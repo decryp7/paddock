@@ -55,7 +55,10 @@ fn key_problems(text: &str) -> Vec<String> {
             continue;
         }
         let image = job["container"]["image"].as_str().unwrap_or_default();
-        let by_hash = image.strip_prefix(&format!("{}paddock-ci@sha256:", our_images()));
+        // `:v<n>@sha256:<hash>`: the hash decides, and by the version scripts/ci-image.test.mjs sees a line that stayed behind.
+        let by_hash = image
+            .strip_prefix(&format!("{}paddock-ci:v", our_images()))
+            .and_then(|rest| rest.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix("@sha256:"));
         if !by_hash.is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())) {
             out.push(format!("the image {image:?} of {id} is not ours, named by its hash"));
         }
@@ -387,6 +390,7 @@ fn the_signing_job_names_its_image_by_hash() {
     let image = sign.lines().find(|l| l.trim_start().starts_with("image: ")).unwrap();
     for other in [
         &format!("{}paddock-ci:v3", our_images()),
+        &format!("{}paddock-ci:v3@sha256:15589006", our_images()),
         "alpine@sha256:15589006fcccee5b6ceee40eaf9b3006c294346725b39e23637b2db45968de24",
     ] {
         assert_found(&with(&text, image, &format!("      image: {other}")), "named by its hash");

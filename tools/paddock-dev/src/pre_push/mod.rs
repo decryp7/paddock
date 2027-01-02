@@ -2067,7 +2067,7 @@ fn plan_request(root: &Path, base: &str, files: &[String], pushed: &[String], ch
 }
 
 /// An app's CI contract (`apps/<app>/paddock.ci.json`), `None` when it has none. `Err` says why it is not known.
-fn app_contract(root: &Path, app: &str) -> Result<Option<Value>, String> {
+pub(crate) fn app_contract(root: &Path, app: &str) -> Result<Option<Value>, String> {
     use crate::ci_run::contract::{load, path_of};
     if matches!(there(path_of(root, app).metadata()), There::No) {
         return Ok(None);

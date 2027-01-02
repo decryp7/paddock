@@ -130,7 +130,7 @@ pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
             let question = Question {
                 title: t("save-running-title"),
                 message: t("save-running"),
-                choices: vec![Choice::new("quit", t("layout-quit")).destroys()],
+                choices: vec![Choice::new("quit", t("keeping-quit")).destroys()],
             };
             let Some(asked) = cx.update(|cx| ask_on_top(None, question, cx)) else {
                 continue;

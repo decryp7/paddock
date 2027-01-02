@@ -206,13 +206,13 @@ const BUILD_STALL: std::time::Duration = std::time::Duration::from_secs(60);
 fn building_the_catalogue_keeps_its_unsaved_rows_bounded() {
     let base = TempDir::new("regress-unsaved-corpus");
     let dir = TempDir::new("regress-unsaved");
-    let (corpus_dir, store_dir) = (base.0.join("corpus"), dir.0.clone());
+    let store_dir = dir.0.clone();
     // 100 000 events commit about 340 000 rows, over three times the bound, which is all the probe below needs (ER-33);
     // 300 000 committed ten times the bound and took 46-61 s on the CI Mac (CI 7961). The build is judged on its progress,
     // not on its total time: a loaded host makes it slower, never red.
+    // The corpus is written before the guard watches: it takes over a minute on a loaded Windows machine and tells nobody how far it is.
+    let corpus = common::corpus::corpus(&base.0.join("corpus"), 100_000);
     let stats = paddock_testkit::guarded("building the catalogue of 100 000 events", BUILD_STALL, move |progress| {
-        let corpus = common::corpus::corpus(&corpus_dir, 100_000);
-        progress.tick();
         let store =
             debrief_store_duck::DuckStore::create(&store_dir, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap();
         let import = store.open(&[corpus]).unwrap();

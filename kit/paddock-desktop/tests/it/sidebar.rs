@@ -92,7 +92,7 @@ fn it_has_the_sizes_of_the_look(cx: &mut TestAppContext) {
     let sizes = app.cx.read(|cx| Theme::get(cx).layout);
     let of = |name| app.page.bounds(name).unwrap();
     assert_eq!(of("page-home").left(), sizes.sidebar_width);
-    assert_eq!(of("network").size.height, px(32.0));
+    assert_eq!(app.page.whole("network").size.height, px(32.0));
     app.page.click("sidebar");
     assert_eq!(of("page-home").left(), sizes.sidebar_collapsed);
 }

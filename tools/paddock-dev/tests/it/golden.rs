@@ -583,6 +583,84 @@ fn declared_scope_log_in(root: &std::path::Path, env: &[(&str, &str)]) -> (paddo
     (declared, std::fs::read_to_string(dir.path().join("out")).unwrap_or_default(), log)
 }
 
+/// A full run by day tests on Windows only what the contract's `fullRun` asks for, says so in its scope line, and its commit gives the same
+/// answer to the check before a tag (roadmap 2074). The scheduled nightly tests everything.
+#[test]
+fn a_full_run_by_day_leaves_out_on_windows_what_the_contract_says_and_the_nightly_nothing() {
+    let (_keep, root) = fixture_with_origin();
+    let tool = root.join("tools/paddock-dev");
+    std::fs::create_dir_all(tool.join("src")).unwrap();
+    let write = |file: &str, text: &str| std::fs::write(tool.join(file), text).unwrap();
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"paddock-dev\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    );
+    write("src/lib.rs", "mod pure;\nmod runs;\nmod system;\n");
+    write("src/pure.rs", "pub fn a() {}\n");
+    write("src/runs.rs", "pub fn b() {}\n");
+    write("src/system.rs", "#[cfg(windows)]\npub fn c() {}\n");
+    let contract = |add: &str| {
+        let full = format!(r#"{{"os": "windows-latest", "add": [{add}], "reason": "no system in them"}}"#);
+        write("paddock.ci.json", &format!(r#"{{"hostTests": {{"fullRun": {full}}}}}"#));
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "chore: the contract"]);
+    };
+    contract(r#""runs::""#);
+    let by_day = "test(/^(?:runs::|system::)/)";
+    let plan = |event: &'static str| {
+        let mut env = vec![("GITHUB_REF", "refs/heads/topic"), ("PLAN_FULL_OS", "true")];
+        env.extend((!event.is_empty()).then_some(("GITHUB_EVENT_NAME", event)));
+        let (declared, out, log) = declared_scope_log_in(&root, &env);
+        let legs: Vec<Value> = serde_json::from_str(output_line(&out, "paddock_dev_legs").unwrap()).unwrap();
+        let of = |os: &str| -> BTreeSet<String> {
+            let mine = legs.iter().filter(|l| l["os"] == os);
+            mine.map(|l| l["test_filter"].as_str().unwrap().to_string()).collect()
+        };
+        let all = BTreeSet::from([String::new()]);
+        assert_eq!((of("ubuntu-latest"), of("macos-latest")), (all.clone(), all), "{event}: {out}");
+        (declared, of("windows-latest"), log)
+    };
+    // An event that nobody gave is not the nightly.
+    for (event, said) in [("workflow_dispatch", "workflow_dispatch"), ("", "an event that is not known")] {
+        // per-item: each event is a run of its own
+        let (declared, windows, log) = plan(event);
+        assert_eq!(windows, BTreeSet::from([by_day.to_string()]), "{log}");
+        assert!(!declared.ran.os_full, "{}", declared.line());
+        let [part] = declared.parts.as_slice() else {
+            panic!("{}", declared.line())
+        };
+        assert_eq!(
+            (part.job.as_str(), part.os.as_str(), part.tested.as_str()),
+            ("paddock-dev", "windows-latest", by_day)
+        );
+        assert_eq!(part.left_out, ["pure::"]);
+        let line = format!(
+            "paddock-dev on windows-latest: 1 groups of tests stay out of this full run; the next nightly tests them ({said} is not the scheduled nightly): pure::"
+        );
+        assert!(log.contains(&line), "{log}");
+        assert_eq!(declared.complete(), Ok(()), "a landing may rest on it");
+        let at = |rev: &str| paddock_dev::plan_cmd::parts_at(&root, rev);
+        assert_eq!(at("HEAD").unwrap(), declared.parts);
+        assert_eq!(declared.complete_for_tag(&|| at("HEAD")), Ok(()));
+        assert_eq!(at("HEAD~1").unwrap(), [], "a commit without the field allows nothing");
+        assert!(at("no-such-commit").is_err());
+    }
+    let by_hand = [("GITHUB_EVENT_NAME", "workflow_dispatch"), ("PLAN_FULL_OS", "true")];
+    let summary = plan_ci_in(&root, &by_hand).1;
+    assert!(
+        summary.contains("\npaddock-dev on windows-latest: 1 groups of tests stay out of this full run"),
+        "{summary}"
+    );
+    let (night, windows, _) = plan("schedule");
+    assert_eq!(windows, BTreeSet::from([String::new()]));
+    assert!(night.ran.os_full && night.parts.is_empty(), "{}", night.line());
+    // With one group more in the contract the older run isn't enough any more.
+    let (old, ..) = plan("workflow_dispatch");
+    contract(r#""runs::", "pure::""#);
+    let now = || paddock_dev::plan_cmd::parts_at(&root, "HEAD");
+    assert!(old.complete_for_tag(&now).unwrap_err().contains("is not what its commit allows"));
+}
+
 /// The plan job saves the very line it logs: when the server loses or cuts its log, the verdict reads the run's scope from this record.
 #[test]
 fn ci_plan_saves_the_scope_line_that_it_logs() {
@@ -1236,11 +1314,11 @@ fn a_run_that_reaches_the_icons_says_in_a_notice_that_nothing_tests_them() {
 }
 
 /// The whole-tree test class (rule 132, `plan_whole_tree`) is the landing run's alone. A change to one app's
-/// file reaches no paddock-dev file: as a landing (a landing base, no member base) the plan switches paddock-dev on with three Linux legs,
+/// file reaches no paddock-dev file: as a landing (a landing base, no member base) the plan switches paddock-dev on with two Linux legs,
 /// the class filter and no lint steps; as a trial (a member base) and as a dispatch with no base at all (everything, whole legs) it adds
 /// no class leg. Positive control: this is red when the plan is given `landing = false`.
 #[test]
-fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
+fn a_landing_run_alone_adds_the_whole_tree_class_as_two_linux_legs() {
     let (_keep, root) = fixture_with_origin();
     #[expect(clippy::disallowed_methods, reason = "git on a repository of the test; the test waits for it")]
     let base = String::from_utf8(
@@ -1281,14 +1359,7 @@ fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
         .iter()
         .map(|l| format!("paddock-dev ({}{})", l["os"].as_str().unwrap(), l["part_label"].as_str().unwrap()))
         .collect();
-    assert_eq!(
-        names,
-        [
-            "paddock-dev (ubuntu-latest, 1/3)",
-            "paddock-dev (ubuntu-latest, 2/3)",
-            "paddock-dev (ubuntu-latest, 3/3)"
-        ]
-    );
+    assert_eq!(names, ["paddock-dev (ubuntu-latest, 1/2)", "paddock-dev (ubuntu-latest, 2/2)"]);
     for l in &legs {
         assert_eq!(l["test_filter"].as_str(), Some(class.as_str()), "{l}");
         assert_eq!(l["part_extra"], "false", "no lint steps on a class-only leg: {l}");

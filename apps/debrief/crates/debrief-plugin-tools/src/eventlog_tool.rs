@@ -17,7 +17,6 @@ use debrief_plugin_windows::eventlog::{EventLog, Follower, FollowerConfig};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// Id of the running follower in the background task list.
 pub(crate) const TASK: &str = "eventlog";
@@ -218,16 +217,14 @@ impl Tool for EventLogTool {
     }
 
     fn describe(&self) -> ToolInfo {
-        let quick = Some(Duration::from_secs(10));
         ToolInfo::new(EVENT_LOG, "Event Log follower")
             .describe(
                 "Follows Windows event log channels (optionally reading back the last hour, day or week first) into rolling CLEF files that open with live tail. The Security channel needs administrator rights.",
             )
             .only_on(&[Platform::Windows])
-            .op(OpSpec::new("channels", "Channels to follow").budget(Some(Duration::from_secs(20))))
+            .op(OpSpec::new("channels", "Channels to follow"))
             .op(OpSpec::new("validate", "Check channels and filter")
-                .args(query_args(Schema::object()))
-                .budget(Some(Duration::from_secs(60))))
+                .args(query_args(Schema::object())))
             .op(OpSpec::new("start", "Start following")
                 .args(
                     query_args(Schema::object())
@@ -235,12 +232,11 @@ impl Tool for EventLogTool {
                         .optional("dir", Schema::path(PathKind::Dir, PathAccess::Write))
                         .optional("maxFileMb", Schema::int(1, 100))
                         .optional("maxFiles", Schema::int(1, 50)),
-                )
-                .budget(Some(Duration::from_secs(60))))
+                ))
             .op(OpSpec::new("stop", "Stop following"))
-            .op(OpSpec::new("pause", "Pause").budget(quick))
-            .op(OpSpec::new("resume", "Resume").budget(quick))
-            .op(OpSpec::new("status", "Events, rate, errors").budget(Some(Duration::from_secs(5))))
+            .op(OpSpec::new("pause", "Pause"))
+            .op(OpSpec::new("resume", "Resume"))
+            .op(OpSpec::new("status", "Events, rate, errors"))
     }
 
     fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {

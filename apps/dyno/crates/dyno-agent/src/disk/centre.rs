@@ -1248,8 +1248,8 @@ impl DiskCentre {
     }
 
     /// Runs `f` on a kept scan's tree. A saved map that is not in memory is loaded first (on this thread, which waits for it);
-    /// loading may unload the least recently used other map to stay within the memory bounds. A map that cannot be read is
-    /// dropped and answers "Scan again".
+    /// loading may unload the least recently used other map to stay within the memory bounds. A damaged map is dropped and answers
+    /// "Scan again"; one that could not be read now stays.
     fn with_tree<R>(&self, e: &Arc<Entry>, f: impl FnOnce(&DiskIndex) -> R) -> Result<R, AgentError> {
         let _one_load = lock(&e.loading);
         let held = match &*lock(&e.tree) {
@@ -1273,6 +1273,10 @@ impl DiskCentre {
                 self.evict(&mut lock(&self.scans), None, Some(e.scan));
                 Ok(f(&index))
             }
+            Err(e) if !e.is_damage() => Err(err(
+                ErrorCode::Internal,
+                format!("That saved map could not be read now: {e}. Open it again."),
+            )),
             Err(_) => {
                 // The cache dropped the damaged row; the entry goes with it.
                 lock(&self.scans).retain(|x| x.scan != e.scan);
@@ -1428,11 +1432,12 @@ impl DiskCentre {
     // ---- saved maps (ADR 0029) ----
 
     /// Gives the centre the saved-maps cache (or takes it away) and offers what it holds: each saved map becomes a kept scan
-    /// with `origin: saved`, its tree not loaded. Scan ids come from the same counter as live scans. Call once at start.
-    pub fn attach_cache(&self, cache: Option<Cache>) {
+    /// with `origin: saved`, its tree not loaded. Scan ids come from the same counter as live scans. Call once at start. An error: it isn't
+    /// known which maps are saved, so none is offered; they are kept.
+    pub fn attach_cache(&self, cache: Option<Cache>) -> Result<(), crate::cache::CacheError> {
         self.keeper.set_cache(cache.clone());
-        let Some(cache) = cache else { return };
-        let rows = cache.list();
+        let Some(cache) = cache else { return Ok(()) };
+        let rows = cache.list()?;
         let mut scans = lock(&self.scans);
         // Oldest first, so the newest write is listed last like any newest scan.
         for row in rows.into_iter().rev() {
@@ -1445,6 +1450,7 @@ impl DiskCentre {
             }
         }
         log::info!(Offered = scans.len(); "Saved disk maps offered");
+        Ok(())
     }
 
     fn entry_from_row(&self, row: &SavedRow) -> Option<Arc<Entry>> {

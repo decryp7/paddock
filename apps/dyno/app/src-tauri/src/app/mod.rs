@@ -12,21 +12,21 @@ use crate::quit::Left;
 use crate::shell::TrayPixels;
 use crate::tray_edge::{self, Edge};
 use crate::window::Main;
-use crate::{ai_access, mcp, quit, CHANGELOG, LEGAL, VERSION};
+use crate::{ai_access, mcp, quit, LEGAL, VERSION};
 use dyno_agent::paths::Dirs;
 use dyno_core::names;
 use dyno_core::protocol::{Reply, Request};
 use futures::FutureExt;
 use gpui::theme::{Accent, Look};
 use gpui::{App, AppContext, Entity, Global, Result, SharedString};
-use paddock_desktop::about::{About, RecordStore};
+use paddock_desktop::about::About;
 use paddock_desktop::app::{self, Program, Spec};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsSettings, SharedOsSettings, SystemClock, Toaster};
 use paddock_desktop::settings::store::SettingsSection;
 use paddock_desktop::tray::{self, Events, Icon};
-use paddock_desktop::windows::{self, Follows, LastWork, Showing, Worked};
+use paddock_desktop::windows::{self, Follows, LastWork, OnClose, Showing, Worked};
 use paddock_desktop::{about, health, jobs, logging, palette, report, safe_mode, settings, updates};
 use paddock_service::stop::StopTimings;
 use std::process::ExitCode;
@@ -164,13 +164,15 @@ pub fn start(
     gpui::init(Look::new(Accent::MAGENTA), cx)?;
     start_settings(new.section(), cx)?;
     layout::start(cx);
-    menus(cx)?;
-    start_about(new, cx)?;
+    menus(&spec(), cx)?;
+    new.start(about(crate::BUILD_COMMIT)?, cx)?;
     let hub = Hub::default();
     let (watched, news) = health::watched(hub.services())?;
     hub.attach_health(watched.clone());
     let faults = cx.new(|cx| health::Health::new(watched, health::Program::default(), cx).hears(news, cx));
     start_notices(&faults, toaster, cx);
+    // Dyno goes on measuring with its icon. Nobody is asked, so there is no answer to keep.
+    windows::on_last_close(|_| OnClose::Tray, |_, _| (), cx);
     let (bridge, called) = Bridge::new();
     // What is shown are the agent's jobs. "Start Dyno at login", which the shell registers here, shows its progress at its switch.
     let own = Arc::new(paddock_jobs::JobRegistry::new(jobs::news().0));
@@ -180,7 +182,11 @@ pub fn start(
     let started = agent_start::start(parts)?;
     start_report(&started.link, more, own, cx);
     let (dirs, shell) = (folders(&started.link, cx), started.shell.clone());
-    ai_access::start(mcp_program, move |emit| mcp::control(&dirs, names::NAME, VERSION, emit, shell), cx);
+    ai_access::start(
+        mcp_program,
+        move |emit| mcp::control(&dirs, names::NAME, VERSION, emit, shell.clone()),
+        cx,
+    );
     let desk = Windows::start(show, cx);
     let system = started.login.app_item();
     let front = bridge.clone();
@@ -229,15 +235,8 @@ impl paddock_desktop::login::Item for StartAtLogin {
     }
 }
 
-/// Shows the main window, also when it was closed. The first time after an update "What's new" comes with it.
+/// Shows the main window, also when it was closed.
 pub fn show(cx: &mut App) -> Showing {
-    let showing = show_alone(cx);
-    drop(about::news_after_update(cx));
-    showing
-}
-
-/// The main window with nothing in front of it.
-fn show_alone(cx: &mut App) -> Showing {
     let sizes = Sizes {
         default: (1280.0, 800.0),
         min: (900.0, 600.0),
@@ -294,13 +293,9 @@ fn start_settings(updates: SettingsSection, cx: &mut App) -> Result<()> {
     Ok(())
 }
 
-fn start_about(new: NewVersions, cx: &mut App) -> Result<()> {
-    new.start(|records| about(crate::BUILD_COMMIT, records), cx)
-}
-
 /// What the About window says about a program that was built from `commit`.
-fn about(commit: Option<&str>, records: Arc<RecordStore>) -> Result<About> {
-    let mut facts = About::new(names::NAME, VERSION, records).build(commit, None).changelog(CHANGELOG);
+fn about(commit: Option<&str>) -> Result<About> {
+    let mut facts = About::new(names::NAME, VERSION).build(commit, None);
     for (id, title, text) in LEGAL {
         facts = facts.legal(id, title, text)?;
     }
@@ -323,6 +318,7 @@ fn start_report(link: &Arc<crate::link::AgentLink>, more: agent_start::ReportSec
 
 fn start_notices(faults: &Entity<health::Health>, toaster: Arc<dyn Toaster>, cx: &mut App) {
     notices::start(messages(faults, cx), toaster, cx);
+    notices::lead_to_list("Show in past messages", |_, cx| show_messages(cx), cx);
     // The countdown of an earlier run has ended, and so has its stop.
     for over in crate::shell::COUNTDOWNS {
         notices::resolve_kind(over, None, cx);
@@ -401,6 +397,7 @@ fn end_with_the_agent(cx: &mut App) {
         };
         let (tell, told) = futures::channel::oneshot::channel();
         // On a thread of its own, because it waits for other programs.
+        // thread: the end of the program waits for it, with a limit, when no window is left.
         let runs = crate::background::run("dyno-quit", move || {
             // Nobody listens any more when the limit is over.
             let _ = tell.send(match follows {
@@ -432,6 +429,7 @@ fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWor
     let updates = follows == Follows::AnUpdate;
     LastWork {
         limit,
+        // thread: no work is done here; the agent is ended elsewhere, and the windows wait for it with a limit of their own.
         task: cx.background_spawn(ended),
         must_end: false,
         if_stays: Some(Box::new(move |worked, cx| {
@@ -449,6 +447,7 @@ fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWor
         if_ends: updates.then(|| -> windows::IfEnds {
             Box::new(|cx| {
                 let back = service_comes_back(quit::Files::Replaced, cx);
+                // thread: no work is done here; it only hands on that the service was asked.
                 cx.background_spawn(back.map(drop))
             })
         }),
@@ -477,6 +476,7 @@ fn service_comes_back(files: quit::Files, cx: &App) -> impl std::future::Future<
     // Before anybody can quit again: the next quit has to wait for it.
     let work = steps.ops.begin_again();
     let (tell, told) = futures::channel::oneshot::channel();
+    // thread: the message after a stopped update waits for it on no window's thread.
     let runs = crate::background::run("dyno-service-back", move || {
         // Nobody listens any more when the program has gone.
         let _ = tell.send(quit::bring_back(&steps, &work, files));
@@ -512,7 +512,13 @@ const STAYED: &str = "dy.quit.stayed";
 /// Says that the program stays after all.
 fn has_stayed(worked: &Worked, left: Option<Left>, cx: &mut App) {
     let (title, text) = stays(worked, left);
-    let notice = NewNotice::new(STAYED, "dyno", NoticeSeverity::Warning, title, NoticeScope::App);
+    let notice = NewNotice::new(
+        STAYED,
+        crate::pages::messages::DYNO,
+        NoticeSeverity::Warning,
+        title,
+        NoticeScope::App,
+    );
     notices::post(notice.body(text), cx);
 }
 
@@ -526,10 +532,17 @@ pub(crate) fn quit_and_stop(cx: &mut App) {
         return;
     }
     let text = "Dyno closes when its agent has ended. That can take a minute. It measures again when you open it or, if it starts at login, when you log in.";
-    let notice = NewNotice::new(STOPS, "dyno", NoticeSeverity::Info, "Dyno stops measuring...", NoticeScope::App);
+    let notice = NewNotice::new(
+        STOPS,
+        crate::pages::messages::DYNO,
+        NoticeSeverity::Info,
+        "Dyno stops measuring...",
+        NoticeScope::App,
+    );
     notices::post(notice.body(text).until_over(), cx);
     let mut steps = cx.global::<Dyno>().started.stop_steps();
     let (tell, told) = futures::channel::oneshot::channel();
+    // thread: a plain Quit can wait for the same end, which a task of a window can't give it.
     let runs = crate::background::run("dyno-quit-stop", move || {
         // Only the end of the program stops listening.
         let _ = tell.send(quit::stop_all(&mut steps));
@@ -545,16 +558,17 @@ pub(crate) fn quit_and_stop(cx: &mut App) {
     });
     let stop = stop.boxed().shared();
     cx.global_mut::<Dyno>().stops = Some(stop.clone());
+    let by = windows::asked(cx);
     cx.spawn(async move |cx| {
         let stopped = stop.await;
         cx.update(|cx| {
             cx.global_mut::<Dyno>().stops = None;
             notices::resolve(STOPS, cx);
             match stopped {
-                Ok(_) => windows::quit(cx),
+                Ok(_) => windows::for_a_person(by, cx, windows::quit),
                 Err(why) => {
                     let (title, text) = not_stopped(&why);
-                    let notice = NewNotice::new(STOPS, "dyno", NoticeSeverity::Error, title, NoticeScope::App);
+                    let notice = NewNotice::new(STOPS, crate::pages::messages::DYNO, NoticeSeverity::Error, title, NoticeScope::App);
                     notices::post(notice.body(text), cx);
                 }
             }
@@ -598,10 +612,10 @@ fn quit_in_the_menu(macos: bool) -> String {
     }
 }
 
-fn menus(cx: &mut App) -> Result<()> {
+/// The menus of the program `spec`. "What's new" stands there only in a build that belongs to a release.
+fn menus(spec: &Spec, cx: &mut App) -> Result<()> {
     let name = names::NAME;
     let about = Command::new("about", format!("About {name}"), |cx| drop(about::show(cx)));
-    let news = Command::new("news", "What's new", |cx| drop(about::show_news(cx)));
     let settings = Command::new("settings", "Settings...", |cx| engine_settings::show(None, cx)).keys("Mod+,");
     let quit = Command::quit(quit_in_the_menu(cfg!(target_os = "macos")), windows::quit);
     let stop = Command::new(quit::QUIT_STOP_ID, quit::QUIT_STOP_LABEL, quit_and_stop);
@@ -610,9 +624,9 @@ fn menus(cx: &mut App) -> Result<()> {
             windows::ask_to_close(window, cx);
         }
     });
-    let app = [
-        Entry::from(about),
-        news.into(),
+    let mut app = vec![Entry::from(about)];
+    app.extend(about::news(spec).map(Entry::from));
+    app.extend([
         updates::command().into(),
         Entry::Separator,
         settings.into(),
@@ -620,7 +634,7 @@ fn menus(cx: &mut App) -> Result<()> {
         Entry::Separator,
         stop.into(),
         quit.into(),
-    ];
+    ]);
     let menus = vec![
         Menu::new("app", name, app),
         Menu::new("file", "File", [Entry::from(close.keys("Mod+W"))]),

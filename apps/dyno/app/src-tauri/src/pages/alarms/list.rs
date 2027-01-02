@@ -1,8 +1,9 @@
 //! The open alarms as the kit's table shows them.
 
 use super::active::Active;
+use super::asks::{acknowledging, shelving, Open};
 use super::model::{self, also, waits, Clock};
-use crate::data;
+use crate::data::{self, Asked};
 use crate::pages::parts::{row, said, text};
 use crate::pages::told::{last_sent, Told};
 use dyno_core::alarms::custom::CustomAlertRule;
@@ -116,15 +117,18 @@ pub(super) struct List {
     own: Vec<CustomAlertRule>,
     sort: Sort,
     page: WeakEntity<Active>,
+    /// It knows what is being changed.
+    asked: Entity<Asked<Open>>,
 }
 
 impl List {
-    pub fn new(page: WeakEntity<Active>) -> Self {
+    pub fn new(page: WeakEntity<Active>, asked: Entity<Asked<Open>>) -> Self {
         Self {
             alarms: Vec::new(),
             own: Vec::new(),
             sort: FIRST,
             page,
+            asked,
         }
     }
 
@@ -141,6 +145,10 @@ impl List {
             let by = if order == Order::Down { by.reverse() } else { by };
             by.then(b.last_seen.cmp(&a.last_seen)).then(b.id.cmp(&a.id))
         });
+    }
+
+    fn is_off(&self, name: &str, cx: &App) -> bool {
+        !self.asked.read(cx).is_at_rest(name)
     }
 
     fn at(&self, place: u64) -> Option<&Alarm> {
@@ -241,10 +249,15 @@ impl Rows for List {
             "Acknowledge",
             Box::new(move |page, _, cx| page.acknowledges(vec![id], cx)),
         );
-        let mut all = vec![acknowledge.off(!waits(alarm))];
-        all.extend(SHELVES.map(|(name, label, _, until)| entry(name, label, Box::new(move |page, _, cx| page.shelves(id, until, cx)))));
+        let mut all = vec![acknowledge.off(!waits(alarm) || self.is_off(&acknowledging(id), cx))];
+        let shelves = self.is_off(&shelving(id), cx);
+        all.extend(SHELVES.map(|(name, label, _, until)| {
+            let shelve = entry(name, label, Box::new(move |page, _, cx| page.shelves(id, until, cx)));
+            shelve.off(shelves)
+        }));
         if alarm.is_shelved(clock(cx).now) {
-            all.push(entry("unshelve", "Unshelve", Box::new(move |page, _, cx| page.unshelves(id, cx))));
+            let unshelve = entry("unshelve", "Unshelve", Box::new(move |page, _, cx| page.unshelves(id, cx)));
+            all.push(unshelve.off(shelves));
         }
         all.push(entry(
             "note",
@@ -252,11 +265,8 @@ impl Rows for List {
             Box::new(move |page, window, cx| page.notes(id, window, cx)),
         ));
         let label = if mutes { "Mute this rule" } else { "Unmute this rule" };
-        all.push(entry(
-            "mute",
-            label,
-            Box::new(move |page, _, cx| page.mutes(rule.clone(), mutes, cx)),
-        ));
+        let mute = entry("mute", label, Box::new(move |page, _, cx| page.mutes(rule.clone(), mutes, cx)));
+        all.push(mute.off(self.is_off(&alarm.rule, cx)));
         all.push(entry(
             "changes",
             "Show history",
@@ -310,10 +320,11 @@ impl List {
         };
         let named = |name: &str| SharedString::from(format!("{name}-{id}"));
         let acknowledge = IconButton::new(named("acknowledge"), IconName::Check, "Acknowledge")
-            .off(!waits(alarm))
+            .off(!waits(alarm) || self.is_off(&acknowledging(id), cx))
             .on_click(does(Box::new(move |page, _, cx| page.acknowledges(vec![id], cx))));
         let (_, label, _, hour) = SHELVES[0];
         let shelve = IconButton::new(named("shelve"), IconName::Pause, label)
+            .off(self.is_off(&shelving(id), cx))
             .on_click(does(Box::new(move |page, _, cx| page.shelves(id, hour, cx))));
         row(Theme::get(cx).space.s1)
             // The row must not take it as its own click, which opens the details.

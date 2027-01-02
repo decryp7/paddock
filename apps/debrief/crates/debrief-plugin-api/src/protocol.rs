@@ -27,8 +27,8 @@ pub use debrief_ipc::frame::ProtocolVersion;
 ///
 /// The versions Debrief releases speak are listed in `docs/plugin-sdk.md` ("Versions"). 1.1 added the elevated
 /// process' output streams ([`HostRequest::SaveOutput`], [`PluginRequest::PullOutput`]) and its forwarded
-/// standard error ([`HostRequest::Log`]).
-pub const PROTOCOL: ProtocolVersion = ProtocolVersion::new(1, 1);
+/// standard error ([`HostRequest::Log`]). In 2.0 the plugin says for which call it works ([`WorkFor`]).
+pub const PROTOCOL: ProtocolVersion = ProtocolVersion::new(2, 0);
 
 /// Most events in one streamed item (the engine's batch size, `debrief_batch::BATCH_ROWS`).
 pub const MAX_EVENTS_PER_ITEM: usize = 8192;
@@ -325,6 +325,23 @@ pub struct TransformOut {
     pub notes: Vec<String>,
 }
 
+/// For whom a plugin works: what the host needs to know before it stops a process. Nothing is assumed when a plugin doesn't say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkFor {
+    /// For the call of the host with this number on the connection ([`debrief_ipc::CallCtx::id`]). It ends with a Cancel of that call, and
+    /// what still runs when the call was answered goes on for no call.
+    Call(u64),
+    /// For no call: it goes on in the background until it ends or somebody stops it.
+    NoCall,
+}
+
+impl WorkFor {
+    /// For whom the thread that asks works: for the call that it answers on `peer`, never for one of which something was kept.
+    pub fn now(peer: &debrief_ipc::Peer) -> WorkFor {
+        peer.answering().map_or(WorkFor::NoCall, WorkFor::Call)
+    }
+}
+
 /// Plugin → host, while it answers a request (or, for task reports, at any time).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HostRequest {
@@ -358,6 +375,8 @@ pub enum HostRequest {
     },
     /// → `()`.
     TaskStarted {
+        /// For which call it works.
+        work: WorkFor,
         /// Tool id.
         tool: String,
         /// The task that started.
@@ -382,14 +401,15 @@ pub enum HostRequest {
     /// → `Result<Json, ToolFail>`: runs one of the plugin's own elevated tool operations in its elevated process
     /// (ADR 0017 §7); the host refuses any other operation. Only the plugin's normal process may send it.
     InvokeElevated {
+        /// For which call. A Cancel of that call ends this one, and while this one runs the other only waits. One for no call never opens
+        /// the administrator prompt: it runs only while the elevated process does.
+        work: WorkFor,
         /// Tool id.
         tool: String,
         /// The elevated operation.
         op: String,
         /// Arguments of the operation.
         args: Json,
-        /// How long the host waits, in milliseconds.
-        timeout_ms: u64,
     },
     /// → `Result<SavedOutput, String>`, once the stream ended: the host saves an output stream of the plugin's
     /// elevated process as `<data>/captures/<folder>/<name>` in the data folder *it* chose for `tool`. While it
@@ -397,6 +417,8 @@ pub enum HostRequest {
     /// `max_bytes` and [`MAX_OUTPUT_BYTES`]). The host checks the names ([`check_output_name`]), never replaces a
     /// file, and removes the partial file of a stream that failed. Only the elevated process may send it.
     SaveOutput {
+        /// For which call.
+        work: WorkFor,
         /// Tool id (whose data folder the host uses).
         tool: String,
         /// The plugin's id of the stream, quoted back in [`PluginRequest::PullOutput`].
@@ -704,6 +726,7 @@ mod tests {
             assert_eq!(debrief_ipc::wire::decode::<PluginRequest>(&b).unwrap(), r);
         }
         let h = HostRequest::TaskStarted {
+            work: WorkFor::Call(3),
             tool: "t".into(),
             task: ToolTask {
                 id: "a".into(),

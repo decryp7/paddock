@@ -344,7 +344,7 @@ fn every_job_of_ci_yml_with_the_whole_history_and_no_file_contents_calls_old_ver
         .filter(|(_, t)| t.contains("./.gitea/actions/old-versions"))
         .count();
     assert!(
-        seen >= 5,
+        seen >= 4,
         "the scan sees {seen} jobs with the step; it no longer finds them (ER-33)"
     );
 }

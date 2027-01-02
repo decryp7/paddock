@@ -12,15 +12,37 @@ use debrief_plugin_api::annotate::{Annotation, AnnotationView, Annotator, Eviden
 use debrief_plugin_api::importer::{ImportCtx, Imported, TextImporter};
 use debrief_plugin_api::manifest::Manifest;
 use debrief_plugin_api::model::Record;
+use debrief_plugin_api::output::OutputFile;
 use debrief_plugin_api::problems::{ProblemKind, Problems};
 use debrief_plugin_api::settings::{Configurable, FieldKind, SectionOwner, SettingField, SettingsSection, ValidValues};
-use debrief_plugin_api::tools::{OpSpec, PathAccess, PathKind, Schema, Tool, ToolCtx, ToolInfo, ToolTask};
+use debrief_plugin_api::tools::{ElevatedOps, OpSpec, PathAccess, PathKind, Schema, Tool, ToolCtx, ToolInfo, ToolTask};
 use debrief_plugin_api::{Contributions, DocumentImporter, Plugin, ProfileImporter, RangeRead};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
 static LEVEL: AtomicI64 = AtomicI64::new(-1);
+/// The way to the elevated process that an earlier call got.
+static KEPT: Mutex<Option<Arc<dyn ElevatedOps>>> = Mutex::new(None);
+/// The file that the elevated process writes in the background.
+static RECORDING: Mutex<Option<Box<dyn OutputFile>>> = Mutex::new(None);
+/// Set by `goes-on`: the call `records-later` goes on.
+static GO: AtomicBool = AtomicBool::new(false);
+/// What a call heard that asked for an elevated operation after its Cancel.
+static HEARD: Mutex<Option<String>> = Mutex::new(None);
+
+fn kept<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn task(id: &str) -> ToolTask {
+    ToolTask {
+        id: id.into(),
+        label: id.into(),
+        kind: "fake".into(),
+        stoppable: true,
+    }
+}
 
 struct Fake;
 
@@ -185,6 +207,13 @@ impl DocumentImporter for FakeDumps {
     }
 }
 
+fn computes() {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < until {
+        std::hint::spin_loop();
+    }
+}
+
 /// Computes a moment first, so a test can see that the call has begun.
 fn hang() -> ! {
     for _ in 0..10_000_000 {
@@ -193,6 +222,18 @@ fn hang() -> ! {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
     }
+}
+
+/// Does `then`, outside any call, as soon as the data folder has a file `name`.
+fn once_there(ctx: &ToolCtx, name: &str, then: impl FnOnce() + Send + 'static) -> Result<()> {
+    let file = ctx.data_dir().ok_or_else(|| anyhow::anyhow!("no data folder"))?.join(name);
+    std::thread::Builder::new().spawn(move || {
+        while !file.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        then();
+    })?;
+    Ok(())
 }
 
 struct FakeTool;
@@ -207,9 +248,33 @@ impl Tool for FakeTool {
             .op(OpSpec::new("settings", "The applied level"))
             .op(OpSpec::new("echo", "Echo").args(Schema::object().open()))
             .op(OpSpec::new("pid", "Process id"))
+            .op(OpSpec::new("hang", "Stands still"))
+            .op(OpSpec::new("spin", "Only computes"))
             .op(OpSpec::new("write", "Write a file").args(Schema::object().field("path", Schema::path(PathKind::File, PathAccess::Write))))
             .op(OpSpec::new("admin", "Needs administrator rights").elevated())
             .op(OpSpec::new("admin-steps", "Reports progress in the elevated process").elevated())
+            .op(OpSpec::new("background", "Reports background work that goes on"))
+            .op(OpSpec::new("background-ends", "Ends that work"))
+            .op(OpSpec::new(
+                "background-until",
+                "Reports background work that ends by itself when a file is there",
+            ))
+            .op(OpSpec::new("records-later", "Waits for goes-on, and then begins background work"))
+            .op(OpSpec::new("goes-on", "Lets records-later go on"))
+            .op(OpSpec::new("admin-network", "Whether the elevated process may use the network").elevated())
+            .op(OpSpec::new("admin-dies", "Reports background work, and crashes when a file is there").elevated())
+            .op(OpSpec::new("collects", "Reports work of its own and stands still"))
+            .op(OpSpec::new("keep", "Keeps the way to the elevated process"))
+            .op(OpSpec::new("via-kept", "Uses the way that was kept"))
+            .op(OpSpec::new("unasked", "Asks for an elevated operation for no call"))
+            .op(OpSpec::new("asks-too-late", "Asks for an elevated operation after its Cancel"))
+            .op(OpSpec::new("heard", "What it heard then"))
+            .op(OpSpec::new("admin-records", "Begins a file in the elevated process").elevated())
+            .op(OpSpec::new("admin-saves", "Ends that file").elevated())
+            .op(OpSpec::new("admin-hang", "Stands still in the elevated process").elevated())
+            .op(OpSpec::new("admin-spin", "Only computes, in the elevated process").elevated())
+            .op(OpSpec::new("computes", "Computes for three seconds"))
+            .op(OpSpec::new("admin-computes", "Computes for three seconds in the elevated process").elevated())
             .op(OpSpec::new("via-admin", "Runs an operation in the elevated process").args(Schema::object().open()))
             .op(OpSpec::new("admin-save", "Streams an output file to the host")
                 .elevated()
@@ -227,6 +292,17 @@ impl Tool for FakeTool {
             "settings" => Ok(json!(LEVEL.load(Ordering::SeqCst))),
             "echo" => Ok(args),
             "pid" => Ok(json!(std::process::id())),
+            "hang" => hang(),
+            "admin-spin" => {
+                // Tells that it runs.
+                ctx.task_progress("spin", Some(0.5));
+                loop {
+                    std::hint::spin_loop();
+                }
+            }
+            "spin" => loop {
+                std::hint::spin_loop();
+            },
             "write" => {
                 let path = args["path"].as_str().unwrap_or_default();
                 std::fs::write(path, b"x")?;
@@ -237,6 +313,90 @@ impl Tool for FakeTool {
                 "dataDir": ctx.data_dir().map(|d| d.to_string_lossy().into_owned()),
                 "canElevate": ctx.elevated().is_some(),
             })),
+            "background" => {
+                ctx.task_started(task("recording"));
+                Ok(json!("started"))
+            }
+            "background-ends" => {
+                ctx.task_finished("recording");
+                Ok(json!("ended"))
+            }
+            "background-until" => {
+                ctx.task_started(task("recording"));
+                let ends = ctx.clone();
+                once_there(ctx, "ends", move || ends.task_finished("recording"))?;
+                Ok(json!("started"))
+            }
+            "records-later" => {
+                ctx.task_progress("later", Some(0.5));
+                while !GO.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                ctx.task_started(task("recording"));
+                Ok(json!("started"))
+            }
+            "goes-on" => {
+                GO.store(true, Ordering::SeqCst);
+                Ok(json!("told"))
+            }
+            "admin-network" => Ok(json!(std::net::UdpSocket::bind("127.0.0.1:0").is_ok())),
+            "admin-dies" => {
+                ctx.task_started(task("recording"));
+                once_there(ctx, "dies", || std::process::exit(7))?;
+                Ok(json!("started"))
+            }
+            "collects" => {
+                ctx.task_started(task("collection"));
+                ctx.task_progress("collection", Some(0.5));
+                hang()
+            }
+            "keep" => {
+                *kept(&KEPT) = ctx.elevated().cloned();
+                Ok(json!("kept"))
+            }
+            "via-kept" => {
+                let ops = kept(&KEPT).clone().ok_or_else(|| anyhow::anyhow!("nothing was kept"))?;
+                ops.invoke("fake.tool", "admin-computes", json!({}))
+            }
+            "unasked" => {
+                // A thread of its own works for no call.
+                let ops = ctx.elevated().cloned().ok_or_else(|| anyhow::anyhow!("no elevated process"))?;
+                std::thread::spawn(move || ops.invoke("fake.tool", "admin", json!({})))
+                    .join()
+                    .unwrap_or_else(|_| bail!("the thread panicked"))
+            }
+            "asks-too-late" => {
+                ctx.task_progress("asks", Some(0.5));
+                while !ctx.cancelled() {
+                    std::thread::yield_now();
+                }
+                let ops = ctx.elevated().ok_or_else(|| anyhow::anyhow!("no elevated process"))?;
+                let heard = ops.invoke("fake.tool", "admin", json!({}));
+                *kept(&HEARD) = Some(heard.map_or_else(|e| e.to_string(), |v| v.to_string()));
+                Ok(json!("cancelled"))
+            }
+            "heard" => Ok(json!(kept(&HEARD).clone())),
+            "admin-records" => {
+                let outputs = ctx.outputs().ok_or_else(|| anyhow::anyhow!("no output streams here"))?;
+                let mut file = outputs.create("fake", "recording.bin", 1 << 20)?;
+                std::io::Write::write_all(&mut file, b"begun ")?;
+                *kept(&RECORDING) = Some(file);
+                Ok(json!("records"))
+            }
+            "admin-saves" => {
+                let mut file = kept(&RECORDING).take().ok_or_else(|| anyhow::anyhow!("nothing is recorded"))?;
+                std::io::Write::write_all(&mut file, b"ended")?;
+                Ok(json!(file.finish()?.bytes))
+            }
+            "admin-hang" => {
+                // Tells that it runs.
+                ctx.task_progress("hang", Some(0.5));
+                hang()
+            }
+            "computes" | "admin-computes" => {
+                computes();
+                Ok(json!("computed"))
+            }
             "admin-steps" => {
                 // Progress while it works, then a pause before the answer: the host must see it before the reply.
                 ctx.task_started(ToolTask {
@@ -284,10 +444,35 @@ impl Tool for FakeTool {
             "via-admin" => {
                 let ops = ctx.elevated().ok_or_else(|| anyhow::anyhow!("no elevated process"))?;
                 let target = args["op"].as_str().unwrap_or("admin");
-                ops.invoke("fake.tool", target, json!({}), std::time::Duration::from_secs(10))
+                ops.invoke("fake.tool", target, json!({}))
             }
             other => bail!("no op {other}"),
         }
+    }
+}
+
+/// A tool whose every operation runs in the elevated process.
+struct FakeAdmin;
+
+impl Tool for FakeAdmin {
+    fn id(&self) -> &str {
+        "fake.admin"
+    }
+
+    fn describe(&self) -> ToolInfo {
+        ToolInfo::new("fake.admin", "Fake (administrator)")
+            .needs_elevation()
+            .op(OpSpec::new("start", "Starts").elevated())
+            .op(OpSpec::new("status", "Asks").elevated().polling())
+            .op(OpSpec::new("stop", "Ends").elevated().starts_nothing())
+    }
+
+    fn invoke(&self, op: &str, _: Value, _: &ToolCtx) -> Result<Value> {
+        Ok(json!(op))
+    }
+
+    fn stop(&self, _: &str, _: &ToolCtx) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -368,6 +553,7 @@ impl Plugin for FakePlugin {
             .add_document_importer(FakeDumps)
             .add_profile_importer(FakeProf)
             .add_tool(Arc::new(FakeTool))
+            .add_tool(Arc::new(FakeAdmin))
             .add_annotator(Notes)
             .set_settings(Arc::new(FakeSettings));
         Ok(())
@@ -376,10 +562,23 @@ impl Plugin for FakePlugin {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // A link or copy whose name ends in a mode misbehaves.
+    let exe = std::env::current_exe().unwrap_or_default();
+    let stem = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if stem.ends_with("-silent") {
+        // Started, and never connects.
+        park();
+    }
+    if stem.ends_with("-parks") && exe.with_extension("park").exists() {
+        // It stands still while the test wants that. Only the elevated process may write, and says which one it is.
+        let _ = std::fs::write(exe.with_extension("pid"), format!("{}\n", std::process::id()));
+        park();
+    }
+    if stem.ends_with("-slow") {
+        // Works for a while before it connects.
+        computes();
+    }
     if args.iter().any(|a| a == "--manifests") {
-        // A link or copy whose name ends in a mode misbehaves (the tests of `load_manifests`).
-        let exe = std::env::current_exe().unwrap_or_default();
-        let stem = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         if stem.ends_with("-hang") {
             let _ = std::fs::write(exe.with_extension("pid"), format!("{}\n", std::process::id()));
             park();

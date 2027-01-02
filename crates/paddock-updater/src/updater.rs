@@ -98,9 +98,9 @@ pub struct UpdateStatus {
     pub channels: Vec<ChannelInfo>,
     /// The host a check contacts (`None` in a build without updates).
     pub endpoint_host: Option<String>,
-    pub releases_page: Option<String>,
     /// Whether this build can install what it downloads (an [`Installer`] is set). The dialog offers Download, "Restart to
-    /// update" and "Install when the app quits" only when it can; a build that only notifies points to the releases page.
+    /// update" and "Install when the app quits" only when it can; a build that only notifies points to the page of the
+    /// version that was found.
     pub can_install: bool,
     /// What the Updates UI shows about installing (scope, install on quit, the administrator text).
     pub install: InstallInfo,
@@ -144,7 +144,8 @@ pub trait Installer: Send + Sync {
 pub enum Installs {
     /// Installs a verified update with this installer.
     With(Arc<dyn Installer>),
-    /// Never installs: the status says `can_install: false`, nothing is downloaded, and the user is sent to the releases page.
+    /// Never installs: the status says `can_install: false`, nothing is downloaded, and the user is sent to the page of the
+    /// version that was found.
     OnlyTells,
 }
 
@@ -211,7 +212,6 @@ pub struct UpdaterConfig {
     /// Where downloads go (the app's cache folder).
     pub download_dir: PathBuf,
     pub max_download_bytes: u64,
-    pub releases_page: Option<String>,
     /// How long after start-up the automatic check may run (default [`state::AUTO_CHECK_DELAY_SECS`]).
     pub auto_check_delay_secs: u64,
     /// Where the app is installed (default per user).
@@ -238,7 +238,6 @@ impl UpdaterConfig {
             key,
             download_dir: download_dir.into(),
             max_download_bytes: DEFAULT_MAX_DOWNLOAD_BYTES,
-            releases_page: None,
             auto_check_delay_secs: state::AUTO_CHECK_DELAY_SECS,
             scope: InstallScope::PerUser,
             install_dir: None,
@@ -456,7 +455,6 @@ impl Updater {
                 })
                 .collect(),
             endpoint_host,
-            releases_page: self.config.releases_page.clone(),
             can_install: self.installer.is_some(),
             install: InstallInfo::of(self.config.scope, self.config.administrator),
         }

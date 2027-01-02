@@ -122,6 +122,8 @@ impl Render for Narrow {
             .relative()
             .child(at(0.0, 0.0).child(button("whole")))
             .child(at(370.0, 0.0).child(button("outside")))
+            .child(at(-10.0, 350.0).child(button("left-of-it")))
+            .child(at(200.0, -10.0).child(button("top-of-it")))
             .child(
                 at(0.0, 50.0)
                     .w(px(40.0))
@@ -140,12 +142,11 @@ impl Render for Narrow {
     }
 }
 
-#[gpui::test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the page object is tested below the crate that opens windows"
 )]
-fn what_is_cut_off_or_covered_is_named(cx: &mut TestAppContext) {
+fn narrow(cx: &TestAppContext) -> Page {
     let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
     let opening = cx.update(|cx| {
         gpui::open_window(WindowOptions::default(), cx, |window, cx| {
@@ -156,6 +157,31 @@ fn what_is_cut_off_or_covered_is_named(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let page = Page::new("narrow", opening.now_or_never().expect("it is open").unwrap().0, &cx);
     page.resize(400.0, 400.0);
+    page
+}
+
+/// It is drawn with its whole size on each side, so a test that measures only the size would not see it.
+#[gpui::test]
+fn what_stands_beyond_the_edge_is_not_measured(cx: &mut TestAppContext) {
+    let page = narrow(cx);
+    assert!(page.whole("whole").size.width > px(40.0) && page.whole("status").size.height > px(10.0));
+    for name in ["left-of-it", "top-of-it", "outside", "status"] {
+        if name == "status" {
+            page.resize(400.0, 320.0);
+        }
+        assert!(page.bounds(name).unwrap().size.width > px(40.0), "{name}");
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| page.whole(name)));
+        let why = *refused.expect_err(name).downcast::<String>().unwrap();
+        assert!(
+            why.contains(&format!("{name:?} in the narrow stands beyond the window's edge")),
+            "{why}"
+        );
+    }
+}
+
+#[gpui::test]
+fn what_is_cut_off_or_covered_is_named(cx: &mut TestAppContext) {
+    let page = narrow(cx);
     let found = page.cut_off();
     let named = |what: &str| found.iter().filter(|fault| fault.contains(what)).count();
     let expected = ["outside leaves the window", "cut is cut off", "has no room for \"Name of", "above"];
@@ -195,10 +221,12 @@ fn a_click_waits_until_the_button_is_on(cx: &mut TestAppContext) {
         // One look at the button draws it at most three times.
         drawn.iter().take(4).count();
         answers.send(()).unwrap();
+        // The window may be drawn once more before the answer has arrived.
+        drawn
     });
     page.click("save");
     assert_eq!((saved(), page.is_on("save")), (1, true));
-    thread.join().unwrap();
+    drop(thread.join().unwrap());
 }
 
 #[gpui::test]

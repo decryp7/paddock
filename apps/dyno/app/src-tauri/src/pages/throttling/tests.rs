@@ -147,13 +147,12 @@ fn it_asks_again_every_fifteen_seconds_while_it_is_open(cx: &mut TestAppContext)
     };
     store(20);
     assert!(!main.shows("row-0"));
-    stage.cx.executor().advance_clock(EACH);
+    stage.later(EACH);
     stage.until("the new one is there", || main.shows("row-0") && !main.shows("row-1"));
     main.click("dashboard");
     let asked = || stage.cx.update(|cx| Asked::<Slowdowns>::kept(cx).read(cx).is_asking());
     assert!(!asked());
-    stage.cx.executor().advance_clock(EACH * 2);
-    stage.cx.run_until_parked();
+    stage.later(EACH * 2);
     assert!(!asked());
     store(40);
     main.click("throttling");
