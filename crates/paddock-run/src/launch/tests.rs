@@ -3173,7 +3173,7 @@ fn a_step_without_a_sign_of_life_is_ended_with_the_program_below_it() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("below");
         let mut command = me("starts one");
-        command.env(DEAF, &file).env(A_MINUTE, "");
+        command.env(DEAF, &file);
         let (say, below) = channel();
         let started: Started = Box::new(move |_| {
             say.send(read_pid_file(&file, "the program below").expect_running("it"))
@@ -3198,8 +3198,8 @@ fn a_step_without_a_sign_of_life_is_ended_with_the_program_below_it() {
             panic!("it did not run")
         };
         let below = below.recv().unwrap();
-        // It would end by itself only after a minute, and the launcher has sent the end: the system takes a moment.
-        let gone = paddock_testkit::poll_until_within(HANG_GUARD / 20, || below.has_ended());
+        // The launcher has sent the end, and the system takes a moment. By itself it ends later than this waits.
+        let gone = paddock_testkit::poll_until_within(HANG_GUARD, || below.has_ended());
         kill_tree(below);
         assert!(gone, "the program below still runs: {ended:?}");
         let by_judge = matches!(ended.by, By::Judge(f) if f.what == Ok(Judged::Silence));

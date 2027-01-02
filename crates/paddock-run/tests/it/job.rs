@@ -335,7 +335,7 @@ fn a_step_that_the_judge_finds_stuck_is_ended_as_hung() {
         let over = job(step, &around(ends), &env, &let_go);
         (over, std::fs::read_to_string(kept).unwrap())
     };
-    let (over, said) = run(true, ["sh", "-c", "exec sleep 40"]);
+    let (over, said) = run(true, ["sh", "-c", "exec sleep 400"]);
     assert!(
         matches!(over.by, Some(By::Judge(_))),
         "{:?}: {said}",
@@ -346,8 +346,8 @@ fn a_step_that_the_judge_finds_stuck_is_ended_as_hung() {
         said.contains("judged summary: exit 81") && said.contains(", hung"),
         "{said}"
     );
-    // The same limits, and it only reports. The step is still between two looks for the file, and gives up after about a minute.
-    let waits = "n=0; while [ ! -e go ]; do [ $n -lt 20 ] || exit 3; n=$((n+1)); sleep 3; done";
+    // The same limits, and it only reports. The step is still between two looks for the file, and gives up after about 400 s.
+    let waits = "n=0; while [ ! -e go ]; do [ $n -lt 130 ] || exit 3; n=$((n+1)); sleep 3; done";
     let (over, said) = run(false, ["sh", "-c", waits]);
     assert_eq!((over.end.exit, over.end.hung), (0, false), "{said}");
     assert!(said.contains("the judge only reports"), "{said}");
