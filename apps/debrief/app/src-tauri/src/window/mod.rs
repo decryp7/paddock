@@ -52,7 +52,11 @@ impl Main {
         let me = cx.entity_id();
         cx.on_release(move |main, cx| desk::has_gone(&main.label, me, cx)).detach();
         let painted = label.clone();
-        window.on_next_frame(move |_, _| window_manager::painted(&app, &painted));
+        window.on_next_frame(move |_, cx| {
+            window_manager::painted(&app, &painted);
+            // Nobody told the person of files that came before the window did, such as those of the command line.
+            files::wait(&painted, cx);
+        });
         let start = FIRST.iter().map(|(area, names)| Start {
             area: *area,
             size: 0.0,

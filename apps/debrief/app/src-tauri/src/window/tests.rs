@@ -329,6 +329,13 @@ fn run(cx: &TestAppContext, program: Program, icon: &Rc<Memory>) -> TestAppConte
     cx
 }
 
+/// The window has drawn its first picture. In memory no system asks for the next frame, so nothing tells the window by itself.
+fn first_picture(place: &str, cx: &TestAppContext) {
+    let window = drawn(place, cx).unwrap().window();
+    let told = cx.update(|cx| window.update(cx, |_, window, cx| window.simulate_next_frame(cx)));
+    assert!(told.unwrap() > 0, "the window {place} says when it has drawn its first picture");
+}
+
 /// Ends it as a person does, and waits until its work has ended.
 fn quit(cx: &TestAppContext, marker: &Path) {
     cx.update(windows::quit);
@@ -360,11 +367,9 @@ fn debrief_starts_with_its_window_and_its_icon_and_an_end_writes_that_it_ended_w
     let marker = program.dirs.data().join(crate::lifecycle::MARKER);
     let icon = Rc::new(Memory::default());
     let cx = run(cx, program, &icon);
-    let window = drawn("main", &cx).unwrap().window();
     assert!(marker.try_exists().unwrap());
-    // In memory no system asks for the next frame, and without it the icon would wait for the fallback.
-    let told = cx.update(|cx| window.update(cx, |_, window, cx| window.simulate_next_frame(cx)));
-    assert!(told.unwrap() > 0, "the window says when it has drawn its first picture");
+    // Without it the icon would wait for the fallback.
+    first_picture("main", &cx);
     paddock_testkit::wait_until("the icon after the first picture", || {
         cx.run_until_parked();
         icon.view.borrow().is_some()
@@ -567,11 +572,7 @@ fn dropped_files_go_to_the_window_and_what_can_not_be_read_is_told(cx: &mut Test
     quits(&cx);
 }
 
-#[gpui::test]
-fn with_ask_each_time_the_window_asks_and_the_files_go_where_the_person_says(cx: &mut TestAppContext) {
-    paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
-    let home = crate::test_support::TempDir::new("program-ask");
-    let (app, cx, files) = with_files(cx, &home.0);
+fn asks_each_time(app: &Debrief, cx: &TestAppContext) {
     let stored = cx.update(|cx| {
         let values = serde_json::json!({ "openFilesIn": "ask" });
         paddock_desktop::settings::change(crate::window_prefs::WINDOW_SECTION, values, cx)
@@ -581,8 +582,69 @@ fn with_ask_each_time_the_window_asks_and_the_files_go_where_the_person_says(cx:
         app.state::<SharedPrefs>().get().open_files_in == OpenFilesIn::Ask
     });
     drop(stored);
+}
+
+/// The question that is open over the window `main`.
+fn asked_in_main(cx: &TestAppContext) -> Page {
+    let window = drawn("main", cx).unwrap().window().window_id();
+    let question = paddock_testkit::wait_for("the question", || {
+        cx.run_until_parked();
+        cx.read(|cx| paddock_desktop::dialogs::blocking(window, cx))
+    });
+    Page::new("question", question, cx)
+}
+
+/// An answer is only for the files that the person saw in the question.
+#[gpui::test]
+fn files_that_come_while_a_question_is_open_get_one_of_their_own(cx: &mut TestAppContext) {
+    paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+    let home = crate::test_support::TempDir::new("program-ask-twice");
+    let (app, cx, _) = with_files(cx, &home.0);
+    asks_each_time(&app, &cx);
+    for name in ["csv", "log4net"] {
+        let what = OpenRequest {
+            paths: vec![crate::test_support::samples().join(name)],
+            links: Vec::new(),
+        };
+        cx.update(|cx| program::open(Open { what, ..Open::default() }, cx));
+        cx.run_until_parked();
+    }
+    let first = asked_in_main(&cx);
+    assert!(first.shows("Where should Debrief open this file? csv"));
+    first.click("cancel");
+    paddock_testkit::wait_until("the second question", || {
+        cx.run_until_parked();
+        asked_in_main(&cx).shows("Where should Debrief open this file? log4net")
+    });
+    asked_in_main(&cx).click("here");
+    cx.run_until_parked();
+    let there = crate::instance::existing(&[crate::test_support::samples().join("log4net")]).remove(0);
+    assert_eq!(waiting_in(MAIN, &app), ["/open/already", &there]);
+    quits(&cx);
+}
+
+/// Nobody was told of them: no window was there yet.
+#[gpui::test]
+fn files_of_the_command_line_are_told_in_the_first_window(cx: &mut TestAppContext) {
+    paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+    let home = crate::test_support::TempDir::new("program-with-file");
+    let file = crate::test_support::samples().join("csv");
+    let cx = run(cx, begun(&[file.to_str().unwrap()], &home.0), &Rc::default());
+    first_picture("main", &cx);
+    paddock_testkit::wait_until("the message", || {
+        cx.run_until_parked();
+        drawn("main", &cx).is_some_and(|page| page.shows("A file waits here: Debrief can't open it yet."))
+    });
+    quits(&cx);
+}
+
+#[gpui::test]
+fn with_ask_each_time_the_window_asks_and_the_files_go_where_the_person_says(cx: &mut TestAppContext) {
+    paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+    let home = crate::test_support::TempDir::new("program-ask");
+    let (app, cx, files) = with_files(cx, &home.0);
+    asks_each_time(&app, &cx);
     let there = crate::instance::existing(&files[..1]).remove(0);
-    let window = drawn("main", &cx).unwrap().window().window_id();
     for (answer, label, wanted) in [
         ("here", MAIN, vec!["/open/already".to_string(), there.clone()]),
         ("new", "w-2", vec![there.clone()]),
@@ -597,13 +659,17 @@ fn with_ask_each_time_the_window_asks_and_the_files_go_where_the_person_says(cx:
         app.desk().reveal(MAIN).unwrap();
         cx.run_until_parked();
         cx.update(|cx| program::open(asked, cx));
-        paddock_testkit::wait_until("the question", || {
-            cx.run_until_parked();
-            cx.read(|cx| paddock_desktop::dialogs::blocking(window, cx)).is_some()
-        });
-        let question = cx.read(|cx| paddock_desktop::dialogs::blocking(window, cx)).unwrap();
-        Page::new("question", question, &cx).click(answer);
+        asked_in_main(&cx).click(answer);
         cx.run_until_parked();
+        if answer == "new" {
+            // Its place on the screen, where a label names its work.
+            let place = "main-2";
+            first_picture(place, &cx);
+            paddock_testkit::wait_until("the new window tells of its file", || {
+                cx.run_until_parked();
+                drawn(place, &cx).is_some_and(|page| page.shows("A file waits here: Debrief can't open it yet."))
+            });
+        }
         assert_eq!(waiting_in(label, &app), wanted, "{answer}");
         app.state::<Windows>().get(MAIN).unwrap().queue(vec!["/open/already".into()]);
     }

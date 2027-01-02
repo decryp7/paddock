@@ -66,10 +66,10 @@ pub fn summary(v: &Value) -> String {
         None => "the sessions to restore could not be listed".to_string(),
     };
     let crash = match v["previousCrash"].as_bool() {
-        Some(true) => "The previous run did not close properly",
-        Some(false) => "The previous run closed properly",
+        Some(true) => "The previous run ended before it was done",
+        Some(false) => "The previous run ended as it should",
         None => match v["runningMarker"]["state"].as_str() {
-            Some("found") if v["runningMarker"]["processAlive"] == json!(false) => "Debrief did not close properly last time",
+            Some("found") if v["runningMarker"]["processAlive"] == json!(false) => "Debrief ended before it was done last time",
             Some("found") => "Debrief is running",
             Some("unreadable") => "The running marker is damaged",
             _ => "No crash marker",
@@ -115,16 +115,16 @@ mod tests {
         );
         assert_eq!(v["recoverableSessions"], json!(["main"]));
         assert!(!v.to_string().contains("debriefproj"));
-        assert_eq!(summary(&v), "Debrief did not close properly last time; 1 session to restore");
+        assert_eq!(summary(&v), "Debrief ended before it was done last time; 1 session to restore");
         std::fs::write(d.join("running.marker"), "garbage").unwrap();
         assert_eq!(session_recovery(Some(&d), None)["runningMarker"]["state"], "unreadable");
         assert_eq!(
             summary(&session_recovery(Some(&d), Some(true))),
-            "The previous run did not close properly; 1 session to restore"
+            "The previous run ended before it was done; 1 session to restore"
         );
         assert_eq!(
             summary(&session_recovery(None, Some(false))),
-            "The previous run closed properly; 0 sessions to restore"
+            "The previous run ended as it should; 0 sessions to restore"
         );
         // The folder cannot be listed: that is not "none".
         std::fs::remove_dir_all(d.join("recovered")).unwrap();
