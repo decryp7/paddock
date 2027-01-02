@@ -8,6 +8,9 @@ use crate::api::*;
 use crate::error::{DumpError, Result};
 use crate::model::{UmdhFrame, UmdhKind, UmdhLog, UmdhStack};
 use crate::modules::{is_allocator, is_framework};
+use paddock_limits::{
+    Bounded, Cut, CutRow, FieldPath, LimitId, LimitRow, Order, Quantity, Remedy, RowKind, RowValue, SelectionKind, SortKey, TopBy, Unit,
+};
 use std::collections::HashMap;
 
 /// A stack's growth from the older to the newer log.
@@ -220,8 +223,25 @@ pub fn stack(rows: &[Growth], key: &str) -> Result<UmdhStackDto> {
     })
 }
 
+/// Children of one place in the tree of growing stacks; a question says how many (family ADR 0065).
+const CHILDREN: CutRow<TopBy> = CutRow::of(&row("dump.stack_children"));
+
+const fn row(id: &'static str) -> LimitRow {
+    LimitRow {
+        id: LimitId::new(id),
+        unit: Unit::Count,
+        default: Quantity::Count(crate::store::MAX_PAGE as u64),
+        min: Quantity::Count(1),
+        max: Quantity::Count(crate::store::MAX_PAGE as u64),
+        value: RowValue::ByRequest,
+        kind: RowKind::Cut,
+        selections: &[SelectionKind::TopBy],
+        remedy: Remedy::Narrow,
+    }
+}
+
 /// The children of `path` in the top-down tree (outermost caller first) of the stacks, most growth first.
-pub fn tree(rows: &[Growth], path: &[String], limit: u32) -> Vec<UmdhTreeNode> {
+pub fn tree(rows: &[Growth], path: &[String], limit: u32) -> Bounded<Vec<UmdhTreeNode>> {
     struct Acc {
         label: String,
         delta_bytes: i64,
@@ -259,8 +279,14 @@ pub fn tree(rows: &[Growth], path: &[String], limit: u32) -> Vec<UmdhTreeNode> {
         })
         .collect();
     out.sort_by(|a, b| b.delta_bytes.cmp(&a.delta_bytes).then_with(|| a.key.cmp(&b.key)));
+    let total = out.len() as u64;
     out.truncate(limit as usize);
-    out
+    let key = SortKey {
+        field: FieldPath::lit("deltaBytes"),
+        order: Order::Desc,
+    };
+    let cut = Cut::counted_top(&CHILDREN, FieldPath::root(), out.len() as u64, total, key, 0);
+    Bounded::with(out, cut)
 }
 
 /// `12.3 MB`.
@@ -476,18 +502,25 @@ mod tests {
         let d = sample_umdh(UmdhKind::Diff, 0, &[(1, 4000, 40), (2, 1000, 10)]);
         let rows = growth(None, &d).unwrap();
         assert_eq!((rows[0].delta_bytes(), rows[0].delta_count()), (2000, 20));
-        let roots = tree(&rows, &[], 10);
+        let shown = |path: &[String], limit| tree(&rows, path, limit).into_parts();
+        let (roots, _) = shown(&[], 10);
         assert_eq!(roots.len(), 1);
         assert_eq!(
             (roots[0].key.as_str(), roots[0].delta_bytes, roots[0].has_children),
             ("OrderService!main", 2500, true)
         );
-        let kids = tree(&rows, &[roots[0].key.clone()], 10);
+        let below = [roots[0].key.clone()];
+        let (kids, cuts) = shown(&below, 2);
+        assert!(cuts.is_empty(), "all are there: {cuts:?}");
         assert_eq!(kids.len(), 2);
         assert_eq!(kids[0].key, "Shop.Orders!Cache::Add");
         let leaf_path: Vec<String> = rows[0].frames.iter().rev().map(UmdhFrame::key).collect();
-        assert!(tree(&rows, &leaf_path, 10).is_empty());
-        assert_eq!(tree(&rows, &[roots[0].key.clone()], 1).len(), 1);
+        assert!(shown(&leaf_path, 10).0.is_empty());
+        let (first, cuts) = shown(&below, 1);
+        let [cut] = &cuts[..] else { panic!("{cuts:?}") };
+        let said = cut.describe();
+        assert_eq!(first.len(), 1);
+        assert!(said.contains("1 of 2") && said.contains("dump.stack_children"), "{said}");
         let none = sample_umdh(UmdhKind::Snapshot, 0, &[]);
         assert!(growth(None, &none).unwrap().is_empty());
     }

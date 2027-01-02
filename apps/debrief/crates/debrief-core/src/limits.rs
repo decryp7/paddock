@@ -114,6 +114,8 @@ rows! {
     LANE_SOURCES: First = "timeline.sources", 16;
     /// Marks on the history of the first page.
     HOME_MARKS: First = "home.marks", crate::home::MAX_HOME_MARKS as u64;
+    /// Anomalies marked on the history of the first page, those with the highest score.
+    HOME_ANOMALIES: TopBy = "home.anomalies", crate::home::MAX_HOME_MARKS as u64;
     /// Fields that the store's page lists, those of the most events.
     STORE_FIELDS: TopBy = "store.fields", 2_000;
     /// Fields that the store keeps numbers of, in each of its files.
@@ -150,6 +152,16 @@ rows! {
     OFFSET_EVENTS: First = "offsets.events", 5_000_000;
     /// Ids that are compared to suggest clock offsets.
     OFFSET_IDS: Maybe = "offsets.ids", 500_000;
+    /// Key moments in an incident report, in the order of time.
+    INCIDENT_MOMENTS: First = "incident.moments", 20;
+    /// Import problems in an incident report; a question can ask for fewer.
+    INCIDENT_PROBLEMS: First = "incident.problems", 20;
+    /// Known issues in an incident report; a question can ask for fewer.
+    INCIDENT_ISSUES: First = "incident.issues", 20;
+    /// Known issues in an incident report that could not be used.
+    INCIDENT_WARNINGS: First = "incident.warnings", 20;
+    /// Characters of the notes in an incident report.
+    INCIDENT_NOTES: First = "incident.notes", 65_536;
 }
 
 /// Makes every row known to what reads answers from another process: then an unknown name in such an answer can't keep out one of

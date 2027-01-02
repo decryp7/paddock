@@ -38,6 +38,10 @@ pub struct Delegating<'a, S> {
     pub facet_error: Option<StoreError>,
     /// Makes `events` fail with this error.
     pub events_error: Option<StoreError>,
+    /// What `exception_groups` left out.
+    pub groups_cut: Option<Cut>,
+    /// What `anomalies` answers instead of the wrapped store.
+    pub anomalies: Option<Bounded<Vec<Anomaly>>>,
     /// Makes `anomalies` fail with this error.
     pub anomalies_error: Option<StoreError>,
     /// What `store_overview` answers instead of the wrapped store.
@@ -58,6 +62,8 @@ impl<'a, S> Delegating<'a, S> {
             fields_cut: None,
             facet_error: None,
             events_error: None,
+            groups_cut: None,
+            anomalies: None,
             anomalies_error: None,
             overview: None,
         }
@@ -210,13 +216,19 @@ impl<S: Analysis> Analysis for Delegating<'_, S> {
         self.inner.patterns(req)
     }
     fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>> {
-        self.inner.exception_groups(req)
+        let mut found = self.inner.exception_groups(req)?;
+        found.result = found.result.and(self.groups_cut.clone());
+        Ok(found)
     }
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
-        match &self.anomalies_error {
-            Some(e) => Err(e.clone()),
-            None => self.inner.anomalies(req),
+        if let Some(e) = &self.anomalies_error {
+            return Err(e.clone());
         }
+        let mut found = self.inner.anomalies(req)?;
+        if let Some(instead) = &self.anomalies {
+            found.result = instead.clone();
+        }
+        Ok(found)
     }
     fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
         match &self.anomalies_error {

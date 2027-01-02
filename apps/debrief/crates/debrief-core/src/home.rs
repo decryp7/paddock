@@ -3,20 +3,22 @@
 //! reuses an existing store query (summary, timeline, anomalies, exception groups); this composes them (pure apart
 //! from the store calls), so any store adapter gives the same summary. A query: no side effects.
 
-use crate::analysis::Anomaly;
+use crate::analysis::{Anomaly, AnomalyKind};
 use crate::api::QueryRequest;
-use crate::limits::{FieldPath, HOME_MARKS};
+use crate::exceptions::ExceptionGroup;
+use crate::limits::{highest, FieldPath, HOME_ANOMALIES, HOME_MARKS};
 use crate::model::Level;
 use crate::ports::timeline::{BarsOf, BarsReply, BarsRequest, BarsState, LaneOrder, LanesOf, LanesRequest};
-use crate::ports::{Analysis, Bounded, Cut, Query as QueryPort, StoreError, StoreResult};
+use crate::ports::{Analysis, Bounded, Cut, Query as QueryPort, StoreError, StoreResult, Total};
 use crate::query::Query;
 use crate::time_span::{NotASpan, TimeSpan};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Fewest and most history buckets a request may ask for (the request is clamped into this range).
 pub const MIN_HOME_BUCKETS: usize = 10;
 pub const MAX_HOME_BUCKETS: usize = 240;
-/// Most markers and anomalies the summary carries for the history chart (the counts are always complete).
+/// Most markers and anomalies the summary carries for the history chart. The numbers count all that were found.
 pub const MAX_HOME_MARKS: usize = 200;
 
 /// What the Home dashboard asks for: the base query (usually no filters, just the grouping) and how many
@@ -66,7 +68,7 @@ pub struct HomeMarker {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HomeAnomaly {
-    pub kind: crate::analysis::AnomalyKind,
+    pub kind: AnomalyKind,
     pub span: TimeSpan,
     pub message: String,
 }
@@ -87,8 +89,8 @@ pub struct HomeHistory {
     pub error_trend: Vec<u32>,
     /// Warning events per bucket.
     pub warning_trend: Vec<u32>,
-    /// Markers per kind and bucket, by time (at most [`MAX_HOME_MARKS`]).
-    pub markers: Vec<HomeMarker>,
+    /// Markers per kind and bucket, by time (at most [`MAX_HOME_MARKS`]), and whether there are more.
+    pub markers: Bounded<Vec<HomeMarker>>,
 }
 
 /// The Home dashboard's numbers.
@@ -105,18 +107,50 @@ pub struct HomeSummary {
     pub to: Option<i64>,
     /// The events over time. `None`: no event has a time.
     pub history: Option<HomeHistory>,
-    /// Every anomaly found.
-    pub anomaly_count: usize,
-    /// The anomalies to mark, by start time (at most [`MAX_HOME_MARKS`]).
-    pub anomalies: Vec<HomeAnomaly>,
-    pub exception_groups: usize,
-    /// Events in all exception groups.
-    pub exception_events: usize,
-    /// Whether the analyses ran (the request's `analyses`): when false the anomaly and exception numbers are zero
-    /// because they were not asked for, not because none were found.
-    pub analysed: bool,
-    /// What the analyses (anomalies, exceptions) and the marks of the history left out. Empty: nothing, or the analyses did not run.
-    pub left_out: Vec<Cut>,
+    /// The anomalies to mark, those with the highest score, by start time (at most [`MAX_HOME_MARKS`]).
+    pub anomalies: Bounded<Vec<HomeAnomaly>>,
+    /// What the analyses found. `None`: they were not asked for (the request's `analyses`).
+    pub found: Option<HomeFound>,
+}
+
+/// How many anomalies and exceptions were found. The plain numbers can't be read: an analysis can have left something out, so ask
+/// [`HomeSummary::found_anomalies`] and the functions beside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeFound {
+    anomalies: BTreeMap<AnomalyKind, u64>,
+    anomalies_left_out: Vec<Cut>,
+    exception_groups: u64,
+    exception_events: u64,
+    exceptions_left_out: Vec<Cut>,
+}
+
+impl HomeFound {
+    /// Counts what the two analyses answered.
+    pub fn of(anomalies: &Bounded<Vec<Anomaly>>, groups: &Bounded<Vec<ExceptionGroup>>) -> HomeFound {
+        let ((anomalies, anomalies_left_out), (groups, exceptions_left_out)) = (anomalies.parts(), groups.parts());
+        let mut kinds = BTreeMap::new();
+        for a in anomalies {
+            *kinds.entry(a.kind).or_insert(0) += 1;
+        }
+        HomeFound {
+            anomalies: kinds,
+            anomalies_left_out: anomalies_left_out.to_vec(),
+            exception_groups: groups.len() as u64,
+            exception_events: groups.iter().map(|g| g.count as u64).sum(),
+            exceptions_left_out: exceptions_left_out.to_vec(),
+        }
+    }
+
+    /// What the search for anomalies left out. Empty: nothing.
+    pub fn anomalies_left_out(&self) -> &[Cut] {
+        &self.anomalies_left_out
+    }
+
+    /// What the groups of exceptions lack. Empty: nothing.
+    pub fn exceptions_left_out(&self) -> &[Cut] {
+        &self.exceptions_left_out
+    }
 }
 
 impl HomeSummary {
@@ -126,6 +160,34 @@ impl HomeSummary {
     /// [`NotASpan`] when the two times don't fit together; the numbers can't be trusted then.
     pub fn span(&self) -> Result<Option<TimeSpan>, NotASpan> {
         TimeSpan::of_log(self.from, self.to)
+    }
+
+    /// How many anomalies there are.
+    pub fn found_anomalies(&self) -> Total {
+        self.total(|f| (f.anomalies.values().sum(), &f.anomalies_left_out))
+    }
+
+    /// How many anomalies of this kind there are.
+    pub fn found_of(&self, kind: AnomalyKind) -> Total {
+        self.total(|f| (f.anomalies.get(&kind).copied().unwrap_or(0), &f.anomalies_left_out))
+    }
+
+    /// How many groups of exceptions there are.
+    pub fn found_exception_groups(&self) -> Total {
+        self.total(|f| (f.exception_groups, &f.exceptions_left_out))
+    }
+
+    /// How many events the groups of exceptions have together.
+    pub fn found_exception_events(&self) -> Total {
+        self.total(|f| (f.exception_events, &f.exceptions_left_out))
+    }
+
+    fn total<'a>(&'a self, of: impl Fn(&'a HomeFound) -> (u64, &'a Vec<Cut>)) -> Total {
+        match self.found.as_ref().map(of) {
+            None => Total::Unknown,
+            Some((n, left_out)) if left_out.is_empty() => Total::Exact { n },
+            Some((n, _)) => Total::AtLeast { n },
+        }
     }
 }
 
@@ -138,23 +200,15 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
     let summary = store.summary()?;
     let level = |l: Level| summary.levels.get(&l).copied().unwrap_or(0);
     let analysis = QueryRequest { query: req.query.clone() };
-    let mut left_out: Vec<Cut> = Vec::new();
-    let (mut anomalies, mut groups) = (Vec::new(), Vec::new());
-    if req.analyses {
-        let found = (store.anomalies(&analysis)?.result, store.exception_groups(&analysis)?.result);
-        let (cut, more);
-        (anomalies, cut) = found.0.into_parts();
-        (groups, more) = found.1.into_parts();
-        left_out.extend(cut.into_iter().chain(more));
-        left_out.dedup();
-    }
-    let history = match history(store, req)? {
-        Some((history, cuts)) => {
-            left_out.extend(cuts);
-            Some(history)
+    let (anomalies, found) = match req.analyses {
+        true => {
+            let anomalies = store.anomalies(&analysis)?.result;
+            let groups = store.exception_groups(&analysis)?.result;
+            (marks_of(&anomalies), Some(HomeFound::of(&anomalies, &groups)))
         }
-        None => None,
+        false => (Bounded::complete(Vec::new()), None),
     };
+    let history = history(store, req)?;
     Ok(HomeSummary {
         sources: summary.sources.len(),
         events: summary.total,
@@ -163,17 +217,13 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
         from: summary.from,
         to: summary.to,
         history,
-        anomaly_count: anomalies.len(),
-        anomalies: marks_of(&anomalies),
-        exception_groups: groups.len(),
-        exception_events: groups.iter().map(|g| g.count).sum(),
-        analysed: req.analyses,
-        left_out,
+        anomalies,
+        found,
     })
 }
 
-/// The events over time, and which marks were left out of it. `None`: no event has a time.
-fn history<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> StoreResult<Option<(HomeHistory, Vec<Cut>)>> {
+/// The events over time. `None`: no event has a time.
+fn history<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> StoreResult<Option<HomeHistory>> {
     // No lane itself is needed, only the time of all of them.
     let lanes = store.timeline_lanes(&LanesRequest {
         of: LanesOf::These(Vec::new()),
@@ -187,7 +237,7 @@ fn history<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> StoreResult<O
 }
 
 /// The history of the one row that `reply` has.
-fn drawn(asked: &BarsRequest, reply: BarsReply) -> StoreResult<(HomeHistory, Vec<Cut>)> {
+fn drawn(asked: &BarsRequest, reply: BarsReply) -> StoreResult<HomeHistory> {
     let wrong = |what: &str| StoreError::Engine(format!("the history of the first page is damaged: {what}"));
     let row = reply.rows.into_iter().next().ok_or_else(|| wrong("its bars are missing"))?;
     let step = match row.state {
@@ -201,7 +251,7 @@ fn drawn(asked: &BarsRequest, reply: BarsReply) -> StoreResult<(HomeHistory, Vec
             .get_mut(bar.at as usize)
             .ok_or_else(|| wrong("a bar lies outside of its time"))? = bar.levels;
     }
-    let (marks, mut cuts) = row.marks.into_parts();
+    let (marks, cuts) = row.marks.into_parts();
     let mut markers: Vec<HomeMarker> = Vec::new();
     markers.extend(marks.iter().take(MAX_HOME_MARKS).map(|m| HomeMarker {
         kind: m.kind.to_string(),
@@ -209,9 +259,8 @@ fn drawn(asked: &BarsRequest, reply: BarsReply) -> StoreResult<(HomeHistory, Vec
         count: m.count,
     }));
     let markers = Bounded::counted(markers, marks.len() as u64, &HOME_MARKS, FieldPath::lit("markers"));
-    let (markers, more) = markers.into_parts();
-    cuts.extend(more);
-    let history = HomeHistory {
+    let markers = cuts.into_iter().fold(markers, |markers, cut| markers.and(Some(cut)));
+    Ok(HomeHistory {
         state: row.state,
         from: asked.whole().from(),
         bucket_ms: step.ms(),
@@ -222,13 +271,13 @@ fn drawn(asked: &BarsRequest, reply: BarsReply) -> StoreResult<(HomeHistory, Vec
         warning_trend: histogram.iter().map(|b| b[Level::Warning.index()]).collect(),
         histogram,
         markers,
-    };
-    Ok((history, cuts))
+    })
 }
 
 /// The highest-scored anomalies, at most [`MAX_HOME_MARKS`], by start time (so a noisy log keeps its worst ranges, not
 /// merely its earliest).
-fn marks_of(anomalies: &[Anomaly]) -> Vec<HomeAnomaly> {
+fn marks_of(anomalies: &Bounded<Vec<Anomaly>>) -> Bounded<Vec<HomeAnomaly>> {
+    let (anomalies, cuts) = anomalies.parts();
     let times = |span: TimeSpan| (span.from(), span.last());
     let mut ranked: Vec<&Anomaly> = anomalies.iter().collect();
     ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| times(a.span).cmp(&times(b.span))));
@@ -242,13 +291,14 @@ fn marks_of(anomalies: &[Anomaly]) -> Vec<HomeAnomaly> {
         })
         .collect();
     out.sort_by_key(|a| times(a.span));
-    out
+    let (shown, all, of) = (out.len() as u64, anomalies.len() as u64, FieldPath::root());
+    let marks = Bounded::with(out, Cut::counted_top(&HOME_ANOMALIES, of, shown, all, highest("score"), 0));
+    cuts.iter().fold(marks, |marks, cut| marks.and(Some(cut.clone())))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::AnomalyKind;
     use crate::batch::EventId;
     use crate::ports::page::DataVersion;
     use crate::ports::timeline::{Bar, LaneBars, Mark, Step};
@@ -299,7 +349,7 @@ mod tests {
             levels: [0, 0, 1, warnings, 2, fatal],
         };
         let marks = vec![mark("start", 15, 4), mark("crash", 55, 2)];
-        let (history, cuts) = drawn(&asked(), reply(BarsState::Exact, vec![bar(1, 7, 3), bar(4, 0, 0)], marks)).unwrap();
+        let history = drawn(&asked(), reply(BarsState::Exact, vec![bar(1, 7, 3), bar(4, 0, 0)], marks)).unwrap();
         assert_eq!((history.from, history.bucket_ms), (-120_000, 60_000));
         assert_eq!(history.histogram, [[0; 6], [0, 0, 1, 7, 2, 3], [0; 6], [0; 6], [0, 0, 1, 0, 2, 0]]);
         assert_eq!(
@@ -311,11 +361,11 @@ mod tests {
             ts,
             count,
         };
-        assert_eq!(history.markers, [marker("start", 15, 4), marker("crash", 55, 2)]);
-        assert!(cuts.is_empty());
+        let both = vec![marker("start", 15, 4), marker("crash", 55, 2)];
+        assert_eq!(history.markers, Bounded::with(both, None));
         // Counted in a larger step than the one asked for: the places count in that one.
         let coarse = BarsState::Coarser(Step::new(300_000).unwrap());
-        let (history, _) = drawn(&asked(), reply(coarse.clone(), vec![bar(1, 0, 0)], Vec::new())).unwrap();
+        let history = drawn(&asked(), reply(coarse.clone(), vec![bar(1, 0, 0)], Vec::new())).unwrap();
         assert_eq!((history.state, history.from, history.bucket_ms), (coarse, -300_000, 300_000));
         assert_eq!(history.histogram, [[0; 6], [0, 0, 1, 0, 2, 0]]);
         // An answer that doesn't fit is an error, never a history with holes.
@@ -330,11 +380,22 @@ mod tests {
     #[test]
     fn markers_over_the_limit_say_how_many_there_are() {
         let many = (0..MAX_HOME_MARKS as i64 + 5).map(|i| mark("m", i, 1)).collect();
-        let (history, cuts) = drawn(&asked(), reply(BarsState::Exact, Vec::new(), many)).unwrap();
-        assert_eq!(history.markers.len(), MAX_HOME_MARKS);
-        assert_eq!(history.markers[MAX_HOME_MARKS - 1].ts, MAX_HOME_MARKS as i64 - 1, "the first ones");
+        let history = drawn(&asked(), reply(BarsState::Exact, Vec::new(), many)).unwrap();
+        let (markers, cuts) = history.markers.into_parts();
+        assert_eq!(markers.len(), MAX_HOME_MARKS);
+        assert_eq!(markers[MAX_HOME_MARKS - 1].ts, MAX_HOME_MARKS as i64 - 1, "the first ones");
         assert_eq!(cuts.len(), 1);
-        assert_eq!(cuts[0].total(), paddock_limits::Total::Exact { n: 205 });
+        assert_eq!(cuts[0].total(), Total::Exact { n: 205 });
+    }
+
+    #[test]
+    fn marks_that_the_store_left_out_are_missing_in_the_history_too() {
+        let mut answer = reply(BarsState::Exact, Vec::new(), vec![mark("m", 1, 1)]);
+        let of_the_store = Cut::at_least(&crate::limits::LANE_MARKS, FieldPath::lit("marks"), 1, 2);
+        assert!(of_the_store.is_some());
+        answer.rows[0].marks = Bounded::with(vec![mark("m", 1, 1)], of_the_store.clone());
+        let (markers, cuts) = drawn(&asked(), answer).unwrap().markers.into_parts();
+        assert_eq!((markers.len(), cuts), (1, Vec::from_iter(of_the_store)));
     }
 
     #[test]
