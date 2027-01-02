@@ -111,6 +111,13 @@ impl JobCtx {
         self.progress(JobProgress::in_phase(label, scale, done, total));
     }
 
+    /// What Retry needs, for work that knows it only once it runs.
+    pub fn retry_with(&self, request: Value) {
+        if let Some(j) = &self.jobs {
+            j.lock().queue.retry_with(self.id, request);
+        }
+    }
+
     pub fn message(&self, m: &str) {
         if let Some(j) = &self.jobs {
             j.lock().queue.report(self.id, None, Some(m));
@@ -801,6 +808,14 @@ impl Jobs {
     }
 
     /// The window's history as saved with its project.
+    /// The window's jobs for its saved work: the queued and running ones too. After a kill they come back as interrupted.
+    pub fn record_with_active(&self, window: &str) -> JobsRecord {
+        let inner = self.lock();
+        let mut jobs = inner.queue.history_of(window);
+        jobs.extend(inner.queue.active_of(window));
+        JobsRecord::new(jobs)
+    }
+
     pub fn record(&self, window: &str) -> JobsRecord {
         JobsRecord::new(self.lock().queue.history_of(window))
     }

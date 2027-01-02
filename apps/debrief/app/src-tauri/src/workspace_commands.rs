@@ -62,6 +62,11 @@ pub async fn workspace_summary(state: CurrentWindow) -> CmdResult<WorkspaceSumma
     summary_of(&state).await
 }
 
+/// What Retry of an import needs: it opens `paths` again.
+pub(crate) fn opens_again(paths: &[String]) -> Value {
+    serde_json::json!({"op": "open", "paths": paths})
+}
+
 /// The spec of an import of `paths` (Retry opens them again).
 fn open_spec(paths: &[String]) -> JobSpec {
     let title = match paths {
@@ -73,7 +78,7 @@ fn open_spec(paths: &[String]) -> JobSpec {
         ),
         many => format!("Open {} files and folders", many.len()),
     };
-    let mut spec = JobSpec::new(JobKind::Import, title).retry_with(serde_json::json!({"op": "open", "paths": paths}));
+    let mut spec = JobSpec::new(JobKind::Import, title).retry_with(opens_again(paths));
     if let Some(first) = paths.first() {
         spec = spec.link(JobLink::Path { path: first.clone() });
     }
@@ -330,7 +335,7 @@ fn import_in_job(
     start: crate::engine::import::Start,
 ) -> CmdResult<WorkspaceSummary> {
     let before = crate::engine_errors::HealthSnapshot::new(&state.host.registry.plugins(), &[]);
-    let report = crate::engine::import::in_job(state, ctx, cancel, &start)?;
+    let report = crate::engine::import::in_job(app, state, ctx, cancel, &start)?;
     after_import(app, state, &before, &report);
     let summary = summary_now(state)?;
     crate::window_manager::import_finished(app, state.label(), summary.total as u64);
@@ -883,6 +888,7 @@ pub(crate) fn open_project_file_in_job(
             let before = crate::engine_errors::HealthSnapshot::new(&state.host.registry.plugins(), &[]);
             let files: Vec<PathBuf> = existing.iter().map(PathBuf::from).collect();
             let report = crate::engine::import::in_job(
+                app,
                 state,
                 ctx,
                 cancel,
@@ -905,6 +911,14 @@ pub(crate) fn open_project_file_in_job(
     );
     crate::window_manager::import_finished(app, state.label(), summary.total as u64);
     // All of it is here: its store, or every file it names when the store is gone.
+    if restoring.is_some() {
+        if let Some(why) = app
+            .state::<crate::jobs::Jobs>()
+            .restore(state.label(), project.ui.get(crate::jobs::UI_KEY))
+        {
+            log::warn!("The jobs of the saved work were not restored as they were: {why}");
+        }
+    }
     if let Some(restoring) = restoring.filter(|_| reopened || (store_gone && missing.is_empty())) {
         restoring.done();
     }
@@ -1563,8 +1577,7 @@ mod tests {
 
     fn autosave(app: &App, label: &str) {
         let w = crate::windows::CurrentWindow::of(app.handle(), label).unwrap();
-        let life = app.state::<crate::lifecycle::Lifecycle>();
-        block(crate::lifecycle::save_session(w, life, Value::Null, None)).unwrap();
+        block(crate::lifecycle::save_session(app.handle(), w, Value::Null, None)).unwrap();
     }
 
     /// The sessions that could not be opened, as Home lists them.
@@ -1632,6 +1645,64 @@ mod tests {
         assert!(opened.summary.total > 0, "its files are read again");
         autosave(&app, "w-2");
         assert_eq!((listed(&app).len(), stays()), (1, Some(crate::lifecycle::keep::Kept::Session)));
+    }
+
+    /// Debrief is killed while it reads three files, and one of them was read before. The saved work names the import before it begins; the
+    /// next start opens the work and offers Retry, which reads the two others and no event twice.
+    #[test]
+    fn an_import_that_was_cut_off_is_named_and_retry_reads_the_rest() {
+        let logs = TempDir::new("cut-off-logs");
+        let files: Vec<String> = (1..=3)
+            .map(|n| {
+                let file = logs.0.join(format!("{n}.log"));
+                std::fs::write(&file, format!("2026-01-0{n} 10:00:00,000 INFO line of {n}\n")).unwrap();
+                file.to_string_lossy().into_owned()
+            })
+            .collect();
+        let dir = TempDir::new("cut-off");
+        let begin = |pid| {
+            let life = crate::lifecycle::Lifecycle::begin_with(
+                Some(dir.0.join("data")),
+                false,
+                crate::lifecycle::InstanceScope::Main,
+                pid,
+                &|_| crate::lifecycle::Look::Gone,
+            );
+            crate::test_support::test_app_with(None, |p| p.lifecycle = life.into())
+        };
+        let app = opened_in(begin(1), &[PathBuf::from(&files[0])]);
+        let w = main_window(&app);
+        let killed = dir.0.join("as-it-was-when-killed");
+        let (sessions, copy) = (dir.0.join("data").join("sessions"), killed.clone());
+        let start: crate::engine::import::Start = Box::new(move |_| {
+            // The import would begin now.
+            std::fs::copy(sessions.join("1").join(SESSION), &copy)?;
+            Err(debrief_core::ports::StoreError::Engine("killed".into()))
+        });
+        block(crate::engine::import::run(app.handle(), &w, open_spec(&files), start)).unwrap_err();
+        app.state::<Windows>().get_or_create("main").unwrap().shutdown(true);
+        std::fs::copy(&killed, dir.0.join("data").join("sessions").join("1").join(SESSION)).unwrap();
+
+        let app = begin(2);
+        let last = app.state::<crate::lifecycle::Lifecycle>().open_last();
+        let [(_, file)] = last.as_slice() else {
+            panic!("one piece of work: {last:?}")
+        };
+        assert_eq!(reopen(&app, "main", file.clone()).summary.total, 1, "the file that was read");
+        let record = serde_json::to_value(app.state::<crate::jobs::Jobs>().record("main")).unwrap();
+        let cut: Vec<crate::jobs::model::Job> = record["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|job| job["state"] == "interrupted")
+            .map(|job| serde_json::from_value(job.clone()).unwrap())
+            .collect();
+        assert_eq!(cut.len(), 1, "{record}");
+        retry_import(app.handle(), &cut[0]).unwrap();
+        let pending = main_window(&app).take_pending();
+        assert_eq!(pending.len(), 3);
+        let app = opened_in(app, &pending.iter().map(PathBuf::from).collect::<Vec<_>>());
+        assert_eq!(block(workspace_summary(main_window(&app))).unwrap().total, 3, "each line once");
     }
 
     const SESSION: &str = "last-session.debriefproj";

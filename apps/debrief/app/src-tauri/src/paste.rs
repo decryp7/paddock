@@ -41,7 +41,10 @@ pub async fn paste_log(app: App, state: CurrentWindow, op: OpId, text: String, n
         let dir = win.engine.store()?.store_dir();
         let file = store_text(&dir, name.as_deref(), &text)?;
         // Debrief's own file: opened without a grant check, like the files of an unpacked bundle.
-        let summary = crate::workspace_commands::open_in_job(&handle, &win, ctx, &flag, vec![file.to_string_lossy().into_owned()], false)?;
+        let paths = vec![file.to_string_lossy().into_owned()];
+        // From here on the text is on the disk, and Retry opens it there.
+        ctx.retry_with(crate::workspace_commands::opens_again(&paths));
+        let summary = crate::workspace_commands::open_in_job(&handle, &win, ctx, &flag, paths, false)?;
         domain_event("source.pasted", op.as_deref(), &[]);
         Ok(crate::jobs::Done::new(summary).with_result(crate::jobs::JobResult::workspace()))
     })
@@ -110,6 +113,17 @@ mod tests {
         assert_eq!(summary["sources"].as_array().unwrap().len(), 1);
         // Listed under the project's `pasted` folder.
         assert_eq!(summary["sources"][0]["name"], "pasted/web01 errors.log");
+        // Retry needs the written text, not the clipboard.
+        let jobs = app.state::<crate::jobs::Jobs>();
+        let record = serde_json::to_value(jobs.record("main")).unwrap();
+        let text = main_window(&app)
+            .engine
+            .opened()
+            .unwrap()
+            .store_dir()
+            .join(PASTE_DIR)
+            .join("web01 errors.log");
+        assert_eq!(record["jobs"][0]["request"]["paths"], serde_json::json!([text]));
         // Pasting the same name again is a second source.
         let again = crate::test_support::finished(
             &app,

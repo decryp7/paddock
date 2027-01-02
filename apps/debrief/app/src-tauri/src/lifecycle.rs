@@ -711,11 +711,13 @@ fn relaunch(app: &App, safe_mode: bool) -> anyhow::Result<()> {
 
 /// Saves the calling window's work (open files, profile, UI state), which the next start opens. `false` when nothing was saved, because
 /// Debrief has no data folder in this run.
-pub async fn save_session(state: CurrentWindow, lifecycle: &Lifecycle, ui: Value, reports: Option<Vec<Value>>) -> CmdResult<bool> {
+pub async fn save_session(app: &App, state: CurrentWindow, ui: Value, reports: Option<Vec<Value>>) -> CmdResult<bool> {
+    let lifecycle = app.state::<Lifecycle>();
     if lifecycle.sessions.is_none() {
         return Ok(false);
     }
-    let mut project = crate::workspace_commands::session_of(&state, "Last session".into(), ui).await?;
+    let mut project =
+        crate::workspace_commands::session_of(&state, "Last session".into(), crate::jobs::in_view(app, state.label(), ui)?).await?;
     project.reports = readable_reports(reports.unwrap_or_default());
     // Asked only where it decides something: it costs a question to the store.
     let holds = if project.sources.is_empty() && project.reports.is_empty() {
@@ -724,6 +726,19 @@ pub async fn save_session(state: CurrentWindow, lifecycle: &Lifecycle, ui: Value
         Holds::Work
     };
     crate::error::lift(lifecycle.save_session(state.label(), &project, holds).map(|()| true).map_err(err))
+}
+
+/// Before an import begins: the window's saved work names the jobs that are under way, so that a kill doesn't hide them.
+pub(crate) async fn note_jobs(app: &App, state: &CurrentWindow) -> CmdResult<()> {
+    let lifecycle = app.state::<Lifecycle>();
+    if lifecycle.sessions.is_none() {
+        return Ok(());
+    }
+    let project = crate::workspace_commands::session_of(state, "Last session".into(), Value::Null).await?;
+    lifecycle
+        .note_in_session(state.label(), project, |ui| crate::jobs::in_view(app, state.label(), ui))
+        .map_err(err)?;
+    Ok(())
 }
 
 /// The reports an autosave keeps. It never fails over a report: one that does not parse is left out.
@@ -1524,8 +1539,8 @@ mod tests {
         .json();
         let saved = |number: &str| d.join(SESSIONS_DIR).join(number).join(SESSION_FILE);
         save_session(
+            &h,
             main_window(&app),
-            life(),
             serde_json::json!({ "k": 1 }),
             Some(vec![serde_json::json!({"id": "r"}), Value::Null]),
         )
@@ -1536,16 +1551,16 @@ mod tests {
         assert_eq!(work.reports.len(), 1, "an unreadable report is left out of the autosave");
         // An empty window has nothing to open again. One with nothing but a report holds work.
         let w2 = crate::windows::CurrentWindow::of(&h, "w-2").unwrap();
-        save_session(w2.clone(), life(), Value::Null, None).now().unwrap();
+        save_session(&h, w2.clone(), Value::Null, None).now().unwrap();
         assert!(!saved("6").try_exists().unwrap());
-        save_session(w2, life(), Value::Null, Some(vec![serde_json::json!({"id": "r"})]))
+        save_session(&h, w2, Value::Null, Some(vec![serde_json::json!({"id": "r"})]))
             .now()
             .unwrap();
         assert!(saved("6").try_exists().unwrap());
 
         // Without a data folder sessions are off.
         let app2 = test_app(None);
-        let saved = save_session(main_window(&app2), app2.state::<Lifecycle>(), Value::Null, None);
+        let saved = save_session(app2.handle(), main_window(&app2), Value::Null, None);
         assert!(!saved.now().unwrap(), "and it says so");
         assert_eq!(open_last(app2.handle(), crate::desk::Opening::Shown), 0);
         std::fs::remove_dir_all(d).unwrap();

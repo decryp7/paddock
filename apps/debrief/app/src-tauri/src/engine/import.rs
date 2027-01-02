@@ -130,8 +130,13 @@ pub(crate) fn follow(win: &WindowState, ctx: &JobCtx, cancel: &AtomicBool, sessi
 /// Runs one import to its end on the calling job's thread: waits while the store is busy with another, follows the
 /// session (progress to the job and the window, the job's Cancel to the session), then runs the annotators. The
 /// work of every import job; a caller does its own post-processing after it, inside the same job.
-pub(crate) fn in_job(win: &WindowState, ctx: &JobCtx, cancel: &AtomicBool, start: &Start) -> CmdResult<ImportReport> {
+///
+/// Before it begins, the window's saved work names it: after a kill, the next start can say what was cut off.
+pub(crate) fn in_job(app: &App, win: &CurrentWindow, ctx: &JobCtx, cancel: &AtomicBool, start: &Start) -> CmdResult<ImportReport> {
     let store = win.engine.store()?;
+    if let Err(e) = crate::runtime::block_on(crate::lifecycle::note_jobs(app, win)) {
+        log::error!("The import could not be noted in the saved work of its window ({e}): if Debrief is ended now, nothing says so later");
+    }
     let session = start_when_free(store.as_ref(), start, ctx, cancel)?;
     let report = follow(win, ctx, cancel, session)?;
     super::annotate::run_in_job(win, store.as_ref(), ctx, cancel);
@@ -142,13 +147,13 @@ pub(crate) fn in_job(win: &WindowState, ctx: &JobCtx, cancel: &AtomicBool, start
 /// folders' thread): a command starts its job and returns its id (see [`crate::workspace_commands`]).
 pub(crate) async fn run(app: &App, state: &CurrentWindow, spec: JobSpec, start: Start) -> CmdResult<ImportReport> {
     let (controls, flag) = controls();
-    let win = state.arc().clone();
+    let (handle, win) = (app.clone(), state.clone());
     crate::jobs::run(
         app,
         spec.window(state.label()),
         controls,
         move |ctx: &JobCtx| -> CmdResult<Done<ImportReport>> {
-            let report = in_job(&win, ctx, &flag, &start)?;
+            let report = in_job(&handle, &win, ctx, &flag, &start)?;
             Ok(Done::new(report).with_result(JobResult::workspace()))
         },
     )
@@ -165,14 +170,14 @@ pub(crate) fn start(
     then: impl FnOnce(ImportReport) -> CmdResult<()> + Send + 'static,
 ) -> CmdResult<u64> {
     let (controls, flag) = controls();
-    let win = state.arc().clone();
+    let (handle, win) = (app.clone(), state.clone());
     crate::error::lift(
         crate::jobs::spawn(
             app,
             spec.window(state.label()),
             controls,
             move |ctx: &JobCtx| -> CmdResult<Done<()>> {
-                let report = in_job(&win, ctx, &flag, &start)?;
+                let report = in_job(&handle, &win, ctx, &flag, &start)?;
                 then(report)?;
                 Ok(Done::new(()).with_result(JobResult::workspace()))
             },

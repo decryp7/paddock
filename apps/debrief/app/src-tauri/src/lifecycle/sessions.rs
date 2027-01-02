@@ -396,22 +396,54 @@ impl Lifecycle {
     pub(crate) fn save_session(&self, label: &str, project: &ProjectFile, holds: Holds) -> anyhow::Result<()> {
         let Some(sessions) = &self.sessions else { return Ok(()) };
         let mut state = crate::sync::lock(&self.restores);
-        if state.opens(label) || state.closed.contains(label) {
+        match Self::file_for(sessions, &mut state, label, holds)? {
+            Some(file) => project.save(&file),
+            None => Ok(()),
+        }
+    }
+
+    /// Notes in the window's saved work what is under way: `view` gets the view that was saved last and adds to it. The rest is `project`'s.
+    pub(crate) fn note_in_session(
+        &self,
+        label: &str,
+        mut project: ProjectFile,
+        view: impl FnOnce(serde_json::Value) -> crate::CmdResult<serde_json::Value>,
+    ) -> anyhow::Result<()> {
+        let Some(sessions) = &self.sessions else { return Ok(()) };
+        let mut state = crate::sync::lock(&self.restores);
+        let Some(file) = Self::file_for(sessions, &mut state, label, Holds::Work)? else {
             return Ok(());
+        };
+        match there(file.symlink_metadata()) {
+            There::No => {}
+            There::NotKnown(why) => return Err(why.into()),
+            There::Yes(_) => {
+                let saved = ProjectFile::load(&file)?;
+                project.ui = saved.ui;
+                project.reports = saved.reports;
+            }
+        }
+        project.ui = view(project.ui).map_err(|e| anyhow::anyhow!(e.message))?;
+        project.save(&file)
+    }
+
+    /// The file for the window's work, in a folder that is there. `None` when nothing of the window is saved now.
+    fn file_for(sessions: &SessionStore, state: &mut Restores, label: &str, holds: Holds) -> anyhow::Result<Option<PathBuf>> {
+        if state.opens(label) || state.closed.contains(label) {
+            return Ok(None);
         }
         let number = match (state.of(label), holds) {
             (Some(number), _) => number,
-            (None, Holds::Nothing) => return Ok(()),
+            (None, Holds::Nothing) => return Ok(None),
             (None, Holds::Work) => {
                 let number = sessions.claim()?;
                 state.sessions.insert(number, At::Of(label.to_string()));
                 number
             }
         };
-        let file = sessions.file(number);
         // The folder may have been removed by hand.
         std::fs::create_dir_all(sessions.folder(number))?;
-        project.save(&file)
+        Ok(Some(sessions.file(number)))
     }
 
     /// The person closes a window that isn't the last one: its work goes, and nothing is saved there any more. Before the window goes: an

@@ -526,6 +526,18 @@ impl JobQueue {
         self.history.iter().filter(|j| j.window() == Some(window)).cloned().collect()
     }
 
+    /// The window's queued and running jobs.
+    pub fn active_of(&self, window: &str) -> Vec<Job> {
+        self.active.iter().filter(|j| j.window() == Some(window)).cloned().collect()
+    }
+
+    /// Changes what Retry of a queued or running job needs.
+    pub fn retry_with(&mut self, id: JobId, request: serde_json::Value) {
+        if let Some(job) = self.active.iter_mut().find(|j| j.id == id) {
+            job.request = Some(request);
+        }
+    }
+
     /// Removes the finished jobs the window shows (its own and app-wide ones). Returns how many.
     pub fn clear_finished(&mut self, window: Option<&str>) -> usize {
         let before = self.history.len();

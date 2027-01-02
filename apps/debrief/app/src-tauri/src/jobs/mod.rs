@@ -744,7 +744,23 @@ pub async fn jobs_reveal(app: App, win: CurrentWindow, id: u64) -> CmdResult<Str
     Ok(path)
 }
 
-/// The window's finished jobs for its project and session (`JobsRecord` v1).
+/// Where the jobs stand in the state of the view.
+pub(crate) const UI_KEY: &str = "jobs";
+
+/// The state of a window's view with its jobs in it, as its saved work keeps them.
+pub(crate) fn in_view(app: &App, window: &str, ui: Value) -> CmdResult<Value> {
+    let mut ui = match ui {
+        Value::Null => serde_json::Map::new(),
+        Value::Object(ui) => ui,
+        _ => return Err(crate::CmdError::invalid("the state of the view is not an object")),
+    };
+    let record = serde_json::to_value(service(app)?.record_with_active(window))
+        .map_err(|e| crate::CmdError::new(crate::ErrorCode::Internal, e.to_string()))?;
+    ui.insert(UI_KEY.into(), record);
+    Ok(Value::Object(ui))
+}
+
+/// The window's finished jobs for its project (`JobsRecord` v1).
 pub async fn jobs_record(app: App, win: CurrentWindow) -> CmdResult<persist::JobsRecord> {
     Ok(service(&app)?.record(win.label()))
 }
