@@ -24,6 +24,12 @@ enum Wait {
 /// The least a look is waited for in [`Page::wait_ready`], so that a wait whose time is spent (or zero) still makes its one
 /// look; the look never gets more than the page's remaining time beyond this.
 const LOOK_GRACE: Duration = Duration::from_secs(1);
+
+/// How long one look is waited for when `remaining` of the page's time is left (`None`: it is spent).
+fn look_time(remaining: Option<Duration>) -> Duration {
+    remaining.map_or(LOOK_GRACE, |r| r.max(LOOK_GRACE))
+}
+
 /// What [`Page::wait_ready`]'s timeout names when no look at the page was answered before the page's time ran out.
 pub const READINESS_UNANSWERED: &str = "the page's readiness check";
 const POLL: Duration = Duration::from_millis(100);
@@ -598,8 +604,7 @@ text: document.body ? document.body.innerText.slice(0, {TEXT_EXCERPT}) : ''}})"
         let end = Deadline::after(self.clock.clone(), timeout);
         let mut previous: Option<Readiness> = None;
         loop {
-            // At least one look is made, so a spent time still waits [`LOOK_GRACE`] for its answer.
-            let left = end.remaining().map_or(LOOK_GRACE, |r| r.max(LOOK_GRACE));
+            let left = look_time(end.remaining());
             let snap = match (self.snapshot_within(selector, Wait::Within(left)), previous) {
                 (Err(Error::Timeout(_)), Some(last)) => return Ok(Outcome::TimedOut(last)),
                 (Err(Error::Timeout(_)), None) => return Err(Error::Timeout(READINESS_UNANSWERED)),
@@ -946,6 +951,21 @@ fn str_of(v: &Value, k: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_gets_the_rest_of_the_pages_time_and_a_second_at_least() {
+        let ms = Duration::from_millis;
+        for (remaining, look) in [
+            (None, 1000),
+            (Some(ms(0)), 1000),
+            (Some(ms(300)), 1000),
+            (Some(ms(1000)), 1000),
+            (Some(ms(1001)), 1001),
+            (Some(ms(10_000)), 10_000),
+        ] {
+            assert_eq!(look_time(remaining), ms(look), "{remaining:?}");
+        }
+    }
 
     #[test]
     fn only_events_of_this_page_end_it() {

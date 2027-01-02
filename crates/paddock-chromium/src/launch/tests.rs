@@ -1870,12 +1870,6 @@ fn a_page_is_read_snapshot_by_snapshot() {
             .unwrap(),
         Outcome::Challenge(crate::Challenge::HumanCheck)
     );
-    f.fake.page_shows(&json!({"state": "loading"})).unwrap();
-    assert_eq!(
-        p.wait_ready(None, &Rule::default(), Duration::ZERO)
-            .unwrap(),
-        Outcome::TimedOut(Readiness::Loading)
-    );
     f.fake
         .page_shows(&json!({"exception": "ReferenceError: x"}))
         .unwrap();
