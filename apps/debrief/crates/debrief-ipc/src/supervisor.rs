@@ -486,7 +486,7 @@ impl<C: Connection> Supervisor<C> {
                 return Err(IpcError::Stopped);
             }
             let number = match &child.starting {
-                _ if child.aside.is_some() => {
+                _ if false && child.aside.is_some() => {
                     shutdowns = Some(child.shutdowns);
                     None
                 }
