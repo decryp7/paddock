@@ -954,3 +954,26 @@ fn held(tag: &str, stall: Option<Duration>) -> (StoreWorker, debrief_store_worke
     let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
     (w, store, dir)
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_long_statement_is_waited_for_as_it_was() {
+    let (w, store, dir) = impatient("long");
+    let worker = paddock_proc::ProcessId::of(w.status().pid.unwrap()).expect("the worker runs");
+    std::fs::write(dir.0.join("query"), "computes").unwrap();
+    let (tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(QueryControl::new().scope(|| store.overview(&anything())).map(drop));
+    });
+    reaches("query", &dir, &ended);
+    let used = || paddock_proc::tree_progress(worker).expect("the worker runs").cpu_micros;
+    let before = used();
+    // One thread computes, so three seconds of work take longer than the two that the worker may stand still.
+    wait_beside(&ended, "the worker has computed", || used() - before > 3_000_000);
+    std::fs::remove_file(dir.0.join("query")).unwrap();
+    let answer = ended
+        .recv_timeout(paddock_testkit::HANG_GUARD)
+        .expect("the call ends with its work");
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(worker.presence(), paddock_proc::Presence::Running);
+}

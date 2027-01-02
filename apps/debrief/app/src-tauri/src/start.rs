@@ -468,6 +468,20 @@ mod tests {
     }
 
     #[test]
+    fn a_start_removes_the_unfinished_file_of_an_earlier_one_as_it_was() {
+        paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+        let dir = crate::test_support::TempDir::new("start-part");
+        let part = dir.0.join("events.csv.1.part");
+        std::fs::write(&part, "half of").unwrap();
+        let note = left_behind(&dir.0, &part);
+        let (app, _) = started(&dir.0, Vec::new(), false);
+        paddock_testkit::wait_until("the unfinished file and its note to go", || {
+            !part.try_exists().unwrap() && !note.try_exists().unwrap()
+        });
+        stopped(&app);
+    }
+
+    #[test]
     fn a_start_names_an_unfinished_file_that_nobody_reached_for_a_month() {
         paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-away");

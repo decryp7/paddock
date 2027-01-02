@@ -102,13 +102,35 @@ impl ModelSource for Fake {
             // Nothing is served until `rendezvous` connections are open together. The bound only turns a serial engine into a
             // failed assertion instead of a hang; a parallel engine releases every holder the moment the last one arrives.
             let (m, cv) = &self.opened;
+            if call == 0 && std::env::args().any(|a| a.contains("throttling_lowers")) {
+                eprintln!("PLANTED: the first looks 300 ms late");
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            let forgets = std::env::args().any(|a| a.contains("meeting_forgotten"));
             let mut met = m.lock().unwrap();
             *met |= now >= self.rendezvous;
             cv.notify_all();
-            let _ = cv.wait_timeout_while(met, Duration::from_secs(30), |met| !*met).unwrap();
+            let _ = cv
+                .wait_timeout_while(met, Duration::from_secs(30), |met| {
+                    if forgets {
+                        self.in_flight.load(Ordering::SeqCst) < self.rendezvous
+                    } else {
+                        !*met
+                    }
+                })
+                .unwrap();
         }
         if let Some(e) = self.reject.as_ref().and_then(|f| f(start, call, now)) {
             return Err(e);
+        }
+        static FIRST: AtomicBool = AtomicBool::new(true);
+        if FIRST.swap(false, Ordering::SeqCst) {
+            for (name, seconds) in [("idle_connections_steal", 6), ("throttling_lowers", 3)] {
+                if std::env::args().any(|a| a.contains(name)) {
+                    eprintln!("PLANTED: the first connection that is served pauses for {seconds} s");
+                    std::thread::sleep(Duration::from_secs(seconds));
+                }
+            }
         }
         let mut at = start as usize;
         while at < end as usize {
@@ -569,4 +591,113 @@ fn progress_never_goes_backwards_or_past_the_total_and_names_the_connections() {
     assert!(samples > 5 && peak >= 2, "{samples} samples, {peak} connections");
     let end = p.snapshot();
     assert_eq!((end.bytes, end.total), (SIZE as u64, SIZE as u64));
+}
+
+#[test]
+fn idle_connections_steal_the_tail_of_a_slow_one_as_it_was() {
+    let mut src = Fake::new(blob(8 << 20));
+    // The very first request crawls (20 ms per 16 KiB); the others are fast.
+    src.delay = Some(Box::new(
+        |_, call| if call == 0 { Duration::from_millis(20) } else { Duration::ZERO },
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let t = Instant::now();
+    let path = download(&src, dir.path(), opts(), &Progress::new()).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), *src.data);
+    let blocks = (8usize << 20) / (256 * 1024);
+    let calls = src.calls.load(Ordering::SeqCst);
+    assert!(calls > blocks, "{calls} requests for {blocks} blocks: the slow block was split");
+    // Without stealing the slow 256 KiB block alone would take 16 x 20 ms = 320 ms after everything else is done.
+    assert!(t.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn throttling_lowers_the_connections_as_it_was() {
+    let mut src = Fake::new(blob(SIZE));
+    // The host allows one connection at a time and says 429 to the others.
+    src.delay = Some(Box::new(|_, _| Duration::from_millis(1)));
+    src.reject = Some(Box::new(|_, _, now| {
+        (now > 1).then(|| {
+            AiError::Connection(
+                debrief_ai::net::NetError::new(debrief_ai::net::NetKind::Http(429), "h", "slow down").with_retry_after(Some("0")),
+            )
+        })
+    }));
+    let dir = tempfile::tempdir().unwrap();
+    let path = download(&src, dir.path(), opts(), &Progress::new()).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), *src.data);
+    let log = src.log.lock().unwrap();
+    assert!(log.iter().take(4).any(|l| l.2 > 1), "it started with several connections");
+    let late = &log[log.len() - log.len() / 5..];
+    assert!(late.iter().all(|l| l.2 == 1), "the last requests ran one at a time: {late:?}");
+}
+
+#[test]
+fn throttling_lowers_the_connections_mutant_without_lowering() {
+    let mut src = Fake::new(blob(SIZE));
+    // The host allows one connection at a time and says 429 to the others. Two are there before it serves the first.
+    src.rendezvous = 2;
+    src.delay = Some(Box::new(|_, _| Duration::from_millis(1)));
+    src.reject = Some(Box::new(|_, _, now| {
+        (now > 1).then(|| {
+            AiError::Connection(
+                debrief_ai::net::NetError::new(debrief_ai::net::NetKind::Http(429), "h", "slow down").with_retry_after(Some("0")),
+            )
+        })
+    }));
+    let dir = tempfile::tempdir().unwrap();
+    let path = download(&src, dir.path(), opts(), &Progress::new()).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), *src.data);
+    let log = src.log.lock().unwrap();
+    let refused = log.iter().filter(|l| l.2 > 1).count();
+    assert!(refused > 0, "it started with several connections");
+    // How often one is refused beside a block depends on how long that block takes. How many blocks meet it does not: each refusal takes a
+    // connection away, until there is one.
+    let (mut blocks, mut met, mut meets) = (0, 0, false);
+    for (_, _, open) in log.iter() {
+        if *open == 1 {
+            (blocks, meets) = (blocks + 1, false);
+        } else if !std::mem::replace(&mut meets, true) {
+            met += 1;
+        }
+    }
+    assert!(
+        met * 2 < blocks,
+        "{met} of {blocks} blocks had others beside them ({refused} refusals): {log:?}"
+    );
+}
+
+#[test]
+fn throttling_lowers_the_connections_mutant_meeting_forgotten() {
+    let mut src = Fake::new(blob(SIZE));
+    // The host allows one connection at a time and says 429 to the others. Two are there before it serves the first.
+    src.rendezvous = 2;
+    src.delay = Some(Box::new(|_, _| Duration::from_millis(1)));
+    src.reject = Some(Box::new(|_, _, now| {
+        (now > 1).then(|| {
+            AiError::Connection(
+                debrief_ai::net::NetError::new(debrief_ai::net::NetKind::Http(429), "h", "slow down").with_retry_after(Some("0")),
+            )
+        })
+    }));
+    let dir = tempfile::tempdir().unwrap();
+    let path = download(&src, dir.path(), opts(), &Progress::new()).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), *src.data);
+    let log = src.log.lock().unwrap();
+    let refused = log.iter().filter(|l| l.2 > 1).count();
+    assert!(refused > 0, "it started with several connections");
+    // How often one is refused beside a block depends on how long that block takes. How many blocks meet it does not: each refusal takes a
+    // connection away, until there is one.
+    let (mut blocks, mut met, mut meets) = (0, 0, false);
+    for (_, _, open) in log.iter() {
+        if *open == 1 {
+            (blocks, meets) = (blocks + 1, false);
+        } else if !std::mem::replace(&mut meets, true) {
+            met += 1;
+        }
+    }
+    assert!(
+        met * 2 < blocks,
+        "{met} of {blocks} blocks had others beside them ({refused} refusals): {log:?}"
+    );
 }

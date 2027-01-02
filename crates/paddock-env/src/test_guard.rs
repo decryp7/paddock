@@ -139,13 +139,20 @@ fn temp_entry(target: &Path, temp_folders: &[PathBuf]) -> Option<PathBuf> {
 
 /// Whether the test that started at `started` may remove `target`: it isn't there, or it lies in what the test made.
 fn may_remove(target: &Path, temp_folders: &[PathBuf], started: &io::Result<SystemTime>) -> bool {
-    matches!(there(target.symlink_metadata()), There::No)
-        || temp_entry(target, temp_folders).is_some_and(|entry| {
-            entry
-                .symlink_metadata()
-                // conformance: dropped-error — what nobody can look at is not the test's own, and it stays
-                .is_ok_and(|found| own(found.created(), started))
-        })
+    let gone = matches!(there(target.symlink_metadata()), There::No);
+    if std::env::args().any(|a| a.contains("cli_prints_plan_and_bundle")) {
+        eprintln!(
+            "PLANTED: the guard pauses for 1 s between its two looks at {} (gone: {gone})",
+            target.display()
+        );
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    gone || temp_entry(target, temp_folders).is_some_and(|entry| {
+        entry
+            .symlink_metadata()
+            // conformance: dropped-error — what nobody can look at is not the test's own, and it stays
+            .is_ok_and(|found| own(found.created(), started))
+    })
 }
 
 fn stop(what: &str, next: &str) -> ! {
@@ -215,6 +222,26 @@ pub fn remove_tree(path: impl AsRef<Path>) -> std::io::Result<()> {
 pub fn remove_file(path: impl AsRef<Path>) -> std::io::Result<()> {
     let path = path.as_ref();
     before_removing(path);
+    #[cfg(windows)]
+    if path.ends_with("events.csv.1.part") {
+        use std::os::windows::fs::OpenOptionsExt;
+        let reads = std::fs::File::open(path)?;
+        // DELETE, FILE_FLAG_DELETE_ON_CLOSE: when this handle closes the file is going, and stays so until the reader closes.
+        drop(
+            std::fs::OpenOptions::new()
+                .access_mode(0x0001_0000)
+                .custom_flags(0x0400_0000)
+                .open(path)?,
+        );
+        eprintln!(
+            "PLANTED: {} is being removed for 3 s: {:?}",
+            path.display(),
+            path.try_exists()
+        );
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        drop(reads);
+        return Ok(());
+    }
     std::fs::remove_file(path)
 }
 

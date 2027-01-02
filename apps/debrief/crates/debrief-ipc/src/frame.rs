@@ -233,6 +233,14 @@ pub async fn read_body<R: AsyncRead + Unpin>(r: &mut R, max: usize) -> Result<Ve
     }
     let len = body_len(prefix, max)?;
     let mut body = vec![0u8; len];
+    if len > 1_000_000 {
+        eprintln!("PLANTED: a frame of {len} bytes is read in pieces of 4 KB, and each waits 30 ms");
+        for piece in body.chunks_mut(4096) {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            r.read_exact(piece).await.map_err(io_error)?;
+        }
+        return Ok(body);
+    }
     r.read_exact(&mut body).await.map_err(|e| match e.kind() {
         std::io::ErrorKind::UnexpectedEof => FrameError::Io("the stream ended inside a frame".into()),
         _ => io_error(e),

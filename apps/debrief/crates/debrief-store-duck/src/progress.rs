@@ -110,6 +110,17 @@ pub(crate) fn hold_for_tests(what: &str) {
             std::thread::park();
         }
     }
+    let weak = folder.to_string_lossy().contains("long");
+    if weak {
+        eprintln!("PLANTED: it computes 30 ms of every 200 ms");
+    }
+    while weak && order.exists() {
+        let begun = std::time::Instant::now();
+        while begun.elapsed() < std::time::Duration::from_millis(30) {
+            std::hint::black_box((0..10_000u64).fold(0, |sum: u64, n| std::hint::black_box(sum.wrapping_add(n))));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(170));
+    }
     while order.exists() {
         std::hint::black_box((0..10_000_000u64).fold(0, |sum: u64, n| std::hint::black_box(sum.wrapping_add(n))));
     }

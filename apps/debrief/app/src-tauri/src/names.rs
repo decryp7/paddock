@@ -255,6 +255,9 @@ impl PhaseTimes {
     }
 }
 
+#[cfg(test)]
+pub(crate) static HOLDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Why a rebuild job stopped waiting for the catalogue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum WaitEnd {
@@ -333,6 +336,14 @@ fn wait_for_catalogue<S: SearchSource + ?Sized>(
         Ok(c) => c,
         Err(end) => return done(end, None, 0, 0, now()),
     };
+    #[cfg(test)]
+    if std::env::args().any(|a| a.contains("lets_a_reopened_store_go_with_its_window"))
+        && !HOLDS.swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        eprintln!("PLANTED: the first window's job holds the store for 5 s");
+        std::thread::sleep(Duration::from_secs(5));
+        eprintln!("PLANTED: the first window's job goes on");
+    }
     let held = || Some((id, store.clone()));
     let (mut after, mut moved_at, mut failed) = (None, now(), 0);
     loop {

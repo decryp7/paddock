@@ -1580,6 +1580,13 @@ mod tests {
         let (app, session, saved, dir, _) = a_saved_session_of(scope, pid);
         let file = saved.with_file_name(name);
         std::fs::rename(saved, &file).unwrap();
+        if std::env::args().any(|a| a.contains("lets_a_reopened_store_go_with_its_window")) {
+            assert!(
+                paddock_testkit::poll_until_within(std::time::Duration::from_secs(60), || crate::names::HOLDS
+                    .load(std::sync::atomic::Ordering::SeqCst)),
+                "not measured: the first window's job never held the store"
+            );
+        }
         let main = app.state::<Windows>().get_or_create("main").unwrap();
         let first = std::sync::Arc::downgrade(&main.engine.opened().unwrap());
         main.shutdown(true);
@@ -1666,6 +1673,42 @@ mod tests {
         paddock_testkit::wait_until("the store's folder to go", || {
             names.iter().all(|name| crate::test_support::is_gone(name))
         });
+    }
+
+    fn reopened_by_as_it_was(scope: crate::lifecycle::InstanceScope, pid: u32, name: &str) -> (App, PathBuf, TempDir) {
+        let (app, session, saved, dir, _) = a_saved_session_of(scope, pid);
+        let file = saved.with_file_name(name);
+        std::fs::rename(saved, &file).unwrap();
+        if std::env::args().any(|a| a.contains("lets_a_reopened_store_go_with_its_window")) {
+            assert!(
+                paddock_testkit::poll_until_within(std::time::Duration::from_secs(60), || crate::names::HOLDS
+                    .load(std::sync::atomic::Ordering::SeqCst)),
+                "not measured: the first window's job never held the store"
+            );
+        }
+        app.state::<Windows>().get_or_create("main").unwrap().shutdown(true);
+        reopen(&app, "w-2", file);
+        let store = PathBuf::from(session.store.unwrap());
+        let reopened = crate::windows::CurrentWindow::of(app.handle(), "w-2")
+            .unwrap()
+            .engine
+            .opened()
+            .unwrap()
+            .store_dir();
+        assert_eq!(reopened, store, "reopened, not imported again");
+        (app, store, dir)
+    }
+
+    #[test]
+    fn the_main_instance_lets_a_reopened_store_go_with_its_window_as_it_was() {
+        let (app, store, _dir) = reopened_by_as_it_was(crate::lifecycle::InstanceScope::Main, 4_294_967_294, SESSION);
+        app.state::<Windows>().remove("w-2").unwrap();
+        // While it is removed it has the other name.
+        let names = [store.with_extension("going"), store];
+        let went = paddock_testkit::poll_until_within(std::time::Duration::from_secs(60), || {
+            !names.iter().any(|name| name.try_exists().unwrap())
+        });
+        assert!(went, "the store's folder is still there after 60 s");
     }
 
     /// The store of a project that a person opens stays, also when it lies among Debrief's own, as in a copy of a session.

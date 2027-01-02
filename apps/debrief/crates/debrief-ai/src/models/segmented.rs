@@ -390,6 +390,9 @@ impl Shared<'_> {
     }
 
     fn lower_limit(&self) {
+        if std::env::args().any(|a| a.contains("mutant_without_lowering")) {
+            return;
+        }
         let mut l = self.limit.load(Ordering::Acquire);
         while l > 1 {
             match self.limit.compare_exchange(l, l - 1, Ordering::AcqRel, Ordering::Acquire) {
@@ -400,6 +403,10 @@ impl Shared<'_> {
     }
 
     fn worker(&self, id: usize) {
+        if id == 0 && std::env::args().any(|a| a.contains("throttling_lowers")) {
+            eprintln!("PLANTED: connection 0 comes 300 ms late");
+            std::thread::sleep(Duration::from_millis(300));
+        }
         loop {
             if self.halt() {
                 return;

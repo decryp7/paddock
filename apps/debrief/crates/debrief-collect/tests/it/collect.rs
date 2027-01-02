@@ -681,6 +681,9 @@ fn cli_prints_plan_and_bundle() {
     fs::write(&file, "x").unwrap();
     let (e, _) = run(&["--out", file.to_str().unwrap()]);
     assert_eq!(e.unwrap_err().0, 1);
+    drop(out);
+    eprintln!("PLANTED: the test's folder is gone, and its process stays for 4 s");
+    std::thread::sleep(Duration::from_secs(4));
 }
 
 trait TapJson {
@@ -794,4 +797,55 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         std::iter::once(p).chain(below)
     })
     .collect()
+}
+
+#[test]
+fn cli_prints_plan_and_bundle_as_it_was() {
+    let d = logs_dir();
+    let out = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| -> (Result<(), (i32, String)>, String) {
+        let mut buf = Vec::new();
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let r = debrief_collect::cli::run(&args, &mut buf, || {
+            Ok(paddock_env::PartNotes::watch(out.path().join("notes"), |left| {
+                eprintln!("looked: {left:?}")
+            }))
+        });
+        (r, String::from_utf8(buf).unwrap())
+    };
+    let (r, o) = run(&["--print-default-plan"]);
+    assert!(r.is_ok());
+    assert!(CollectPlan::parse(&o).is_ok());
+    let (r, o) = run(&["--help"]);
+    assert!(r.is_ok() && o.contains("usage"));
+
+    let plan_path = out.path().join("plan.json");
+    fs::write(&plan_path, plan_for(d.path(), "").tap_json()).unwrap();
+    let bundle_dir = out.path().join("b");
+    let (r, o) = run(&["--plan", plan_path.to_str().unwrap(), "--out", bundle_dir.to_str().unwrap()]);
+    assert!(r.is_ok());
+    let printed = PathBuf::from(o.trim());
+    assert!(printed.exists() && printed.extension().unwrap() == "debriefz");
+
+    // No plan: default plan (environment only).
+    let (r, o) = run(&["--out", bundle_dir.to_str().unwrap()]);
+    assert!(r.is_ok() && o.trim().ends_with(".debriefz"));
+
+    let (e, _) = run(&["--bogus"]);
+    assert_eq!(e.unwrap_err().0, 2);
+    assert_eq!(run(&["--plan"]).0.unwrap_err().0, 2);
+    assert_eq!(run(&["--out"]).0.unwrap_err().0, 2);
+    let (e, _) = run(&["--plan", out.path().join("none.json").to_str().unwrap()]);
+    assert!(e.unwrap_err().1.contains("cannot read"));
+    fs::write(&plan_path, "{bad").unwrap();
+    let (e, _) = run(&["--plan", plan_path.to_str().unwrap()]);
+    assert_eq!(e.as_ref().unwrap_err().0, 1);
+    assert!(e.unwrap_err().1.contains("not valid JSON"));
+    let file = out.path().join("afile");
+    fs::write(&file, "x").unwrap();
+    let (e, _) = run(&["--out", file.to_str().unwrap()]);
+    assert_eq!(e.unwrap_err().0, 1);
+    drop(out);
+    eprintln!("PLANTED: the test's folder is gone, and its process stays for 4 s");
+    std::thread::sleep(Duration::from_secs(4));
 }

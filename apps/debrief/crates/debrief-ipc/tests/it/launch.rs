@@ -565,3 +565,32 @@ fn the_memory_watcher_tells_the_host_at_80_percent_at_the_stop_and_at_the_end() 
         "a stop is not also an end"
     );
 }
+
+#[test]
+fn a_child_connects_authenticates_and_answers_as_it_was() {
+    let mut s = spec(&[]);
+    s.spawn.env = vec![("DEBRIEF_TEST".into(), "1".into())];
+    let host: Arc<dyn Handler> = Arc::new(|_: &CallCtx, b: &[u8]| -> Result<Vec<u8>, RemoteError> { Ok([b"host says ", b].concat()) });
+    let c = launch(&s, host).unwrap();
+    assert!(c.pid() > 0 && !c.exited());
+    assert_eq!(ask(&c, "echo héllo").unwrap(), "héllo");
+    // A cleared environment plus what the spec names.
+    assert_eq!(ask(&c, "env DEBRIEF_TEST").unwrap(), "1");
+    assert_eq!(ask(&c, "env CARGO_PKG_NAME").unwrap(), "<unset>");
+    // Calls back into the host.
+    assert_eq!(ask(&c, "ask hi").unwrap(), "host says hi");
+    // A panic is a typed error; the child keeps serving.
+    assert!(matches!(ask(&c, "panic"), Err(IpcError::Remote(e)) if e.code == code::PANIC));
+    assert_eq!(ask(&c, "echo still").unwrap(), "still");
+    // Streams.
+    let mut st = c.peer().stream(b"stream 50".to_vec(), 4).unwrap();
+    let mut n = 0;
+    while let StreamEvent::Item(_) = st.next(T).unwrap() {
+        n += 1;
+    }
+    assert_eq!(n, 50);
+    // A large answer within the frame limit.
+    assert_eq!(ask(&c, "big 2000000").unwrap().len(), 2_000_000);
+    c.stop();
+    paddock_testkit::wait_until("the child to exit once stopped", || c.exited());
+}
