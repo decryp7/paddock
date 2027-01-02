@@ -77,13 +77,9 @@ fn time<T>(label: &str, budget_ms: u64, f: impl FnOnce() -> T) -> T {
     let out = f();
     let took = start.elapsed();
     println!("{label:<36} {:>9.1} ms (budget {} ms)", took.as_secs_f64() * 1e3, budget_ms);
-    if !cfg!(debug_assertions) {
-        // clock: data — a budget that only the measuring build asserts
-        assert!(
-            took <= Duration::from_millis(budget_ms),
-            "{label} took {took:?}, budget {budget_ms} ms"
-        );
-    }
+    // clock: data — a budget that only the measuring build asserts
+    let in_time = took <= Duration::from_millis(budget_ms);
+    assert!(in_time || cfg!(debug_assertions), "{label} took {took:?}, budget {budget_ms} ms");
     out
 }
 
