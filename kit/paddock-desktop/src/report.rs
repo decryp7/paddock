@@ -391,14 +391,21 @@ fn contents(reply: &PreviewReply, cx: &App) -> Div {
 }
 
 /// Where the list lies that says what the codes of a saved report stand for.
-fn names(list: &NameList, theme: &Theme) -> Option<Div> {
+fn names(list: &NameList, cx: &App) -> Option<Div> {
+    let theme = Theme::get(cx);
     let column = div().flex().flex_col().gap(theme.space.s1).pt(theme.space.s2);
     Some(match list {
         NameList::NotNeeded => return None,
         NameList::Written { path, missing } => column
             .child(words(t("report-names-at")))
             .child(div().font_family(MONO).child(selectable("names-place", path.clone())))
-            .children((*missing > 0).then(|| words(t("report-names-missing").replace("{n}", &missing.to_string())))),
+            .children(match missing {
+                0 => None,
+                1 => Some(words(t("report-names-missing-one"))),
+                n => Some(words(
+                    t("report-names-missing").replace("{n}", &Region::get(cx).number(*n as f64, 0)),
+                )),
+            }),
         NameList::NotWritten { message } => column
             .text_color(theme.colors.danger)
             .child(words(t("report-names-not").replace("{why}", message))),
@@ -407,7 +414,8 @@ fn names(list: &NameList, theme: &Theme) -> Option<Div> {
 
 impl View {
     /// How the saving stands, above the buttons.
-    fn state(&self, theme: &Theme) -> Option<Div> {
+    fn state(&self, cx: &App) -> Option<Div> {
+        let theme = Theme::get(cx);
         let c = theme.colors;
         let column = |title: SharedString| {
             div()
@@ -423,7 +431,7 @@ impl View {
             (None, Some(SaveOutcome::Saved(saved))) => column(t("report-saved"))
                 .child(div().font_family(MONO).child(selectable("saved-place", saved.path.clone())))
                 .child(div().text_color(c.text_muted).child(t("report-attach")))
-                .children(names(&saved.names, theme)),
+                .children(names(&saved.names, cx)),
             (None, Some(SaveOutcome::Dismissed)) => words(t("report-dismissed")).text_color(c.text_muted),
             (None, Some(SaveOutcome::Cancelled)) => words(t("report-stopped")).text_color(c.text_muted),
             (None, Some(SaveOutcome::Failed { message })) => column(t("report-failed"))
@@ -495,7 +503,7 @@ impl Render for View {
             .flex()
             .items_center()
             .gap(space.s4)
-            .child(div().flex_1().min_w(px(0.0)).children(self.state(&theme)))
+            .child(div().flex_1().min_w(px(0.0)).children(self.state(cx)))
             .child(div().flex().flex_none().gap(space.s2).children(self.buttons(cx)));
         Frame::new(t("report-title")).child(
             div()

@@ -300,3 +300,53 @@ fn a_report_has_a_last_folder_of_its_own(cx: &mut TestAppContext) {
     app.page.click("save-report");
     assert_eq!(begins(folder.path().join("report.zip")), folder.path());
 }
+
+/// Nobody can look up the codes of a report whose list wasn't written, or the names that didn't fit into it.
+#[gpui::test]
+fn what_became_of_the_list_of_names_is_said(cx: &mut TestAppContext) {
+    let written = |missing| report::NameList::Written {
+        path: "/logs/names.txt".into(),
+        missing,
+    };
+    let not = report::NameList::NotWritten {
+        message: "the disk is full".into(),
+    };
+    let why = "What the codes in it stand for could not be written down, so nobody can look them up later. Reason: the disk is full.";
+    let missing = ["1 name didn't fit into it.", "1,200 names didn't fit into it."];
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| ());
+    for (names, said) in [
+        (report::NameList::NotNeeded, vec![]),
+        (written(0), vec![]),
+        (written(1), vec![missing[0]]),
+        (written(1200), vec![missing[1]]),
+        (not, vec![why]),
+    ] {
+        let reply = report::PreviewReply {
+            token: "1".into(),
+            preview: report::Preview {
+                files: vec![],
+                total_bytes: 0,
+                redactions: report::RedactionCounts {
+                    names: 31,
+                    ..Default::default()
+                },
+                notes: vec![],
+            },
+        };
+        let ended = report::SaveOutcome::Saved(report::Saved {
+            path: "/desk/report.zip".into(),
+            bytes: 1,
+            files: 1,
+            names,
+        });
+        cx.update(|cx| drop(report::pretend(reply, Some(ended), cx)));
+        let page = Page::new("report", cx.read(|cx| windows::get("report", cx)).unwrap(), &cx);
+        page.resize(700.0, 1400.0);
+        assert!(page.shows("Taken out of the files: 31 names of files and folders."));
+        for words in [missing[0], missing[1], why] {
+            assert_eq!(page.shows(words), said.contains(&words), "{words}");
+        }
+        cx.update(|cx| windows::close("report", cx));
+        cx.run_until_parked();
+    }
+}
