@@ -152,6 +152,12 @@ rows! {
     OFFSET_EVENTS: First = "offsets.events", 5_000_000;
     /// Ids that are compared to suggest clock offsets.
     OFFSET_IDS: Maybe = "offsets.ids", 500_000;
+    /// Alerts or annotations that a tile of a dashboard shows; the tile can ask for fewer.
+    TILE_ITEMS: First = "tiles.items", 200;
+    /// Rows that a tile of a dashboard shows; the tile can ask for fewer.
+    TILE_ROWS: First = "tiles.rows", crate::dashboard::MAX_TABLE_ROWS as u64;
+    /// What plugins found in a range of time, the earliest first.
+    ANNOTATIONS: First = "annotations.found", 20_000;
     /// Key moments in an incident report, in the order of time.
     INCIDENT_MOMENTS: First = "incident.moments", 20;
     /// Import problems in an incident report; a question can ask for fewer.
@@ -177,6 +183,15 @@ pub const fn highest(name: &'static str) -> SortKey {
         field: FieldPath::lit(name),
         order: Order::Desc,
     }
+}
+
+/// The first `most` items of `list`, and why the others are missing: what it says already, and that it was cut here.
+pub fn shorter<T>(list: Bounded<Vec<T>>, most: usize, row: &CutRow<First>, of: FieldPath) -> Bounded<Vec<T>> {
+    let (mut items, cuts) = list.into_parts();
+    let all = items.len() as u64;
+    items.truncate(most);
+    let list = Bounded::counted(items, all, row, of);
+    cuts.into_iter().fold(list, |list, cut| list.and(Some(cut)))
 }
 
 /// How many items there are, the ones left out included. [`Total::AtLeast`]: nobody counted them all.

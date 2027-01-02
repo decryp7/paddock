@@ -59,7 +59,7 @@ fn reboots_and_services_become_spans_and_follow_appends() {
     let mut ws = Workspace::with_registry(Profile::default_profile(), registry).unwrap();
     ws.open(std::slice::from_ref(&dir.0)).unwrap();
 
-    let all = ws.annotations(&AnnotationsRequest::default());
+    let all = ws.annotations(&AnnotationsRequest::default()).into_parts().0;
     let reboot = all.iter().find(|a| a.annotator == "windows.reboots").expect("a reboot span");
     assert_eq!((reboot.span.from(), reboot.span.last()), (ms("10:05:00"), ms("10:08:00")));
     assert_eq!(reboot.kind, "net.decryptology.windows/downtime");
@@ -79,10 +79,13 @@ fn reboots_and_services_become_spans_and_follow_appends() {
     );
     assert_eq!(all.len(), 3);
     // Time filtering.
-    let early = ws.annotations(&AnnotationsRequest {
-        time: Some(TimeSpan::up_to(ms("10:06:00"))),
-        ..Default::default()
-    });
+    let early = ws
+        .annotations(&AnnotationsRequest {
+            time: Some(TimeSpan::up_to(ms("10:06:00"))),
+            ..Default::default()
+        })
+        .into_parts()
+        .0;
     assert_eq!(early.len(), 1);
 
     // A crash and reboot are appended: the tail refresh re-runs the annotators.
@@ -94,7 +97,7 @@ fn reboots_and_services_become_spans_and_follow_appends() {
     drop(f);
     let report = ws.refresh_tail(std::slice::from_ref(&file)).unwrap();
     assert_eq!(report.appended, 3);
-    let all = ws.annotations(&AnnotationsRequest::default());
+    let all = ws.annotations(&AnnotationsRequest::default()).into_parts().0;
     let crash = all
         .iter()
         .filter(|a| a.annotator == "windows.reboots")
@@ -116,7 +119,7 @@ fn reboots_and_services_become_spans_and_follow_appends() {
 
     // Clearing forgets them; the store trait exposes them too.
     let store: &dyn LogStore = &ws;
-    assert!(!store.annotations(&AnnotationsRequest::default()).is_empty());
+    assert!(!store.annotations(&AnnotationsRequest::default()).into_parts().0.is_empty());
     ws.clear();
-    assert!(ws.annotations(&AnnotationsRequest::default()).is_empty());
+    assert!(ws.annotations(&AnnotationsRequest::default()).into_parts().0.is_empty());
 }

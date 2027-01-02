@@ -148,7 +148,7 @@ fn the_web02_crash_is_in_both_event_logs() {
 #[test]
 fn batch01_reboot_and_web02_service_become_spans() {
     let ws = workspace();
-    let all = ws.annotations(&AnnotationsRequest::default());
+    let all = ws.annotations(&AnnotationsRequest::default()).into_parts().0;
     let reboot = all
         .iter()
         .find(|a| a.annotator == "windows.reboots" && a.on.as_ref().is_some_and(|o| o.value == "BATCH01.contoso.local"))
