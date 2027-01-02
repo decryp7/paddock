@@ -246,6 +246,7 @@ fn the_store_worker_gets_the_loaded_importers_still_installed_with_their_grants_
                 binary: false,
                 tail: false,
                 multiline: false,
+                ordinal: debrief_plugin_api::importer::OrdinalKind::Line,
                 identity_fields: Vec::new(),
             }]
         } else {
