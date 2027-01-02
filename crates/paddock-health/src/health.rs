@@ -188,7 +188,7 @@ impl Health {
     pub fn finish_repair(&self, service: &str) {
         let repair = lock(&self.repairs).get(service).cloned();
         let result = match repair {
-            Some(r) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r()))
+            Some(r) => paddock_jobs::caught(|| r())
                 .unwrap_or_else(|_| Err(Cause::new("The repair failed unexpectedly."))),
             None => Err(Cause::new("Nothing repairs this from here.")),
         };
@@ -295,7 +295,11 @@ mod tests {
     #[test]
     fn a_repair_that_panics_is_contained() {
         let (h, _) = health();
-        h.set_repair("ai", || panic!("boom"));
+        // Nobody would wait for the fault: then there is none, and the service isn't down.
+        h.set_repair("ai", || {
+            assert!(!paddock_jobs::is_caught(), "boom");
+            Ok(())
+        });
         h.set(
             "ai",
             ServiceState::Degraded,

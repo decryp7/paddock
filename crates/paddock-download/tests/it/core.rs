@@ -688,11 +688,11 @@ fn a_cancel_that_arrives_with_a_failed_attempt_ends_as_cancelled_without_another
 fn a_panicking_transport_is_contained() {
     let dir = tempfile::tempdir().unwrap();
     let (got, _) = run(
-        Script::new(|_, _| panic!("transport bug")),
+        Script::new(|_, _| panic!("transport bug, waited for: {}", paddock_jobs::is_caught())),
         &req_in(&dir, Integrity::Unpinned),
     );
     assert!(
-        matches!(&got, Err(DownloadError::Io(e)) if e.to_string().contains("transport bug")),
+        matches!(&got, Err(DownloadError::Io(e)) if e.to_string().contains("transport bug, waited for: true")),
         "{got:?}"
     );
     let data = blob(100 * 1024);

@@ -146,17 +146,27 @@ fn reload_now_drops_the_waiting_change() {
 #[test]
 fn an_observer_that_panics_does_not_stop_the_reload_or_the_observers_after_it() {
     let (src, store, _clock, r) = setup();
-    store.observe(|_| panic!("observer bug"));
+    let waited = Arc::new(AtomicUsize::new(0));
+    // Two of them: the fault of the first doesn't use up what the hook hears of the second.
+    for _ in 0..2 {
+        let w = waited.clone();
+        store.observe(move |_| {
+            w.fetch_add(usize::from(paddock_jobs::is_caught()), Ordering::SeqCst);
+            panic!("observer bug")
+        });
+    }
     let told = Arc::new(AtomicUsize::new(0));
     let n = told.clone();
     store.observe(move |_| {
         n.fetch_add(1, Ordering::SeqCst);
     });
     src.put("a.toml", &pack("a"));
-    assert!(r.reload_now());
+    // As the watch of the folder does it.
+    assert!(paddock_jobs::caught(|| r.reload_now()).unwrap());
     src.put("b.toml", &pack("b"));
     assert!(r.reload_now());
     assert_eq!(told.load(Ordering::SeqCst), 2);
+    assert_eq!(waited.load(Ordering::SeqCst), 4, "none of them is a crash");
     assert_eq!(store.current().packs.len(), 2);
 }
 

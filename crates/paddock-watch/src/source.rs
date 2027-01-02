@@ -148,7 +148,7 @@ fn run(
             false
         };
         if act {
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut *on_due));
+            let done = paddock_jobs::caught(&mut *on_due);
             // The reason went to the panic hook.
             if done.is_err() {
                 log::warn!(

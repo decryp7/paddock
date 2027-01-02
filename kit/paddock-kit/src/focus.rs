@@ -114,6 +114,13 @@ pub fn enter(held: Option<Held>, layer: &FocusHandle, first: &FocusHandle, windo
     }
 }
 
+/// Whether the keyboard is in something that opened over this window, such as a menu or the command palette.
+pub fn is_over(window: &Window, cx: &App) -> bool {
+    let layers = cx.try_global::<Layers>().into_iter().flat_map(|layers| &layers.over);
+    let mut open = layers.filter_map(|l| l.layer.upgrade());
+    open.any(|layer| layer.contains_focused(window, cx))
+}
+
 /// A layer that is open. When it closes or goes, the keyboard is back where it was before, unless somebody took it meanwhile.
 pub struct Held {
     id: u64,

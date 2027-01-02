@@ -1,4 +1,5 @@
-//! Opens a web address in the person's browser, and says when that did not work: the one place of the family that does it.
+//! Opens a web address in the person's browser, or a folder in the file manager, and says when that did not work: the one place of the
+//! family that does it.
 //!
 //! macOS' `open` and Linux' `xdg-open` get the address as one argument, never through a shell; on Windows it is the system's own call,
 //! because `explorer` ends with an error also when it worked. No test calls [`open`]: it would open the browser of whoever works here.
@@ -8,7 +9,8 @@ use crate::open::{Invocation, Os, opener_program};
 use crate::path::Result;
 use paddock_commands::CommandError;
 #[cfg(unix)]
-use std::ffi::OsString;
+use std::ffi::OsStr;
+use std::path::Path;
 #[cfg(unix)]
 use std::time::Duration;
 
@@ -82,9 +84,53 @@ pub fn open_settings(page: &str) -> Result<()> {
     opened
 }
 
+/// Opens `folder` in the file manager. It waits like [`open`].
+///
+/// # Errors
+/// It is no folder that is there, or the system did not open it, and why.
+pub fn open_folder(folder: &Path) -> Result<()> {
+    let bad = |why: &str| Err(CommandError::invalid(why.to_string()).field("folder"));
+    // A path from nowhere could be read as an option of the opener.
+    if !folder.is_absolute() {
+        return bad("only the whole path of a folder is opened");
+    }
+    match paddock_env::there(folder.metadata()) {
+        // A file would be run or shown by its program, and so would a folder that macOS takes for a program.
+        paddock_env::There::Yes(meta) if meta.is_dir() && !is_program(folder) => {}
+        paddock_env::There::Yes(_) => return bad("this is no folder"),
+        paddock_env::There::No => return bad("this folder is not there"),
+        paddock_env::There::NotKnown(e) => return Err(CommandError::io(e.to_string())),
+    }
+    #[cfg(unix)]
+    let opened = run(command(Os::CURRENT, folder), ANSWER, Os::CURRENT);
+    #[cfg(windows)]
+    let opened = crate::open::tool_path(crate::open::Os::CURRENT, folder)
+        .map_err(|e| e.to_string())
+        .and_then(|folder| native::open(as_a_folder(folder)));
+    opened.map_err(CommandError::io)
+}
+
+/// The folder with a separator at its end, so that it can only mean a folder. Windows takes the name of a file here too, and its page
+/// doesn't say what becomes of `C:\logs` beside a `C:\logs.exe`:
+/// <https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecutew> (read on 2 January 2027).
+#[cfg(any(windows, test))]
+fn as_a_folder(folder: std::path::PathBuf) -> std::ffi::OsString {
+    let mut text = folder.into_os_string();
+    if !text.as_encoded_bytes().ends_with(b"\\") {
+        text.push("\\");
+    }
+    text
+}
+
+fn is_program(folder: &Path) -> bool {
+    folder
+        .extension()
+        .is_some_and(|ending| ending.eq_ignore_ascii_case("app"))
+}
+
 #[cfg(unix)]
-fn command(os: Os, address: &str) -> std::process::Command {
-    Invocation::new(opener_program(os), [OsString::from(address)]).command()
+fn command(os: Os, what: impl AsRef<OsStr>) -> std::process::Command {
+    Invocation::new(opener_program(os), [what.as_ref().to_os_string()]).command()
 }
 
 /// Runs the opener and hears whether it worked. What it started stays when this program ends.
@@ -130,7 +176,7 @@ fn run(
         Ok(Ok(status)) if status.success() => Ok(()),
         // xdg-open's number for "a tool that is needed was not found".
         Ok(Ok(status)) if status.code() == Some(3) && program == "xdg-open" => {
-            Err("no browser was found".into())
+            Err("no program that opens it was found".into())
         }
         Ok(Ok(status)) => Err(format!("{program} ended with {status}")),
         Ok(Err(e)) => Err(not_known(&e)),
@@ -159,8 +205,8 @@ mod native {
     use windows::core::{HSTRING, PCWSTR, w};
 
     /// Has Windows open `target` with the program that is registered for it.
-    pub(super) fn open(target: &str) -> Result<(), String> {
-        let target = HSTRING::from(target);
+    pub(super) fn open(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
+        let target = HSTRING::from(target.as_ref());
         let mut info = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
             // The call is over when it returns, and an error comes back instead of a window of its own.
@@ -228,6 +274,35 @@ mod tests {
         }
     }
 
+    /// Only what is refused before anything opens.
+    #[test]
+    fn only_a_folder_that_is_there_is_opened_as_such() {
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let (file, program) = (dir.path().join("a.txt"), dir.path().join("X.App"));
+        std::fs::write(&file, "x").unwrap();
+        std::fs::create_dir(&program).unwrap();
+        for (bad, why) in [
+            (&*file, "this is no folder"),
+            (&*program, "this is no folder"),
+            (&*dir.path().join("gone"), "this folder is not there"),
+            (Path::new("-R"), "only the whole path of a folder is opened"),
+        ] {
+            assert_eq!(open_folder(bad).unwrap_err().message, why, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn what_windows_opens_says_that_it_is_a_folder() {
+        for (folder, handed) in [
+            (r"C:\App\logs", r"C:\App\logs\"),
+            (r"C:\App\logs\", r"C:\App\logs\"),
+            (r"C:\", r"C:\"),
+            (r"\\server\share", r"\\server\share\"),
+        ] {
+            assert_eq!(as_a_folder(folder.into()), handed);
+        }
+    }
+
     #[cfg(unix)]
     mod opener {
         use super::super::*;
@@ -275,7 +350,7 @@ mod tests {
             cmd.env("PATH", dir.path());
             assert_eq!(
                 run(cmd, HANG_GUARD, Os::Linux),
-                Err("no browser was found".into())
+                Err("no program that opens it was found".into())
             );
         }
 
