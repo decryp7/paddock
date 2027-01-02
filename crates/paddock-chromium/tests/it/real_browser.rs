@@ -14,19 +14,23 @@ fn guardian_entry() {
 }
 
 /// The driver's own log on standard error, with the time since the first line: nextest shows it for a failed test, and a browser
-/// that did not quit is explained only there (which downloads began and ended, what the close did, ER-27).
+/// that did not quit is explained only there (which downloads began and ended, what the close did, ER-27). With it the lines of
+/// `paddock_proc`, which ends the programs and says why it could not tell that all had ended (run 14437, Windows: that line was missing).
 struct DriverLog(std::time::Instant);
 
 impl log::Log for DriverLog {
     fn enabled(&self, m: &log::Metadata<'_>) -> bool {
-        m.target().starts_with("paddock_chromium")
+        ["paddock_chromium", "paddock_proc"]
+            .iter()
+            .any(|t| m.target().starts_with(t))
     }
     fn log(&self, r: &log::Record<'_>) {
         if self.enabled(r.metadata()) {
             eprintln!(
-                "{:>9.3} s {} {}",
+                "{:>9.3} s {} {}: {}",
                 self.0.elapsed().as_secs_f64(),
                 r.level(),
+                r.target(),
                 r.args()
             );
         }
