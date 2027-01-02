@@ -359,12 +359,13 @@ mod tests {
     }
 
     #[test]
-    fn a_child_that_can_not_be_ended_holds_up_the_answer_no_longer_than_the_limit() {
+    fn while_a_child_has_not_ended_the_wait_looks_again_and_says_at_its_limit_who_still_runs() {
         let me = ProcessId::of(std::process::id()).unwrap();
         enter("one that stays").unwrap().runs(me.pid(), Some(me), Arc::default());
         let owner: Arc<dyn Owner> = Arc::new(OwnsUndying(me.pid()));
         owns(Arc::downgrade(&owner));
-        let said = shut().wait(Duration::ZERO, &|| None).unwrap_err();
+        // clock: expires — the child never ends, so the time has to run out, and only after a second look
+        let said = shut().wait(LOOK * 3, &|| None).unwrap_err();
         let NotEnded::StillRuns { who, others_ended: true } = said else {
             panic!("{said:?}");
         };
