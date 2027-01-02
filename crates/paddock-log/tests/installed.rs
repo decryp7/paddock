@@ -66,7 +66,14 @@ fn install_logs_log_records_and_a_worker_panic_with_a_crash_marker() {
         .unwrap();
     assert!(worker.join().is_err());
 
+    // Before and after, because midnight may pass in between.
+    let before = paddock_log::today_file(dirs.logs(), "demo");
     let file = log.active_file().unwrap();
+    let after = paddock_log::today_file(dirs.logs(), "demo");
+    assert!(
+        [before, after].contains(&file),
+        "whoever only reads finds the same file"
+    );
     assert!(
         file.starts_with(dirs.logs())
             && file

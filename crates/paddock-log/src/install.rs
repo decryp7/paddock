@@ -35,6 +35,8 @@ pub struct LogConfig {
     panic_hook: bool,
     redact: Arc<dyn Redact>,
     clock: Arc<dyn Clock>,
+    #[cfg(any(test, feature = "test-support"))]
+    watcher: Option<Box<dyn LineSink>>,
 }
 
 impl LogConfig {
@@ -61,6 +63,8 @@ impl LogConfig {
             panic_hook: true,
             redact: Arc::new(Redactor::new()),
             clock: Arc::new(SystemClock),
+            #[cfg(any(test, feature = "test-support"))]
+            watcher: None,
         }
     }
 
@@ -116,6 +120,13 @@ impl LogConfig {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Hands each finished line to `sink` as well: a test reads what the log really wrote, without a file.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_sink(mut self, sink: impl LineSink) -> Self {
+        self.watcher = Some(Box::new(sink));
         self
     }
 }
@@ -180,6 +191,11 @@ impl LogHandle {
         self.0.files.as_ref().and_then(|f| f.problem())
     }
 
+    /// The id of this run, as on every line of it.
+    pub fn session_id(&self) -> &str {
+        &self.0.core.enrich.session_id
+    }
+
     /// The latest `n` breadcrumbs of `window` (every window's when `None` or unknown), oldest first.
     pub fn breadcrumbs(&self, window: Option<&str>, n: usize) -> Vec<Breadcrumb> {
         lock(&self.0.core.crumbs).recent_for(window, n)
@@ -225,6 +241,8 @@ impl Logging {
         if config.stdout || files.is_none() {
             sinks.push(Box::new(StdoutSink));
         }
+        #[cfg(any(test, feature = "test-support"))]
+        sinks.extend(config.watcher);
         let core = Arc::new(Core {
             sinks,
             redact: config.redact,

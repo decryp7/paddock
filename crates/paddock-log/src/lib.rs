@@ -58,7 +58,7 @@ pub use clock::FakeClock;
 pub use clock::{Clock, SystemClock, now_utc};
 pub use email::{EMAIL, mask_emails};
 pub use error::{LogError, Result};
-pub use files::{DailyFiles, LineSink, StdoutSink, TOTAL_CAP_BYTES};
+pub use files::{DailyFiles, LineSink, StdoutSink, TOTAL_CAP_BYTES, today_file};
 pub use install::{LogConfig, LogHandle, Logging};
 /// Runs work whose fault the program survives: the log has it, and the next start doesn't hear of a crash.
 pub use paddock_jobs::{caught, is_caught};

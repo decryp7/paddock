@@ -593,3 +593,26 @@ fn a_level_that_could_not_be_set_is_not_reported_as_set() {
     handle.set_level(LogLevel::Error);
     assert_eq!(handle.level(), before);
 }
+
+/// A test of an app reads the lines so, each as the file would hold it.
+#[test]
+fn a_sink_gets_each_finished_line_and_the_handle_names_the_run_on_it() {
+    struct Keep(Arc<std::sync::Mutex<Vec<String>>>);
+    impl paddock_log::LineSink for Keep {
+        fn write_line(&self, _: log::Level, line: &str) {
+            self.0.lock().unwrap().push(line.to_string());
+        }
+    }
+    let rig = Rig::new();
+    let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = Logging::new(rig.config().with_sink(Keep(kept.clone())));
+    let run = log.handle().session_id().to_string();
+    log.scoped(|_| tracing::info!(Token = "abc", "one line"));
+    let kept = kept.lock().unwrap().join("\n");
+    assert_eq!(rig.text().trim_end(), kept);
+    let line: Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(
+        [&line["@m"], &line["Token"], &line["SessionId"]],
+        [&json!("one line"), &json!("***"), &json!(run)]
+    );
+}

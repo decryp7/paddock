@@ -323,6 +323,15 @@ fn utc_date(ts: Timestamp) -> Date {
     ts.to_zoned(TimeZone::UTC).date()
 }
 
+/// The file in `dir` that the process with this prefix writes to today. For whoever reads the logs and doesn't write them, such as a
+/// report that is made from the command line; the writer asks [`LogHandle::active_file`](crate::LogHandle::active_file).
+pub fn today_file(dir: &Path, prefix: &str) -> PathBuf {
+    dir.join(file_name(
+        prefix,
+        utc_date(now_utc(&crate::clock::SystemClock)),
+    ))
+}
+
 fn file_name(prefix: &str, day: Date) -> String {
     format!("{prefix}.{}.log", day.strftime("%Y-%m-%d"))
 }
