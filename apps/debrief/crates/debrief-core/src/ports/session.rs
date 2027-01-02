@@ -33,6 +33,7 @@ impl ImportSession {
         let handle = std::thread::Builder::new()
             .name("debrief-import".into())
             .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
                 let _job = crate::wait_log::activity("import job runs");
                 work(&p)
             })

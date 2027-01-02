@@ -542,6 +542,7 @@ impl Plugin for FakePlugin {
 }
 
 fn main() {
+    std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
     let args: Vec<String> = std::env::args().collect();
     // A link or copy whose name ends in a mode misbehaves.
     let exe = std::env::current_exe().unwrap_or_default();

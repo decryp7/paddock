@@ -21,6 +21,7 @@ impl Clock for SystemClock {
     }
 
     fn sleep(&self, d: Duration, stop: &AtomicBool) {
+        std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
         let end = Instant::now() + d;
         while !stop.load(Ordering::Relaxed) {
             let left = end.saturating_duration_since(Instant::now());

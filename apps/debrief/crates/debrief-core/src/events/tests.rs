@@ -62,6 +62,9 @@ fn a_slow_subscriber_drops_the_oldest_and_never_blocks_publish() {
     wait_until("the first event to be taken", || bus.metrics()[0].queued == 0);
     let start = Instant::now();
     for i in 1..=1000 {
+        if i == 500 {
+            std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
+        }
         bus.publish(Custom(i));
     }
     assert!(start.elapsed() < Duration::from_secs(1), "publish blocked: {:?}", start.elapsed());

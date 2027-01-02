@@ -409,6 +409,7 @@ mod tests {
             s.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
             let mut req = vec![0u8; 8192];
             let n = s.read(&mut req).unwrap_or(0);
+            std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
             for p in pieces {
                 if s.write_all(&p).is_err() {
                     break;
@@ -526,6 +527,7 @@ mod tests {
         let c = cancel.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
             c.store(true, Ordering::Relaxed);
         });
         let started = Instant::now();

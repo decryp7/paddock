@@ -388,6 +388,7 @@ fn slow_answers_time_out_and_cancel_stops_at_once() {
     let c = cancel.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
         c.store(true, Ordering::Relaxed);
     });
     let req = ChatRequest {

@@ -151,6 +151,7 @@ fn a_callee_that_ignores_the_deadline_and_the_cancel_is_a_timeout() {
             let watcher = std::thread::spawn(move || paddock_testkit::wait_until("the probe to see the cancel", || probe.is_cancelled()));
             let _ = watcher.join();
             assert!(ctx.is_cancelled());
+            std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
             return Err(CallCtx::cancelled_error());
         }
         std::thread::sleep(Duration::from_secs(4));
