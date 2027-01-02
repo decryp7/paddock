@@ -192,7 +192,7 @@ jobs:
           git -c core.hooksPath=/dev/null -c user.name=release-bot -c user.email=release-bot@users.noreply.dev.decryptology.net tag -a "$TAG" "$SHA" -m "Release $TAG"
           # The page that installed copies of the app read. It is made here, because only this bot may make a tag, and before the version's tag,
           # because that one can't be taken back. A page that is there is never changed. A `v*` tag is of no app.
-          if ! [[ "$TAG" =~ ^v[0-9] ]]; then
+          if true; then
             app="${TAG%%-v[0-9]*}"
             page="paddock-$app-latest"
             releases="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases"
