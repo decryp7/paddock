@@ -274,13 +274,21 @@ pub(super) mod tests {
         rules
     }
 
+    /// The AI hears `why`: it holds no part of the address `at` by which the page could be known.
+    fn names_no_page(why: &str, at: &str, letter: char) -> char {
+        for part in at.split(['/', ':', '?', '#']).filter(|part| part.contains('.')) {
+            assert!(!why.contains(part), "{why} names {at}");
+        }
+        letter
+    }
+
     /// The answer as one letter of the table.
     fn letter(rules: &ChatBrowser, moment: Moment, at: &str) -> char {
         match judge_page(Some(rules), moment, Ok(at)) {
             PageAnswer::Stays(_) => 'S',
             PageAnswer::Ask(_) => 'A',
-            PageAnswer::NotRead(_) => 'N',
-            PageAnswer::Leave(_) => 'L',
+            PageAnswer::NotRead(why) => names_no_page(&why, at, 'N'),
+            PageAnswer::Leave(why) => names_no_page(&why, at, 'L'),
         }
     }
 
