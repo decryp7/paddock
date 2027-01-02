@@ -183,7 +183,9 @@ mod tests {
             unlisted: false,
         };
         let why = left_out(&[], &[file], 0).unwrap();
-        assert!(why.ends_with("left out: 0, files that were not read: 1"), "{why}");
+        assert!(why.contains("left out: 0, files that were not read: 1"), "{why}");
+        let why = left_out(&[], &[], 2).unwrap();
+        assert!(why.ends_with("because of their age: 2"), "{why}");
     }
 
     #[test]

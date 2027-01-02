@@ -136,7 +136,9 @@ fn files_that_stopped_growing_before_the_window_are_not_read() {
     assert!(report.unrecognized.is_empty(), "skipping by age is not a failure");
     assert_eq!(
         report.notices,
-        ["files that were not opened, because they were last changed before the time window of the import, from 2026-10-14 00:00:00 UTC on: 1"]
+        [
+            "files that were not opened, because they were last changed before the time window of the import, from 2026-10-14 00:00:00 UTC on: 1"
+        ]
     );
 }
 
@@ -160,13 +162,12 @@ fn a_file_that_was_too_old_to_be_opened_is_not_taken_for_looked_at() {
         .set_modified(last_change)
         .unwrap();
     let dir = TempDir::new("win-store5");
-    let open = || DuckStore::open(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
     let not_known = |store: &DuckStore, when: &str| match old_file(store) {
         (1, InLogs::NotKnown(why)) => assert!(why.contains("because of their age: 1"), "{when}: {why}"),
         other => panic!("{when}: {other:?}"),
     };
 
-    let store = open();
+    let store = DuckStore::create(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
     let since = |span| store.set_import_window(&ImportWindow { span }).unwrap();
     since(Some(TimeSpan::since(DAY_OF_LOG)));
     store.open(std::slice::from_ref(&data.0)).unwrap().wait().unwrap();
@@ -210,8 +211,7 @@ fn a_store_that_is_opened_again_knows_of_the_files_that_were_too_old() {
         .set_modified(long_ago)
         .unwrap();
     let dir = TempDir::new("win-store6");
-    let open = || DuckStore::open(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
-    let store = open();
+    let store = DuckStore::create(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
     store
         .set_import_window(&ImportWindow {
             span: Some(TimeSpan::since(DAY_OF_LOG)),
@@ -219,7 +219,7 @@ fn a_store_that_is_opened_again_knows_of_the_files_that_were_too_old() {
         .unwrap();
     store.open(std::slice::from_ref(&old)).unwrap().wait().unwrap();
     drop(store);
-    let again = open();
+    let again = DuckStore::open(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
     assert!(matches!(old_file(&again), (1, InLogs::NotKnown(_))), "{:?}", old_file(&again));
     assert!(again.summary().unwrap().unrecognized.is_empty(), "skipping by age is not a failure");
     again.clear().unwrap();
