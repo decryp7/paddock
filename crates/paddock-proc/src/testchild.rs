@@ -608,7 +608,7 @@ fn helper_main() {
             if let Some(held) =
                 std::env::var_os("MEASURE_HOLD").filter(|_| left == LINKS as u64 - 1)
             {
-                while !std::path::Path::new(&held).exists() {
+                while !std::path::Path::new(&held).try_exists().unwrap() {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 let why = std::io::Error::from_raw_os_error(5);
