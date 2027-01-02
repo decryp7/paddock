@@ -28,9 +28,12 @@ both sides:
 
 | Run | Commit | Tool | `crates` | Kit | An app |
 |---|---|---|---|---|---|
+| 15850, landed | `db6fdd4d8d` | both green; Linux 114 s and 83 s | both green; Linux 61 s and 59 s | both green; Linux 116 s, 20 s and 113 s | Dyno: both green |
 | to be filled in | | | | | |
 | to be filled in | | | | | |
-| to be filled in | | | | | |
+
+The seconds are Clippy's and, last, those of the look by type. In these runs the two looks ran side by side; now they run one after the other, with the same commands. "Each program
+alone" is not in these landings, because it came with this change: its proof is the planted fault.
 
 ## What it gives up
 
