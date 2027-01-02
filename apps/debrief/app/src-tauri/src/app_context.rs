@@ -19,21 +19,21 @@ pub struct AppContext {
     /// What ships with Debrief (the demo, the store worker's library).
     pub resources: Option<PathBuf>,
     pub safe_mode: bool,
+    /// The start at login: only the icon, no window.
+    pub hidden: bool,
     /// This process is the single (main) instance.
     pub single_instance: bool,
 }
 
 impl AppContext {
-    /// The kit's folders. `resources`: what ships with Debrief. `main`: no other Debrief may run beside this one in these folders.
-    pub fn of(dirs: &AppDirs, resources: Option<PathBuf>, safe_mode: bool, main: bool) -> AppContext {
+    /// A start with the kit's folders.
+    pub fn of(dirs: &AppDirs) -> AppContext {
         AppContext {
             data: Some(dirs.data().to_owned()),
             config: Some(dirs.config().to_owned()),
             log: Some(dirs.logs().to_owned()),
             local: Some(dirs.data().to_owned()),
-            resources,
-            safe_mode,
-            single_instance: main,
+            ..AppContext::default()
         }
     }
 

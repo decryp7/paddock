@@ -250,15 +250,15 @@ pub fn start(
     });
     // The tray icon is not needed for the first window: it is created after the first paint, unless Debrief starts in
     // the tray (then it is the only way back to the window).
-    let start_minimized = app.state::<crate::window_prefs::SharedPrefs>().get().start_minimized;
-    if start_minimized {
+    let wants_tray = app.state::<AppContext>().hidden || app.state::<crate::window_prefs::SharedPrefs>().get().start_minimized;
+    if wants_tray {
         app.system().make_tray();
     } else {
         let handle = app.clone();
         after_paint.later("tray", move || handle.system().make_tray());
     }
     step("tray");
-    let in_tray = starts_hidden(start_minimized, app.system().has_tray());
+    let in_tray = starts_hidden(wants_tray, app.system().has_tray());
     // Hidden, it is made all the same: the files of the command line and the last session wait in it. This order too only waits for the
     // window's thread. Whoever calls `start` there takes it out of the queue before going on, and gives the kit the window.
     app.desk()
@@ -281,9 +281,9 @@ pub fn start(
     Ok(app)
 }
 
-/// Whether the first window stays hidden. Without a tray icon it is shown, because there would be no way back to it.
-fn starts_hidden(start_minimized: bool, tray_available: bool) -> bool {
-    start_minimized && tray_available
+/// Whether the first window stays hidden: at login, or because the person wants it so. Without a tray icon it is shown, because there would be no way back to it.
+fn starts_hidden(wants_tray: bool, tray_available: bool) -> bool {
+    wants_tray && tray_available
 }
 
 /// A recovered crash, sessions that wait to be restored and safe mode are app messages in the notification centre (the lifecycle

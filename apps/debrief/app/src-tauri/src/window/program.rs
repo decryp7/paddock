@@ -52,19 +52,24 @@ pub fn run() -> ExitCode {
 /// The parts of the real system, and then [`start`].
 fn begin(cx: &mut App) -> Result<Option<Showing>> {
     gpui::init(Look::new(SPEC.accent), cx)?;
-    let Some(program) = Program::get(cx) else {
-        anyhow::bail!("Debrief's folders are not known");
-    };
-    if let Some(log) = program.log.clone() {
+    if let Some(log) = Program::get(cx).and_then(|program| program.log.clone()) {
         crate::logging::uses(log);
     }
-    let shipped = std::env::current_exe().ok().and_then(|exe| shipped_with(&exe));
-    let main = program.state_folder() == program.dirs.data();
-    let context = AppContext::of(&program.dirs, shipped, Program::is_safe(cx), main);
-    let paths = program.open.what.paths.clone();
     let toaster = Arc::new(notices::Native::new(activity::report::cli::IDENTIFIER, SPEC.name, cx));
     let icon: tray::Make = Box::new(|events, cx| Rc::new(Native::new(tray::PICTURES, events, cx)));
-    start(&paths, context, toaster, icon, cx)
+    start(toaster, icon, cx)
+}
+
+/// How the kit began this run.
+pub(super) fn context(program: &Program, safe_mode: bool) -> AppContext {
+    AppContext {
+        resources: std::env::current_exe().ok().and_then(|exe| shipped_with(&exe)),
+        safe_mode,
+        hidden: program.open.hidden,
+        // Else another Debrief may run beside this one.
+        single_instance: program.state_folder() == program.dirs.data(),
+        ..AppContext::of(&program.dirs)
+    }
 }
 
 /// The folder with what ships beside the program `exe`.
@@ -76,12 +81,17 @@ fn shipped_with(exe: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Starts Debrief with the files `paths`. `toaster` shows what is said on the desktop, and `icon` makes the icon. The answer is the first
+/// Starts Debrief as the kit's [`Program`] says. `toaster` shows what is said on the desktop, and `icon` makes the icon. The answer is the first
 /// window, unless Debrief starts hidden.
 ///
 /// # Errors
 /// A part of the kit or one of Debrief's services did not start.
-pub fn start(paths: &[PathBuf], context: AppContext, toaster: Arc<dyn Toaster>, icon: tray::Make, cx: &mut App) -> Result<Option<Showing>> {
+pub fn start(toaster: Arc<dyn Toaster>, icon: tray::Make, cx: &mut App) -> Result<Option<Showing>> {
+    let Some(program) = Program::get(cx) else {
+        anyhow::bail!("Debrief's folders are not known");
+    };
+    let paths = program.open.what.paths.clone();
+    let context = context(program, Program::is_safe(cx));
     let all = Arc::new(settings::open(cx));
     all.register(Arc::new(settings::appearance()))?;
     all.register(logging::section(None, cx))?;
@@ -92,7 +102,7 @@ pub fn start(paths: &[PathBuf], context: AppContext, toaster: Arc<dyn Toaster>, 
     let (bus, heard) = bus::new();
     let (wishes, wished) = system::new();
     let (desk, ordered) = desk::new();
-    let app = crate::start::start(paths, context, all.clone(), None, Box::new(bus), desk, Box::new(wishes))?;
+    let app = crate::start::start(&paths, context, all.clone(), None, Box::new(bus), desk, Box::new(wishes))?;
     // Every section is there now.
     settings::start(all, App::restart, cx);
     let showing = desk::start(app, ordered, cx);

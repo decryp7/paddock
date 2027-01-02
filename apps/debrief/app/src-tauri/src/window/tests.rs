@@ -4,14 +4,19 @@ use super::*;
 use crate::app::{Page as _, To};
 use crate::desk::{Opening, System};
 use crate::test_support::test_app_on;
+use crate::window_prefs::{OpenFilesIn, SharedPrefs};
 use crate::windows::{Windows, MAIN};
 use gpui::test_support::Page;
-use gpui::theme::{Accent, Look as Colours};
+use gpui::theme::{Accent, Contrast, Look as Colours, Scheme};
 use gpui::TestAppContext;
-use paddock_desktop::app::{Open, OpenRequest};
+use paddock_desktop::app::{self, Mode, Open, OpenRequest, Program};
+use paddock_desktop::instance::Asked;
 use paddock_desktop::layout;
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, SharedOsSettings};
+use paddock_desktop::system::{pretended, Seen};
 use paddock_desktop::tray::Memory;
+use paddock_env::{AppDirs, AppId, MapVars, Os};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -286,34 +291,132 @@ fn files_of_a_later_start_wait_in_the_empty_window_and_come_once(cx: &mut TestAp
     assert_eq!(app.desk().windows().len(), 2);
 }
 
+/// What the start with these arguments comes to. The folders are below `home`.
+fn begun(args: &[&str], home: &Path) -> Program {
+    let id = AppId::new(program::SPEC.id, program::SPEC.name).unwrap();
+    let vars = MapVars::new().with("DEBRIEF_HOME", home);
+    let asked = Asked {
+        args: args.iter().map(ToString::to_string).collect(),
+        folder: None,
+    };
+    let dirs = AppDirs::resolve(&id, Os::current(), &vars, None, true).unwrap();
+    Program::begin(&program::SPEC, dirs, &asked, std::time::Duration::ZERO, || None)
+        .unwrap()
+        .expect("nobody else has the place")
+}
+
+const SEEN: Seen = Seen {
+    scheme: Scheme::Dark,
+    contrast: Contrast::Standard,
+};
+
+/// Debrief as the kit runs it, with everything but the system real.
+fn run(cx: &TestAppContext, program: Program, icon: &Rc<Memory>) -> TestAppContext {
+    crate::activity::install_test_logger();
+    // The first window lies in memory, and its services have threads of their own.
+    cx.executor().allow_parking();
+    let make: tray::Make = Box::new(icon.give());
+    let cx = gpui::test_support::start(cx, Colours::new(Accent::BLUE), move |cx| {
+        let system = pretended(SEEN, cx);
+        let start = |cx: &mut App| program::start(Arc::new(FakeToaster::default()), make, cx);
+        cx.spawn(async move |cx| drop(app::go_on(Ok(program), program::SPEC, system, start, program::open, cx).await))
+            .detach();
+    });
+    cx.run_until_parked();
+    cx
+}
+
+/// Ends it as a person does, and waits until its work has ended.
+fn quit(cx: &TestAppContext, marker: &Path) {
+    cx.update(windows::quit);
+    paddock_testkit::wait_until("the last work", || {
+        cx.run_until_parked();
+        !marker.try_exists().unwrap()
+    });
+}
+
+/// `--export-diagnostics` reads the folders without a start.
+#[test]
+fn the_report_from_the_command_line_reads_the_folders_that_debrief_uses() {
+    let home = crate::test_support::TempDir::new("program-folders");
+    let program = begun(&[], &home.0);
+    let (used, read) = (
+        program::context(&program, false),
+        crate::activity::report::cli::folders(&program.dirs),
+    );
+    assert_eq!([used.data, used.config, used.log], [read.data, read.config, read.log].map(Some));
+}
+
 /// The whole start, with everything but the system real.
 #[gpui::test]
 fn debrief_starts_with_its_window_and_its_icon_and_an_end_writes_that_it_ended_well(cx: &mut TestAppContext) {
     paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
     crate::activity::install_test_logger();
-    let folder = crate::test_support::TempDir::new("program");
-    let context = crate::app_context::AppContext {
-        safe_mode: true,
-        single_instance: true,
-        ..crate::app_context::AppContext::below(&folder.0)
-    };
-    let marker = context.data.clone().unwrap().join(crate::lifecycle::MARKER);
+    let home = crate::test_support::TempDir::new("program");
+    let program = begun(&[], &home.0);
+    let marker = program.dirs.data().join(crate::lifecycle::MARKER);
     let icon = Rc::new(Memory::default());
-    let make: tray::Make = Box::new(icon.give());
-    let cx = gpui::test_support::start(cx, Colours::new(Accent::BLUE), move |cx| {
-        let toaster = Arc::new(FakeToaster::default());
-        let showing = program::start(&[], context, toaster, make, cx).unwrap();
-        assert!(showing.is_some(), "the kit waits for this window");
-    });
+    let cx = run(cx, program, &icon);
     assert!(drawn("main", &cx).is_some());
     assert!(marker.try_exists().unwrap());
     paddock_testkit::wait_until("the icon after the first picture", || {
         cx.run_until_parked();
         icon.view.borrow().is_some()
     });
-    cx.update(windows::quit);
-    paddock_testkit::wait_until("the last work", || {
-        cx.run_until_parked();
-        !marker.try_exists().unwrap()
+    let changed = cx.update(|cx| {
+        let values = serde_json::json!({ "openFilesIn": "currentWindow" });
+        paddock_desktop::settings::change(crate::window_prefs::WINDOW_SECTION, values, cx)
     });
+    drop(changed);
+    paddock_testkit::wait_until("what was set in the kit's window reaches Debrief", || {
+        cx.run_until_parked();
+        cx.read(|cx| desk::app(cx).state::<SharedPrefs>().get().open_files_in) == OpenFilesIn::CurrentWindow
+    });
+    quit(&cx, &marker);
+}
+
+#[gpui::test]
+fn after_a_fault_the_answer_safe_mode_starts_debrief_without_plugins(cx: &mut TestAppContext) {
+    paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+    for (answer, mode) in [("usual", Mode::Normal), ("safe", Mode::Safe)] {
+        let home = crate::test_support::TempDir::new("program-fault");
+        let record = serde_json::json!({
+            "version": 1, "process": "app", "pid": 1, "time": "2027-01-02T10:00:00Z", "thread": "main", "message": "no", "location": "a.rs:1",
+        });
+        let broken = begun(&[], &home.0);
+        std::fs::write(broken.dirs.data().join("crash-app.json"), record.to_string()).unwrap();
+        drop(broken);
+        let cx = run(&cx.new_app(), begun(&[], &home.0), &Rc::default());
+        assert!(drawn("main", &cx).is_none(), "nothing else opens before the answer");
+        drawn("after-crash", &cx).unwrap().click(answer);
+        paddock_testkit::wait_until("the window after the answer", || {
+            cx.run_until_parked();
+            drawn("main", &cx).is_some()
+        });
+        assert_eq!(cx.read(|cx| Program::get(cx).unwrap().mode()), mode);
+        let (safe, plugins) = cx.read(|cx| {
+            let state = desk::app(cx).state::<crate::AppState>();
+            // Where the plugins' program was not built, looking for it has left a problem.
+            (
+                state.safe_mode,
+                state.plugins.problem().is_some() || !state.plugins.plugins().is_empty(),
+            )
+        });
+        assert_eq!((safe, plugins), (mode == Mode::Safe, mode == Mode::Normal));
+        cx.update(windows::quit);
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_start_at_login_shows_the_icon_and_no_window(cx: &mut TestAppContext) {
+    paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+    let home = crate::test_support::TempDir::new("program-login");
+    let program = begun(&["--hidden"], &home.0);
+    let marker = program.dirs.data().join(crate::lifecycle::MARKER);
+    let icon = Rc::new(Memory::default());
+    let cx = run(cx, program, &icon);
+    assert!(drawn("main", &cx).is_none());
+    assert!(icon.view.borrow().is_some());
+    quit(&cx, &marker);
 }
