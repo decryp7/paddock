@@ -74,7 +74,7 @@ The app reads untrusted, possibly huge files and renders their content:
 - **Every robustness behaviour has a test that triggers the failure** (crashing plugins,
   corrupt files, locked files, poisoned locks, missing tools).
 
-<!-- paddock:block working-in-parallel rev=be153a0e -->
+<!-- paddock:block working-in-parallel rev=6e0b48c6 -->
 ## Working in parallel (agents)
 
 - Don't run `cargo fmt --all` / `cargo clippy --fix` across the workspace while others are editing; format your own
@@ -85,7 +85,8 @@ The app reads untrusted, possibly huge files and renders their content:
 - Commit only complete, owned work. Never commit a workspace `Cargo.toml` listing crates whose sources aren't
   committed. After committing, verify the committed tree in isolation (`git archive HEAD`, then build and test) before
   pushing larger changes.
-- Windows-only and macOS-only code is checked and tested on its own CI runner; code that needs no platform SDK must at
+- macOS-only code is checked and tested on the Mac runner in each landing. Windows-only code is read by the Linux runner in each landing and tested on real Windows after it, every night
+  and before a release (roadmap 2144); want to know earlier: `./dev ci run-test --os windows`. Code that needs no platform SDK must at
   least type-check for the other targets (`cargo check --target x86_64-pc-windows-msvc`).
 <!-- /paddock:block working-in-parallel -->
 
