@@ -440,6 +440,7 @@ fn a_window_that_the_system_closes_ends_its_drag(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_window_goes_along_with_the_main_one_only_as_long_as_it_holds_only_tools(cx: &mut TestAppContext) {
     let sky = over(three(cx));
+    sky.b.show(CLEAN);
     let main = &sky.b.page;
     let host = Some(main.window().window_id().as_u64() as isize);
     let news = || std::mem::take(&mut sky.desk.0.borrow_mut().along);
@@ -447,18 +448,18 @@ fn a_window_goes_along_with_the_main_one_only_as_long_as_it_holds_only_tools(cx:
     let own = sky.own("sample.files");
     let id = own.window().window_id();
     assert_eq!(news(), [(id, host)]);
-    sky.takes(main, "tab-sample.counter", FREE);
+    sky.takes(main, &format!("tab-{CLEAN}"), FREE);
     sky.docks(main, &own, "panel-sample.files", "guide-join");
-    assert_eq!(sky.b.window_of(COUNTER), Some(own.window()));
+    assert_eq!(sky.b.window_of(CLEAN), Some(own.window()));
     assert_eq!(
         news(),
         [(id, None)],
         "the document had a window of its own on the way, like every other"
     );
-    sky.b.put(COUNTER, Place::Closed);
+    sky.b.put(CLEAN, Place::Closed);
     assert_eq!(news(), [(id, host)]);
-    sky.b.act(|dock, window, cx| dock.show(COUNTER, window, cx));
-    assert_eq!(sky.b.window_of(COUNTER), Some(own.window()), "it opens where it closed");
+    sky.b.act(|dock, window, cx| dock.show(CLEAN, window, cx));
+    assert_eq!(sky.b.window_of(CLEAN), Some(own.window()), "it opens where it closed");
     assert_eq!(news(), [(id, None)]);
 }
 
@@ -521,7 +522,7 @@ fn the_next_drag_ends_the_one_before(cx: &mut TestAppContext) {
     let before = sky.b.save();
     sky.takes(main, "title-sample.files", sky.middle(main, "panel-sample.counter"));
     assert!(sky.guides().is_some());
-    sky.takes(main, "tab-sample.counter", FREE).lets_go(main);
+    sky.takes(main, "title-sample.counter", FREE).lets_go(main);
     assert!(sky.guides().is_none());
     assert_eq!(sky.b.cx.windows(), [main.window()]);
     assert_eq!(sky.b.save()["dock"], before["dock"]);
