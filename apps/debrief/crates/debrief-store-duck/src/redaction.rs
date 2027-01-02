@@ -171,8 +171,8 @@ impl DuckStore {
             let session = copy.open(std::slice::from_ref(&files))?;
             // Cancel reaches the nested import too (its files not read yet would be left out of the copy).
             let _hook = control.as_ref().map(|c| {
-                let progress = copy.progress();
-                c.on_cancel(Box::new(move || progress.cancel()))
+                let import = session.control();
+                c.on_cancel(Box::new(move || import.cancel()))
             });
             // Wait for the nested import, relaying its phase and counts to the job (files not yet read count as bytes).
             while !session.is_finished() {

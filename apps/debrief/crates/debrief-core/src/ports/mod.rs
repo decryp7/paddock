@@ -42,7 +42,7 @@ pub use dto::{
 };
 pub use live::{NewEvents, TailAppend, TailFile, TailRead, WhoWrote, Wrote};
 pub use page::{PageAnchor, PageKey, PageQuery, PageReply, ReadQuery, ReadReply, ScreenPages};
-pub use session::ImportSession;
+pub use session::{ImportControl, ImportSession};
 pub use timeline::{BarsReply, BarsRequest, LanesReply, LanesRequest};
 
 /// A list with what was left out of it (Debrief ADR 0065), and which part of a list to send.

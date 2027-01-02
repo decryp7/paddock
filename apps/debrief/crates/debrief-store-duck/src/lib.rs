@@ -16,6 +16,7 @@ mod diag;
 mod encodings;
 mod fts;
 mod hits;
+mod importing;
 mod inspect;
 mod mining;
 mod open_folders;
@@ -67,6 +68,7 @@ use debrief_core::wait_log;
 use debrief_core::workspace::{ImportProgress, NOT_IMPORTED};
 use debrief_core::PluginRegistry;
 use duckdb::{params, Config, Connection};
+use importing::Importing;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -359,7 +361,8 @@ pub(crate) struct Inner {
     /// The SQL console's sandboxed database and its kept results (ADR 0030).
     pub(crate) console: console::ConsoleState,
     options: RwLock<StoreOptions>,
-    pub(crate) progress: Arc<ImportProgress>,
+    /// The progress and the Cancel of the import that holds the store, else of the last one (`importing`).
+    progress: Mutex<Arc<ImportProgress>>,
     pub(crate) derived: Mutex<Option<(u64, Arc<read::Derived>)>>,
     pub(crate) rule: Mutex<Option<(u64, Arc<read::Rule>)>>,
     /// Analyses being computed now, by kind and query: a second identical request waits for the first and reads its
@@ -476,7 +479,7 @@ impl Inner {
         // ran out of memory beside eight catalogue workers once, leaving the events unordered.
         let _heavy = lock(&self.heavy);
         // Cancel may have come while waiting for the lock: then only the ordering runs (what was read stays usable).
-        if progress.is_some_and(|p| p.cancel_flag().load(Ordering::SeqCst)) {
+        if progress.is_some_and(|p| p.is_cancelled_flag()) {
             log::info!("import cancelled: segment compaction skipped");
         } else {
             stage("Compacting segments");
@@ -1123,7 +1126,7 @@ impl DuckStore {
                 hits: hits::HitsCache::new(&dir.join("tmp").join("hits")),
                 console: console::ConsoleState::default(),
                 options: RwLock::new(opts),
-                progress: Arc::new(ImportProgress::default()),
+                progress: Mutex::default(),
                 derived: Mutex::new(None),
                 rule: Mutex::new(None),
                 results: Mutex::default(),
@@ -1259,26 +1262,7 @@ impl DuckStore {
 
     /// Progress of the running (or last) import.
     pub fn progress(&self) -> Arc<ImportProgress> {
-        self.inner.progress.clone()
-    }
-}
-
-/// Clears the "import running" flag (and the bulk import's) when the job ends, however it ends.
-pub(crate) struct Importing(pub(crate) Arc<Inner>);
-
-impl Importing {
-    /// A bulk import (open, reload, open at the end): it also sets `bulk_import`, for which the index writer gives its
-    /// heaps back (an import's memory budget and the writer's never add up). The caller set `importing`.
-    pub(crate) fn bulk(inner: Arc<Inner>) -> Importing {
-        inner.bulk_import.store(true, Ordering::SeqCst);
-        Importing(inner)
-    }
-}
-
-impl Drop for Importing {
-    fn drop(&mut self) {
-        self.0.bulk_import.store(false, Ordering::SeqCst);
-        self.0.importing.store(false, Ordering::SeqCst);
+        lock(&self.inner.progress).clone()
     }
 }
 
@@ -1335,30 +1319,7 @@ impl Ingest for DuckStore {
     }
 
     fn open(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {
-        if self.inner.importing.swap(true, Ordering::SeqCst) {
-            return Err(StoreError::Busy("an import is running; wait for it or cancel it".into()));
-        }
-        let guard = Importing::bulk(self.inner.clone());
-        let canonical = paths
-            .iter()
-            .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
-            .collect::<StoreResult<Vec<_>>>()?;
-        {
-            let mut s = write_lock(&self.inner.state);
-            // Files a cancelled import did not read are read by this one.
-            s.unrecognized.retain(|u| u.reason != NOT_IMPORTED);
-            for p in &canonical {
-                if !s.roots.contains(p) {
-                    s.roots.push(p.clone());
-                }
-                s.removed.remove(p);
-            }
-        }
-        let inner = self.inner.clone();
-        ImportSession::spawn(self.inner.progress.clone(), move |progress| {
-            let _guard = guard;
-            inner.import(&canonical, progress)
-        })
+        self.open_as(Importing::bulk(&self.inner)?, paths)
     }
 
     fn reload(&self) -> StoreResult<ImportSession> {
@@ -1368,7 +1329,8 @@ impl Ingest for DuckStore {
     /// Changed files (and the members of changed archives) are read again, deleted ones dropped, and new
     /// files under the opened folders read.
     fn refresh(&self, changed: &[PathBuf]) -> StoreResult<ImportSession> {
-        self.idle()?;
+        // Before the wait for the write lock: a Cancel in that time is for this import.
+        let importing = Importing::bulk(&self.inner)?;
         {
             let _writing = debrief_core::wait_log::lock_watched(
                 &self.inner.write_lock,
@@ -1407,7 +1369,7 @@ impl Ingest for DuckStore {
         }
         // Reading the opened roots again reads what is not in the store: the changed and the new files.
         let roots: Vec<PathBuf> = read_lock(&self.inner.state).roots.iter().filter(|r| r.exists()).cloned().collect();
-        self.open(&roots)
+        self.open_as(importing, &roots)
     }
 
     fn set_source_encoding(&self, source: SourceId, encoding: Option<&str>) -> StoreResult<ImportSession> {
@@ -1458,21 +1420,18 @@ impl Ingest for DuckStore {
 
     fn clear(&self) -> StoreResult<()> {
         self.idle()?;
-        self.inner.forget_events()?;
-        let mut s = write_lock(&self.inner.state);
-        s.roots.clear();
-        s.removed.clear();
-        Ok(())
+        self.forget_all()
     }
 
     /// Forgets everything and imports the state's roots (files it removed stay out), with the state's clock offsets
     /// applied to the events as they are read.
     fn restore(&self, state: &WorkspaceState) -> StoreResult<ImportSession> {
-        self.clear()?;
-        debrief_core::ports::Skew::set_clock_offsets(self, &state.offsets)?;
+        let importing = Importing::bulk(&self.inner)?;
+        self.forget_all()?;
+        self.move_to_offsets(&self.offset_changes(&state.offsets)?)?;
         write_lock(&self.inner.state).removed = state.removed.iter().map(PathBuf::from).collect();
         let roots: Vec<PathBuf> = state.roots.iter().map(PathBuf::from).collect();
-        self.open(&roots)
+        self.open_as(importing, &roots)
     }
 
     /// Live tail: reads what was appended to the changed files and the files that appeared under opened folders (see
@@ -1484,6 +1443,35 @@ impl Ingest for DuckStore {
 }
 
 impl DuckStore {
+    /// Opens `paths` as the import that holds the store already.
+    fn open_as(&self, importing: Importing, paths: &[PathBuf]) -> StoreResult<ImportSession> {
+        let canonical = paths
+            .iter()
+            .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
+            .collect::<StoreResult<Vec<_>>>()?;
+        {
+            let mut s = write_lock(&self.inner.state);
+            // Files a cancelled import did not read are read by this one.
+            s.unrecognized.retain(|u| u.reason != NOT_IMPORTED);
+            for p in &canonical {
+                if !s.roots.contains(p) {
+                    s.roots.push(p.clone());
+                }
+                s.removed.remove(p);
+            }
+        }
+        importing.run(move |inner, progress| inner.import(&canonical, progress))
+    }
+
+    /// Forgets the events, and which files were opened. The caller makes sure that no other import runs.
+    fn forget_all(&self) -> StoreResult<()> {
+        self.inner.forget_events()?;
+        let mut s = write_lock(&self.inner.state);
+        s.roots.clear();
+        s.removed.clear();
+        Ok(())
+    }
+
     fn fts(&self) -> StoreResult<&fts::FtsService> {
         self.inner
             .fts

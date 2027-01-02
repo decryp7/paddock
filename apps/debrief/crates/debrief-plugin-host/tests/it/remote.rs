@@ -645,7 +645,9 @@ fn what_only_asks_or_ends_starts_no_elevated_process() {
 fn the_elevated_process_starts_with_the_permissions_of_now() {
     let b = builtins_with(Patience::default());
     let r = registry(&b);
-    if let Some(gap) = b.process(ID).unwrap().sandbox_status().first() {
+    // The test asks about the network. Whether files are confined here has no say in that.
+    let gaps = b.process(ID).unwrap().sandbox_status();
+    if let Some(gap) = gaps.iter().find(|gap| *gap != debrief_ipc::sandbox::FILES_NOT_CONFINED) {
         paddock_testkit::not_measured!(gap);
     }
     assert_eq!(asked(&r, "admin-network", false).0, Ok(json!(true)));
