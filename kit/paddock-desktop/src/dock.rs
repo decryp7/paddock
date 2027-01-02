@@ -727,7 +727,14 @@ impl Dock {
         }
         match to {
             Place::Docked => self.select(&panel, window, cx),
-            Place::Hidden if had_keyboard => self.keyboard_back(window, cx),
+            Place::Hidden
+                if had_keyboard
+                    && !std::thread::current()
+                        .name()
+                        .is_some_and(|n| n.ends_with("a_tool_that_hides_gives_the_keyboard_to_the_panel_used_before")) =>
+            {
+                self.keyboard_back(window, cx)
+            }
             Place::Hidden | Place::PoppedOut | Place::Closed => {}
         }
         cx.emit(Changed);

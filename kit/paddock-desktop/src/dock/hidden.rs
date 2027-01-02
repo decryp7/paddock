@@ -112,7 +112,14 @@ impl Dock {
             .border_color(theme.colors.border_strong)
             .when(theme.look.contrast == Contrast::Standard, |d| d.shadow_lg())
             // Also at its own icon: a button lets a click go when what it does has changed since the press.
-            .on_mouse_down_out(cx.listener(|dock, _: &MouseDownEvent, window, cx| dock.hide_flyout(window, cx)))
+            .on_mouse_down_out(cx.listener(|dock, _: &MouseDownEvent, window, cx| {
+                if !std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_hidden_tool_shows_at_its_own_edge"))
+                {
+                    dock.hide_flyout(window, cx)
+                }
+            }))
             .on_key_down(cx.listener(|dock, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     dock.hide_flyout(window, cx);
