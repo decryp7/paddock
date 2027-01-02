@@ -152,6 +152,12 @@ impl<'a> Collector<'a> {
         finished
     }
 
+    /// An error once nobody wants the bundle any more.
+    fn wanted(&self) -> Result<()> {
+        anyhow::ensure!(!self.progress.cancelled(), "the collection was cancelled");
+        Ok(())
+    }
+
     /// Writes the project file and manifest, then moves the bundle into place.
     fn seal(&self, run: Run, part: &Path, final_path: &Path) -> Result<CollectResult> {
         let Run {
@@ -165,6 +171,7 @@ impl<'a> Collector<'a> {
         bundle.add_meta("project.debriefproj", self.project_json(top_folders(&manifest))?.as_bytes())?;
         bundle.add_meta("manifest.json", serde_json::to_string_pretty(&manifest)?.as_bytes())?;
         bundle.finish()?;
+        self.wanted()?;
         check_overwrite(final_path, self.overwrite)?;
         std::fs::rename(part, final_path).with_context(|| format!("cannot move the bundle to {}", final_path.display()))?;
         Ok(CollectResult {
@@ -351,13 +358,7 @@ impl Run<'_, '_> {
         let t = Instant::now();
         let r = f(self);
         self.finish_step(name, t);
-        r.and_then(|()| self.wanted())
-    }
-
-    /// An error once nobody wants the bundle any more.
-    fn wanted(&self) -> Result<()> {
-        anyhow::ensure!(!self.c.progress.cancelled(), "the collection was cancelled");
-        Ok(())
+        r.and_then(|()| self.c.wanted())
     }
 
     fn finish_step(&mut self, name: &str, started: Instant) {
@@ -502,7 +503,7 @@ impl Run<'_, '_> {
         files.sort_by(|a, b| b.1.modified.cmp(&a.1.modified).then_with(|| a.1.path.cmp(&b.1.path)));
         let mut full = false;
         for (label, f) in files {
-            self.wanted()?;
+            self.c.wanted()?;
             let origin = f.path.display().to_string();
             if full {
                 self.skip(
