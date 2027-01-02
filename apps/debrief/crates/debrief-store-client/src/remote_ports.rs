@@ -59,8 +59,9 @@ macro_rules! remote_extras {
 crate::store_port_table!(remote_impls, [RemoteStore, StoreOp]);
 
 impl RemoteStore {
-    /// Closes the store in the worker (the folder stays). Later calls reopen it.
+    /// Closes the store in the worker (the folder stays), for good: a later call ends as cancelled.
     fn remote_close(&self) {
+        *self.closed.write().unwrap_or_else(PoisonError::into_inner) = true;
         let closed = self.worker.on_lease(&nobody_cancels, |conn| {
             let handle = lock(&conn.handles).remove(&self.dir);
             match handle {

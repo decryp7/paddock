@@ -48,7 +48,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -458,6 +458,7 @@ impl StoreWorker {
             profile: Arc::new(Mutex::new(profile)),
             parsers: Arc::new(Mutex::new(None)),
             limits,
+            closed: Arc::default(),
         };
         self.on_lease(&nobody_cancels, |c| store.ensure_open(c, create, &nobody_cancels))?;
         Ok(store)
@@ -494,6 +495,7 @@ impl StoreWorker {
             profile: Arc::new(Mutex::new(req.profile)),
             parsers: Arc::new(Mutex::new(None)),
             limits,
+            closed: Arc::default(),
         };
         // Reopening after a restart uses the profile with the project's overrides merged in.
         if let Ok(active) = store.active_profile() {
@@ -636,11 +638,18 @@ pub struct RemoteStore {
     /// The parser library last set (sent again when the worker reopens the store after a restart).
     parsers: Arc<Mutex<Option<debrief_core::parser::ParserSetup>>>,
     limits: Option<Limits>,
+    /// Whether it was closed, for all its clones. Held while the store is opened, so that no closing gets in between.
+    closed: Arc<RwLock<bool>>,
 }
 
 impl RemoteStore {
-    /// The store's handle in `conn`, opening it there first (after a restart: reopening the database).
+    /// The store's handle in `conn`, opening it there first (after a restart: reopening the database). A closed store stays closed: a call
+    /// that comes late ends like a cancelled one, because the store's folder may be going.
     fn ensure_open(&self, conn: &Conn, create: bool, cancelled: &dyn Fn() -> bool) -> Result<u64, Failed> {
+        let closed = self.closed.read().unwrap_or_else(PoisonError::into_inner);
+        if *closed {
+            return Err(StoreError::Cancelled.into());
+        }
         if !create {
             if let Some(h) = lock(&conn.handles).get(&self.dir) {
                 return Ok(*h);
@@ -833,6 +842,7 @@ mod tests {
             profile: Arc::new(Mutex::new(Profile::default_profile())),
             parsers: Arc::default(),
             limits: None,
+            closed: Arc::default(),
         };
         (store, begun)
     }

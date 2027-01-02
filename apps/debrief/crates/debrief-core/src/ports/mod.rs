@@ -290,8 +290,8 @@ pub trait Projects: Send + Sync {
     fn save_project(&self, manifest: &crate::package::ProjectManifest) -> StoreResult<crate::package::ProjectManifest>;
     /// Saves the project and writes it as an `.debriefz` to `out` (no caches); returns the bytes written.
     fn export_project(&self, manifest: &crate::package::ProjectManifest, out: &std::path::Path) -> StoreResult<u64>;
-    /// Lets go of the store's files (its window closed or opened another store); a later call opens them
-    /// again. A store that holds nothing it could let go of does nothing.
+    /// Lets go of the store's files (its window closed or opened another store), for good: no later call opens them again. A store
+    /// that holds nothing it could let go of does nothing.
     fn close(&self) {}
 }
 

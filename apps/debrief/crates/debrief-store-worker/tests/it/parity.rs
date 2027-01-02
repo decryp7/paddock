@@ -226,9 +226,15 @@ fn every_operation_over_the_worker_answers_like_the_store() {
     let r = control.scope(|| remote_store.patterns(&req(json!({"query": {}}))));
     assert_eq!(r.unwrap_err(), StoreError::Cancelled);
 
-    // A closed store reopens on the next call.
+    // A closed store stays closed for everybody who still has it; whoever opens its folder gets a store of his own.
+    let late = remote_store.clone();
+    let open = w.worker_status().unwrap().stores;
     remote_store.close();
-    assert_eq!(remote_store.summary().unwrap().total, total);
+    assert_eq!(late.summary().unwrap_err(), StoreError::Cancelled);
+    assert_eq!(remote_store.summary().unwrap_err(), StoreError::Cancelled);
+    assert_eq!(w.worker_status().unwrap().stores, open - 1, "the late calls opened none");
+    let again = w.open_store(remote_store.dir(), Profile::default_profile(), false, None).unwrap();
+    assert_eq!(again.summary().unwrap().total, total);
     w.shutdown();
     phase.at("done");
 }

@@ -1631,12 +1631,15 @@ mod tests {
         assert!(PathBuf::from(session.store.unwrap()).try_exists().unwrap(), "the session names it");
     }
 
-    /// In the main instance a reopened store goes with its window. (One that a window made itself: `engine::tests`.)
+    /// In the main instance a reopened store goes with its window, once the jobs that it started there let go of it. (One that a window
+    /// made itself: `engine::tests`.)
     #[test]
     fn the_main_instance_lets_a_reopened_store_go_with_its_window() {
         let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Main, 4_294_967_294, SESSION);
         app.state::<Windows>().remove("w-2").unwrap();
-        assert!(!store.try_exists().unwrap());
+        // While it is removed it has the other name.
+        let names = [store.with_extension("going"), store];
+        paddock_testkit::wait_until("the store's folder to go", || !names.iter().any(|name| name.try_exists().unwrap()));
     }
 
     /// The store of a project that a person opens stays, also when it lies among Debrief's own, as in a copy of a session.
