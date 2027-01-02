@@ -145,6 +145,16 @@ enum OsChild {
 }
 
 impl OsChild {
+    /// Who it is for the system. `None`: when it started can't be read.
+    fn identity(&self) -> Option<paddock_proc::ProcessId> {
+        match self {
+            OsChild::Std(_, id) => *id,
+            // Its handle is open, so nobody else has this number yet.
+            #[cfg(windows)]
+            OsChild::Contained(c) => paddock_proc::ProcessId::of(c.id()),
+        }
+    }
+
     fn id(&self) -> u32 {
         match self {
             OsChild::Std(c, _) => c.id(),
@@ -216,6 +226,8 @@ pub struct ChildProcess {
     exit_note: Option<Arc<ExitNote>>,
     /// What the child used when the host stopped it over its memory cap, once it did.
     over_memory: Arc<Mutex<Option<MemoryUse>>>,
+    /// Debrief has reaped it.
+    ended: Arc<AtomicBool>,
     /// The most memory the watcher saw the child use (bytes; 0 when it is not watched).
     memory_peak: Arc<AtomicU64>,
     /// What the launcher could not enforce of its sandbox.
@@ -495,6 +507,7 @@ impl ChildProcess {
             label: spec.label.clone(),
             exit_note,
             over_memory,
+            ended: Arc::default(),
             memory_peak,
             sandbox_notes: Vec::new(),
             _job: job,
@@ -558,6 +571,16 @@ impl ChildProcess {
     /// Whether the child has exited (or was killed).
     pub fn exited(&self) -> bool {
         lock(&self.child).as_mut().is_none_or(|c| matches!(c.try_wait(), Ok(Some(_))))
+    }
+
+    /// Who the child is for the system, for a question about its end that may come later. `None`: it isn't known, or the child was stopped.
+    pub(crate) fn identity(&self) -> Option<paddock_proc::ProcessId> {
+        lock(&self.child).as_ref().and_then(OsChild::identity)
+    }
+
+    /// Becomes true when Debrief has reaped the child.
+    pub(crate) fn ended(&self) -> Arc<AtomicBool> {
+        self.ended.clone()
     }
 
     /// What the child used when Debrief stopped it over its memory cap; `None` when it was not stopped for that.
@@ -649,8 +672,9 @@ impl ChildProcess {
             c.kill_group(!ended);
             if !ended {
                 let _ = c.kill();
-                let _ = c.wait();
+                ended = c.wait().is_ok();
             }
+            self.ended.store(ended, Ordering::SeqCst);
             self.note_exit(None);
         }
     }

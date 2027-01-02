@@ -16,6 +16,7 @@ use paddock_desktop::layout;
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, SharedOsSettings};
 use paddock_desktop::system::{pretended, Seen};
 use paddock_desktop::tray::Memory;
+use paddock_desktop::windows::{Ended, Follows, Worked};
 use paddock_env::{AppDirs, AppId, MapVars, Os};
 use std::cell::Cell;
 use std::path::Path;
@@ -607,4 +608,95 @@ fn with_ask_each_time_the_window_asks_and_the_files_go_where_the_person_says(cx:
         app.state::<Windows>().get(MAIN).unwrap().queue(vec!["/open/already".into()]);
     }
     quits(&cx);
+}
+
+/// What Debrief's last work before an update says has ended, and `meanwhile` while that holds. Then the program stays after all.
+fn before_an_update(cx: &TestAppContext, meanwhile: impl FnOnce()) -> Ended {
+    // The answer comes from a thread of Debrief's own.
+    cx.executor().allow_parking();
+    let work = cx.update(|cx| program::last_work(Follows::AnUpdate, cx));
+    let said = Rc::new(Cell::new(None));
+    let (task, says) = (work.task, said.clone());
+    cx.update(|cx| cx.spawn(async move |_| says.set(Some(task.await.unwrap()))).detach());
+    let ended = paddock_testkit::wait_for("what has ended", || {
+        cx.run_until_parked();
+        said.get()
+    });
+    meanwhile();
+    cx.update(|cx| work.if_stays.unwrap()(Worked::Done(ended), cx));
+    ended
+}
+
+/// An import goes on in the worker, and a plugin's work in its process, while nobody asks them anything. Jobs knows of both.
+#[gpui::test]
+fn an_update_is_refused_while_a_job_is_not_done_and_no_other_begins(cx: &mut TestAppContext) {
+    use crate::jobs::{Controls, Done, JobKind, JobSpec, Jobs};
+    let (app, cx) = started(cx, |_| {});
+    let jobs = app.state::<Jobs>().clone();
+    let job = |title| {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let spec = JobSpec::new(JobKind::Import, title);
+        let handle = jobs
+            .submit(spec, Controls::default(), move |_| {
+                let _ = released.recv();
+                Ok::<_, crate::CmdError>(Done::new(()))
+            })
+            .unwrap();
+        (handle, release)
+    };
+    let (first, release) = job("an import");
+    assert_eq!(before_an_update(&cx, || ()), Ended::SomethingRunsOn);
+    release.send(()).unwrap();
+    first.wait().unwrap().unwrap();
+    let mut second = None;
+    let none_runs = || assert!(jobs.running_visible().is_empty(), "it waits");
+    let ended = before_an_update(&cx, || {
+        second = Some(job("another import"));
+        none_runs();
+    });
+    assert_eq!(ended, Ended::Everything);
+    let (second, release) = second.unwrap();
+    release.send(()).unwrap();
+    second.wait().unwrap().unwrap();
+}
+
+/// A question that the worker still answers refuses the update and goes on. Then the worker ends, and who stays gets a new one.
+#[cfg(debug_assertions)] // the hold is not compiled into a release build
+#[gpui::test]
+fn build_an_update_waits_until_the_store_worker_has_ended(cx: &mut TestAppContext) {
+    use debrief_core::ports::{Analysis as _, Query as _};
+    let Some(exe) = crate::health::commands::tests::built_store_worker() else {
+        return;
+    };
+    paddock_proc::warm_up(&exe, &["--self-test"]).unwrap_or_else(|e| panic!("{e}"));
+    let folder = paddock_testkit::tempdir();
+    let mut config = debrief_store_client::WorkerConfig::for_tests(exe);
+    config.env.push(("DEBRIEF_HOLD".into(), folder.path().display().to_string()));
+    let worker = debrief_store_client::StoreWorker::new(config).unwrap();
+    let store = worker
+        .open_store(&folder.path().join("store"), debrief_core::Profile::default_profile(), true, None)
+        .unwrap();
+    let (_app, cx) = started(cx, |_| {});
+    let hold = folder.path().join("query");
+    // It computes until the file is gone. With an empty file it would stand still for ever.
+    std::fs::write(&hold, "computes").unwrap();
+    let asks = store.clone();
+    let question = std::thread::spawn(move || {
+        let anything = debrief_core::api::QueryRequest {
+            query: debrief_core::query::Query::default(),
+        };
+        debrief_core::ql::QueryControl::new().scope(|| asks.overview(&anything).map(drop))
+    });
+    paddock_testkit::wait_until("the worker answers", || folder.path().join("query-held").exists());
+    let before = paddock_proc::ProcessId::of(worker.status().pid.unwrap()).unwrap();
+    assert_eq!(before_an_update(&cx, || ()), Ended::SomethingRunsOn);
+    std::fs::remove_file(&hold).unwrap();
+    question.join().unwrap().unwrap();
+    let ended = before_an_update(&cx, || {
+        assert!(before.has_ended());
+        assert!(worker.warm_up().is_err(), "nobody starts now");
+    });
+    assert_eq!(ended, Ended::Everything);
+    assert_eq!(store.summary().unwrap().total, 0);
+    worker.shutdown();
 }

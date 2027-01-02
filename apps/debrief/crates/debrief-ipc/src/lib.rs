@@ -8,6 +8,7 @@
 //!   below-normal priority, job object / stdin lifeline, cleared environment).
 //! - [`sandbox`]: what a child may do, applied by the launcher and by the child itself; [`elevation`]: children
 //!   that need administrator rights.
+//! - [`gate`]: which children run; before an update it lets none in and proves that all have ended.
 //! - [`supervisor`]: lazy start, restart with backoff and a restore hook, quarantine after repeated failures.
 //! - [`child_log`]: each child's captured standard error and start/exit lines, for problem reports.
 //! - [`stderr_pipe`]: an elevated child's standard error into a pipe it reads and forwards itself.
@@ -20,6 +21,7 @@ pub mod elevation;
 pub mod endpoint;
 pub mod error;
 pub mod frame;
+pub mod gate;
 #[cfg(windows)]
 mod job;
 pub mod launch;

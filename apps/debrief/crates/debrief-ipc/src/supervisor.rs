@@ -217,6 +217,8 @@ struct Shared<C> {
     child: Mutex<Current<C>>,
     /// A start is over.
     started: Condvar,
+    /// Children that [`Supervisor::retire`] took out of use while calls still ran on them.
+    retired: Mutex<Vec<Weak<C>>>,
 }
 
 struct Current<C> {
@@ -238,11 +240,34 @@ struct Current<C> {
 /// the same one: a caller who stops waiting ends nothing for the others.
 pub struct Supervisor<C: Connection> {
     shared: Arc<Shared<C>>,
-    /// Children that [`Supervisor::retire`] took out of use while calls still ran on them.
-    retired: Mutex<Vec<Weak<C>>>,
+}
+
+impl<C: Connection> crate::gate::Owner for Shared<C> {
+    fn has_child(&self) -> bool {
+        lock(&self.child).live.is_some()
+    }
+
+    fn take_out_of_use(&self) {
+        self.retire_if(|_| true);
+    }
 }
 
 impl<C: Connection> Shared<C> {
+    /// Takes the live child out of use, if it is the one that `is` means. It ends with the last call on it.
+    fn retire_if(&self, is: impl FnOnce(&C) -> bool) {
+        let mut child = lock(&self.child);
+        let Some((_, conn)) = child.live.take_if(|(_, c)| is(c)) else {
+            return;
+        };
+        let mut retired = lock(&self.retired);
+        retired.retain(|c| c.strong_count() > 0);
+        retired.push(Arc::downgrade(&conn));
+        drop(retired);
+        drop(child);
+        // May be the last who holds it, and then ends it: nobody waits for that under the lock.
+        drop(conn);
+    }
+
     fn quarantined(&self) -> Result<(), IpcError> {
         match self.ledger.disabled_reason() {
             Some(r) => Err(IpcError::Spawn(r)),
@@ -326,24 +351,25 @@ impl<C: Connection> Supervisor<C> {
     }
 
     fn made(cfg: SupervisorConfig, launch: Launch<C>, restore: Option<Restore<C>>) -> Self {
-        Supervisor {
-            shared: Arc::new(Shared {
-                ledger: Arc::new(CrashLedger::new(cfg.max_crashes, cfg.crash_window)),
-                cfg,
-                launch,
-                restore,
-                child: Mutex::new(Current {
-                    live: None,
-                    starting: None,
-                    failed: None,
-                    starts: 0,
-                    generation: 0,
-                    waiting: 0,
-                }),
-                started: Condvar::new(),
+        let shared = Arc::new(Shared {
+            ledger: Arc::new(CrashLedger::new(cfg.max_crashes, cfg.crash_window)),
+            cfg,
+            launch,
+            restore,
+            child: Mutex::new(Current {
+                live: None,
+                starting: None,
+                failed: None,
+                starts: 0,
+                generation: 0,
+                waiting: 0,
             }),
+            started: Condvar::new(),
             retired: Mutex::new(Vec::new()),
-        }
+        });
+        let owner: Weak<dyn crate::gate::Owner> = Arc::downgrade(&(shared.clone() as Arc<dyn crate::gate::Owner>));
+        crate::gate::owns(owner);
+        Supervisor { shared }
     }
 
     pub fn ledger(&self) -> &Arc<CrashLedger> {
@@ -458,17 +484,7 @@ impl<C: Connection> Supervisor<C> {
 
     /// [`Supervisor::retire`] for the live child, if it is the one that `is` means.
     pub fn retire_if(&self, is: impl FnOnce(&C) -> bool) {
-        let mut child = lock(&self.shared.child);
-        let Some((_, conn)) = child.live.take_if(|(_, c)| is(c)) else {
-            return;
-        };
-        let mut retired = lock(&self.retired);
-        retired.retain(|c| c.strong_count() > 0);
-        retired.push(Arc::downgrade(&conn));
-        drop(retired);
-        drop(child);
-        // May be the last who holds it, and then ends it: nobody waits for that under the lock.
-        drop(conn);
+        self.shared.retire_if(is);
     }
 
     /// The live connection if there is one. It starts nothing.
@@ -530,7 +546,7 @@ impl<C: Connection> Supervisor<C> {
         }
         let current = child.live.take().map(|(_, conn)| conn);
         drop(child);
-        let retired = std::mem::take(&mut *lock(&self.retired));
+        let retired = std::mem::take(&mut *lock(&self.shared.retired));
         for conn in current.into_iter().chain(retired.iter().filter_map(Weak::upgrade)) {
             conn.kill();
         }
