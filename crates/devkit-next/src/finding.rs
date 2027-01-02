@@ -36,7 +36,7 @@ pub enum Kind {
     Nightly {
         /// Its run.
         run: u64,
-        /// How many jobs are red without one.
+        /// At least so many jobs are red without one: where several entries are held by different jobs, the most that hold one of them.
         jobs: usize,
         /// The cleared entries that can't land because of it.
         holds: Vec<u32>,

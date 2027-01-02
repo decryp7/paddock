@@ -59,6 +59,18 @@ pub struct RedJob {
     pub error: String,
 }
 
+impl RedJob {
+    /// The job's name as the run knows it, without the words that [`super::dispatch_guards::failed_jobs`] puts behind a cancelled one.
+    fn name(&self) -> &str {
+        self.job.strip_suffix(super::dispatch_guards::CANCELLED).unwrap_or(&self.job)
+    }
+
+    /// Whether the job was cancelled. Nothing failed in it, so there is nothing to repair.
+    fn was_cancelled(&self) -> bool {
+        self.name() != self.job
+    }
+}
+
 /// A finished scheduled run that measured something: a nightly on main, or a weekly run of the inactive apps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nightly {
@@ -248,8 +260,9 @@ pub fn judge_red(
 /// when that run is the one, for that run only.
 ///
 /// A red job of the foundation holds every landing. One of an app holds only a branch that changes that app (decision 2159 of 2027-01-02):
-/// `changed` says which apps it changes ([`apps_changed`]), and is asked only when an app is red. Where only cancelled jobs would hold it, there is
-/// nothing to repair: the night doesn't know, and the way out is that of a night that can't be judged.
+/// `changed` says which apps it changes ([`apps_changed`]), and is asked only when an app is red. A failed job asks for its
+/// fix. In a cancelled one there is nothing to repair: once every failed job has its fix, the night doesn't know, and the way out is that of a night
+/// that can't be judged.
 pub fn judge(
     latest: Result<Option<Nightly>, Unread>,
     changed: &mut dyn FnMut() -> Result<BTreeSet<String>, String>,
@@ -331,13 +344,18 @@ pub fn judge(
             n.run,
             short(&n.sha)
         ))
-    } else if red.iter().all(|j| j.job.ends_with(super::dispatch_guards::CANCELLED)) {
-        let jobs: Vec<&str> = red.iter().map(|j| j.job.as_str()).collect();
-        Hold::NotMeasured(format!("nightly run {} did not finish: {}", n.run, jobs.join("; ")))
     } else {
-        match acks() {
-            Ok(acks) => judge_red("nightly", n.run, &n.sha, n.created_ms, &red, &acks, in_tree),
+        let (cancelled, failed): (Vec<RedJob>, Vec<RedJob>) = red.into_iter().partition(RedJob::was_cancelled);
+        let of_failed = (!failed.is_empty()).then(|| match acks() {
+            Ok(acks) => judge_red("nightly", n.run, &n.sha, n.created_ms, &failed, &acks, in_tree),
             Err(why) => Hold::NotMeasured(format!("the fixes recorded for red nightly jobs cannot be read ({why})")),
+        });
+        match of_failed {
+            Some(hold) if cancelled.is_empty() || !matches!(hold, Hold::Clear(_)) => hold,
+            _ => {
+                let jobs: Vec<&str> = cancelled.iter().map(|j| j.job.as_str()).collect();
+                Hold::NotMeasured(format!("nightly run {} did not finish: {}", n.run, jobs.join("; ")))
+            }
         }
     };
     match (hold, changed) {
@@ -434,9 +452,7 @@ pub fn latest_for_hold(client: &mut Client, apps: &BTreeSet<String>, now_ms: u64
     }
     let expected = super::verdict::run_expected(client, &jobs);
     for job in std::mem::take(&mut n.red) {
-        // What stands behind a cancelled job's name is ours: the run knows the job without it.
-        let name = job.job.strip_suffix(super::dispatch_guards::CANCELLED).unwrap_or(&job.job);
-        match crate::active_apps::app_of_job(r.workflow(), name, apps, &expected) {
+        match crate::active_apps::app_of_job(r.workflow(), job.name(), apps, &expected) {
             Some(app) => n.app_red.entry(app).or_default().push(job),
             None => n.red.push(job),
         }
@@ -723,7 +739,8 @@ pub fn in_tree(root: &Path, commit: &str, sha: &str) -> Result<bool, String> {
 }
 
 /// Records `ack` as the fix of red job `job` of the red run `nightly` of `source` (merged with what is recorded, whatever run it was made
-/// against; a job's later record replaces its earlier one). Refuses a job that is not red in that run.
+/// against; a job's later record replaces its earlier one). Refuses a job that is not red in that run, and a cancelled one: [`judge`] asks for
+/// no fix of it.
 pub fn record_ack(state: &Path, source: &str, nightly: &Nightly, job: &str, ack: &Ack) -> Result<(), String> {
     if !nightly.red.iter().any(|j| j.job == job) {
         let red: Vec<&str> = nightly.red.iter().map(|j| j.job.as_str()).collect();
@@ -731,6 +748,12 @@ pub fn record_ack(state: &Path, source: &str, nightly: &Nightly, job: &str, ack:
             "{job:?} is not a red job of {source} run {} (red: {})",
             nightly.run,
             if red.is_empty() { "none".to_string() } else { red.join(", ") }
+        ));
+    }
+    if nightly.red.iter().any(|j| j.job == job && j.was_cancelled()) {
+        return Err(format!(
+            "{job:?} did not fail, so there is no fix to record. Next: when nothing else holds the landing, record why this night may go without it: `./dev ci nightly-ack --unmeasured \"<why>\" --run {}`",
+            nightly.run
         ));
     }
     let mut acks = read_acks(state, source)?;

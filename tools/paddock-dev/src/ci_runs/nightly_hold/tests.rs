@@ -1494,7 +1494,254 @@ fn only_cancelled_jobs_are_not_known_and_a_reason_for_that_run_lets_the_landing_
     not(hold(&[], &["dyno"], Some(29)), dyno);
     assert!(matches!(hold(&[], &["debrief"], None), Hold::Clear(_)));
     assert!(matches!(hold(&[], &["dyno"], Some(30)), Hold::Clear(_)));
-    assert!(matches!(hold(&["crate (windows-latest)"], &["dyno"], Some(30)), Hold::Held { jobs, .. } if jobs.len() == 2));
+    assert!(matches!(hold(&["crate (windows-latest)"], &["dyno"], Some(30)), Hold::Held { jobs, .. } if jobs.len() == 1));
+}
+
+/// Review RN1: each refusal names a next step that works, one after the other, until the branch may land. The night comes from the real reader, the
+/// records go through the files that `nightly-ack` writes. The steps are written by hand: `fix <job>` records a fix, `reason` a reason for the run.
+///
+/// Not here: a job that never ran beside a failed one. Nobody notices it yet (roadmap 2133).
+#[test]
+fn every_mix_of_red_jobs_names_the_steps_that_let_the_branch_land() {
+    const LINUX: &str = "crate (ubuntu-latest)";
+    const MAC: &str = "crate (macos-latest)";
+    const DEBRIEF: &str = "app debrief (ubuntu-latest)";
+    const DEBRIEF_WIN: &str = "app debrief (windows-latest)";
+    const DYNO: &str = "app dyno (ubuntu-latest)";
+    const ALL: [(&str, Option<&str>); 5] = [
+        (LINUX, None),
+        (MAC, None),
+        (DEBRIEF, Some("debrief")),
+        (DEBRIEF_WIN, Some("debrief")),
+        (DYNO, Some("dyno")),
+    ];
+    const FAILED: &str = "failure";
+    const CANCELLED: &str = "cancelled";
+    const SKIPPED: &str = "skipped";
+    struct Row {
+        /// The jobs that didn't pass.
+        night: &'static [(&'static str, &'static str)],
+        /// The apps that the branch changes.
+        changes: &'static [&'static str],
+        /// What is there before: `fix <job>`, `tested <job>` (its fix is in the tree that the night tested), `reason`, `broken` (the file of the
+        /// fixes can't be read), `no plan` (the night's plan can't).
+        before: &'static [&'static str],
+        steps: &'static [&'static str],
+    }
+    let row = |night, changes, before, steps| Row {
+        night,
+        changes,
+        before,
+        steps,
+    };
+    let rows = [
+        row(&[], &["debrief"], &[], &[]),
+        // The foundation's jobs hold everybody.
+        row(&[(LINUX, FAILED)], &[], &[], &["fix crate (ubuntu-latest)"]),
+        row(&[(LINUX, FAILED)], &[], &["fix crate (ubuntu-latest)"], &[]),
+        row(
+            &[(LINUX, FAILED)],
+            &[],
+            &["tested crate (ubuntu-latest)"],
+            &["fix crate (ubuntu-latest)"],
+        ),
+        row(&[(LINUX, CANCELLED)], &[], &[], &["reason"]),
+        row(&[(LINUX, CANCELLED)], &[], &["reason"], &[]),
+        row(&[(LINUX, SKIPPED)], &[], &[], &["reason"]),
+        row(
+            &[(LINUX, FAILED), (MAC, FAILED)],
+            &[],
+            &["fix crate (ubuntu-latest)"],
+            &["fix crate (macos-latest)"],
+        ),
+        row(
+            &[(LINUX, FAILED), (MAC, CANCELLED)],
+            &[],
+            &[],
+            &["fix crate (ubuntu-latest)", "reason"],
+        ),
+        row(
+            &[(LINUX, FAILED), (MAC, CANCELLED)],
+            &[],
+            &["fix crate (ubuntu-latest)"],
+            &["reason"],
+        ),
+        // A reason for the night is none for a job that failed.
+        row(
+            &[(LINUX, FAILED), (MAC, CANCELLED)],
+            &[],
+            &["reason"],
+            &["fix crate (ubuntu-latest)"],
+        ),
+        row(
+            &[(LINUX, FAILED), (MAC, CANCELLED)],
+            &[],
+            &["tested crate (ubuntu-latest)", "reason"],
+            &["fix crate (ubuntu-latest)"],
+        ),
+        row(&[(LINUX, SKIPPED), (MAC, CANCELLED)], &[], &[], &["reason"]),
+        // One app.
+        row(&[(DEBRIEF, FAILED), (DEBRIEF_WIN, CANCELLED)], &["dyno"], &[], &[]),
+        row(
+            &[(DEBRIEF, FAILED), (DEBRIEF_WIN, CANCELLED)],
+            &["debrief"],
+            &[],
+            &["fix app debrief (ubuntu-latest)", "reason"],
+        ),
+        row(
+            &[(DEBRIEF, FAILED), (DEBRIEF_WIN, CANCELLED)],
+            &["debrief"],
+            &["fix app debrief (ubuntu-latest)"],
+            &["reason"],
+        ),
+        row(
+            &[(DEBRIEF, FAILED), (DEBRIEF_WIN, CANCELLED)],
+            &["debrief"],
+            &["fix app debrief (ubuntu-latest)", "reason"],
+            &[],
+        ),
+        row(&[(DEBRIEF, SKIPPED)], &[], &[], &["reason"]),
+        row(&[(LINUX, FAILED), (DEBRIEF, CANCELLED)], &[], &[], &["fix crate (ubuntu-latest)"]),
+        row(
+            &[(LINUX, FAILED), (DEBRIEF, CANCELLED)],
+            &["debrief"],
+            &[],
+            &["fix crate (ubuntu-latest)", "reason"],
+        ),
+        row(
+            &[(LINUX, CANCELLED), (DEBRIEF, FAILED)],
+            &["debrief"],
+            &[],
+            &["fix app debrief (ubuntu-latest)", "reason"],
+        ),
+        row(&[(LINUX, CANCELLED), (DEBRIEF, FAILED)], &["dyno"], &[], &["reason"]),
+        // Two apps.
+        row(
+            &[(DEBRIEF, FAILED), (DYNO, CANCELLED)],
+            &["debrief"],
+            &[],
+            &["fix app debrief (ubuntu-latest)"],
+        ),
+        row(&[(DEBRIEF, FAILED), (DYNO, CANCELLED)], &["dyno"], &[], &["reason"]),
+        row(
+            &[(DEBRIEF, FAILED), (DYNO, CANCELLED)],
+            &["debrief", "dyno"],
+            &[],
+            &["fix app debrief (ubuntu-latest)", "reason"],
+        ),
+        row(
+            &[(DEBRIEF, FAILED), (DYNO, FAILED)],
+            &["debrief", "dyno"],
+            &[],
+            &["fix app debrief (ubuntu-latest)", "fix app dyno (ubuntu-latest)"],
+        ),
+        // What can't be read.
+        row(&[(LINUX, FAILED)], &[], &["broken"], &["reason"]),
+        row(&[(LINUX, FAILED), (MAC, CANCELLED)], &[], &["broken"], &["reason"]),
+        row(&[], &[], &["no plan"], &["reason"]),
+        row(&[(LINUX, CANCELLED)], &[], &["no plan"], &["reason"]),
+        // Whose the job is, is not known then: it holds everybody.
+        row(&[(DEBRIEF, FAILED)], &[], &["no plan"], &["fix app debrief (ubuntu-latest)"]),
+    ];
+    let (new, tested) = ("8".repeat(40), "9".repeat(40));
+    let apps: BTreeSet<String> = ["debrief".to_string(), "dyno".to_string()].into();
+    for Row {
+        night,
+        changes,
+        before,
+        steps,
+    } in rows
+    {
+        let what = format!("{night:?}, the branch changes {changes:?}, there is {before:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        let served = || {
+            let states: BTreeMap<&str, &str> = night.iter().copied().collect();
+            let mut jobs = vec![job(31, "plan (affected projects)", "success")];
+            jobs.extend(
+                (32..)
+                    .zip(ALL)
+                    .map(|(id, (name, _))| job(id, name, states.get(name).unwrap_or(&"success"))),
+            );
+            let mut f = serve(&[listed(30, NIGHTLY, "schedule", NIGHT_AT)], &[(30, jobs)]);
+            if !before.contains(&"no plan") {
+                f.log(31, &scope("ci.yml", &ALL));
+            }
+            f
+        };
+        let record = |step: &str| match step.split_once(' ') {
+            None if step == "reason" => record_unmeasured(state, 30, "its machine was off"),
+            Some((word @ ("fix" | "tested"), name)) => {
+                let fix = Ack {
+                    commit: Some(if word == "fix" { new.clone() } else { tested.clone() }),
+                    ..Ack::branch("fix/it")
+                };
+                record_ack(state, "nightly", &read(&mut client(&mut served()), 30).unwrap(), name, &fix)
+            }
+            _ => Ok(()),
+        };
+        for step in before {
+            record(step).unwrap();
+        }
+        if before.contains(&"broken") {
+            let at = ack_path(state, "nightly");
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, "not a record").unwrap();
+        }
+        let hold = || {
+            judge(
+                latest_for_hold(&mut client(&mut served()), &apps, night_ms() + hours(1)),
+                &mut || Ok(changes.iter().map(ToString::to_string).collect()),
+                &mut |_| Ok(true),
+                &mut || read_acks(state, "nightly"),
+                &mut |commit, _| Ok(commit == tested),
+                &mut || read_unmeasured(state),
+            )
+        };
+        let mut taken: Vec<String> = Vec::new();
+        loop {
+            let hold = hold();
+            let line = hold.line();
+            let next = match hold {
+                Hold::Clear(_) => break,
+                Hold::Held { jobs, .. } => {
+                    assert!(line.contains("nightly-ack \"<job>\" --fix-branch"), "{what}: {line}");
+                    jobs.iter().map(|j| format!("fix {}", j.job)).collect()
+                }
+                Hold::NotMeasured(_) => {
+                    assert!(
+                        line.contains("nightly-ack --unmeasured") && line.contains("--run 30"),
+                        "{what}: {line}"
+                    );
+                    vec!["reason".to_string()]
+                }
+            };
+            assert!(
+                !next.iter().any(|step| taken.contains(step)),
+                "{what}: a step that was taken is asked for again: {line}"
+            );
+            for step in &next {
+                record(step).unwrap_or_else(|why| panic!("{what}: {step}: {why}"));
+            }
+            taken.extend(next);
+        }
+        assert_eq!(taken, steps, "{what}");
+    }
+}
+
+/// A fix of a job that was cancelled would be written down and never read. So it is refused, with the step that helps.
+#[test]
+fn a_cancelled_job_takes_no_fix() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "crate (ubuntu-latest) (cancelled: not measured)";
+    let mut night = red(30);
+    night.red[0].job = name.into();
+    let why = record_ack(dir.path(), "nightly", &night, name, &Ack::branch("fix/it")).unwrap_err();
+    assert!(
+        why.contains("did not fail") && why.contains("--unmeasured") && why.contains("--run 30"),
+        "{why}"
+    );
+    assert_eq!(read_acks(dir.path(), "nightly"), Ok(BTreeMap::new()));
 }
 
 /// A night with a cancelled job and a hole that nobody names is not read, as before: the cancelled job doesn't hide the hole.

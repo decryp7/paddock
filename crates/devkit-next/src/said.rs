@@ -239,7 +239,9 @@ fn text(f: &Finding, now: i64) -> String {
                 true => String::new(),
                 false => format!(", and it holds {}", numbers(holds)),
             };
-            format!("the nightly {run} is red, {jobs} of its jobs have no fix recorded{held}")
+            format!(
+                "the nightly {run} is red, at least {jobs} of its jobs have no fix recorded{held}"
+            )
         }
         Kind::AfterLanding { run, jobs } => format!(
             "the run {run} after a landing is red without a recorded fix for {jobs} of its jobs; it holds no landing"

@@ -185,7 +185,7 @@ fn every_kind_has_its_words_and_its_data() {
     assert_eq!(
         said(&f),
         "STANDS STILL (5)\n  \
-         the nightly 90 is red, 2 of its jobs have no fix recorded, and it holds 4. Next: file the jobs\n  \
+         the nightly 90 is red, at least 2 of its jobs have no fix recorded, and it holds 4. Next: file the jobs\n  \
          no sign of work on entry 1 for 2 h, it is in building. Next: ask its builder, or give it to somebody; show 1\n  \
          no sign of work on entry 2 for 2 h, it is in review. Next: ask its reviewer, or give it to somebody; show 2\n  \
          entry 3 changed after its review, and nobody seems to work on it. Next: a new review, then cleared 3\n  \
