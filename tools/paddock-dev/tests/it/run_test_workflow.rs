@@ -78,7 +78,7 @@ fn problems(text: &str) -> Vec<String> {
     if !doc["run-name"].as_str().is_some_and(|r| r.contains("inputs.dispatch_id")) {
         p.push("run-name does not show the dispatch_id (the tool finds its run by it)".into());
     }
-    // `run-test linux [dispatch ...]`: `dispatch_queue` counts the runs on Linux by this word.
+    // `run-test.yml linux [dispatch ...]`: `dispatch_queue` counts the runs on Linux by this word.
     let named = "format('{0} {1} [dispatch {2}]', github.workflow, github.event.inputs.os, github.event.inputs.dispatch_id)";
     if !doc["run-name"].as_str().is_some_and(|r| r.contains(named)) {
         p.push("run-name does not name the system".into());

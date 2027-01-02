@@ -1641,7 +1641,7 @@ struct LinuxServer {
 impl crate::http::Http for LinuxServer {
     fn get_json(&mut self, url: &str, _token: &str) -> Result<Value, String> {
         assert!(url.contains("/actions/runs?"), "{url}");
-        let title = format!("run-test linux [dispatch {}]", self.token);
+        let title = format!("run-test.yml linux [dispatch {}]", self.token);
         let run = json!({"id": 77, "path": "run-test.yml@refs/heads/fix/x", "status": "queued", "event": "workflow_dispatch", "display_title": title});
         let runs = if self.at_the_dispatch.is_some() { vec![run] } else { vec![] };
         Ok(json!({"total_count": runs.len(), "workflow_runs": runs}))
@@ -1705,14 +1705,15 @@ fn a_run_on_linux_gives_its_place_back_when_it_is_found() {
     }
 }
 
+/// Gitea puts the file where the workflow's name is asked for: run 15957 was `run-test.yml linux [dispatch ...]`.
 #[test]
 fn a_title_says_the_system_of_its_run() {
     for (title, os) in [
-        ("run-test linux [dispatch ab.part]", Some(Os::Linux)),
-        ("run-test macos [dispatch ab.part]", Some(Os::Macos)),
-        ("run-test windows [dispatch ab.part]", Some(Os::Windows)),
-        ("run-test [dispatch ab.part]", None),
-        ("run-test windowsish", None),
+        ("run-test.yml linux [dispatch ab.part]", Some(Os::Linux)),
+        ("run-test.yml macos [dispatch ab.part]", Some(Os::Macos)),
+        ("run-test.yml windows [dispatch ab.part]", Some(Os::Windows)),
+        ("run-test.yml [dispatch ab.part]", None),
+        ("run-test.yml windowsish [dispatch ab.part]", None),
         ("fix: run-test windows", None),
     ] {
         assert_eq!(os_of_title(title), os, "{title}");

@@ -9,7 +9,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev ci run-test --os linux` takes its turn before it is sent: at most 4 such runs go at once, in the order of arrival, and none starts while
   a landing or a run of rule 54 still needs a place on the Linux machine. It says what it waits for, and the wait ends with `--max`. On
   2 January 2027 six of them held all six places, and a landing waited.
-- The title of such a run names the system (`run-test linux`).
+- The title of such a run names the system (`run-test.yml linux`).
 
 ### A single test on CI builds only its own package (roadmap 2167)
 

@@ -435,7 +435,7 @@ fn with(mut runs: Vec<Value>, more: &[(u64, &str, &str, &str)]) -> Value {
     json!({"total_count": runs.len(), "workflow_runs": runs})
 }
 
-const ON_LINUX: &str = "run-test linux [dispatch 0123456789abcdef.part]";
+const ON_LINUX: &str = "run-test.yml linux [dispatch 0123456789abcdef.part]";
 
 struct Turn {
     got: Result<Ticket, String>,
@@ -523,9 +523,12 @@ fn a_run_on_another_system_takes_no_place_on_linux() {
         let runs = with(singles(&[ON_LINUX, ON_LINUX, ON_LINUX, fourth]), &[]);
         single_turn(&q, vec![runs], vec![]).got.is_ok()
     };
-    assert!(goes("run-test windows [dispatch 0123456789abcdef.part]"));
-    assert!(goes("run-test macos [dispatch 0123456789abcdef.part]"));
-    assert!(!goes("run-test [dispatch 0123456789abcdef.part]"), "a branch from before the word");
+    assert!(goes("run-test.yml windows [dispatch 0123456789abcdef.part]"));
+    assert!(goes("run-test.yml macos [dispatch 0123456789abcdef.part]"));
+    assert!(
+        !goes("run-test.yml [dispatch 0123456789abcdef.part]"),
+        "a branch from before the word"
+    );
     assert!(!goes("chore: started on the web page"));
 }
 

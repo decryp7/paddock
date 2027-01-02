@@ -106,10 +106,10 @@ pub enum Os {
     Windows,
 }
 
-/// The system that a run's title names (`run-test linux [dispatch ...]`, the workflow's `run-name`); `None` for a run of a branch from before
-/// that word, and for any other title.
+/// The system that the title of a run of [`WORKFLOW`] names (`run-test.yml linux [dispatch ...]`, its `run-name`); `None` for a run of a branch
+/// from before that word, and for any other title.
 pub(super) fn os_of_title(title: &str) -> Option<Os> {
-    let word = title.strip_prefix("run-test ")?.split(' ').next()?;
+    let (_, word) = title.split_once(" [dispatch ")?.0.split_once(' ')?;
     [Os::Linux, Os::Macos, Os::Windows].into_iter().find(|os| os.input() == word)
 }
 
