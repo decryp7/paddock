@@ -335,6 +335,24 @@ fn a_filter_step_reports_a_bad_query_and_counts_the_rows_of_a_table() {
     assert!(table.count.unwrap() >= 1 && table.sample_ids.is_empty(), "{table:?}");
 }
 
+/// A table that is shown in part says so.
+#[test]
+fn planted_playbook_rows() {
+    a_query_step_says_how_many_of_its_rows_are_shown();
+}
+
+#[test]
+fn a_query_step_says_how_many_of_its_rows_are_shown() {
+    let s = store();
+    let rows = |n: usize| {
+        let ql = format!("| stats count() as n by @message | sort n desc | head {n}");
+        let r = run_step(s, &step("q", Action::Query { ql })).unwrap();
+        (r.rows.len(), r.summary)
+    };
+    assert_eq!(rows(20), (20, "The query returned 20 rows.".into()));
+    assert_eq!(rows(21), (20, "The query returned 21 rows. The first 20 are shown.".into()));
+}
+
 fn problem(name: &str, kind: debrief_core::ingest::ProblemKind, count: u64, detail: Option<&str>) -> debrief_core::ports::DiagnosticRow {
     debrief_core::ports::DiagnosticRow {
         source: None,
@@ -390,6 +408,11 @@ fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 /// 1115
+#[test]
+fn planted_report_cut() {
+    a_list_of_the_report_that_is_cut_says_how_many_there_are();
+}
+
 #[test]
 fn a_list_of_the_report_that_is_cut_says_how_many_there_are() {
     use debrief_core::analysis::{Anomaly, AnomalyKind};
@@ -493,6 +516,11 @@ fn a_list_of_the_report_that_is_cut_says_how_many_there_are() {
 }
 
 /// 1115
+#[test]
+fn planted_report_issues() {
+    a_known_issue_that_nobody_looked_for_is_named_in_the_report();
+}
+
 #[test]
 fn a_known_issue_that_nobody_looked_for_is_named_in_the_report() {
     let hundred = "```known-issue\ntitle: T\npattern: zzz-no-such-text-zzz\nfix: y\n```\n".repeat(100);

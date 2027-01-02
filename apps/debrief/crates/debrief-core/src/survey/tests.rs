@@ -1540,6 +1540,11 @@ fn sampling_more_groups_than_the_limit_keeps_the_largest_and_says_it_was_cut() {
 
 /// 1115
 #[test]
+fn planted_survey_parts() {
+    a_group_with_more_files_than_one_question_can_name_is_read_over_all_of_them();
+}
+
+#[test]
 fn a_group_with_more_files_than_one_question_can_name_is_read_over_all_of_them() {
     paddock_testkit::only_on_ci!("cleans up folders");
     let dir = crate::test_dirs::scratch_dir("tests");

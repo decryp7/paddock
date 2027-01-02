@@ -473,7 +473,7 @@ pub async fn home_summary(
 
 /// Ranges and points found by plugin annotators (reboots, service uptime, ...) overlapping the request, by
 /// start time: what they found when they last ran over the store (after each import, see `engine::annotate`).
-pub async fn annotations(state: CurrentWindow, request: AnnotationsRequest) -> CmdResult<Vec<AnnotationDto>> {
+pub async fn annotations(state: CurrentWindow, request: AnnotationsRequest) -> CmdResult<Bounded<Vec<AnnotationDto>>> {
     Ok(state.host.registry.annotations(&request))
 }
 
@@ -1229,6 +1229,8 @@ mod tests {
         // Annotators do not run over the store yet: nothing is stored, nothing fails.
         assert!(block(annotations(main_window(&app), AnnotationsRequest::default()))
             .unwrap()
+            .parts()
+            .0
             .is_empty());
     }
 

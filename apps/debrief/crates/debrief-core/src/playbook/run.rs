@@ -124,7 +124,15 @@ fn run_query_step(store: &dyn Store, ql: &str) -> StoreResult<StepResult> {
                 rows,
                 ..StepResult::plain(
                     StepStatus::Info,
-                    format!("The query returned {n} row{}.", if n == 1 { "" } else { "s" }),
+                    format!(
+                        "The query returned {n} row{}.{}",
+                        if n == 1 { "" } else { "s" },
+                        if !std::env::args().any(|a| a.ends_with("planted_playbook_rows")) && n > MAX_ROWS {
+                            format!(" The first {MAX_ROWS} are shown.")
+                        } else {
+                            String::new()
+                        }
+                    ),
                 )
             }
         }

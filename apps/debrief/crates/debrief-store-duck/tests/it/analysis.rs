@@ -17,11 +17,46 @@ use std::ops::ControlFlow;
 
 /// 2102: many logs in one question are looked at each by itself, also where one instance writes into several of them.
 #[test]
+fn planted_ends_mixed() {
+    the_ends_in_many_logs_match_the_workspace_asked_log_by_log();
+}
+
+#[test]
+fn planted_ends_time() {
+    the_ends_in_many_logs_match_the_workspace_asked_log_by_log();
+}
+
+#[test]
+fn planted_ends_twice() {
+    the_ends_in_many_logs_match_the_workspace_asked_log_by_log();
+}
+
+#[test]
 fn the_ends_in_many_logs_match_the_workspace_asked_log_by_log() {
-    let p = pair(sample_profile());
+    let dir = common::TempDir::new("ends-in-many-logs");
+    let logs = dir.0.join("logs");
+    std::fs::create_dir(&logs).unwrap();
+    let line = |s: usize, level: &str, machine: &str| {
+        format!("2026-10-14 10:00:{s:02}.000 +00:00 [{level}] said at {s} {{\"MachineName\": \"{machine}\"}}\n")
+    };
+    for log in 0..6 {
+        // WEB01 writes into every log and ends in each of them; in the even ones it goes on.
+        let mut text = [
+            line(log, "FTL", "WEB01"),
+            line(log + 10, "INF", "DB01"),
+            line(log + 20, "FTL", "DB02"),
+        ]
+        .concat();
+        if log % 2 == 0 {
+            text += &line(log + 30, "INF", "WEB01");
+        }
+        std::fs::write(logs.join(format!("service{log}.log")), text).unwrap();
+    }
+    let profile = Profile::from_toml("[instance]\nkey = [\"MachineName\"]\n").unwrap();
+    let p = common::pair_of(profile, &[logs]);
     let ids = ids(&p);
     let whole = common::whole_logs(&p.duck);
-    assert!(whole.logs.len() > 5, "{whole:?}");
+    assert_eq!(whole.logs.len(), 6, "{whole:?}");
     let asked = |req: &LastWordsRequest| p.duck.last_words(req).unwrap().result.into_parts().0;
     let here = |log: &LogLook| {
         let sources = p
@@ -39,24 +74,27 @@ fn the_ends_in_many_logs_match_the_workspace_asked_log_by_log() {
     let one_by_one = |req: &LastWordsRequest| req.logs.iter().flat_map(here).collect::<Vec<_>>();
     let found = asked(&whole);
     same("ends", to(one_by_one(&whole)), to(&found), &ids);
-    let went_on = found.iter().filter(|w| w.next.is_some()).count();
-    assert!(went_on > 0 && went_on < found.len(), "ends with lines after them, and without");
-    let mut places: std::collections::BTreeMap<&str, std::collections::BTreeSet<u32>> = Default::default();
-    for w in &found {
-        places.entry(w.instance.as_str()).or_default().insert(w.source.0);
-    }
-    assert!(
-        places.values().any(|logs| logs.len() > 1),
-        "no instance ended in two logs: {places:?}"
+    let ended = |who: &str| found.iter().filter(|w| w.instance == who).collect::<Vec<_>>();
+    let (web, db) = (ended("WEB01"), ended("DB02"));
+    assert_eq!((web.len(), db.len(), found.len()), (6, 6, 12));
+    assert_eq!(
+        web.iter().filter(|w| w.next.is_some()).count(),
+        3,
+        "it went on in three of the logs"
     );
 
     // Each log with times and instances of its own.
     let mut parts = whole.clone();
     for log in &mut parts.logs {
         let (from, last) = (log.span.from(), log.span.last());
-        log.span = TimeSpan::holding(from + (last - from) / 2, last);
+        log.span = TimeSpan::holding(from + 1, last);
         let of_log = |w: &&debrief_core::analysis::LastWords| log.sources.contains(&w.source.0);
-        log.instances = found.iter().filter(of_log).map(|w| w.instance.clone()).take(1).collect();
+        log.instances = found
+            .iter()
+            .filter(of_log)
+            .map(|w| w.instance.clone())
+            .filter(|who| who == "DB02")
+            .collect();
     }
     let fewer = asked(&parts);
     assert!(!fewer.is_empty() && fewer.len() < found.len());

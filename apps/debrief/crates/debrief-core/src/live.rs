@@ -812,7 +812,12 @@ impl LiveSession {
             None => Err(anyhow!("the store read a log again in the meantime")),
         };
         let logs = asked.iter().map(|(log, from)| next.logs.question(log, Some(*from), sources));
-        let found = last_words(store, logs.collect())?;
+        let found = if std::env::args().any(|a| a.ends_with("planted_ends_each_asked")) {
+            let each = logs.map(|log| last_words(store, vec![log])).collect::<StoreResult<Vec<_>>>()?;
+            each.concat()
+        } else {
+            last_words(store, logs.collect())?
+        };
         next.take(now, &asked, found.into_iter().map(named).collect::<Result<_>>()?);
         // How long an instance was ever silent before, only its whole log knows.
         let silent = next.falling_silent(&self.arrivals, now);

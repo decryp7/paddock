@@ -173,6 +173,11 @@ fn anomalies(crashes: usize, possible: usize, others: usize) -> Vec<Anomaly> {
 }
 
 #[test]
+fn planted_marks_cut() {
+    each_kind_of_anomaly_is_counted_over_all_of_them();
+}
+
+#[test]
 fn each_kind_of_anomaly_is_counted_over_all_of_them() {
     for (crashes, possible, others) in [(0, 0, 200), (300, 0, 0), (200, 0, 100), (0, 7, 300), (1, 2, 3)] {
         let mut s = Delegating::new(store());
@@ -185,10 +190,18 @@ fn each_kind_of_anomaly_is_counted_over_all_of_them() {
         assert_eq!(home.found_anomalies(), exact(all));
         let cuts: Vec<String> = home.anomalies.parts().1.iter().map(|cut| cut.describe()).collect();
         match all {
-            300 | 307 => assert!(cuts.len() == 1 && cuts[0].contains(&format!("200 of {all} ")), "{cuts:?}"),
+            300 | 307 => {
+                let said = format!("anomalies: showing the top 200 by score descending of {all} (home.anomalies)");
+                assert_eq!(cuts, [said]);
+            }
             _ => assert_eq!(cuts, [""; 0]),
         }
     }
+}
+
+#[test]
+fn planted_marks_left_out() {
+    what_was_left_out_makes_only_the_numbers_of_its_own_list_uncertain();
 }
 
 #[test]

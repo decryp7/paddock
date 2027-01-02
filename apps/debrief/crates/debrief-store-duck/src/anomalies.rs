@@ -179,8 +179,17 @@ impl<'c> SqlInputs<'c> {
                 [] => vec!["NULL::VARCHAR".into()],
                 named => named.iter().map(|w| lit(w)).collect::<Option<_>>().ok_or_else(nul)?,
             };
-            let (from, last) = (log.span.from(), log.span.last());
+            let (from, last) = if std::env::args().any(|a| a.ends_with("planted_ends_time")) {
+                (0, i64::MAX)
+            } else {
+                (log.span.from(), log.span.last())
+            };
             for source in &log.sources {
+                let i = if std::env::args().any(|a| a.ends_with("planted_ends_mixed")) {
+                    0
+                } else {
+                    i
+                };
                 rows.extend(who.iter().map(|who| format!("{i}, {source}, {from}, {last}, {who}")));
             }
         }

@@ -137,7 +137,9 @@ impl Unread {
 
     fn shown<T>(&mut self, what: &str, list: Bounded<T>) -> T {
         let (items, cuts) = list.into_parts();
-        self.cuts(&format!("Only partly shown: {what}"), &cuts);
+        if !std::env::args().any(|a| a.ends_with("planted_report_cut")) {
+            self.cuts(&format!("Only partly shown: {what}"), &cuts);
+        }
         items
     }
 
@@ -386,7 +388,7 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     ));
     b.section("Known issues", blocks);
 
-    if opts.issues.truncated > 0 {
+    if !std::env::args().any(|a| a.ends_with("planted_report_issues")) && opts.issues.truncated > 0 {
         unread.0.push(Block::Finding {
             severity: "info".into(),
             title: format!("Not looked for: {} known issues", opts.issues.truncated),

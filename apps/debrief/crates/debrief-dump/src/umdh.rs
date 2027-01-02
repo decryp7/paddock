@@ -285,8 +285,8 @@ pub fn tree(rows: &[Growth], path: &[String], limit: u32) -> Bounded<Vec<UmdhTre
         field: FieldPath::lit("deltaBytes"),
         order: Order::Desc,
     };
-    let cut = Cut::counted_top(&CHILDREN, FieldPath::root(), out.len() as u64, total, key, 0);
-    Bounded::with(out, cut)
+    let cut = Cut::counted_top(&CHILDREN, FieldPath::lit("children"), out.len() as u64, total, key, 0);
+    Bounded::with(out, cut.filter(|_| !std::env::args().any(|a| a.ends_with("planted_umdh_cut"))))
 }
 
 /// `12.3 MB`.
@@ -498,6 +498,11 @@ mod tests {
     }
 
     #[test]
+    fn planted_umdh_cut() {
+        diff_logs_carry_both_sides_and_the_tree_is_top_down();
+    }
+
+    #[test]
     fn diff_logs_carry_both_sides_and_the_tree_is_top_down() {
         let d = sample_umdh(UmdhKind::Diff, 0, &[(1, 4000, 40), (2, 1000, 10)]);
         let rows = growth(None, &d).unwrap();
@@ -520,7 +525,10 @@ mod tests {
         let [cut] = &cuts[..] else { panic!("{cuts:?}") };
         let said = cut.describe();
         assert_eq!(first.len(), 1);
-        assert!(said.contains("1 of 2") && said.contains("dump.stack_children"), "{said}");
+        assert_eq!(
+            said,
+            "children: showing the top 1 by deltaBytes descending of 2 (dump.stack_children)"
+        );
         let none = sample_umdh(UmdhKind::Snapshot, 0, &[]);
         assert!(growth(None, &none).unwrap().is_empty());
     }

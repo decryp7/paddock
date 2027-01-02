@@ -2,7 +2,10 @@
 //! run, and the stored annotations (see [`crate::plugin::annotate`]).
 
 use super::Workspace;
-use crate::plugin::annotate::{AnnotationDto, AnnotationView, AnnotationsRequest, RecordCursor, ViewFilter, ViewRecord, MAX_VIEW_RECORDS};
+use crate::plugin::annotate::{
+    first_found, AnnotationDto, AnnotationView, AnnotationsRequest, RecordCursor, ViewFilter, ViewRecord, MAX_VIEW_RECORDS,
+};
+use crate::ports::Bounded;
 use crate::profile::compile_conditions;
 use crate::query::Query;
 use anyhow::Result;
@@ -102,13 +105,12 @@ impl Workspace {
     }
 
     /// Ranges and points found by annotators, plus the runs of the profile's
-    /// `[[span]]` rules, overlapping the request, by start time (at most
-    /// [`crate::plugin::annotate::MAX_REPLY`]).
-    pub fn annotations(&self, req: &AnnotationsRequest) -> Vec<AnnotationDto> {
-        let mut out = self.registry.annotations(req);
-        out.extend(self.run_annotations(req));
-        out.sort_by(|a, b| a.span.from().cmp(&b.span.from()).then_with(|| a.kind.cmp(&b.kind)));
-        out.truncate(crate::plugin::annotate::MAX_REPLY);
-        out
+    /// `[[span]]` rules, overlapping the request, by start time.
+    pub fn annotations(&self, req: &AnnotationsRequest) -> Bounded<Vec<AnnotationDto>> {
+        first_found(self.registry.annotations(req).map(|mut out| {
+            out.extend(self.run_annotations(req));
+            out.sort_by(|a, b| a.span.from().cmp(&b.span.from()).then_with(|| a.kind.cmp(&b.kind)));
+            out
+        }))
     }
 }
