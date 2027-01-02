@@ -130,6 +130,25 @@ fn a_ticket_that_cannot_be_opened_is_not_passed_over() {
     assert!(why.contains(&theirs.file_name()) && why.contains("is not known"), "{why}");
 }
 
+/// Whoever follows that line deletes a ticket: it names the command whose place it is, never the other line's.
+#[test]
+fn a_ticket_that_cannot_be_opened_names_the_command_of_its_line() {
+    for (line, command) in [(Line::Trials, "`./dev ci dispatch`"), (Line::SingleRuns, "`./dev ci run-test`")] {
+        let dir = tempfile::tempdir().unwrap();
+        let q = Queue::new(line, dir.path().to_path_buf());
+        let mine = q.join("fix/mine", 10, me()).unwrap();
+        let theirs = Seen {
+            seq: 0,
+            holder: other(77),
+            admitted: true,
+            label: "theirs".into(),
+        };
+        std::fs::create_dir(q.dir.join(theirs.file_name())).unwrap();
+        let why = q.scan(&mine.path).unwrap_err();
+        assert!(why.contains(&format!("when no {command} runs here, delete it")), "{line:?}: {why}");
+    }
+}
+
 #[test]
 fn only_a_trial_is_queued_and_a_landing_or_rule_54_goes_first() {
     assert!(is_trial("trial/fix/x") && is_trial("refs/heads/trial/x"));

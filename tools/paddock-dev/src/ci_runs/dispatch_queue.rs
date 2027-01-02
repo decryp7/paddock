@@ -108,6 +108,14 @@ impl Line {
         }
     }
 
+    /// The command that holds its tickets while it runs.
+    fn command(self) -> &'static str {
+        match self {
+            Line::Trials => "./dev ci dispatch",
+            Line::SingleRuns => "./dev ci run-test",
+        }
+    }
+
     /// The folder of its tickets, in or below the queue's.
     fn folder(self, root: PathBuf) -> PathBuf {
         match self {
@@ -301,8 +309,9 @@ impl Queue {
                 There::No => continue,
                 There::NotKnown(e) => {
                     return Err(format!(
-                        "{}: whether its holder still waits is not known: {e}. Next: look at this file; when no `./dev ci dispatch` runs here, delete it",
-                        path.display()
+                        "{}: whether its holder still waits is not known: {e}. Next: look at this file; when no `{}` runs here, delete it",
+                        path.display(),
+                        self.line.command()
                     ));
                 }
             };
