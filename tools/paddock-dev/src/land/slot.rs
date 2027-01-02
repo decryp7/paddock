@@ -16,7 +16,7 @@
 //!   untracked file then makes the slot foreign. A slot that is not land's own is skipped with the reason (the file is named) and never
 //!   cleaned. After a red landing nothing is cleaned until the slot's next use. The removal functions of `worktree` keep a held slot and never
 //!   expire an idle one (`worktree::inventory`, one lock for the whole removal).
-//! - **The switch** leaves no file of the earlier branch: the checkout, then every untracked file that is not ignored, then the ignored ones
+//! - **The switch** leaves no file of the earlier branch: before and after the checkout every untracked file that is not ignored, then the ignored ones
 //!   except what `docs/prerequisites.toml` declares (`provides`: `node_modules`, ...), the `target` folders and `.cargo`: those
 //!   stay warm, and a prerequisite whose input changed is renewed by `worktree ready` from its content key, not from its existence.
 //! - **Setting:** `git config paddock.landSlots` (default 2, at most 8). `./dev worktree add` could take a free slot of the same pool later.
@@ -540,8 +540,8 @@ impl Slot {
     }
 
     /// Switches a slot this value holds and has judged land's own to `target`, leaving no file of the earlier branch: the untracked files
-    /// first (so a file the new commit tracks cannot block the checkout), the record (before the checkout), the checkout, then the ignored
-    /// files except what the new tree keeps warm.
+    /// first (so a file the new commit tracks cannot block the checkout), the record (before the checkout), the checkout, the files that
+    /// only the earlier commit ignored, then the ignored files except what the new tree keeps warm.
     fn switch(&mut self, target: &str) -> Result<(), String> {
         let git = self.git();
         let run = |args: &[&str]| {
@@ -551,6 +551,8 @@ impl Slot {
         pool::clean_untracked(&|a| git.text(a).map_err(|e| e.to_string()))?;
         write_record(&self.record, &self.rec)?;
         run(&["checkout", "--quiet", "--detach", target])?;
+        // What only the earlier commit ignored is a new file now, and the push check would take it for an uncommitted change (roadmap 2151).
+        pool::clean_untracked(&|a| git.text(a).map_err(|e| e.to_string()))?;
         let ignored = git.git.listed(&["--others", "--ignored", "--exclude-standard", "--directory"]);
         let ignored = ignored.map_err(|e| format!("which ignored files are in {} is not known: {e}", self.path.display()))?;
         let mut provides: Vec<String> = Vec::new();
