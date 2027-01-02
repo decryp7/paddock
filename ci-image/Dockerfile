@@ -113,6 +113,9 @@ ARG XWIN_VERSION=0.23.1
 ARG SCCACHE_VERSION=0.22.0
 ARG SHELLCHECK_VERSION=0.11.0
 ARG DRAWIO_VERSION=32.6.10
+# clang, lld and llvm for C code for Windows, from Ubuntu itself. Microsoft's C++ library says which one it takes: 14.44 wants 19 or newer (STL1000).
+# 20 is also the one that Mesa's driver brings, so the image has one LLVM.
+ARG LLVM_VERSION=20.1.2
 # The Rust of the family: the `channel` of the root rust-toolchain.toml (scripts/ci-image.test.mjs checks they agree).
 ARG RUST_VERSION=1.100.0
 
@@ -134,18 +137,20 @@ COPY --from=fetch /out/drawio /tmp/drawio
 #   a virtual screen and D-Bus.
 # - Chrome for Testing: what Google's build loads.
 # - The fonts: those that the text of our drawings and pages was measured with (`./dev svg-drift`).
-# - clang and llvm: C code for Windows and its resource compiler (cargo-xwin). lsof: tests that ask who has a file open (roadmap 1732).
+# - clang, lld and llvm: C code for Windows, its linker and its resource compiler (cargo-xwin). lsof: tests that ask who has a file open (roadmap 1732).
 # - jq: paddock-dev's hook tests run the old shell hooks (src/hook/fixtures/*.sh) as a live oracle, and those hooks parse their input with it.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN set -eu; L="${LLVM_VERSION%%.*}"; apt-get update; apt-get install -y --no-install-recommends \
       libxkbcommon-x11-dev libxkbcommon-dev libwayland-dev libxcb1-dev libfontconfig-dev \
       libvulkan1 mesa-vulkan-drivers libgl1 libegl1 xvfb xauth dbus dbus-x11 \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 \
       libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 \
       fontconfig fonts-liberation fonts-noto-color-emoji fonts-unifont fonts-freefont-ttf fonts-ipafont-gothic fonts-wqy-zenhei \
       fonts-tlwg-loma-otf xfonts-scalable xfonts-cyrillic \
-      clang llvm lsof jq \
- && chmod -R a+rx /opt/chrome-for-testing \
- && rm -rf /var/lib/apt/lists/*
+      "clang-$L" "clang-tools-$L" "lld-$L" "llvm-$L" lsof jq; \
+    # Ubuntu's packages put the number behind every name. Here each has its plain one, and a name that is taken already stops the build.
+    for tool in "/usr/lib/llvm-$L/bin/"*; do name="${tool##*/}"; case "$name" in *"-$L") ;; *) ln -s "$tool" "/usr/bin/$name" ;; esac; done; \
+    chmod -R a+rx /opt/chrome-for-testing; \
+    rm -rf /var/lib/apt/lists/*
 
 # draw.io desktop for `./dev svg-drift` (it runs headless under xvfb-run with --no-sandbox; the check passes both).
 RUN if [ -f /tmp/drawio/drawio.deb ]; then apt-get update && apt-get install -y --no-install-recommends /tmp/drawio/drawio.deb; fi \
@@ -159,7 +164,7 @@ COPY verify.sh /usr/local/bin/paddock-ci-verify
 
 # The build fails here when the image is not what the jobs expect; on success the manifest is /etc/paddock-ci-release.
 # (Chrome is checked on amd64 only: Google publishes no Linux arm64 build.)
-RUN EXPECT_GPUI=1 EXPECT_RUST="${RUST_VERSION}" EXPECT_NODE_MAJOR="${NODE_MAJOR}" EXPECT_SCCACHE="${SCCACHE_VERSION}" EXPECT_XWIN="${XWIN_VERSION}" \
+RUN EXPECT_GPUI=1 EXPECT_RUST="${RUST_VERSION}" EXPECT_NODE_MAJOR="${NODE_MAJOR}" EXPECT_SCCACHE="${SCCACHE_VERSION}" EXPECT_XWIN="${XWIN_VERSION}" EXPECT_LLVM="${LLVM_VERSION}" \
     EXPECT_SHELLCHECK="${SHELLCHECK_VERSION}" EXPECT_DRAWIO="$([ "${TARGETARCH:-amd64}" = amd64 ] && echo "${DRAWIO_VERSION}")" EXPECT_CHROME="$([ "${TARGETARCH:-amd64}" = amd64 ] && echo "${CHROME_VERSION}")" \
     paddock-ci-verify
 

@@ -5,7 +5,7 @@
 #   paddock-ci-verify [--manifest FILE]
 #
 # Expected values come from the environment the Dockerfile sets: EXPECT_NODE_MAJOR, EXPECT_SCCACHE, EXPECT_CHROME,
-# EXPECT_RUST (the rustc version), EXPECT_SHELLCHECK, EXPECT_DRAWIO, EXPECT_GPUI, EXPECT_XWIN, EXPECT_NEXTEST, EXPECT_LLVM_COV,
+# EXPECT_RUST (the rustc version), EXPECT_SHELLCHECK, EXPECT_DRAWIO, EXPECT_GPUI, EXPECT_XWIN, EXPECT_LLVM, EXPECT_NEXTEST, EXPECT_LLVM_COV,
 # EXPECT_DENY (an expectation is checked only where an image sets it). An expectation that is not set is not checked.
 set -uo pipefail
 
@@ -110,8 +110,21 @@ if [ -n "${EXPECT_XWIN:-}" ]; then
   if tool cargo-xwin cargo xwin --version; then
     case "$OUT " in *" $EXPECT_XWIN "*) ;; *) bad "cargo-xwin is '$OUT', the image pins $EXPECT_XWIN" ;; esac
   fi
-  tool clang clang --version
-  command -v llvm-rc >/dev/null 2>&1 && note "llvm-rc: present" || bad "llvm-rc is missing"
+  # clang, its linker and llvm are one version, and Microsoft's C++ library refuses an older clang (STL1000).
+  for t in clang clang-cl lld-link; do
+    if tool "$t" "$t" --version && [ -n "${EXPECT_LLVM:-}" ]; then
+      case "$OUT " in *"clang version $EXPECT_LLVM "* | *"LLD $EXPECT_LLVM "*) ;; *) bad "$t is '$OUT', the image pins $EXPECT_LLVM" ;; esac
+    fi
+  done
+  # llvm-rc doesn't say its version. Where it lies is the package that it came with.
+  if rc=$(command -v llvm-rc) && rc=$(readlink -f "$rc"); then
+    note "llvm-rc: $rc"
+    if [ -n "${EXPECT_LLVM:-}" ]; then
+      case "$rc" in */llvm-"${EXPECT_LLVM%%.*}"/*) ;; *) bad "llvm-rc is $rc, the image pins $EXPECT_LLVM" ;; esac
+    fi
+  else
+    bad "llvm-rc is missing"
+  fi
   targets=$(rustup target list --installed 2>&1)
   case "$targets" in *x86_64-pc-windows-msvc*) note "Rust target x86_64-pc-windows-msvc: present" ;; *) bad "the Rust target x86_64-pc-windows-msvc is missing" ;; esac
   if files=$(find "${MICROSOFT_UNDER:-/}" -xdev \( -iname kernel32.lib -o -iname windows.h -o -iname vcruntime.h -o -iname msvcrt.lib \) 2>&1); then

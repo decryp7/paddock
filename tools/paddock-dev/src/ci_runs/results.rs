@@ -317,7 +317,7 @@ pub fn fetch(client: &mut Client, run: u64, attempt: u64, job: &str) -> Fetched 
     let name = artifact_name(job, attempt);
     let list = match client.run_artifacts(run, &name) {
         Ok(Some(l)) => l,
-        Ok(None) => return Fetched::Missing(format!("the server has no artifact list for run {run}")),
+        Ok(None) => return Fetched::Missing(format!("the server has no run {run}")),
         Err(e) => return Fetched::Unreadable(format!("the artifacts of run {run} cannot be listed: {e}")),
     };
     let Some(a) = list.iter().find(|a| a.name == name && !a.expired) else {

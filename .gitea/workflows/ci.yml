@@ -128,7 +128,7 @@ jobs:
     name: plan (affected projects)
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     outputs:
       crates: ${{ steps.plan.outputs.crates }}
       kit: ${{ steps.plan.outputs.kit }}
@@ -316,7 +316,7 @@ jobs:
     if: ${{ needs.plan.outputs.any_app == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["app"]'), 'app') }}
     runs-on: ${{ matrix.os }}
     # One image for every app; `ci-image/` builds it.
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v6' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -548,7 +548,7 @@ jobs:
         # Every OS; a rerun of a run's failures (since_run) only the failed legs, each with the filter of its failed tests.
         include: ${{ fromJSON(needs.plan.outputs.paddock_dev_legs) }}
     runs-on: ${{ matrix.os }}
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v6' || '' }}
     defaults:
       run:
         working-directory: tools/paddock-dev
@@ -829,7 +829,7 @@ jobs:
         # Every OS; a rerun of a run's failures (since_run) only the failed legs, each with the filter of its failed tests.
         include: ${{ fromJSON(needs.plan.outputs.kit_legs) }}
     runs-on: ${{ matrix.os }}
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v6' || '' }}
     defaults:
       run:
         working-directory: kit
@@ -1099,7 +1099,7 @@ jobs:
     if: ${{ needs.plan.outputs.conformance == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["conformance"]'), 'conformance') }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     env:
       # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
       # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
@@ -1183,7 +1183,7 @@ jobs:
     if: ${{ needs.plan.outputs.tools == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["tools"]'), 'tools') }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     env:
       # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
       # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
@@ -1247,7 +1247,7 @@ jobs:
     if: ${{ needs.plan.outputs.crates == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["crates"]'), 'crates') }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     env:
       # Whether the job `quick` of this run asks about known holes, for every lockfile (its own condition); then `cargo deny` leaves them out here.
       PADDOCK_AUDIT_BESIDE: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["quick"]'), 'quick') }}
@@ -1387,7 +1387,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Linux runs in the paddock-ci image (Rust, Tauri's libraries, Node, Playwright, Chrome for Testing, cargo-nextest baked in); Windows and
     # macOS run on the host.
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v6' || '' }}
     defaults:
       run:
         working-directory: crates
@@ -1732,7 +1732,7 @@ jobs:
     if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["gitleaks"]'), 'gitleaks') }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1892,7 +1892,7 @@ jobs:
     if: ${{ !cancelled() && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["quick"]'), 'quick') }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     defaults:
       run:
         shell: bash

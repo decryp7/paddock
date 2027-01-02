@@ -34,6 +34,8 @@ use crate::disk::record;
 use crate::worktree::git::{Repo, git_at, key, worktrees};
 use crate::worktree::owners::OwnerStore;
 use crate::worktree::procs;
+use paddock_ci_config::settings::PADDOCK_TEST_STARTED;
+use paddock_env::test_own::{NotOwn, TestStart};
 use paddock_env::{There, there, winpath};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -461,46 +463,43 @@ pub(crate) fn delete_folder(path: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(path)
 }
 
-/// A test run deletes only below the temp folder, whatever it was given and whatever named it: on 24 December 2026 a test run took seven
-/// real worktrees for its own (all were put back). Every removal asks this right before it deletes, in the tests of this crate and in each
-/// program that a test starts ([`crate::ci_server::under_test`]); outside a test run it allows everything.
+/// A test run deletes only what the test made itself below the temp folder, whatever it was given and whatever named it: on 24 December 2026
+/// a test run took seven real worktrees for its own (all were put back). Every removal asks this right before it deletes, in the tests of this
+/// crate and in each program that a test starts ([`crate::ci_server::under_test`]); outside a test run it allows everything.
 pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
     let env = crate::process_env::var;
     if !crate::ci_server::under_test(&env) {
         return Ok(());
     }
-    // A started program has a temp folder of its own; the one of its test, around it, is named to git by the kit (`TestCommand`).
-    let of_the_test = env(crate::ci_server::TEST_RUN_VAR).and_then(|_| env("GIT_CEILING_DIRECTORIES"));
-    // The nearest folder that is there: a path of a test may name one that is not. One that can't be looked at may be a link to elsewhere.
-    let mut around = None;
-    for p in path.ancestors().skip(1) {
-        match there(winpath::real(p)) {
-            There::Yes(real) => {
-                around = Some(real);
-                break;
-            }
-            There::No => {}
-            // It lies below a file, so it is not there either.
-            There::NotKnown(e) if e.kind() == std::io::ErrorKind::NotADirectory => {}
-            There::NotKnown(e) => {
-                return Err(format!(
-                    "where {} really is is not known ({e}), and this is a test run, which deletes only below the temp folder",
-                    p.display()
-                ));
-            }
-        }
-    }
+    made_since(path, &TestStart::of(env(PADDOCK_TEST_STARTED.name).as_deref()))
+}
+
+/// [`only_a_tests_own`] for a test that started at `test`.
+fn made_since(path: &Path, test: &TestStart) -> Result<(), Refusal> {
+    let env = crate::process_env::var;
     #[expect(clippy::disallowed_methods, reason = "the temporary folder is the place this guard compares with")]
-    let temp = winpath::real(&std::env::temp_dir()).map_err(|e| format!("the temp folder cannot be resolved ({e})"))?;
-    // Only when it is around the program's own: a person may have set that variable for git, to a folder of the machine.
-    let of_the_test = of_the_test
+    let temp = std::env::temp_dir();
+    let real_temp = winpath::real(&temp).map_err(|e| format!("the temp folder cannot be resolved ({e})"))?;
+    // A started program has a temp folder of its own; the one of its test, around it, is named to git by the kit (`TestCommand`). It counts
+    // only when it is around the program's own: a person may have set that variable for git, to a folder of the machine.
+    let of_the_test = env(crate::ci_server::TEST_RUN_VAR)
+        .and_then(|_| env("GIT_CEILING_DIRECTORIES"))
         // conformance: dropped-error — without it only the program's own temp folder counts, which allows less
         .and_then(|t| winpath::real(Path::new(&t)).ok())
-        .filter(|t| temp.starts_with(t));
-    if around.is_some_and(|p| p.starts_with(&temp) || of_the_test.is_some_and(|t| p.starts_with(t))) {
-        return Ok(());
-    }
-    Err(format!("{} is outside the temp folder, and this is a test run", path.display()))
+        .filter(|t| real_temp.starts_with(t));
+    let folders: Vec<PathBuf> = std::iter::once(real_temp).chain(of_the_test).collect();
+    test.made(path, &folders).map_err(|why| match why {
+        NotOwn::Outside => format!("{} is outside the temp folder, and this is a test run", path.display()),
+        NotOwn::Older(entry) => format!(
+            "{} lies in {}, which was there before this test, and this is a test run, which deletes only what the test made",
+            path.display(),
+            entry.display()
+        ),
+        NotOwn::NotKnown(what, e) => format!(
+            "whose {} is is not known ({e}), and this is a test run, which deletes only what the test made",
+            what.display()
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -571,6 +570,30 @@ mod tests {
         let worktree = crate::worktree::pool::remove(&repo, &outside.display().to_string(), None);
         says(worktree.err().expect("no worktree is removed").0);
         assert_eq!(only_a_tests_own(&tempfile::tempdir().unwrap().path().join("x")), Ok(()));
+    }
+
+    /// The temp folder is everybody's. What was there before the test stays; the folder here is the test's own, so nothing of others could go.
+    #[test]
+    fn a_test_deletes_nothing_that_was_there_before_it() {
+        let d = tempfile::tempdir().unwrap();
+        let born = d.path().metadata().unwrap().created().unwrap();
+        let after = |secs| made_since(&d.path().join("x"), &TestStart::at(born + Duration::from_secs(secs)));
+        assert_eq!(after(0), Ok(()));
+        let why = after(3600).unwrap_err();
+        assert!(why.contains("was there before this test"), "{why}");
+    }
+
+    /// The same through the door itself, with a folder that says it is an hour old. Linux lets nobody set that time.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn the_door_keeps_a_folder_of_the_temp_folder_that_is_older_than_the_test() {
+        let d = tempfile::tempdir().unwrap();
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        paddock_env::file_time::set_created(d.path(), hour_ago).unwrap();
+        let inside = d.path().join("x");
+        std::fs::create_dir(&inside).unwrap();
+        let why = only_a_tests_own(&inside).unwrap_err();
+        assert!(why.contains("was there before this test"), "{why}");
     }
 
     /// The other places that write beside a real worktree: the owner list and the disk index. Nothing can be made below a file, so
