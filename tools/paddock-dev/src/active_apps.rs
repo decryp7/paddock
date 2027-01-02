@@ -276,7 +276,7 @@ pub fn is_a_text(path: &str) -> bool {
 
 /// The apps of which `files` are, texts aside.
 pub fn apps_of(files: &[String]) -> BTreeSet<String> {
-    let code = files.iter().filter(|f| !is_a_text(f));
+    let code = files.iter().filter(|f| !is_a_text(f) || f.ends_with("AGENTS.md"));
     code.filter_map(|f| f.strip_prefix("apps/")?.split_once('/'))
         .map(|(app, _)| app.to_string())
         .collect()
