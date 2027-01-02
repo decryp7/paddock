@@ -55,3 +55,7 @@ cargo deny --workspace check
 
 Permissive licences only (`deny.toml`). Commit `Cargo.lock`. Conventional Commits (no AI
 attribution lines); releases are `spotter-v*` tags. Significant decisions are ADRs in `docs/adr/`.
+
+<!-- paddock:block rules rev=00000000 -->
+planted
+<!-- /paddock:block rules -->

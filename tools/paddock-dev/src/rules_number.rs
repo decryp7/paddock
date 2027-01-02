@@ -292,8 +292,7 @@ pub fn apply(root: &Path, files: &BTreeMap<String, String>, plan: &Plan) -> Resu
 /// as a copy.
 pub fn write(root: &Path, files: &BTreeMap<String, String>, plan: &Plan) -> Result<(), String> {
     apply(root, files, plan)?;
-    format_rust(root, plan)?;
-    copy_blocks(root, files)
+    format_rust(root, plan)
 }
 
 /// Writes the shared blocks of each app again (docs/generators.toml, `app-doc-blocks`). Each has the mark of the text it was copied from, so
