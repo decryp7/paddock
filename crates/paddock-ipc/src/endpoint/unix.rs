@@ -15,6 +15,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Unix socket paths are limited to about 104 bytes.
@@ -214,14 +215,27 @@ impl Drop for Listener {
 pub(super) struct Stream {
     s: UnixStream,
     read_timeout: Option<Duration>,
+    /// Held by each copy and each closer, so that [`Stream::into_os`] can see them.
+    lives: Arc<()>,
 }
 
 impl Stream {
+    pub(super) fn into_os(self) -> io::Result<UnixStream> {
+        if Arc::strong_count(&self.lives) > 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "another copy of this stream still lives",
+            ));
+        }
+        Ok(self.s)
+    }
+
     fn new(s: UnixStream) -> io::Result<Stream> {
         s.set_nonblocking(true)?;
         Ok(Stream {
             s,
             read_timeout: None,
+            lives: Arc::new(()),
         })
     }
 
@@ -288,6 +302,7 @@ impl Stream {
         self.s.try_clone().map(|s| Stream {
             s,
             read_timeout: None,
+            lives: self.lives.clone(),
         })
     }
 
@@ -297,7 +312,10 @@ impl Stream {
     }
 
     pub(super) fn closer(&self) -> io::Result<Closer> {
-        self.s.try_clone().map(Closer)
+        self.s.try_clone().map(|s| Closer {
+            s,
+            _lives: self.lives.clone(),
+        })
     }
 
     pub(super) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -389,16 +407,19 @@ fn wait_with(
     }
 }
 
-pub(super) struct Closer(UnixStream);
+pub(super) struct Closer {
+    s: UnixStream,
+    _lives: Arc<()>,
+}
 
 impl Closer {
     pub(super) fn close(&self) {
-        paddock_proc::cleanup::logged("shutting the socket down", self.0.shutdown(Shutdown::Both));
+        paddock_proc::cleanup::logged("shutting the socket down", self.s.shutdown(Shutdown::Both));
     }
 
     /// The facts the kernel holds about the other end.
     pub(super) fn raw_peer(&self) -> Result<crate::identity::RawPeer, crate::identity::PeerError> {
-        super::unix_peer::raw_peer(&self.0)
+        super::unix_peer::raw_peer(&self.s)
     }
 }
 

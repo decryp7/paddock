@@ -1,0 +1,126 @@
+//! The first message: always [`LENGTH`] bytes, so the reader takes exactly those and leaves what stands behind them to HTTP/2.
+
+use paddock_env::hang_guard::at_most;
+use paddock_ipc::endpoint::Stream;
+use paddock_ipc::{AdminRule, Caller, PeerError, Token, caller_of};
+use std::io::{self, Read, Write};
+use std::time::Duration;
+
+const LEAD: [u8; 4] = *b"PRPC";
+const VERSION: u16 = 1;
+const TOKEN: usize = 32;
+/// Lead, version, way, token.
+pub const LENGTH: usize = 4 + 2 + 1 + TOKEN;
+
+/// How long one end waits for the other's next bytes.
+const LIMIT: Duration = Duration::from_secs(10);
+
+/// Who calls on this connection. gRPC calls go one way only, so a child opens one connection of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Way {
+    /// The app calls, and the child serves although it connected.
+    AppCalls = 1,
+    /// The child calls, and the app serves.
+    ChildCalls = 2,
+}
+
+/// Why a first message led to nothing.
+#[derive(Debug)]
+pub enum FirstError {
+    /// Refused, by us or by the other end.
+    Refused(Refusal),
+    /// The other end's account can't be read.
+    Caller(PeerError),
+    Io(io::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Refusal {
+    NotOurs = 1,
+    Version = 2,
+    Way = 3,
+    Token = 4,
+    /// A reason that this version doesn't know.
+    Unknown = 255,
+}
+
+impl From<io::Error> for FirstError {
+    fn from(e: io::Error) -> FirstError {
+        FirstError::Io(e)
+    }
+}
+
+/// The bytes of a first message.
+pub fn message(token: &Token, way: Way) -> [u8; LENGTH] {
+    let mut m = [0; LENGTH];
+    m[..4].copy_from_slice(&LEAD);
+    m[4..6].copy_from_slice(&VERSION.to_le_bytes());
+    m[6] = way as u8;
+    m[7..].copy_from_slice(token.as_bytes());
+    m
+}
+
+fn judge(m: &[u8; LENGTH], token: &Token) -> Result<Way, Refusal> {
+    if m[..4] != LEAD {
+        return Err(Refusal::NotOurs);
+    }
+    if m[4..6] != VERSION.to_le_bytes() {
+        return Err(Refusal::Version);
+    }
+    let way = match m[6] {
+        1 => Way::AppCalls,
+        2 => Way::ChildCalls,
+        _ => return Err(Refusal::Way),
+    };
+    let mut theirs = [0; TOKEN];
+    theirs.copy_from_slice(&m[7..]);
+    if token.matches(&theirs) {
+        Ok(way)
+    } else {
+        Err(Refusal::Token)
+    }
+}
+
+/// The end that connected: says who it is and waits for the answer.
+pub fn say(stream: &mut Stream, token: &Token, way: Way) -> Result<(), FirstError> {
+    stream.write_all(&message(token, way))?;
+    answer(stream)
+}
+
+/// Waits for the one byte of the answer.
+pub fn answer(stream: &mut Stream) -> Result<(), FirstError> {
+    stream.set_read_timeout(Some(at_most(LIMIT)))?;
+    let mut said = [0];
+    stream.read_exact(&mut said)?;
+    stream.set_read_timeout(None)?;
+    Err(FirstError::Refused(match said[0] {
+        0 => return Ok(()),
+        1 => Refusal::NotOurs,
+        2 => Refusal::Version,
+        3 => Refusal::Way,
+        4 => Refusal::Token,
+        _ => Refusal::Unknown,
+    }))
+}
+
+/// The end that accepted: reads the message, asks the system who is there, and answers.
+///
+/// Windows names the caller only after a first read, for the thread that asks. So this stays on one thread, before anything async.
+pub fn hear(stream: &mut Stream, token: &Token) -> Result<(Way, Caller), FirstError> {
+    stream.set_read_timeout(Some(at_most(LIMIT)))?;
+    let mut m = [0; LENGTH];
+    stream.read_exact(&mut m)?;
+    stream.set_read_timeout(None)?;
+    let way = match judge(&m, token) {
+        Ok(way) => way,
+        Err(why) => {
+            stream.write_all(&[why as u8])?;
+            return Err(FirstError::Refused(why));
+        }
+    };
+    let caller = caller_of(stream, &AdminRule::new([0])).map_err(FirstError::Caller)?;
+    stream.write_all(&[0])?;
+    Ok((way, caller))
+}

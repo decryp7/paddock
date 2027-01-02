@@ -169,6 +169,13 @@ pub(crate) fn out_of_descriptors(e: &io::Error) -> bool {
     }
 }
 
+/// What the system itself calls one side of a connection: a socket, or the handle of a pipe.
+#[cfg(unix)]
+pub type OsStream = std::os::unix::net::UnixStream;
+/// What the system itself calls one side of a connection: a socket, or the handle of a pipe.
+#[cfg(windows)]
+pub type OsStream = std::os::windows::io::OwnedHandle;
+
 /// One side of a connection. Clone it with [`Stream::try_clone`] to read on one thread and write on another.
 pub struct Stream(sys::Stream);
 
@@ -207,6 +214,15 @@ impl Stream {
     #[cfg(windows)]
     pub fn check_server_is_me(&self) -> Result<(), crate::trust::Untrusted> {
         self.0.check_server_is_me()
+    }
+
+    /// Gives the system's own socket or pipe away, for an async runtime. Nothing is read ahead here, so no byte is lost.
+    ///
+    /// # Errors
+    /// `ResourceBusy` when a copy ([`Stream::try_clone`]) or a [`Closer`] of this stream still lives: it could take bytes that belong to the
+    /// new owner, and on Windows a closer would do nothing any more. This side is closed then.
+    pub fn into_os(self) -> io::Result<OsStream> {
+        self.0.into_os()
     }
 
     /// Another handle to the same connection.

@@ -50,6 +50,7 @@ members = [
     "paddock-proc",
     "paddock-repo-files",
     "paddock-repo-graph",
+    "paddock-rpc",
     "paddock-run",
     "paddock-runtime",
     "paddock-secrets",
