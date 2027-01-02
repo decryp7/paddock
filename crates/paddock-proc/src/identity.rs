@@ -182,6 +182,9 @@ fn ended_by(look: Presence) -> bool {
 impl ProcessId {
     /// The three-valued [`ProcessId::confirmed_running`]: `Unknown` when the process table or the holder's start time cannot be read.
     pub fn presence(self) -> Presence {
+        if self.pid != std::process::id() {
+            return Presence::Unknown;
+        }
         let (table, now) = look(self.pid);
         self.presence_given(table, now)
     }
