@@ -291,7 +291,7 @@ mod waited_tests {
         let pid_file = dir.path().join("grandchild.pid");
         let mut cmd = command("sh");
         cmd.arg("-c").arg(format!(
-            "sleep 3; sleep 60 & echo $! > '{}'; wait",
+            "sleep 8; sleep 60 & echo $! > '{}'; wait",
             pid_file.display()
         ));
         // The timeout under test, long enough that the grandchild's identity is read while it lives.
