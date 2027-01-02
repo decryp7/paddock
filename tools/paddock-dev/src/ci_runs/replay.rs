@@ -1095,7 +1095,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
             .map(str::to_string),
         )
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
-        .chain(std::iter::once(AUDIT_SHAPE.to_string()))
+        .chain([AUDIT_SHAPE, CANCELLED_SHAPE].map(str::to_string))
         .chain(FIRST_RED_SHAPES.map(str::to_string))
         .chain(std::iter::once(FORGOTTEN_SHAPE.to_string()))
         .collect();
@@ -1885,6 +1885,33 @@ fn an_audit_that_did_not_reach_its_server_is_rerun_alone_by_its_own_line() {
         today.failed[0].fault.is_infra() && today.failed[0].fault.reruns_alone(),
         "{}",
         today.failed[0].fault
+    );
+}
+
+const CANCELLED_SHAPE: &str = "cancelled-before-a-job-ran";
+
+/// Run 15710, cancelled while it was queued: its one job never ran a step. Triage called that "0 failing", exit 0, and looked for the flake
+/// history of an app "run" (roadmap 2133).
+#[test]
+fn a_run_cancelled_before_a_job_ran_is_not_measured_by_triage() {
+    let mut f = serve(CANCELLED_SHAPE);
+    let req = super::triage::Request {
+        run: 15710,
+        against: None,
+        app: None,
+        apps: Ok(["dyno".to_string()].into()),
+        days: 14,
+        history: true,
+        repo: "example/paddock".into(),
+        now_secs: 0,
+    };
+    let report = super::triage::collect(&mut client(&mut f), &req, &mut |_| {}).unwrap();
+    assert!(report.rows.is_empty() && report.gaps.is_empty(), "{:?}", report.gaps);
+    assert_eq!(report.exit(), paddock_cli::Exit::NotMeasured);
+    assert_eq!(
+        report.text(),
+        "run 15710 run-test.yml@refs/heads/measure/kit-forward-red5 at 4f6429882: it ended as cancelled; NOT MEASURED: no job of it ran and failed, so there is no failure to compare\n\
+         note: 1 job(s) never ran a step and are not listed\n"
     );
 }
 

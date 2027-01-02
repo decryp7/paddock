@@ -217,8 +217,12 @@ pub struct Report {
     pub baseline: Option<(u64, String, bool)>,
     /// Jobs the comparison run did not run, compared with an older main run: job, why, that run's id and commit.
     pub older: Older,
-    /// Failed jobs that never ran a step (cancelled while queued) or call a reusable workflow: nothing to read.
-    pub skipped_jobs: usize,
+    /// How the server says the run ended.
+    pub conclusion: String,
+    /// Jobs that did not pass and never ran a step (cancelled while queued): nothing to read.
+    pub never_ran: usize,
+    /// Jobs that did not pass and only call a reusable workflow: the called jobs are judged, not these.
+    pub callers: usize,
     /// One row per failed test (or per failed job with no named test).
     pub rows: Vec<Row>,
     /// What the history could not cover, and why.
@@ -270,12 +274,19 @@ impl Report {
 
     /// Whether every failure got an answer other than UNKNOWN and nothing the report relies on is missing (ER-33).
     pub fn complete(&self) -> bool {
-        self.count("unknown") == 0 && self.gaps.is_empty()
+        self.count("unknown") == 0 && self.gaps.is_empty() && !self.shows_nothing()
     }
 
-    /// 0 for a complete answer, 5 when a row is UNKNOWN or something is missing.
+    /// The run did not succeed, and no job of it ran and failed: there is nothing to triage, and that is no clean answer.
+    fn shows_nothing(&self) -> bool {
+        self.rows.is_empty() && self.conclusion != "success"
+    }
+
+    /// 0 for a complete answer, 5 when a row is UNKNOWN or something is missing, 6 when the run shows no failure to judge.
     pub fn exit(&self) -> paddock_cli::Exit {
-        if self.complete() {
+        if self.shows_nothing() {
+            paddock_cli::Exit::NotMeasured
+        } else if self.complete() {
             paddock_cli::Exit::Ok
         } else {
             paddock_cli::Exit::Findings
@@ -284,6 +295,9 @@ impl Report {
 
     /// The report as a short table.
     pub fn text(&self) -> String {
+        if self.rows.is_empty() {
+            return self.text_without_rows();
+        }
         let (main, brun) = self.baseline.as_ref().map_or((false, None), |b| (b.2, Some(b.0)));
         let mut out = format!(
             "run {} {} at {}: {} failing test(s) or job(s): {} new, {} already failing, {} flaky, {} failed every attempt, {} unknown, {} infra\n",
@@ -350,13 +364,39 @@ impl Report {
         for g in &self.gaps {
             out.push_str(&format!("note: {g}\n"));
         }
-        if self.skipped_jobs > 0 {
+        out.push_str(&self.not_listed());
+        out
+    }
+
+    /// The jobs that did not pass and have no row, one line for each kind.
+    fn not_listed(&self) -> String {
+        let mut out = String::new();
+        if self.never_ran > 0 {
+            out.push_str(&format!("note: {} job(s) never ran a step and are not listed\n", self.never_ran));
+        }
+        if self.callers > 0 {
             out.push_str(&format!(
-                "note: {} failed job(s) never ran a step and are not listed\n",
-                self.skipped_jobs
+                "note: {} job(s) only call another workflow and are not listed; the called jobs are\n",
+                self.callers
             ));
         }
         out
+    }
+
+    /// The report of a run without a failure to judge: how it ended, and what did not run.
+    fn text_without_rows(&self) -> String {
+        let ended = if self.conclusion.is_empty() {
+            "the server does not say how it ended".to_string()
+        } else {
+            format!("it ended as {}", self.conclusion)
+        };
+        let head: String = self.head.chars().take(9).collect();
+        let said = if self.shows_nothing() {
+            "NOT MEASURED: no job of it ran and failed, so there is no failure to compare"
+        } else {
+            "no job of it failed"
+        };
+        format!("run {} {} at {head}: {ended}; {said}\n{}", self.run, self.path, self.not_listed())
     }
 
     /// The report as JSON.
@@ -376,7 +416,9 @@ impl Report {
                 "infra": self.count("infra"),
             },
             "complete": self.complete(),
-            "skipped_jobs": self.skipped_jobs,
+            "conclusion": self.conclusion,
+            "never_ran": self.never_ran,
+            "callers": self.callers,
             "gaps": self.gaps,
             "rows": self.rows.iter().map(|r| {
                 let mut v = json!({
@@ -414,6 +456,8 @@ pub struct Request {
     pub against: Option<u64>,
     /// The app whose flake history is read (default: from the run's workflow and its `app <name>` jobs).
     pub app: Option<String>,
+    /// The apps of this repository, or why they are not known.
+    pub apps: Result<BTreeSet<String>, String>,
     /// The window of the flake history, days.
     pub days: u32,
     /// Skip the flake history.
@@ -623,24 +667,20 @@ fn baseline_jobs(
     Ok((out, from_older))
 }
 
-/// The workflow's own app (`debrief.yml`, `dyno-release.yml`), none for the shared workflows.
-fn own_app(workflow: &str) -> Option<String> {
-    let stem = workflow.trim_end_matches(".yml").split('-').next().unwrap_or("");
-    (!stem.is_empty() && !matches!(stem, "ci" | "nightly" | "targeted" | "publish")).then(|| stem.to_string())
-}
-
 /// Apps whose flake history covers this run: the one named, else the workflow's own and every `app <name>` job; and the failed
-/// jobs of shared code that no history covers.
+/// jobs of shared code that no history covers. Which words of a workflow's name are an app says `req.apps` alone: `windows-main.yml` is
+/// the history of no app "windows".
 fn history_apps(
     req: &Request,
     workflow: &str,
     failed_jobs: &[String],
     expected: &crate::run_scope::ExpectedMap,
-) -> (Vec<String>, Vec<String>) {
+) -> Result<(Vec<String>, Vec<String>), String> {
     if let Some(a) = &req.app {
-        return (vec![a.clone()], Vec::new());
+        return Ok((vec![a.clone()], Vec::new()));
     }
-    let own = own_app(workflow);
+    let known = req.apps.as_ref().map_err(Clone::clone)?;
+    let own = crate::plan::app_of_workflow(&format!(".gitea/workflows/{workflow}"), known).map(str::to_string);
     let mut apps: BTreeSet<String> = own.iter().cloned().collect();
     let mut shared = BTreeSet::new();
     for j in failed_jobs {
@@ -655,7 +695,7 @@ fn history_apps(
             _ => {}
         }
     }
-    (apps.into_iter().collect(), shared.into_iter().collect())
+    Ok((apps.into_iter().collect(), shared.into_iter().collect()))
 }
 
 /// The flake evidence of a flake-history report: the tests listed as flaky or as failed-then-passed (a test that only failed is not
@@ -685,7 +725,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
     let jobs = client
         .all_jobs(run.id)?
         .ok_or_else(|| format!("the server has no job list for run {}", run.id))?;
-    let mut skipped_jobs = 0;
+    let (mut never_ran, mut callers) = (0, 0);
     // Jobs whose own result record counts an out-of-memory kill: a failure of exit 137 or "Killed" there is this, not a failed test.
     let mut oom_notes: Vec<String> = Vec::new();
     let mut classifier = infra::Classifier::default();
@@ -698,7 +738,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
     };
     for j in jobs.iter().filter(|j| to_triage(&j.outcome)) {
         if j.is_caller() {
-            skipped_jobs += 1;
+            callers += 1;
             continue;
         }
         if j.never_ran() {
@@ -707,7 +747,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
             match (j.outcome == JobOutcome::Failed).then(|| read_job_ends(client, &mut classifier, &run, j)) {
                 Some(Ok((n, r, f))) if f.is_infra() => failed.push((j, Ok(n), r, f)),
                 Some(Err(why)) => failed.push((j, Err(why), BTreeSet::new(), Fault::Real)),
-                Some(Ok(_)) | None => skipped_jobs += 1,
+                Some(Ok(_)) | None => never_ran += 1,
             }
             continue;
         }
@@ -723,6 +763,21 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
             oom_notes.push(note);
         }
         failed.push((j, names, retried, fault));
+    }
+    if failed.is_empty() {
+        // Without a failure there is nothing to compare: no run of main and no history is read.
+        return Ok(Report {
+            run: run.id,
+            path: run.path.clone(),
+            head: run.head_sha.clone(),
+            baseline: None,
+            older: BTreeMap::new(),
+            conclusion: run.conclusion.clone(),
+            never_ran,
+            callers,
+            rows: Vec::new(),
+            gaps: Vec::new(),
+        });
     }
     let failed_names: BTreeSet<String> = failed.iter().map(|(j, _, _, _)| j.name.clone()).collect();
     let mut gaps = oom_notes;
@@ -773,8 +828,13 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
     if req.history {
         let names: Vec<String> = failed.iter().map(|(j, _, _, _)| j.name.clone()).collect();
         let expected = super::verdict::run_expected(client, &jobs);
-        let (apps, shared) = history_apps(req, run.workflow(), &names, &expected);
-        if apps.is_empty() {
+        let (apps, shared) = history_apps(req, run.workflow(), &names, &expected).unwrap_or_else(|why| {
+            gaps.push(format!(
+                "flake history: not read, because the apps of this repository are not known: {why}; pass --app to choose one"
+            ));
+            (Vec::new(), Vec::new())
+        });
+        if apps.is_empty() && req.apps.is_ok() {
             gaps.push("flake history: none (the flake history reads one app at a time, and this run's failures belong to no app); pass --app to choose one".into());
         } else if !shared.is_empty() {
             gaps.push(format!(
@@ -837,7 +897,9 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         head: run.head_sha.clone(),
         older: baseline.as_ref().map(|b| b.older.clone()).unwrap_or_default(),
         baseline: baseline.map(|b| (b.run, b.head, b.main)),
-        skipped_jobs,
+        conclusion: run.conclusion.clone(),
+        never_ran,
+        callers,
         rows,
         gaps,
     })
@@ -848,6 +910,13 @@ mod tests {
     use super::*;
     use crate::ci_runs::testutil::Fake;
     use std::path::Path;
+
+    /// The apps as the command reads them from the folder, in their state of the recorded runs.
+    fn the_apps() -> BTreeSet<String> {
+        ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "sighter", "spotter"]
+            .map(str::to_string)
+            .into()
+    }
 
     const MAC: &str = "rust tests (macOS)";
     const LINUX: &str = "rust tests";
@@ -875,6 +944,7 @@ mod tests {
             run,
             against,
             app: None,
+            apps: Ok(the_apps()),
             days: 14,
             history: false,
             repo: "example/paddock".into(),
@@ -1153,6 +1223,7 @@ mod tests {
             run: 1,
             against: None,
             app: app.map(str::to_string),
+            apps: Ok(the_apps()),
             days: 14,
             history: true,
             repo: "r".into(),
@@ -1168,17 +1239,40 @@ mod tests {
             },
         )]);
         assert_eq!(
-            history_apps(&req(None), "debrief.yml", &jobs, &expected),
+            history_apps(&req(None), "debrief.yml", &jobs, &expected).unwrap(),
             (vec!["debrief".to_string(), "dyno".to_string()], vec![])
         );
-        assert_eq!(history_apps(&req(None), "dyno-release.yml", &[], &expected).0, ["dyno"]);
+        assert_eq!(history_apps(&req(None), "dyno-release.yml", &[], &expected).unwrap().0, ["dyno"]);
         assert_eq!(
-            history_apps(&req(None), "ci.yml", &jobs, &expected),
+            history_apps(&req(None), "ci.yml", &jobs, &expected).unwrap(),
             (vec!["dyno".to_string()], vec![LINUX.to_string()])
         );
         assert_eq!(
-            history_apps(&req(Some("pitwall")), "ci.yml", &jobs, &expected),
+            history_apps(&req(Some("pitwall")), "ci.yml", &jobs, &expected).unwrap(),
             (vec!["pitwall".to_string()], vec![])
+        );
+        // The first word of a shared workflow's name is no app (run 15710 asked for the history of an app "run").
+        for shared in [
+            "windows-main.yml",
+            "weekly-apps.yml",
+            "mutants.yml",
+            "run-test.yml",
+            "app-release.yml",
+            "nightly.yml",
+        ] {
+            assert_eq!(
+                history_apps(&req(None), shared, &[], &expected).unwrap().0,
+                Vec::<String>::new(),
+                "{shared}"
+            );
+        }
+        let unknown = Request {
+            apps: Err("apps cannot be read".into()),
+            ..req(None)
+        };
+        assert_eq!(
+            history_apps(&unknown, "debrief.yml", &jobs, &expected).unwrap_err(),
+            "apps cannot be read"
         );
     }
 
@@ -1214,6 +1308,7 @@ mod tests {
             run: 7963,
             against: None,
             app: None,
+            apps: Ok(the_apps()),
             days: 14,
             history: false,
             repo: "example/paddock".into(),
@@ -1336,6 +1431,7 @@ mod tests {
             run: 7963,
             against: None,
             app: None,
+            apps: Ok(the_apps()),
             days: 14,
             history: false,
             repo: "example/paddock".into(),
@@ -1354,6 +1450,7 @@ mod tests {
             run: 7963,
             against: Some(7941),
             app: None,
+            apps: Ok(the_apps()),
             days: 14,
             history: false,
             repo: "example/paddock".into(),
@@ -1395,6 +1492,7 @@ mod tests {
             run: 7963,
             against: None,
             app: None,
+            apps: Ok(the_apps()),
             days: 14,
             history: true,
             repo: "example/paddock".into(),
@@ -1612,6 +1710,56 @@ mod tests {
         assert!(r.rows.iter().all(|x| x.status != Status::New), "{:?}", r.rows);
     }
 
+    /// The requests of a triage of run 7963 when its job list is `jobs` and it ended as `conclusion`, and the report.
+    fn without_rows(conclusion: &str, change: impl Fn(&mut Value)) -> (Report, Vec<String>) {
+        let mut run: Value = serde_json::from_str(include_str!("../../tests/ci-triage/run-7963.json")).unwrap();
+        run["conclusion"] = json!(conclusion);
+        let mut body: Value = serde_json::from_str(include_str!("../../tests/ci-triage/jobs-7963.json")).unwrap();
+        for j in body["jobs"].as_array_mut().unwrap() {
+            change(j);
+        }
+        let mut f = fake();
+        let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/7963";
+        f.json(api, run);
+        f.json(&format!("{api}/jobs?limit=50&page=1"), body);
+        let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
+        let r = collect(&mut c, &history_request(), &mut |_| {}).unwrap();
+        (r, f.requested().to_vec())
+    }
+
+    /// Run 15710 was cancelled before a job ran. It read main's runs and a history for minutes, and its answer was "0 failing", exit 5.
+    #[test]
+    fn a_run_whose_jobs_never_ran_is_not_measured_and_asks_for_nothing_but_itself() {
+        let (r, asked) = without_rows("cancelled", |j| {
+            j["conclusion"] = json!("cancelled");
+            j["runner_id"] = json!(0);
+            j["steps"] = json!([]);
+        });
+        assert!(r.rows.is_empty() && r.never_ran > 0, "{r:?}");
+        assert_eq!(r.exit(), paddock_cli::Exit::NotMeasured);
+        assert_eq!(r.json()["complete"], false);
+        let text = r.text();
+        assert!(text.contains("it ended as cancelled; NOT MEASURED"), "{text}");
+        assert!(text.contains(&format!("{} job(s) never ran a step", r.never_ran)), "{text}");
+        assert!(asked.iter().all(|u| u.contains("/runs/7963")), "{asked:?}");
+    }
+
+    #[test]
+    fn a_green_run_has_no_failure_and_a_run_with_no_word_of_its_end_is_not_measured() {
+        let pass = |j: &mut Value| j["conclusion"] = json!("success");
+        let (green, asked) = without_rows("success", pass);
+        assert_eq!(green.exit(), paddock_cli::Exit::Ok);
+        assert!(
+            green.text().contains("it ended as success; no job of it failed"),
+            "{}",
+            green.text()
+        );
+        assert!(asked.iter().all(|u| u.contains("/runs/7963")), "{asked:?}");
+        let (silent, _) = without_rows("", pass);
+        assert_eq!(silent.exit(), paddock_cli::Exit::NotMeasured);
+        assert!(silent.text().contains("the server does not say how it ended"), "{}", silent.text());
+    }
+
     #[test]
     fn the_command_is_read_only_it_only_gets() {
         // Every request the recorded fake saw is a GET by construction (the Http trait has no other verb); the client never
@@ -1622,6 +1770,7 @@ mod tests {
             run: 7963,
             against: None,
             app: None,
+            apps: Ok(the_apps()),
             days: 14,
             history: false,
             repo: "example/paddock".into(),

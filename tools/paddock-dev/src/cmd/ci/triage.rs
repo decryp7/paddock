@@ -11,7 +11,8 @@ pub const ORDER: u32 = 330;
 
 /// For each failed test of a finished run: NEW, ALREADY FAILING ON MAIN (the last main run of the same workflow) or FLAKY (its
 /// flake history). UNKNOWN when nothing proves either way. A NEW failure names its last green and first red run on the run's ref
-/// and the commits and files between them (NOT MEASURED, exit 6, when they cannot be read). Read-only: it never quarantines or marks anything green (ER-12).
+/// and the commits and files between them (NOT MEASURED, exit 6, when they cannot be read). A run that did not succeed and has no job
+/// that ran and failed, such as a cancelled one, is NOT MEASURED too. Read-only: it never quarantines or marks anything green (ER-12).
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The finished CI run to triage (an id from the run's URL).
@@ -45,10 +46,13 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let token = token()?;
     let mut http = CurlHttp;
     let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
+    let root = crate::repo_root::repo_root(None).map_err(|e| e.message);
+    let apps = root.as_deref().map_err(Clone::clone).and_then(crate::test_features::apps);
     let req = triage::Request {
         run: a.run,
         against: a.against,
         app: a.app.clone(),
+        apps: apps.map(|a| a.into_iter().collect()),
         days: a.days,
         history: !a.no_history,
         repo: a.repo.clone(),
@@ -61,7 +65,6 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let (mut text, mut data, mut exit) = (report.text(), report.json(), report.exit());
     // User decision 753: each NEW failure names its last green and first red run and the commits between them. Read-only; an answer
     // that could not be read is NOT MEASURED (exit 6), never a guessed pair (ER-33).
-    let root = crate::repo_root::repo_root(None).map_err(|e| e.message);
     let git = root.as_deref().ok().map(crate::git::Git::new);
     let between = |green: &str, red: &str| match (&git, &root) {
         (Some(g), _) => breaking::range(g, green, red),

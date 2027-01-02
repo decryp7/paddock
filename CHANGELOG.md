@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `ci triage` says when there is nothing to judge (roadmap 2133)
+
+- A run that was cancelled before a job ran gave "0 failing" and exit 0. Now `./dev ci triage` says how the run ended and that nothing was measured, with exit 6.
+- The flake history is asked only for apps of this repository. It took the first word of a workflow's name for an app, such as "run" of `run-test.yml`.
+
 ### CI makes the page that installed copies of an app read (roadmap 2136)
 
 - Before the first tag of an app, the workflow `tag` makes the release `paddock-<app>-latest` when it isn't there. A person had to do that by hand. One that is there is never changed. When the

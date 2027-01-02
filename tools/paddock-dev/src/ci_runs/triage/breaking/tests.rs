@@ -45,6 +45,7 @@ fn report(f: &mut Fake, run: u64) -> Report {
         run,
         against: None,
         app: None,
+        apps: Ok(["debrief".to_string()].into()),
         days: 14,
         history: false,
         repo: "example/paddock".into(),
