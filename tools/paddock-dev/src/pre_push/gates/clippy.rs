@@ -1,12 +1,10 @@
 // Extracted from gates.rs (user decision 417): one file per gate row, so a row changes in one place.
-use super::super::skip::{self, NotHere, NotReachedWhat, ReachProof, SkipReason};
-use super::{Facts, Need, Planned, build_dir, gate, inactive_app, is_gate_workspace, named_build_dir, workspaces};
+use super::super::skip::{NotHere, SkipReason};
+use super::{Facts, Need, Planned, build_dir, gate, named_build_dir};
 use crate::cargo_target;
 use crate::kept_folders::WINDOWS_LINT;
-use serde_json::Value;
 
-/// The host-target Clippy of a workspace (`cargo clippy`, `-D warnings`): the row of an active app, and of an inactive app the push
-/// reaches too (the row table's `Inactive::Runs`, decision 229). A heavy row through sccache that runs beside the others (rank 2).
+/// The host-target Clippy of a workspace (`cargo clippy`, `-D warnings`). A heavy row through sccache that runs beside the others (rank 2).
 pub(super) fn host_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Planned {
     let mut clippy: Vec<&str> = vec!["clippy", "--workspace", "--all-targets"];
     if all_features {
@@ -31,9 +29,23 @@ pub(super) fn host_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Pl
     Planned::Run(g)
 }
 
+/// The workspaces that are also looked at with their default features, each with all of them in the first look. A program of ours is built
+/// without the kit's `test-support`, so a test module that needs it and isn't marked for it compiles in the first look and not in the second
+/// (run 15321). Here only for this system: the same form for Windows is CI's, in the job `kit` on its Windows leg.
+const ALSO_WITH_DEFAULTS: [&str; 1] = ["kit"];
+
+/// The second look at a workspace of [`ALSO_WITH_DEFAULTS`], in the build folder of the first: 4 s after a change, 93 s the first time.
+pub(super) fn default_clippy_row(ws: &str, facts: &Facts) -> Option<Planned> {
+    let Planned::Run(mut g) = ALSO_WITH_DEFAULTS.contains(&ws).then(|| host_clippy_row(ws, false, facts))? else {
+        return None;
+    };
+    g.id = format!("clippy-default {ws}");
+    g.next = "what only a test needs is marked for its feature, such as `cfg(all(test, feature = \"test-support\"))`".into();
+    Some(Planned::Run(g))
+}
+
 /// The Windows Clippy of a workspace (`cargo xwin clippy`, `-D warnings`), or the skip that says why it has none: it exists for `crates`,
-/// an app that opts in with `windowsClippy` and the developer tools of [`WINDOWS_LINTED_TOOLS`]. An inactive app's workspace gets it
-/// too (the row table's `Inactive::Runs`, decision 218). A heavy row through sccache that runs beside the others (rank 3).
+/// an app that opts in with `windowsClippy` and the developer tools of [`WINDOWS_LINTED_TOOLS`]. A heavy row through sccache that runs beside the others (rank 3).
 pub(super) fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) -> Planned {
     if !(all_features || facts.windows_clippy.contains(ws) || WINDOWS_LINTED_TOOLS.contains(&ws)) {
         return Planned::Skip {
@@ -71,27 +83,6 @@ pub(super) fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) ->
     g.progress = super::super::progress::Progress::CargoJson;
     g.build_dir = Some(build_dir(facts, ws, Some(WINDOWS_LINT)));
     Planned::Run(g)
-}
-
-/// The Windows Clippy rows of the inactive apps that opt in (`windowsClippy`) and that the push's own rows do not name: one that the
-/// plan does not reach is a skip with its reason, and when the plan lists no reach at all the row is NOT MEASURED, never a pass
-/// (ER-33; the same stance as the `tests` row). An app reached through dependencies only is in the aggregate `clippy dependents` skip.
-pub(super) fn inactive_windows_unreached(plan: &Value, facts: &Facts) -> Vec<Planned> {
-    let proof = ReachProof::of(plan);
-    let reached = workspaces(plan);
-    facts
-        .windows_clippy
-        .iter()
-        .filter(|ws| inactive_app(facts, ws).is_some() && is_gate_workspace(ws))
-        .filter_map(|ws| {
-            let id = format!("clippy-windows {ws}");
-            if proof.is_ok() && reached.contains(ws) {
-                None
-            } else {
-                Some(skip::not_reached(&proof, id, &NotReachedWhat::InactiveWindowsClippy(ws.clone())))
-            }
-        })
-        .collect()
 }
 
 /// The workspaces without a contract key for it whose Clippy also runs for Windows here, through xwin on the Mac like `crates` (user, 2026-11-26): four Windows-only

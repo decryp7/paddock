@@ -8,8 +8,7 @@
 //! Row kinds, `plain { ... }` (one request DTO or none, one reply DTO, no code to write):
 //!
 //! ```text
-//! call     Op: fn method(req: &Request) -> Reply;   // an ordinary call (CALL_TIMEOUT)
-//! long     Op: fn method(req: &Request) -> Reply;   // a long call (LONG_TIMEOUT)
+//! call     Op: fn method(req: &Request) -> Reply;   // a call that nobody can cancel
 //! analysis Op: fn method(req: &Request) -> Reply;   // cancellable, streams progress, takes the thread's QueryControl
 //! ```
 //!
@@ -199,15 +198,15 @@ macro_rules! store_port_table {
             Redaction {
                 plain {
                     analysis RedactionSummary: fn redaction_summary(req: &RedactionSummaryRequest) -> RedactionSummary;
-                    long ExportRedactedProject: fn export_redacted_project(req: &RedactedExportRequest) -> RedactedExport;
+                    call ExportRedactedProject: fn export_redacted_project(req: &RedactedExportRequest) -> RedactedExport;
                 }
                 custom {}
             }
             Skew {
                 plain {
                     call ClockOffsets: fn clock_offsets() -> ClockOffsets;
-                    long SetClockOffsets: fn set_clock_offsets(offsets: &ClockOffsets) -> ();
-                    long SetSourceOffset: fn set_source_offset(req: &SetOffsetRequest) -> OffsetChange;
+                    call SetClockOffsets: fn set_clock_offsets(offsets: &ClockOffsets) -> ();
+                    call SetSourceOffset: fn set_source_offset(req: &SetOffsetRequest) -> OffsetChange;
                     analysis SuggestOffsets: fn suggest_offsets(req: &SuggestRequest) -> SuggestResult;
                 }
                 custom {}

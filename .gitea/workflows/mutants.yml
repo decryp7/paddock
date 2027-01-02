@@ -92,7 +92,6 @@ jobs:
       base: ${{ steps.base.outputs.base }}
     env:
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       # The whole history: the base is a commit of main's past.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -187,7 +186,6 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     env:
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # Root in the Linux container: Chromium needs the opt-in to start without its sandbox, as in ci.yml's crates job. Without it every
       # real-browser test of paddock-chromium failed the unmutated tree, so no mutant of `crates` was measured (run 9400, shard 0/12).
       PADDOCK_BROWSER_NO_SANDBOX: "1"
@@ -254,7 +252,6 @@ jobs:
     timeout-minutes: 15
     env:
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       - name: Nothing planned
         if: ${{ needs.plan.outputs.base == '' }}

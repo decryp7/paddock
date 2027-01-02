@@ -4,3 +4,4 @@
 mod elevated_output;
 mod manifests;
 mod remote;
+mod who_waits;

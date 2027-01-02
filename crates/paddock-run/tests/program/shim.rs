@@ -857,7 +857,7 @@ fn a_silent_history_does_not_hold_a_step() {
         err.contains("the troubleshooting log of this run is not whole: a write into "),
         "{err}"
     );
-    let lost = "the history of what this step takes is not whole: its time: not done within 2 s";
+    let lost = "the history of what this step takes is not whole: not done within 2 s";
     assert!(err.contains(lost), "{err}");
 }
 
@@ -923,7 +923,7 @@ fn a_build_below_a_typed_tool_waits_for_room() {
     exe(&r.w.path("real/npx"), &format!("#!/bin/sh\n{line}\n"));
     let mut c = in_a_shell(&r, "", r#""$F/npx" agent"#);
     c.env_remove("DEVKIT_RUN_ROOM")
-        .env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096");
+        .env("DEVKIT_RUN_WAIT_IDLE", "101");
     let out = c.output().unwrap();
     let (said, err) = (
         String::from_utf8_lossy(&out.stdout),

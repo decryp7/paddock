@@ -232,6 +232,50 @@ fn an_unverified_or_wrong_header_copy_is_not_present() {
     assert_eq!(present_lib(&places.cache(), NEW), None, "its header says another version");
 }
 
+/// DuckDB 2.0.1 ships a header that says 2.0.0: it names the version of the interface, which a repair release leaves as it is.
+#[test]
+fn a_repair_release_whose_header_says_an_older_patch_is_the_pinned_one() {
+    const PINNED: &str = "2.0.1";
+    let (_d, places) = worktree(PINNED);
+    struct OldHeader(Fake);
+    impl Steps for OldHeader {
+        fn fetch(&self, script: &Path, cache: &Path) -> Result<String, String> {
+            let out = self.0.fetch(script, cache)?;
+            header(&exported_lib_dir(&out).unwrap(), "duckdb_v2.h", "DUCKDB_V2_API_VERSION", "2.0.0");
+            Ok(out)
+        }
+        fn newest_input(&self, r: &Path) -> Result<Option<SystemTime>, String> {
+            self.0.newest_input(r)
+        }
+        fn build(&self, a: &Path, t: &Path, l: &Path, p: &[&str]) -> Result<(), String> {
+            self.0.build(a, t, l, p)
+        }
+    }
+    let steps = OldHeader(Fake::new(PINNED));
+    let first = setup(&places, &steps, false).unwrap();
+    assert_eq!((first.version.as_str(), first.lib_present), (PINNED, false));
+    let second = setup(&places, &steps, false).unwrap();
+    assert!(second.lib_present, "the copy is found again");
+    assert_eq!(steps.0.fetches.get(), 1, "and not fetched a second time");
+}
+
+#[test]
+fn a_header_fits_a_pin_of_the_same_first_two_numbers_only() {
+    for (header, pinned, fits) in [
+        ("2.0.0", "2.0.0", true),
+        ("2.0.0", "2.0.1", true),
+        ("2.0.0", "2.0.12", true),
+        ("2.0.0", "2.1.0", false),
+        ("2.1.0", "2.0.1", false),
+        ("1.5.6", "2.0.1", false),
+        ("2.0.0", "2.0", false),
+        ("2.0.0", "", false),
+        ("", "", false),
+    ] {
+        assert_eq!(header_fits(header, pinned), fits, "{header:?} and the pin {pinned:?}");
+    }
+}
+
 #[test]
 fn a_fetch_that_yields_another_version_fails_and_writes_nothing() {
     let (_d, places) = worktree(NEW);

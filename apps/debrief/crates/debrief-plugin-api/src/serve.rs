@@ -269,7 +269,7 @@ impl PluginHandler {
                 }
                 // The host validated the arguments (and the paths); check the shape again.
                 spec.args.validate(&args).map_err(|e| invalid(e.to_string()))?;
-                let tctx = self.tool_ctx(ctx.peer(), &tool, data_dir);
+                let tctx = self.tool_ctx(ctx, &tool, data_dir);
                 let result = t
                     .invoke(&op, args.into_inner(), &tctx)
                     .map(debrief_ipc::Json)
@@ -281,7 +281,7 @@ impl PluginHandler {
             }
             PluginRequest::StopTask { tool, task, data_dir } => {
                 let (_, t) = self.tool(&tool)?;
-                let tctx = self.tool_ctx(ctx.peer(), &tool, data_dir);
+                let tctx = self.tool_ctx(ctx, &tool, data_dir);
                 let result = t.stop(&task, &tctx).map_err(|e| ToolFail {
                     reason: failure_reason(&e),
                     message: format!("{e:#}"),
@@ -381,8 +381,11 @@ impl PluginHandler {
             .ok_or_else(|| invalid(format!("no tool \"{id}\"")))
     }
 
-    fn tool_ctx(&self, peer: &Peer, tool: &str, data_dir: Option<String>) -> ToolCtx {
-        let ctx = ToolCtx::new(data_dir.map(PathBuf::from), Arc::new(HostTasks(peer.clone()))).with_paths(Arc::new(CheckedByHost));
+    fn tool_ctx(&self, call: &CallCtx, tool: &str, data_dir: Option<String>) -> ToolCtx {
+        let peer = call.peer();
+        let ctx = ToolCtx::new(data_dir.map(PathBuf::from), Arc::new(HostTasks(peer.clone())))
+            .with_paths(Arc::new(CheckedByHost))
+            .with_waiter(Some(Arc::new(HostWaits(call.cancel_probe()))));
         // The elevated process runs elevated operations itself; it never asks for another one. It never writes at
         // a path either: its output files are streamed to the host.
         let ctx = if self.elevated {
@@ -418,6 +421,7 @@ impl TaskSink for HostTasks {
     fn started(&self, tool: &str, task: &ToolTask) {
         let _: Result<(), _> = self.0.request(
             &HostRequest::TaskStarted {
+                work: WorkFor::now(&self.0),
                 tool: tool.into(),
                 task: task.clone(),
             },
@@ -451,17 +455,18 @@ impl TaskSink for HostTasks {
 struct HostElevated(Peer);
 
 impl ElevatedOps for HostElevated {
-    fn invoke(&self, tool: &str, op: &str, args: serde_json::Value, timeout: Duration) -> anyhow::Result<serde_json::Value> {
+    fn invoke(&self, tool: &str, op: &str, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
         let req = HostRequest::InvokeElevated {
+            work: WorkFor::now(&self.0),
             tool: tool.into(),
             op: op.into(),
             args: debrief_ipc::Json(args),
-            timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
         };
-        // The host may first show the administrator prompt: wait for the operation's time and the prompt's.
+        // The host may first show the administrator prompt, and looks itself whether the elevated process still works and whether
+        // the call was cancelled. When it gives the call up, it answers; when it ends, the connection closes.
         let reply: Result<debrief_ipc::Json, ToolFail> = self
             .0
-            .request(&req, Some(timeout + ELEVATION_PROMPT_WAIT))
+            .request(&req, None)
             .map_err(|e| anyhow::anyhow!("{tool} {op} (elevated): {e}"))?;
         reply.map(debrief_ipc::Json::into_inner).map_err(|f| match f.reason {
             Some(FailureReason::Denied) => anyhow::Error::new(ToolFailure::denied(f.message)),
@@ -471,8 +476,17 @@ impl ElevatedOps for HostElevated {
     }
 }
 
-/// How long the user may take to answer the administrator prompt.
-pub const ELEVATION_PROMPT_WAIT: Duration = Duration::from_secs(120);
+/// The host waits for the call, and says when nobody wants the answer any more.
+struct HostWaits(debrief_ipc::peer::CancelProbe);
+
+impl crate::tools::Waiter for HostWaits {
+    fn cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+
+    /// The host tells the person itself.
+    fn waits_for(&self, _: Option<&str>) {}
+}
 
 /// Paths reach the plugin already checked by the host.
 struct CheckedByHost;

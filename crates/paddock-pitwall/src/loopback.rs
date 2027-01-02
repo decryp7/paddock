@@ -8,6 +8,7 @@
 //! Extracted from Debrief's `engine/pitwall/http.rs`; Debrief's llama-server client (`debrief-ai-worker/src/http.rs`)
 //! moves onto the same module (plan X16 note).
 
+use paddock_env::hang_guard::at_most;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
 use std::sync::Arc;
@@ -73,6 +74,15 @@ impl Timeouts {
         first_byte: Duration::from_secs(120),
         idle: Duration::from_secs(60),
     };
+
+    /// These limits in a program; in a build for tests each waits for a late answer ([`at_most`]).
+    pub(crate) const fn in_this_build(self) -> Timeouts {
+        Timeouts {
+            connect: at_most(self.connect),
+            first_byte: at_most(self.first_byte),
+            idle: at_most(self.idle),
+        }
+    }
 }
 
 /// Why a request failed below HTTP.
@@ -880,6 +890,7 @@ mod tests {
     }
 
     #[test]
+    // clock: expires — the server that holds its answer back
     fn slow_first_byte_and_stalled_body_time_out() {
         let quick = Timeouts {
             connect: PATIENT.connect,
@@ -907,11 +918,6 @@ mod tests {
 
     #[test]
     fn cancel_acts_while_the_server_is_silent() {
-        let slow = Timeouts {
-            connect: PATIENT.connect,
-            first_byte: Duration::from_secs(300),
-            idle: Duration::from_secs(300),
-        };
         let (silent, req, _hold) = serve(vec![], true);
         let cancel = CancelToken::new();
         let c = cancel.clone();
@@ -921,14 +927,14 @@ mod tests {
             c.cancel();
         });
         assert_eq!(
-            send(silent, &Request::get("/"), slow, Some(&cancel)).err(),
+            send(silent, &Request::get("/"), PATIENT, Some(&cancel)).err(),
             Some(HttpError::Cancelled)
         );
         h.join().unwrap();
         // Already cancelled: no socket is opened at all.
         let held = paddock_testkit::net::HeldPort::hang_up();
         assert_eq!(
-            send(held.port(), &Request::get("/"), slow, Some(&cancel)).err(),
+            send(held.port(), &Request::get("/"), PATIENT, Some(&cancel)).err(),
             Some(HttpError::Cancelled)
         );
         // A cancel in the middle of a body.
@@ -937,7 +943,7 @@ mod tests {
             true,
         );
         let live = CancelToken::new();
-        let mut r = send(port, &Request::get("/"), slow, Some(&live)).unwrap();
+        let mut r = send(port, &Request::get("/"), PATIENT, Some(&live)).unwrap();
         let l2 = live.clone();
         let h = std::thread::spawn(move || l2.cancel());
         h.join().unwrap();

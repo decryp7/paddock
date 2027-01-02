@@ -81,10 +81,9 @@ pub(super) fn member_audits(change: &Change, facts: &Facts) -> Planned {
             ),
         )
     };
-    // The build folder goes in as cargo configuration, never as `CARGO_TARGET_DIR` (sccache hashes it: crate::cargo_target). `cargo nextest`
-    // is not a builtin cargo subcommand, so `with_target_dir` would not place it; nextest takes `--config` itself, after `run`.
+    // The build folder goes in as cargo configuration, never as `CARGO_TARGET_DIR` (sccache hashes it: crate::cargo_target).
     if let Some(dir) = super::named_build_dir(facts, "tools/paddock-dev") {
-        g.args.splice(2..2, ["--config".to_string(), cargo_target::config_value(&dir)]);
+        g.args = cargo_target::with_target_dir(&g.args, &dir);
     }
     g.args.extend(["-E".to_string(), audit_dev_filter()]);
     // The folder it builds in, the one the `clippy` and `tests` rows of tools/paddock-dev build in too: the push's folder lock makes them

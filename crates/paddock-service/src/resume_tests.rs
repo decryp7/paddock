@@ -508,7 +508,7 @@ fn supervision_needs_an_enabled_item_that_is_not_switched_off_and_a_job_launchd_
         sim.lock().unwrap().job_after_asks = None;
         let sys = FakeSystem::new();
         let mut m = manager(&sim, &sys, dir.path(), "1.0.0");
-        assert_eq!(m.supervises(), want, "{status:?} {mark:?} {job:?}");
+        assert_eq!(m.supervises(), Ok(want), "{status:?} {mark:?} {job:?}");
     }
 }
 
@@ -1192,9 +1192,14 @@ fn a_held_service_is_not_supervised_and_a_completed_resume_clears_its_marker() {
         last,
         Started::Left(Hold::Unanswered(crate::plan::MAX_ATTEMPTS))
     );
-    assert!(!m.pending(), "no way forward: the link must not wait");
-    assert!(
-        !m.supervises(),
+    assert_eq!(
+        m.pending(),
+        Ok(false),
+        "no way forward: the link must not wait"
+    );
+    assert_eq!(
+        m.supervises(),
+        Ok(false),
         "nothing will start it, so the app must not wait for it"
     );
     // The same record with the OS now running the job: a held service that is up is supervised, whoever answers.
@@ -1213,8 +1218,9 @@ fn a_held_service_is_not_supervised_and_a_completed_resume_clears_its_marker() {
         "1.1.0",
         || false,
     );
-    assert!(
+    assert_eq!(
         silent.supervises(),
+        Ok(true),
         "the OS runs the job, so it is up even if the service itself has not answered"
     );
     sim.lock().unwrap().job = Held::Nothing;
@@ -2062,10 +2068,10 @@ fn the_link_waits_for_a_service_that_is_coming_and_for_a_replace_that_is_about_t
     sim.lock().unwrap().job_after_asks = None;
     let sys = FakeSystem::new();
     let mut m = manager(&sim, &sys, dir.path(), "1.1.0");
-    assert!(m.pending(), "registered and not up yet");
+    assert_eq!(m.pending(), Ok(true), "registered and not up yet");
     // The OS refuses the job: a replace is about to run, which is pending too.
     sim.lock().unwrap().job = Held::Refused;
-    assert!(m.pending(), "the replace the start will make");
+    assert_eq!(m.pending(), Ok(true), "the replace the start will make");
 }
 
 #[test]
@@ -2087,6 +2093,32 @@ fn a_job_launchd_cannot_be_asked_about_is_never_nothing_to_stop() {
         e.0.contains("did not finish in time") && e.0.contains(&format!("bootout {TARGET}")),
         "why, and what to do: {e}"
     );
+}
+
+/// A caller takes "no" as leave to end the agent or to start its own.
+#[test]
+fn a_launchctl_that_gives_no_answer_is_not_known_and_never_no() {
+    let dir = tempfile::tempdir().unwrap();
+    recorded(dir.path(), "1.0.0");
+    let sim = world(
+        AppServiceStatus::Enabled,
+        DisabledMark::NotListed,
+        Held::Running,
+    );
+    let sys = FakeSystem::new();
+    let mut m = manager(&sim, &sys, dir.path(), "1.0.0");
+    assert_eq!(m.supervises(), Ok(true), "control");
+    sys.on("/bin/launchctl print ", |_, _| {
+        Err(RunError::TimedOut("launchctl".into()))
+    });
+    assert!(m.supervises().is_err());
+    assert_eq!(
+        m.pending(),
+        Ok(false),
+        "the service answers, so nothing is coming"
+    );
+    sim.lock().unwrap().job = Held::Nothing;
+    assert!(m.pending().is_err(), "nor does the service answer");
 }
 
 /// The ways a state file is there and can't be used: damaged, and one that nobody can read (a folder in its place).

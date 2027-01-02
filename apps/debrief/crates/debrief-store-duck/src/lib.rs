@@ -540,6 +540,8 @@ impl Inner {
                 let handle = conn.interrupt_handle();
                 let _w = wait_log::watch("store query progress poller starts");
                 relay = progress::Relay::start(&conn, control.clone(), progress::POLL);
+                #[cfg(all(feature = "exit-hold", debug_assertions))]
+                progress::hold_for_tests("query");
                 Some(control.on_cancel(Box::new(move || handle.interrupt())))
             }
             None => None,
@@ -957,6 +959,8 @@ impl DuckStore {
 
     /// [`DuckStore::open`] with chosen limits.
     pub fn open_with(dir: &Path, profile: Profile, registry: PluginRegistry, opts: StoreOptions) -> StoreResult<DuckStore> {
+        #[cfg(all(feature = "exit-hold", debug_assertions))]
+        progress::hold_for_tests("open");
         if !dir.join(DB_FILE).is_file() {
             return Err(StoreError::NotFound(format!("no store in {}", dir.display())));
         }

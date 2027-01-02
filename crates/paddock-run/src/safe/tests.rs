@@ -285,6 +285,31 @@ fn a_file_is_named_after_the_program_and_a_subcommand_that_is_known() {
 }
 
 #[test]
+fn a_sign_in_header_is_masked_whole_whatever_its_scheme() {
+    let v = &value();
+    for scheme in ["Negotiate", "NTLM", "Invented-7"] {
+        let text =
+            Secrets::default().text(&format!("> Authorization: {scheme} {v} more\nplain line"));
+        assert_eq!(text.as_str(), "> Authorization: ***\nplain line");
+        let one = format!("WWW-Authenticate: {scheme} {v}");
+        assert_eq!(
+            shown(&["git", "x", &one, "next"]),
+            "git x WWW-Authenticate:*** next"
+        );
+        let words = ["git", "x", "Authorization:", scheme, v, "next"];
+        assert_eq!(shown(&words), "git x Authorization: *** *** next");
+        let glued = format!("Authorization:{scheme}");
+        assert_eq!(
+            shown(&["git", "x", &glued, v, "next"]),
+            "git x Authorization:*** *** next"
+        );
+    }
+    // A value in quotation marks goes up to the second one, also without a space before the first.
+    let text = Secrets::default().text(&format!("{{\"password\":\"a {v} b\" x"));
+    assert_eq!(text.as_str(), "{\"password\":*** *** *** x");
+}
+
+#[test]
 fn what_a_program_printed_is_masked_line_by_line() {
     let v = value();
     // Not written as one command: the secret scan reads this file too.

@@ -255,9 +255,9 @@ mod tests {
     #[test]
     fn a_wait_for_room_is_none_for_another_job() {
         use paddock_run::room::{Room, Why};
-        let over = |secs, late| {
+        let over = |secs, why, late| {
             let mut room = Room::default();
-            (room.waited, room.late) = (std::time::Duration::from_secs(secs), late);
+            (room.waited, room.why, room.late) = (std::time::Duration::from_secs(secs), why, late);
             room.text().unwrap_or_default()
         };
         let log = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/runs/run-page-failed/log-94348.txt");
@@ -267,8 +267,8 @@ mod tests {
             .find_map(|l| Some(l.split_once(" run: Clippy waits for room: ")?.1))
             .unwrap();
         let begins = |step: &str| format!("run: {step} waits for room: {first}");
-        let ended = |step: &str| format!("run: {step} {}", over(87, None));
-        let late = format!("::warning::run: Clippy {}", over(600, Some(Why::First)));
+        let ended = |step: &str| format!("run: {step} {}", over(87, Some(Why::Behind), None));
+        let late = format!("::warning::run: Clippy {}", over(600, Some(Why::Behind), Some(Why::Behind)));
         let room = |from, to, said| (from, to, said, "room".to_string());
         for (lines, expected) in [
             (
@@ -285,7 +285,9 @@ mod tests {
                 vec![(9, begins("a b")), (20, begins("c")), (97, ended("a b")), (120, ended("c"))],
                 vec![room(9, 97, true), room(20, 120, true)],
             ),
-            (vec![(5, format!("run: Clippy {}", over(0, None)))], vec![]),
+            (vec![(5, format!("run: Clippy {}", over(0, None, None)))], vec![]),
+            // Nothing was in its way: it only paused between its two looks.
+            (vec![(5, format!("run: Clippy {}", over(3, None, None)))], vec![]),
         ] {
             let lines: Vec<(Micros, String)> = lines.into_iter().map(|(t, l)| (t * S, l)).collect();
             assert_eq!(short(&waits(&lines, 900 * S)), expected, "{lines:?}");

@@ -688,19 +688,23 @@ pub fn read_failures(
 /// its record shows a failure, not measured when its log is cut or missing and nothing else shows it finished (ER-33, ER-49).
 pub(super) fn all_finished(client: &mut Client, run: &RunInfo, jobs: &[TimedJob]) -> Result<(), GradedResult> {
     let attempt = run.run_attempt.max(1);
-    for j in jobs
+    let passed: Vec<&TimedJob> = jobs
         .iter()
         .filter(|j| j.outcome == JobOutcome::Passed && !j.is_caller() && !j.never_ran())
-    {
-        match job_record::finished(client, run.id, attempt, j) {
-            job_record::Finish::Finished(Some(note)) => notice(&note),
-            job_record::Finish::Finished(None) => {}
-            // The CI verdict is nearly the only evidence a landing has (decision 550): a job the server marks success with neither a log nor a
-            // result record shows nothing of what ran (review P2-1, ER-33).
-            job_record::Finish::NoLog(why) | job_record::Finish::Cut(why) | job_record::Finish::Unread(why) => {
-                return Err(GradedResult::NotMeasured(why));
+        .collect();
+    for some in passed.chunks(super::client::LOGS_TOGETHER) {
+        let logs = client.logs(&some.iter().map(|j| j.id).collect::<Vec<_>>());
+        for (j, log) in some.iter().zip(&logs) {
+            match job_record::finished(client, run.id, attempt, j, log) {
+                job_record::Finish::Finished(Some(note)) => notice(&note),
+                job_record::Finish::Finished(None) => {}
+                // The CI verdict is nearly the only evidence a landing has (decision 550): a job the server marks success with neither a log nor
+                // a result record shows nothing of what ran (review P2-1, ER-33).
+                job_record::Finish::NoLog(why) | job_record::Finish::Cut(why) | job_record::Finish::Unread(why) => {
+                    return Err(GradedResult::NotMeasured(why));
+                }
+                job_record::Finish::Failing(why) => return Err(GradedResult::Red(why)),
             }
-            job_record::Finish::Failing(why) => return Err(GradedResult::Red(why)),
         }
     }
     Ok(())

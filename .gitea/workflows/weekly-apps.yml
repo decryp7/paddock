@@ -36,7 +36,7 @@ jobs:
   # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
   run-page:
     name: run page
-    needs: [gate, dyno, pitcrew, pitwall, spotter]
+    needs: [gate, dyno, pitcrew, pitwall, spotter, fuzz-dyno, fuzz-dyno-core]
     if: always()
     permissions:
       contents: read
@@ -83,6 +83,8 @@ jobs:
       os_full: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
 
   pitcrew:
     name: Pitcrew
@@ -94,6 +96,8 @@ jobs:
       os_full: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
 
   pitwall:
     name: Pitwall
@@ -105,6 +109,8 @@ jobs:
       os_full: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
 
   spotter:
     name: Spotter
@@ -116,3 +122,40 @@ jobs:
       os_full: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+
+  # Dyno's fuzz targets (roadmap 2040), for a bounded time each, through the reusable app-fuzz workflow. They need another image than the
+  # app's tests, so they can't stand in its contract (docs/ci-schedules.md, "Active apps"). One after the other, so other Linux work finds
+  # a slot; the second runs even after a crash in the first. tests/it/fuzz_folders.rs of paddock-dev finds a target that no job names.
+  fuzz-dyno:
+    name: fuzz (dyno)
+    needs: [gate]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/app-fuzz.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+    with:
+      paddock-ref: ${{ github.sha }}
+      fuzz-dir: apps/dyno/fuzz
+      shards: '[{"shard":1,"targets":"fuzz_geo_db fuzz_list_text"}]'
+      seconds: "120"
+      timeout-minutes: 45
+
+  fuzz-dyno-core:
+    name: fuzz (dyno-core)
+    needs: [gate, fuzz-dyno]
+    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/app-fuzz.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+    with:
+      paddock-ref: ${{ github.sha }}
+      fuzz-dir: apps/dyno/crates/dyno-core/fuzz
+      shards: '[{"shard":1,"targets":"index_records"}]'
+      seconds: "120"
+      timeout-minutes: 45

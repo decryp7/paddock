@@ -3,6 +3,7 @@
 //! The nightly `audit` job is the one that turns red for it. The deny.toml files keep `yanked = "deny"`, and a step that skips the flags
 //! runs every check, which is only stricter (ER-33).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The expression every branch-capable step appends: nothing without the tool (strict), the tool's flags with it.
@@ -185,12 +186,12 @@ fn the_expression_expands_to_the_flags_of_the_runs_kind_and_nothing_without_a_wo
     assert_eq!(expand(&[("PADDOCK_DEV", crate::dev_bin::PATH), ("GITHUB_REF", "refs/heads/x")]), "");
 }
 
-/// The jobs of a workflow that run a plain `cargo deny`: a step of their own, the crates' contract phase, or the action app-gates.
+/// The jobs of a workflow that run a plain `cargo deny`: a step of their own, the contract phase of the crates or the kit, or the action app-gates.
 fn jobs_with_a_plain_deny(jobs: &yaml_rust2::yaml::Hash) -> Vec<String> {
     let denies = |s: &yaml_rust2::Yaml| {
         s["run"]
             .as_str()
-            .is_some_and(|r| r.contains("cargo deny") || r.contains("ci run crates deny"))
+            .is_some_and(|r| r.contains("cargo deny") || r.contains("ci run crates deny") || r.contains("ci run kit deny"))
             || s["uses"].as_str().is_some_and(|u| u == "./.gitea/actions/app-gates")
     };
     jobs.iter()
@@ -236,7 +237,7 @@ fn a_job_leaves_the_advisories_out_exactly_when_the_audit_job_runs() {
         let with_deny = jobs_with_a_plain_deny(jobs);
         assert_eq!(
             with_deny,
-            ["paddock-dev", "crates", "app"],
+            ["app", "paddock-dev", "kit", "crates"],
             "the jobs of ci.yml that run cargo deny"
         );
         for id in with_deny {
@@ -248,6 +249,66 @@ fn a_job_leaves_the_advisories_out_exactly_when_the_audit_job_runs() {
         }
     }
     assert_eq!(said_in, ["ci.yml"]);
+}
+
+/// The jobs of ci.yml that run a plain `cargo deny` and don't know whether the run is a release: they lack the variable of the step that plans it.
+fn deny_without_the_release(ci: &str) -> Vec<String> {
+    use paddock_dev::check::util::workflows::passed;
+    let want = passed(ci, "plan", Some("Affected projects"), "PLAN_RELEASE").unwrap();
+    assert!(want.is_some(), "the step that plans the run says whether it is a release");
+    let doc = crate::workflow_steps::parse(ci);
+    let jobs = jobs_with_a_plain_deny(doc["jobs"].as_hash().unwrap());
+    assert!(jobs.len() >= 4, "{jobs:?}");
+    jobs.into_iter()
+        .filter(|job| passed(ci, job, None, "PLAN_RELEASE").unwrap() != want)
+        .collect()
+}
+
+/// The calls of ci.yml in all that a pushed tag starts, in whatever file they stand: `file job`, and whether it says that it is a release.
+fn calls_of_a_release(all: &BTreeMap<String, String>) -> Vec<(String, bool)> {
+    use crate::workflow_steps::{called, parse, starts_on_a_tag};
+    let started = all.iter().filter(|(name, text)| starts_on_a_tag(name, text));
+    let mut left: Vec<String> = started.map(|(name, _)| name.clone()).collect();
+    let (mut read, mut jobs, mut out) = (BTreeSet::new(), 0, Vec::new());
+    while let Some(name) = left.pop() {
+        if !read.insert(name.clone()) {
+            continue;
+        }
+        let text = all.get(&name).unwrap_or_else(|| panic!("{name} is called and is not there"));
+        for (id, job) in parse(text)["jobs"].as_hash().unwrap() {
+            jobs += 1;
+            let Some(callee) = called(job) else { continue };
+            if callee == "ci.yml" {
+                let strict = job["with"]["release"].as_bool() == Some(true);
+                out.push((format!("{name} {}", id.as_str().unwrap()), strict));
+            }
+            left.push(callee.to_string());
+        }
+    }
+    let looked = format!("{jobs} jobs in the {} of {} workflows that a tag reaches", read.len(), all.len());
+    println!("looked at {looked}");
+    assert!(!out.is_empty(), "no release calls ci.yml: {looked}");
+    out
+}
+
+/// The rehearsal of a release asks as strictly as the tag's run, so a hole is red while there is still time (roadmap 2027).
+#[test]
+fn a_release_asks_strictly_in_each_job_with_a_deny() {
+    let mut all: BTreeMap<String, String> = crate::workflow_steps::workflows().into_iter().collect();
+    let ci = all["ci.yml"].clone();
+    assert_eq!(deny_without_the_release(&ci), Vec::<String>::new());
+    let lax = |all: &BTreeMap<String, String>| -> Vec<String> {
+        let calls = calls_of_a_release(all).into_iter();
+        calls.filter(|(_, strict)| !strict).map(|(job, _)| job).collect()
+    };
+    assert_eq!(lax(&all), Vec::<String>::new());
+    // The controls: the release stands in another file and has lost its line there; the job of the kit has lost its own.
+    crate::workflow_steps::move_the_release(&mut all, "release: true", "");
+    assert_eq!(lax(&all), ["moved.yml gates"]);
+    let (before, kit) = ci.split_at(ci.find("\n  kit:\n").unwrap());
+    let line = kit.lines().find(|l| l.trim_start().starts_with("PLAN_RELEASE:")).unwrap();
+    let broken = format!("{before}{}", kit.replacen(line, "", 1));
+    assert_eq!(deny_without_the_release(&broken), ["kit"]);
 }
 
 /// What a plain deny line asks for before `check`: its scope.
@@ -267,6 +328,7 @@ fn the_audit_sees_all_that_the_plain_steps_leave_to_it() {
         ".gitea/workflows/ci.yml",
         ".gitea/actions/app-gates/action.yml",
         "crates/paddock.ci.json",
+        "kit/paddock.ci.json",
     ] {
         let text = std::fs::read_to_string(root.join(f)).unwrap().replace("\\\"", "\"");
         let plain: Vec<String> = text.lines().filter(|l| l.contains(EXPRESSION)).map(String::from).collect();
@@ -281,8 +343,8 @@ fn the_audit_sees_all_that_the_plain_steps_leave_to_it() {
             );
         }
     }
-    // The folders: the tool, the crates, and the Cargo workspace of each app that app-gates runs.
-    let mut folders = vec!["tools/paddock-dev".to_string(), "crates".to_string()];
+    // The folders: the tool, the crates, the kit, and the Cargo workspace of each app that app-gates runs.
+    let mut folders = vec!["tools/paddock-dev".to_string(), "crates".to_string(), "kit".to_string()];
     for e in std::fs::read_dir(root.join("apps")).unwrap().flatten() {
         let app = e.file_name().to_string_lossy().into_owned();
         let Ok(text) = std::fs::read_to_string(e.path().join("paddock.ci.json")) else {
@@ -295,8 +357,8 @@ fn the_audit_sees_all_that_the_plain_steps_leave_to_it() {
             None => {}
         }
     }
-    // The tool, the crates and five apps: the two demos are gone (roadmap 1706).
-    assert!(folders.len() >= 7, "{folders:?}");
+    // The tool, the crates, the kit and five apps: the two demos are gone (roadmap 1706).
+    assert!(folders.len() >= 8, "{folders:?}");
     let files: Vec<String> = folders
         .iter()
         .flat_map(|f| ["Cargo.lock", "Cargo.toml", "deny.toml"].map(|n| format!("{f}/{n}")))
@@ -315,18 +377,22 @@ fn the_audit_sees_all_that_the_plain_steps_leave_to_it() {
 }
 
 /// Whether a workflow that a tag starts reaches a strict `cargo deny`: a step of its own (the plain command, or the expression, which
-/// prints no flag on a tag ref) or `ci.yml` (called by it).
-fn reaches_strict_deny(text: &str) -> bool {
+/// prints no flag on a tag ref) or `ci.yml`, called by it or by a workflow of `all` that it calls.
+fn reaches_strict_deny(text: &str, all: &[(String, String)]) -> bool {
     let own = text
         .lines()
         .any(|l| !l.trim_start().starts_with('#') && l.contains("cargo deny") && l.contains("check"));
-    own || text.lines().any(|l| l.contains("uses: ./.gitea/workflows/ci.yml"))
+    let called = |line: &str| line.trim().strip_prefix("uses: ./.gitea/workflows/").map(String::from);
+    own || text.lines().filter_map(called).any(|file| {
+        let found = all.iter().find(|(name, _)| *name == file);
+        file == "ci.yml" || found.is_some_and(|(_, text)| reaches_strict_deny(text, all))
+    })
 }
 
 /// The jobs a job needs, directly and through others.
-fn needs_closure(jobs: &yaml_rust2::yaml::Hash, job: &str) -> std::collections::BTreeSet<String> {
+fn needs_closure(jobs: &yaml_rust2::yaml::Hash, job: &str) -> BTreeSet<String> {
     use yaml_rust2::Yaml;
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let mut todo = vec![job.to_string()];
     while let Some(j) = todo.pop() {
         let n = &jobs[&Yaml::String(j)]["needs"];
@@ -378,13 +444,14 @@ fn publisher_waits_for_deny(text: &str) -> bool {
 #[test]
 fn every_workflow_a_tag_starts_reaches_a_strict_deny() {
     let mut tag_workflows = 0;
-    for (name, text) in crate::workflow_steps::workflows() {
-        if !crate::workflow_steps::starts_on_a_tag(&name, &text) {
+    let all: Vec<_> = crate::workflow_steps::workflows().into_iter().collect();
+    for (name, text) in &all {
+        if !crate::workflow_steps::starts_on_a_tag(name, text) {
             continue;
         }
         tag_workflows += 1;
         assert!(
-            reaches_strict_deny(&text),
+            reaches_strict_deny(text, &all),
             "{name} is started by a tag and reaches no strict cargo deny: an advisory would not block the tag (decision 569)"
         );
     }
@@ -398,9 +465,18 @@ const PUBLISHER: &str = "jobs:\n  deny:\n    steps:\n      - run: cargo deny che
 
 #[test]
 fn positive_control_a_tag_workflow_without_a_deny_or_a_publisher_that_does_not_wait_is_seen() {
-    assert!(!reaches_strict_deny("steps:\n  - run: cargo test"));
-    assert!(reaches_strict_deny("    uses: ./.gitea/workflows/ci.yml"));
-    assert!(!reaches_strict_deny("# cargo deny check in a comment"));
+    assert!(!reaches_strict_deny("steps:\n  - run: cargo test", &[]));
+    assert!(reaches_strict_deny("    uses: ./.gitea/workflows/ci.yml", &[]));
+    assert!(!reaches_strict_deny("# cargo deny check in a comment", &[]));
+    // Dyno's tag reaches it through the release that every app shares, and through nothing else there.
+    let mut all: Vec<_> = crate::workflow_steps::workflows().into_iter().collect();
+    let caller = all.iter().find(|(name, _)| name == "dyno-release.yml").unwrap().1.clone();
+    assert!(reaches_strict_deny(&caller, &all));
+    let shared = all.iter_mut().find(|(name, _)| name == "app-release.yml").unwrap();
+    let gates = "uses: ./.gitea/workflows/ci.yml";
+    assert_eq!(shared.1.matches(gates).count(), 1);
+    shared.1 = shared.1.replace(gates, "uses: ./.gitea/workflows/run-page.yml");
+    assert!(!reaches_strict_deny(&caller, &all));
     let wf = |needs: &str, cond: &str| PUBLISHER.replace("NEEDS", needs).replace("IF", cond);
     assert!(publisher_waits_for_deny(&wf("deny", "")));
     assert!(

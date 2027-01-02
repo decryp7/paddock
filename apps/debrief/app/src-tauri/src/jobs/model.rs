@@ -44,6 +44,9 @@ pub enum JobKind {
     /// A window's name table rebuilding (waits for the catalogue, then rebuilds): its own kind, one per window, so
     /// waiting for the catalogue never holds the one Maintenance slot.
     Names,
+    /// A call of a plugin's tool from which nothing has been heard for a while: here the person can cancel it. Its work runs already, so it
+    /// never waits for a slot.
+    PluginCall,
 }
 
 /// Captures recorded at once (each records another process).
@@ -51,7 +54,7 @@ pub const CAPTURES: usize = 4;
 
 impl JobKind {
     #[cfg(test)]
-    pub const ALL: [JobKind; 10] = [
+    pub const ALL: [JobKind; 11] = [
         JobKind::Ai,
         JobKind::Research,
         JobKind::Analysis,
@@ -62,6 +65,7 @@ impl JobKind {
         JobKind::Capture,
         JobKind::Maintenance,
         JobKind::Names,
+        JobKind::PluginCall,
     ];
 
     /// How many jobs of this kind run at once (for [`JobKind::Import`]: per window).
@@ -71,6 +75,7 @@ impl JobKind {
             JobKind::Analysis => cores.saturating_sub(1).max(1),
             JobKind::Export | JobKind::Download => 2,
             JobKind::Capture => CAPTURES,
+            JobKind::PluginCall => usize::MAX,
         }
     }
 
@@ -104,6 +109,7 @@ impl JobKind {
             JobKind::Capture => "capture",
             JobKind::Maintenance => "maintenance",
             JobKind::Names => "names",
+            JobKind::PluginCall => "plugin-call",
         }
     }
 }

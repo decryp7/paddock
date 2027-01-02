@@ -8,14 +8,11 @@ use debrief_core::Plugin;
 use debrief_plugin_api::manifest::Manifest;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 /// The flag that prints every built-in's manifest (a JSON array) and exits.
 pub const MANIFESTS_FLAG: &str = "--manifests";
 /// The flag that serves one built-in.
 pub const PLUGIN_FLAG: &str = "--plugin";
-/// Longest the manifest run may take.
-const MANIFESTS_TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest manifest list read.
 const MAX_MANIFESTS_BYTES: usize = 4 << 20;
 
@@ -64,19 +61,19 @@ fn binary_in(dir: &Path, debug: bool) -> PathBuf {
 
 /// Runs `exe --manifests` and reads the manifests it prints; every manifest is checked.
 pub fn load_manifests(exe: &Path) -> Result<Vec<Manifest>, String> {
-    load_manifests_within(exe, MANIFESTS_TIMEOUT)
+    load_manifests_within(exe, paddock_proc::Limits::hang_guarded())
 }
 
-/// [`load_manifests`] with another bound on the run (tests: a binary that never answers). The wait ends when the binary
+/// [`load_manifests`] with other limits (tests: a binary that stands still). The wait ends when the binary
 /// exits (its output and exit are events, never polled: a poll's sleep was most of this short run, and under a throttled
-/// process class a 20 ms sleep took about 93 ms); at the bound its whole tree is ended by identity and reaped (rule 53).
-pub fn load_manifests_within(exe: &Path, bound: Duration) -> Result<Vec<Manifest>, String> {
+/// process class a 20 ms sleep took about 93 ms); when it is given up, its whole tree is ended by identity and reaped (rule 53).
+pub fn load_manifests_within(exe: &Path, limits: paddock_proc::Limits) -> Result<Vec<Manifest>, String> {
     // The plugins binary is Debrief's own; it runs with a cleared environment and no stdin, without a console window.
     let mut cmd = paddock_proc::command(exe);
     cmd.arg(MANIFESTS_FLAG);
     paddock_proc::clean_env(&mut cmd, debrief_ipc::process::KEPT_ENV);
     // How it ended and how long it took is paddock_proc's `tool.run` line (a warning when it failed, with its error output).
-    let limits = paddock_proc::Limits::new(bound).max_output(MAX_MANIFESTS_BYTES).stop_on_cap();
+    let limits = limits.max_output(MAX_MANIFESTS_BYTES).stop_on_cap();
     let out = paddock_proc::run_bounded(cmd, limits).map_err(|e| match e {
         paddock_proc::RunError::NotFound(_) => format!("the plugins binary is missing ({}); reinstall Debrief", exe.display()),
         paddock_proc::RunError::Wait(..) => format!("the plugins could not be waited for ({}): {e}", exe.display()),
@@ -85,7 +82,7 @@ pub fn load_manifests_within(exe: &Path, bound: Duration) -> Result<Vec<Manifest
     match out.outcome {
         paddock_proc::Outcome::Exited(status) if status.success() => {}
         paddock_proc::Outcome::Exited(status) => return Err(format!("the plugins could not describe themselves ({status})")),
-        paddock_proc::Outcome::TimedOut => return Err("the plugins did not describe themselves in time".into()),
+        paddock_proc::Outcome::TimedOut => return Err("the plugins stood still while they described themselves, and were ended".into()),
         paddock_proc::Outcome::OutputCap => {
             return Err(format!("the plugins wrote more than {} MiB", MAX_MANIFESTS_BYTES >> 20));
         }

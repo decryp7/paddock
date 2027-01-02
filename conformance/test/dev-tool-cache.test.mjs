@@ -19,6 +19,7 @@ function fixture({ state = 'clean', embedded = HASH, stderr = '' } = {}) {
   const root = realpathSync(makeTempDir('paddock-dev-tool-cache-'));
   const dev = `#!/bin/sh
 case "$1" in
+  --release-run) if [ "\${PADDOCK_TAG_REHEARSAL:-}" = 1 ]; then echo yes; else echo no; fi ;;
   --wrapper-hash) { printf 'dev: hash ${HASH} inputs: stand-in\\n' >&2; printf '${HASH}\\n${state}\\n'; } ;;
   self) printf '%s\\n' '${stderr}' >&2
     # The real tool's two shapes (tools/paddock-dev/src/input_hash.rs, \`dev self hash\`): four text lines, or one JSON object with --json.
@@ -73,6 +74,16 @@ test('a job that builds from source never touches the cache: a download-saved bi
   assert.equal(run(root, ['no-download'], noDownload).status, 0);
   assert.equal(run(root, ['no-download'], { PADDOCK_DEV_TOKEN: '' }).status, 0, 'no token is the same as DOWNLOAD=0');
   assert.notEqual(run(root, ['no-download']).status, 0, 'a token and downloads on: the tool may be downloaded');
+});
+
+test('a release takes no tool from the cache and saves none, also where it may ask the store', () => {
+  const root = fixture();
+  const r = run(root, ['key'], { PADDOCK_TAG_REHEARSAL: '1' });
+  assert.equal(r.status, 0, r.text);
+  assert.equal(r.out.usable, 'false');
+  assert.equal(r.out.key, undefined, 'no key, so nothing is restored or saved');
+  assert.match(r.sum, /not used \(a release takes its \.\/dev from main's store alone\)/);
+  assert.equal(run(root, ['no-download'], { PADDOCK_TAG_REHEARSAL: '1' }).status, 1, 'with a token it may ask the store');
 });
 
 test('a job that runs main\'s tool and no other takes none from the cache and saves none', () => {
@@ -191,14 +202,21 @@ test('a tool that reports no embedded hash (a binary built outside the launcher)
 
 test('a wrapper that gives no hash fails the step loudly, never a silent miss (ER-33)', () => {
   const root = fixture();
-  writeFileSync(join(root, 'dev'), '#!/bin/sh\nexit 2\n');
+  writeFileSync(join(root, 'dev'), '#!/bin/sh\n[ "$1" != --release-run ] || { echo no; exit 0; }\nexit 2\n');
   const r = run(root, ['key']);
   assert.notEqual(r.status, 0);
   assert.match(r.text, /::error::dev-tool-cache: .*wrapper-hash failed/);
-  writeFileSync(join(root, 'dev'), "#!/bin/sh\necho nonsense\n");
+  writeFileSync(join(root, 'dev'), "#!/bin/sh\n[ \"$1\" != --release-run ] || { echo no; exit 0; }\necho nonsense\n");
   const bad = run(root, ['key']);
   assert.notEqual(bad.status, 0);
   assert.match(bad.text, /::error::dev-tool-cache: .*unexpected shape/);
+  // Whether it is a release isn't known: neither "yes" nor "no" is taken for granted.
+  for (const answer of ['exit 2', 'echo nonsense']) {
+    writeFileSync(join(root, 'dev'), `#!/bin/sh\n${answer}\n`);
+    const unknown = run(root, ['key']);
+    assert.notEqual(unknown.status, 0);
+    assert.match(unknown.text, /whether this job is a release is not known/);
+  }
 });
 
 // User decision 109: the runner-local store, a folder of the /sccache volume, is read before the Actions cache.

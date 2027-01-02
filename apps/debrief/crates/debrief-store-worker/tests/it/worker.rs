@@ -11,8 +11,10 @@
 use debrief_core::api::{FacetRequest, TimelineRequest};
 use debrief_core::batch::SourceId;
 use debrief_core::ports::{Analysis, Ingest, PageQuery, Positions, Projects, Query, Search, SearchRequest, StoreError};
+use debrief_core::ql::QueryControl;
 use debrief_core::Profile;
 use debrief_store_worker::{MemoryMode, StoreTuning, StoreWorker, WorkerConfig};
+use paddock_proc::Progress;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -738,4 +740,180 @@ fn warm_up_starts_the_worker_before_the_first_call() {
 fn warm_up_reports_a_worker_that_cannot_start() {
     let w = StoreWorker::new(WorkerConfig::new("/nonexistent/debrief-store-worker", None)).unwrap();
     assert!(w.warm_up().is_err());
+}
+
+/// What the worker computes takes as long as it takes: nothing moves but its processor time, for longer than it may stand still.
+#[cfg(debug_assertions)] // the hold is not compiled into a release build
+#[test]
+fn a_long_statement_is_waited_for() {
+    let (w, store, dir) = impatient("long");
+    let worker = paddock_proc::ProcessId::of(w.status().pid.unwrap()).expect("the worker runs");
+    std::fs::write(dir.0.join("query"), "computes").unwrap();
+    let (tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(QueryControl::new().scope(|| store.overview(&anything())).map(drop));
+    });
+    reaches("query", &dir, &ended);
+    let used = || paddock_proc::tree_progress(worker).expect("the worker runs").cpu_micros;
+    let before = used();
+    // One thread computes, so three seconds of work take longer than the two that the worker may stand still.
+    wait_beside(&ended, "the worker has computed", || used() - before > 3_000_000);
+    std::fs::remove_file(dir.0.join("query")).unwrap();
+    let answer = ended
+        .recv_timeout(paddock_testkit::HANG_GUARD)
+        .expect("the call ends with its work");
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(worker.presence(), paddock_proc::Presence::Running);
+}
+
+/// The project's file is a pipe that nobody writes to, so the worker waits for it and does nothing at all. It is ended, and the next call
+/// gets a fresh one.
+#[cfg(unix)]
+#[test]
+fn a_worker_that_stands_still_is_ended() {
+    let (w, store, dir) = impatient("still");
+    let pid = w.status().pid.unwrap();
+    let worker = paddock_proc::ProcessId::of(pid).expect("the worker runs");
+    let pipe = dir.0.join("project.zip");
+    let made = paddock_proc::command("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let error = w
+        .open_project(&pipe, &dir.0.join("opened"), Profile::default_profile(), None)
+        .err()
+        .expect("nothing was opened")
+        .to_string();
+    assert!(error.contains("it was ended, because it stood still for "), "{error}");
+    paddock_testkit::wait_until("the worker has ended", || worker.presence() == paddock_proc::Presence::Gone);
+    let next = store.summary().unwrap();
+    assert_eq!(next.total, 0);
+    assert_ne!(w.status().pid, Some(pid));
+}
+
+/// A query hangs, while the threads beside it go on looking for its progress and for a Cancel. The worker is ended all the same.
+#[cfg(debug_assertions)] // the hold is not compiled into a release build
+#[test]
+fn a_query_that_stands_still_is_ended_although_its_threads_look_around() {
+    let (w, store, dir) = impatient("hangs");
+    let pid = w.status().pid.unwrap();
+    std::fs::write(dir.0.join("query"), "").unwrap();
+    let (tx, ended) = std::sync::mpsc::channel();
+    let asks = store.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(QueryControl::new().scope(|| asks.overview(&anything())).map(drop));
+    });
+    reaches("query", &dir, &ended);
+    let error = ended.recv_timeout(paddock_testkit::HANG_GUARD).expect("the call is given up");
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("it was ended, because it stood still for "), "{error}");
+    std::fs::remove_file(dir.0.join("query")).unwrap();
+    assert!(QueryControl::new().scope(|| store.overview(&anything())).is_ok());
+    assert_ne!(w.status().pid, Some(pid));
+}
+
+/// What the threads beside a hanging query use in half a minute, in a worker that nobody gives up: in no look what counts as work.
+#[cfg(debug_assertions)]
+#[test]
+fn the_threads_beside_a_query_use_less_than_what_counts_as_work() {
+    let (w, store, dir) = held("ticks", None);
+    let worker = paddock_proc::ProcessId::of(w.status().pid.unwrap()).expect("the worker runs");
+    std::fs::write(dir.0.join("query"), "").unwrap();
+    let control = QueryControl::new();
+    let asks = control.clone();
+    let (tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(asks.scope(|| store.overview(&anything())).map(drop));
+    });
+    reaches("query", &dir, &ended);
+    let used = || paddock_proc::tree_progress(worker).expect("the worker runs");
+    // As often as Debrief looks. This measures, and ends nothing.
+    const ONE_LOOK: Duration = Duration::from_secs(1);
+    // What the worker still does because it has just started is no part of it: the half minute begins
+    // again with a look that saw work.
+    let (mut looked, mut before) = (Instant::now(), used());
+    let (mut looks, mut sum, mut largest) = (0, 0, 0);
+    paddock_testkit::wait_until("the worker did nothing for half a minute", || {
+        if looked.elapsed() >= ONE_LOOK {
+            let (now, passed) = (used(), looked.elapsed());
+            let step = now.cpu_micros - before.cpu_micros;
+            if debrief_ipc::waiting::moved(Progress { io_bytes: 0, ..before }, Progress { io_bytes: 0, ..now }, passed) {
+                (looks, sum, largest) = (0, 0, 0);
+            } else {
+                (looks, sum, largest) = (looks + 1, sum + step, largest.max(step));
+            }
+            (looked, before) = (Instant::now(), now);
+        }
+        looks >= 30
+    });
+    w.shutdown();
+    let answer = ended
+        .recv_timeout(paddock_testkit::HANG_GUARD)
+        .expect("the call ends with its worker");
+    assert!(answer.is_err(), "{answer:?}");
+    if sum == 0 {
+        paddock_testkit::not_measured!("the system counted no processor time for the threads beside a query");
+    }
+    println!("the threads beside a query used {sum} microseconds in {looks} seconds, {largest} at most in one look");
+}
+
+/// The worker starts again and hangs while it opens the store of a query. The Cancel of the query ends the wait.
+#[cfg(debug_assertions)]
+#[test]
+fn a_cancel_is_heard_while_the_worker_opens_the_store() {
+    let (w, store, dir) = held("opens", None);
+    w.shutdown();
+    std::fs::write(dir.0.join("open"), "").unwrap();
+    let control = QueryControl::new();
+    let (tx, ended) = std::sync::mpsc::channel();
+    let asks = control.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(store.run_query_with(&anything(), &asks).map(drop));
+    });
+    reaches("open", &dir, &ended);
+    control.cancel();
+    let answer = ended
+        .recv_timeout(paddock_testkit::HANG_GUARD)
+        .expect("the query ends after its Cancel");
+    assert_eq!(answer, Err(StoreError::Cancelled));
+}
+
+/// The worker has come to `place` and is held there (`hold_for_tests`).
+#[cfg(debug_assertions)]
+fn reaches(place: &str, dir: &TempDir, call: &std::sync::mpsc::Receiver<Result<(), StoreError>>) {
+    wait_beside(call, &format!("the worker is held at {place}"), || {
+        dir.0.join(format!("{place}-held")).exists()
+    });
+}
+
+/// Waits for `what` while `call` goes on. A call that ends before says so at once, with its answer.
+#[cfg(debug_assertions)]
+fn wait_beside(call: &std::sync::mpsc::Receiver<Result<(), StoreError>>, what: &str, mut seen: impl FnMut() -> bool) {
+    paddock_testkit::wait_until(what, || {
+        if let Ok(answer) = call.try_recv() {
+            panic!("waiting for \"{what}\", but the call has ended: {answer:?}");
+        }
+        seen()
+    });
+}
+
+fn anything() -> debrief_core::api::QueryRequest {
+    debrief_core::api::QueryRequest {
+        query: debrief_core::query::Query::default(),
+    }
+}
+
+/// An empty store in a worker that may stand still for two seconds.
+fn impatient(tag: &str) -> (StoreWorker, debrief_store_worker::RemoteStore, TempDir) {
+    held(tag, Some(Duration::from_secs(2)))
+}
+
+/// An empty store in a worker that may stand still for `stall`, or for as long as in Debrief. The test can make it stand still by a file in
+/// the store's folder (`hold_for_tests`).
+fn held(tag: &str, stall: Option<Duration>) -> (StoreWorker, debrief_store_worker::RemoteStore, TempDir) {
+    let mut cfg = confined(env!("CARGO_BIN_EXE_debrief-store-worker"));
+    cfg.patience.stall = stall.unwrap_or(cfg.patience.stall);
+    let dir = TempDir::new(tag);
+    cfg.env.push(("DEBRIEF_HOLD".into(), dir.0.display().to_string()));
+    let w = StoreWorker::new(cfg).unwrap();
+    let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
+    (w, store, dir)
 }

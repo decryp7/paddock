@@ -61,15 +61,20 @@ crate::store_port_table!(remote_impls, [RemoteStore, StoreOp]);
 impl RemoteStore {
     /// Closes the store in the worker (the folder stays). Later calls reopen it.
     fn remote_close(&self) {
-        let Ok(lease) = self.worker.inner.sup.lease() else { return };
-        let handle = lock(&lease.conn.handles).remove(&self.dir);
-        if let Some(store) = handle {
-            let _ = raw(&lease.conn, &StoreRequest::CloseStore { store }, CALL_TIMEOUT);
+        let closed = self.worker.on_lease(&nobody_cancels, |conn| {
+            let handle = lock(&conn.handles).remove(&self.dir);
+            match handle {
+                Some(store) => raw(conn, &StoreRequest::CloseStore { store }, &nobody_cancels).map(drop),
+                None => Ok(()),
+            }
+        });
+        if let Err(e) = closed {
+            log::warn!("A store could not be closed in the worker: {e}");
         }
     }
 
     fn remote_export_project(&self, manifest: &ProjectManifest, out: &Path) -> StoreResult<u64> {
-        self.long(
+        self.call(
             StoreOp::ExportProject,
             &ExportProject {
                 manifest: manifest.clone(),
@@ -108,7 +113,7 @@ impl RemoteStore {
         self.session(s)
     }
     fn remote_append_tail(&self, changed: &[PathBuf]) -> StoreResult<TailAppend> {
-        self.long(StoreOp::AppendTail, &Paths { paths: changed.to_vec() })
+        self.call(StoreOp::AppendTail, &Paths { paths: changed.to_vec() })
     }
     fn remote_open_at_end(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {
         let s = self.call(StoreOp::OpenAtEnd, &Paths { paths: paths.to_vec() })?;
@@ -158,42 +163,38 @@ impl RemoteStore {
     fn remote_store_memory(&self) -> StoreResult<StoreMemory> {
         self.call(StoreOp::StoreMemory, &())
     }
-    /// Compaction rewrites segments: a long call.
     fn remote_maintain(&self, action: MaintenanceAction) -> StoreResult<MaintenanceReport> {
-        self.long(StoreOp::StoreMaintain, &action)
+        self.call(StoreOp::StoreMaintain, &action)
     }
 
     /// Batches stream from the worker as Arrow IPC with credits ([`crate::arrow_wire`]); `visit` breaking
     /// cancels the stream.
     pub(crate) fn remote_scan(&self, filter: &Filter, visit: &mut dyn FnMut(&EventBatch) -> ControlFlow<()>) -> StoreResult<()> {
         let filter = encode(filter)?;
-        let lease = self.worker.inner.sup.lease().map_err(ipc_error)?;
-        let result = (|| {
-            let store = self.ensure_open(&lease.conn, false)?;
-            let mut stream = lease
-                .conn
-                .child
-                .peer()
-                .stream_request(&StoreRequest::Scan { store, filter }, protocol::SCAN_CREDIT)
-                .map_err(|e| ipc_error(died(&lease.conn, e)))?;
-            loop {
-                match stream.next(Some(LONG_TIMEOUT)).map_err(|e| ipc_error(died(&lease.conn, e)))? {
-                    StreamEvent::Idle => return Err(StoreError::Engine("the store worker stopped sending the scan".into())),
-                    StreamEvent::Item(bytes) => {
-                        let batch = crate::arrow_wire::decode(&bytes).map_err(|e| StoreError::Engine(e.0))?;
-                        if visit(&batch).is_break() {
-                            stream.cancel();
-                            return Ok(());
-                        }
+        let control = QueryControl::current();
+        let cancelled = || control.as_ref().is_some_and(|c| c.is_cancelled());
+        let mut enough = false;
+        self.worker.on_lease(&cancelled, |conn| {
+            let store = self.ensure_open(conn, false, &cancelled)?;
+            let scanned = ask(
+                conn,
+                &StoreRequest::Scan { store, filter },
+                protocol::SCAN_CREDIT,
+                &cancelled,
+                &mut |bytes| {
+                    let batch = crate::arrow_wire::decode(&bytes).map_err(|e| StoreError::Engine(e.0))?;
+                    enough = visit(&batch).is_break();
+                    match enough {
+                        true => Err(StoreError::Cancelled),
+                        false => Ok(()),
                     }
-                    StreamEvent::Done(_) => return Ok(()),
-                }
+                },
+            );
+            match scanned {
+                Err(Failed::Store(_)) if enough => Ok(()),
+                other => other.map(drop),
             }
-        })();
-        if let Err(e) = &result {
-            self.worker.report(&lease, e);
-        }
-        result
+        })
     }
 }
 
@@ -218,9 +219,6 @@ mod tests {
             let n = serde_json::to_value(body).unwrap().as_u64().unwrap_or(0);
             Ok(serde_json::from_value(serde_json::json!(n + 7)).unwrap())
         }
-        fn long<T: DeserializeOwned>(&self, op: ToyOp, body: &impl Serialize) -> StoreResult<T> {
-            self.call(op, body)
-        }
         fn analysis<T: DeserializeOwned>(&self, op: ToyOp, body: &impl Serialize) -> StoreResult<T> {
             self.call(op, body)
         }
@@ -232,7 +230,7 @@ mod tests {
                 Pinger {
                     plain {
                         call Ping: fn ping() -> u8;
-                        long Add: fn add(n: &u8) -> u8;
+                        call Add: fn add(n: &u8) -> u8;
                         analysis Slow: fn slow(n: &u8) -> u8;
                     }
                     custom {}

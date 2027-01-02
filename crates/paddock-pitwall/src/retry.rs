@@ -194,6 +194,7 @@ mod tests {
     }
 
     #[test]
+    // clock: data — what the server asks for; the sleeper only writes it down
     fn transient_errors_are_retried_until_they_clear_and_nothing_else_is() {
         let rec = Recorder::default();
         let cancel = CancelToken::new();
@@ -281,6 +282,7 @@ mod tests {
     }
 
     #[test]
+    // clock: data — how long a wait lasts; the verdict is that it ends
     fn cancel_and_the_deadline_always_win() {
         let rec = Recorder::default();
         let cancel = CancelToken::new();

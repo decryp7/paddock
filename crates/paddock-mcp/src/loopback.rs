@@ -13,6 +13,7 @@
 use crate::keys::KeyVerifier;
 use crate::lines::{Line, read_line, serve_lines};
 use crate::server::{Server, Session};
+use paddock_env::hang_guard::at_most;
 use paddock_ipc::endlog::{self, ConnId, DrainOutcome, End, EndCode, Phase, ReasonOutcome};
 use serde_json::{Value, json};
 use std::io::{self, BufReader, Read, Write};
@@ -393,7 +394,7 @@ impl Bounds {
     fn serving() -> Bounds {
         Bounds {
             drains: Arc::default(),
-            handshake: HANDSHAKE_TIMEOUT,
+            handshake: at_most(HANDSHAKE_TIMEOUT),
             drain_time: REFUSAL_DRAIN_TIME,
             drain_place_wait: REFUSAL_DRAIN_TIME,
             stop: STOP_BOUND,
@@ -1265,6 +1266,11 @@ impl Accepting {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_late_answer_is_waited_for_in_a_test() {
+        assert_eq!(Bounds::serving().handshake, paddock_testkit::HANG_GUARD);
+    }
+
     /// A connected pair on loopback: (the server's end, the client's end).
     fn pair() -> (TcpStream, TcpStream) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1448,7 +1454,7 @@ mod tests {
             let mut reader =
                 BufReader::new(Watched::new(server_end, Arc::new(AtomicBool::new(false))).unwrap());
             let mut out = Vec::new();
-            assert!(handshake(&mut out, &mut reader, &keys, HANDSHAKE_TIMEOUT).is_err());
+            assert!(handshake(&mut out, &mut reader, &keys, paddock_testkit::HANG_GUARD).is_err());
             serde_json::from_slice(&out).unwrap()
         };
         let lost = refusal(b"");
@@ -1477,7 +1483,7 @@ mod tests {
             BufReader::new(Watched::new(server_end, Arc::new(AtomicBool::new(true))).unwrap());
         let mut out = Vec::new();
         assert!(
-            handshake(&mut out, &mut reader, &keys, HANDSHAKE_TIMEOUT)
+            handshake(&mut out, &mut reader, &keys, paddock_testkit::HANG_GUARD)
                 .unwrap_err()
                 .cause
                 .contains("listener stopped")
@@ -1850,7 +1856,8 @@ mod tests {
         (&client).write_all(b"{").unwrap();
         drop(client);
         let mut out = Vec::new();
-        let cause = handshake(&mut out, &mut reader, &keys, HANDSHAKE_TIMEOUT).unwrap_err();
+        let cause =
+            handshake(&mut out, &mut reader, &keys, paddock_testkit::HANG_GUARD).unwrap_err();
         assert!(
             cause.cause.contains("reading the key line failed"),
             "{cause}"
@@ -1896,7 +1903,7 @@ mod tests {
             1,
             Bounds {
                 drain_place_wait: Duration::ZERO,
-                ..bounds(HANDSHAKE_TIMEOUT, Duration::from_secs(600))
+                ..bounds(paddock_testkit::HANG_GUARD, Duration::from_secs(600))
             },
         )
         .unwrap();
@@ -2101,7 +2108,7 @@ mod tests {
             Arc::new(crate::keys::KeyStore::new()),
             TcpListener::bind("127.0.0.1:0").unwrap(),
             4,
-            bounds(HANDSHAKE_TIMEOUT, Duration::from_secs(600)),
+            bounds(paddock_testkit::HANG_GUARD, Duration::from_secs(600)),
         )
         .unwrap();
         let mut s = TcpStream::connect(serving.addr()).unwrap();
@@ -2132,7 +2139,7 @@ mod tests {
             Arc::new(crate::keys::KeyStore::new()),
             TcpListener::bind("127.0.0.1:0").unwrap(),
             4,
-            bounds(HANDSHAKE_TIMEOUT, Duration::ZERO),
+            bounds(paddock_testkit::HANG_GUARD, Duration::ZERO),
         )
         .unwrap();
         let mut s = TcpStream::connect(serving.addr()).unwrap();

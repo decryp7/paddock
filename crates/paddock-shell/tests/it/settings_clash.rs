@@ -43,7 +43,7 @@ fn a_foreign_format_settings_file_is_left_untouched() {
     let leftovers: Vec<_> = std::fs::read_dir(dirs.config())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.contains("corrupt"))
+        .filter(|n| n != "settings.json")
         .collect();
     assert!(leftovers.is_empty(), "nothing moved aside: {leftovers:?}");
 }

@@ -99,7 +99,6 @@ impl Tool for DotnetTool {
     }
 
     fn describe(&self) -> ToolInfo {
-        let long = Some(Duration::from_secs(120));
         ToolInfo::new(TOOL_ID, ".NET profiler")
             .describe(
                 "Records CPU, allocations and heap snapshots of running .NET processes through ETW (.NET Framework, \
@@ -114,7 +113,7 @@ impl Tool for DotnetTool {
                     .optional("durationSec", Schema::int(1, super::captures::MAX_DURATION_SEC as i64)),
             ))
             .op(OpSpec::new("status", "List captures").args(Schema::object()).polling())
-            .op(OpSpec::new("stop", "Stop a capture").args(id_arg()).budget(long))
+            .op(OpSpec::new("stop", "Stop a capture").args(id_arg()))
             .op(OpSpec::new(elevated::START, "Start an ETW recording (elevated)")
                 .args(
                     Schema::object()
@@ -127,14 +126,16 @@ impl Tool for DotnetTool {
                 .elevated())
             .op(OpSpec::new(elevated::POLL, "ETW recording status (elevated)")
                 .args(id_arg())
-                .elevated())
+                .elevated()
+                .starts_nothing())
             .op(OpSpec::new(elevated::STOP, "Stop an ETW recording (elevated)")
                 .args(id_arg())
-                .budget(Some(elevated::STOP_TIMEOUT))
-                .elevated())
+                .elevated()
+                .starts_nothing())
             .op(OpSpec::new(elevated::CANCEL, "Cancel an ETW recording (elevated)")
                 .args(id_arg())
-                .elevated())
+                .elevated()
+                .starts_nothing())
     }
 
     fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
@@ -153,9 +154,7 @@ impl Tool for DotnetTool {
                 Ok(serde_json::to_value(self.captures.stop(id).map_err(|e| anyhow!(e))?)?)
             }
             elevated::START | elevated::POLL | elevated::STOP | elevated::CANCEL => {
-                self.etw
-                    .get_or_init(EtwHost::default)
-                    .invoke(op, args, ctx.data_dir(), ctx.outputs())
+                self.etw.get_or_init(EtwHost::default).invoke(op, args, ctx)
             }
             other => bail!("unknown operation {other}"),
         }
@@ -198,6 +197,13 @@ mod tests {
         assert!(info.check().is_ok(), "{:?}", info.check());
         assert_eq!(info.ops.len(), 8);
         assert_eq!(info.ops.iter().filter(|o| o.elevated).count(), 4);
+        let may_ask: Vec<&str> = info
+            .ops
+            .iter()
+            .filter(|o| o.elevated && !o.starts_nothing)
+            .map(|o| o.name.as_str())
+            .collect();
+        assert_eq!(may_ask, [elevated::START], "only a start may open the administrator prompt");
         assert!(
             !info.ops.iter().any(|o| o.name.starts_with("etl-")),
             ".etl is the native profiler's"

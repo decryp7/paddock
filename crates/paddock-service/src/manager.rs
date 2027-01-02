@@ -7,7 +7,7 @@ mod resume;
 
 use crate::backend::{Backend, Inspection, Mechanism};
 use crate::error::ServiceError;
-use crate::plan::{Facts, Hold, MAX_ATTEMPTS, Plan, Reason, Refusal, plan};
+use crate::plan::{Facts, Hold, MAX_ATTEMPTS, Plan, Reason, Refusal, plan, supervises};
 use crate::record::{Phase, RecordFile, Recorded, State};
 use crate::repair::{Bounds, RepairOutcome, Step, Timings, replace_bounded};
 use crate::start_wait::StartWatch;
@@ -321,7 +321,11 @@ impl Manager {
     /// or a replace that is under way. It is false when nothing is going to happen (the user's switch is off, approval is
     /// pending, the location is refused, the attempts are used up), so the app starts an agent of its own then. The
     /// link neither starts nor retires an agent of its own while this is true.
-    pub fn pending(&mut self) -> bool {
+    ///
+    /// # Errors
+    /// Nothing is planned, and the OS didn't say what is registered or whether the job runs, so what comes is not known; the
+    /// text says why.
+    pub fn pending(&mut self) -> Result<bool, String> {
         // Past the attempts the wait ends in a hold, so nothing is coming: not pending. A replace that the start will make is
         // pending already, so the link does not start an agent of its own in the seconds before the start repair runs.
         // conformance: dropped-error — not known counts as nothing begun, as the start itself counts it; one that can't be written is asked below
@@ -331,12 +335,15 @@ impl Manager {
             Some(Phase::Registering | Phase::RemovingOld { paid: true, .. })
         );
         let used_up = rec.attempts_of(&self.version) >= MAX_ATTEMPTS;
-        match self.decide(false, false).2 {
-            Plan::Await(_) => !used_up,
+        let (inspection, answers, p) = self.decide(false, false);
+        match p {
+            Plan::Await(_) => Ok(!used_up),
             // A replace that cannot be recorded does not start (no OS call without a durable write): nothing is coming. The
             // paid finish of an interrupted replace comes past the cap.
-            Plan::Replace(_) => (!used_up || paid_tail) && !self.record.unwritable(),
-            _ => false,
+            Plan::Replace(_) => Ok((!used_up || paid_tail) && !self.record.unwritable()),
+            // It is up, or its attempts are used up: nothing is coming, whatever the OS says of the job.
+            _ if answers || used_up => Ok(false),
+            _ => supervises(&inspection, self.backend.mechanism()).map(|_| false),
         }
     }
 

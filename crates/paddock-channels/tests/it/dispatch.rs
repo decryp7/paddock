@@ -694,3 +694,8 @@ fn a_delivery_that_breaks_outside_the_channel_is_still_contained() {
     );
     assert!(ok(&out[1]), "the other channel still delivered");
 }
+
+#[test]
+fn a_late_answer_is_waited_for_in_a_test() {
+    assert_eq!(RetryPolicy::default().timeout, paddock_testkit::HANG_GUARD);
+}
