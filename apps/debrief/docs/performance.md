@@ -1597,3 +1597,18 @@ layouts per resize (6 to 7) look the same. A resize that is slower by more than 
 result below does not depend on that. What changed is
 the lagged frames, from 0.8 to 1.3 per resize to 0.4 to 0.5: the three frames the dock drew at the old width after the Explorer closed are gone; the lag
 that remains (the dock's own first plan changing group sizes) is not width lag of the container.
+
+## What a round of live follow costs (2027-01-02, roadmap 2047)
+
+A live session looks for alerts after each refresh, and while it waits for a silence a round comes every 0.6 seconds. Measured once on the
+Linux CI machine (run 15672, a test build without optimisation, DuckDB itself optimised), with a throw-away test on commit 1d7d52e480:
+50 logs of 2,000 events each in one DuckDB store, the default profile and the default options, each round right after the one before.
+
+| 15 rounds each | reading what is new (`append_tail`), median / most | looking for alerts (`after_refresh`), median / most |
+|---|---|---|
+| a line was written to each of the 50 logs | 781 / 1,116 ms | 1,311 / 1,933 ms |
+| nothing new, a silence is waited for | 7 / 18 ms | 18 / 26 ms |
+
+Reading: waiting costs about 25 ms in 600, also over hours. With many logs written at once a round is long. By reading the code, and not
+measured apart, most of it is one question for each log that was written to (`look_at_endings`: who ended?), and the option `detectEveryMs`
+says how often that is asked at most. An optimised build was not measured.

@@ -252,6 +252,29 @@ fn a_catalogue_that_did_not_keep_every_name_says_so() {
 }
 
 #[test]
+fn more_names_alike_than_an_answer_holds_are_named_as_a_cut() {
+    let (logs, _dir, store) = setup("alike");
+    // 200 names are kept of each field, so 11 fields have 2,200; an answer holds 2,000.
+    let event = |i: usize| {
+        let fields: String = (0..11).map(|f| format!(",\"User{f}\":\"user{i}x\"")).collect();
+        format!(
+            "{{\"@t\":\"2026-10-14T10:{:02}:{:02}Z\",\"@m\":\"login\"{fields}}}\n",
+            i / 60,
+            i % 60
+        )
+    };
+    std::fs::write(logs.0.join("a.clef"), (0..200).map(event).collect::<String>()).unwrap();
+    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
+    built(&store);
+    let asked = CatalogueRequest {
+        text: "user".into(),
+        ..Default::default()
+    };
+    let names = store.catalogue(&asked).unwrap().candidates;
+    assert_eq!((names.parts().0.len(), names.cuts().len()), (2_000, 1), "{:?}", names.cuts());
+}
+
+#[test]
 fn every_name_is_listed_for_the_name_book_and_graphic_builder_groups_its_spellings() {
     use debrief_core::names::Names;
     let (logs, _dir, store) = setup("all");

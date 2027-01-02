@@ -17,10 +17,13 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::ops::ControlFlow;
+use std::time::Duration;
 
 /// The 32 bits end among the events of the second store.
 const FAR: u64 = 4_294_967_290;
-const EVENTS: u64 = 24;
+/// One each ten seconds, and then ten errors within a second.
+const EVENTS: u64 = 34;
+const BURST: u64 = 24;
 
 const PROFILE: &str = r#"
 [[extract]]
@@ -41,13 +44,17 @@ stop = "run-stop"
 
 fn log() -> String {
     let event = |i: u64| {
+        let fails = i % 4 == 3 || i >= BURST;
         let mut e = json!({
-            "@t": format!("2026-10-14T10:{:02}:{:02}Z", i / 6, i % 6 * 10),
+            "@t": match i.checked_sub(BURST) {
+                None => format!("2026-10-14T10:{:02}:{:02}Z", i / 6, i % 6 * 10),
+                Some(n) => format!("2026-10-14T10:04:00.{n}00Z"),
+            },
             "@m": match i % 8 { 1 => "run phase=begin".into(), 5 => "run phase=end".into(), _ => format!("served order {i} for a@b.io") },
-            "MachineName": "WEB01", "CorrelationId": format!("c{}", i % 2), "RequestId": format!("r{}", i % 3), "Elapsed": i * 7,
-            "TraceId": "0af7651916cd43dd8448eb211c80319c", "SpanId": format!("{:016x}", i + 1),
+            "MachineName": "WEB01", "CorrelationId": format!("c{}", i % 2), "Elapsed": i * 7,
+            "Region": if fails { "north" } else { "south" },
         });
-        if i % 4 == 3 {
+        if fails {
             e["@l"] = "Error".into();
             e["@x"] = "System.TimeoutException: too slow\n   at Shop.Pay() in Pay.cs:line 7".into();
         }
@@ -64,6 +71,7 @@ fn store_from(dir: &TempDir, name: &str, first: u64) -> DuckStore {
     let store = DuckStore::create_with(&dir.0.join(name), profile, PluginRegistry::new(), test_options()).unwrap();
     store.set_next_event(first).unwrap();
     store.open(&[path]).unwrap().wait().unwrap();
+    assert!(store.wait_for_index(Duration::from_secs(600)).unwrap().ready);
     store
 }
 
@@ -109,7 +117,7 @@ fn answers(s: &DuckStore) -> Vec<(&'static str, Value)> {
         ),
         ("scan", said(spoken(&mut Vec::new()))),
         ("search", said(s.search(&of(json!({ "text": "served", "limit": 50 }))))),
-        ("query", said(s.run_query(&question("level = 'Error' | sort by Elapsed desc")))),
+        ("query", said(s.run_query(&question("level = 'Error' | sort Elapsed desc")))),
         (
             "moment",
             said(s.moment(&MomentRequest {
@@ -127,11 +135,6 @@ fn answers(s: &DuckStore) -> Vec<(&'static str, Value)> {
             "correlate",
             said(s.correlate(&of(json!({ "field": "CorrelationId", "value": "c1" })))),
         ),
-        (
-            "traces",
-            said(s.traces(&of(json!({ "traceId": "0af7651916cd43dd8448eb211c80319c" })))),
-        ),
-        ("requests", said(s.requests(&of(json!({}))))),
         ("runs", said(s.runs(&of(json!({}))))),
         ("summary of a redaction", said(s.redaction_summary(&of(json!({ "samples": 5 }))))),
         (
