@@ -19,7 +19,7 @@ crate::on_each_runtime!(
 
 /// A size with 64 and with 32 bits.
 fn bytes(cell: &Cell, with_64: u64, with_32: u64) -> u64 {
-    if cell.word == 8 {
+    if cell.word() == 8 {
         with_64
     } else {
         with_32

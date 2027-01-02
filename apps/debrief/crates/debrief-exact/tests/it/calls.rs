@@ -346,9 +346,11 @@ fn time(cell: &Cell) {
 
 /// .NET melts small methods into their callers. The counts say so, and each of the two other choices gives whole counts.
 fn small_methods(cell: &Cell) {
-    if let Err(why) = cell.samples_say_how_they_run() {
-        paddock_testkit::not_measured!(&why);
-    }
+    // Before the first start with the library.
+    let unoptimised = match cell.unoptimised() {
+        Ok(sample) => sample,
+        Err(why) => paddock_testkit::not_measured!(&why),
+    };
     const N: u64 = 1_000_000;
     const TINY: &str = "Workload.Tiny(System.Int32)";
     const KEPT: &str = "Workload.TinyKept(System.Int32)";
@@ -359,7 +361,7 @@ fn small_methods(cell: &Cell) {
             let ran = if optimised {
                 cell.run("small", n, &all)
             } else {
-                cell.run_unoptimised("small", n, &all)
+                cell.run_other(&unoptimised, "small", n, &all)
             };
             if ran.well && ran.said("ran") != Some(&format!("{N} {N}")) {
                 return Err("the sample did not run both methods as often as planned".to_string());
