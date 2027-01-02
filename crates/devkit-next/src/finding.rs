@@ -243,7 +243,7 @@ fn held_by(facts: &Facts, c: &Clearance) -> Option<Option<(u64, usize)>> {
         Fact::Is(Nightly::Clear) | Fact::HasNone => Some(None),
         Fact::NotKnown(_) => None,
     };
-    match (of(&c.night), of(&facts.nightly)) {
+    match (of(&c.night).and(Some(None)), of(&facts.nightly)) {
         (Some(Some(holds)), _) | (_, Some(Some(holds))) => Some(Some(holds)),
         (Some(None), Some(None)) => Some(None),
         (None, _) | (_, None) => None,
