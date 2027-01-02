@@ -521,7 +521,6 @@ fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Inst
         Err(e) => {
             if since.was_shut() {
                 // Debrief may stay, and these files may never change again.
-                missed.extend(paths.iter().cloned());
                 state.live.flush_wanted.store(true, Ordering::SeqCst);
             }
             log::warn!(Files = paths.len() as u64; "Live tail refresh failed: {}", crate::activity::privacy::redact(&e));
