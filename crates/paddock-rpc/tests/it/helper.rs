@@ -9,7 +9,7 @@ use paddock_rpc::handover::{Conn, End, to_async};
 use paddock_rpc::helper::Helper;
 use paddock_rpc::rpc::{Calls, Echo, Trial, Windows, Wire, Work};
 use paddock_rpc::work::{TwoSteps, Works};
-use paddock_testkit::{HANG_GUARD, wait_until};
+use paddock_testkit::{FakeClock, HANG_GUARD, wait_until};
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -32,9 +32,7 @@ struct Running {
 
 fn limited(service: Trial) -> Helper {
     Helper::new(Trial {
-        accounts: Some(AccountLimits::new(Arc::new(
-            paddock_env::clock::SystemClock,
-        ))),
+        accounts: Some(AccountLimits::new(Arc::new(FakeClock::new()))),
         ..service
     })
 }
@@ -155,9 +153,10 @@ impl Attack {
             Attack::EndlessHead if n == 0 => Some(head(1, 0)),
             Attack::EndlessHead => (n < 3000).then(|| {
                 let mut fields = Vec::new();
-                while fields.len() < 16_000 {
-                    fields.extend([0, 1, b'x', 100]);
-                    fields.extend([b'y'; 100]);
+                while fields.len() < 8_006 * 2 {
+                    // A field `x` of 8,000 bytes, its length as HTTP/2 writes it.
+                    fields.extend([0, 1, b'x', 0x7f, 0xc1, 0x3d]);
+                    fields.extend([b'y'; 8000]);
                 }
                 frame(9, 0, 1, &fields)
             }),
@@ -339,11 +338,11 @@ fn with_the_large_window_the_smallest_messages_fill_the_memory() {
     assert!(large.memory > 16.0, "{large:?}");
 }
 
-/// The planted fault: without our own limit a head may have 16 MiB.
+/// The planted fault: with room for a head of 16 MiB, one caller fills it.
 #[test]
-fn without_a_limit_a_head_may_be_very_large() {
+fn with_a_large_limit_a_head_fills_the_memory() {
     let open = Wire {
-        head: None,
+        head: Some(16 << 20),
         ..Wire::helper()
     };
     let (small, large) = (

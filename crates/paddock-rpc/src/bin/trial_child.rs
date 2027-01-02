@@ -9,6 +9,8 @@
 //! - `worker`: opens both connections; its own call comes first, then it serves until the app closes.
 //! - `locks-itself`: the same, and it locks itself before tokio starts. `locks-too-late`, the planted fault: after that.
 //! - `filters-first`, `filters-late`: the same pair on Linux with a filter in Landlock's place (see `refuse_files_on_this_thread`).
+//! - `moves <stream> <connection>`: T7 with these windows. It reads the file and serves the events, and prints the seconds for the file and the most
+//!   memory it needed. `moves-ours`: the same with our own frames.
 //! - `few-files`, `few-files-gives-up`: a server that sets a low limit of open files for itself and uses them all up. It prints endpoint and token,
 //!   then what its server says; each line on standard input frees them again. The second is the planted fault.
 //! - `app <pid>`: plays the app for the process `<pid>`. It prints endpoint and token, serves, and never answers. It prints `paired` when the child's
@@ -27,6 +29,9 @@ use paddock_rpc::pair::{Whose, accept};
 use paddock_rpc::rpc::{Calls, Echo, Trial, serve};
 use std::io::{BufRead, Read};
 use std::time::Duration;
+
+#[global_allocator]
+static MEMORY: paddock_rpc::counted::Counted = paddock_rpc::counted::Counted;
 
 const FIRST: Duration = Duration::from_secs(60);
 
@@ -62,11 +67,15 @@ fn main() {
     let other = match mode.as_str() {
         "pair" | "worker" | "locks-itself" | "locks-too-late" | "filters-first"
         | "filters-late" => Some(open(at, &token, Way::ChildCalls)),
+        "moves" | "moves-ours" => Some(open(at, &token, Way::ChildCalls)),
         "twice" => Some(open(at, &token, Way::AppCalls)),
         _ => None,
     };
     if matches!(mode.as_str(), "one" | "twice") {
         return until_stdin_ends();
+    }
+    if mode.starts_with("moves") {
+        return moves(&mode, app_calls, other.unwrap());
     }
     match mode.as_str() {
         "locks-itself" => lock(),
@@ -127,6 +136,53 @@ fn main() {
         }
     });
     std::process::exit(0);
+}
+
+fn moves(mode: &str, app_calls: Stream, child_calls: Stream) {
+    use paddock_rpc::counted;
+    use paddock_rpc::load::{Seen, receive_file, send_events};
+    use paddock_rpc::rpc::Windows;
+    use tokio_stream::StreamExt;
+    let before = counted::begin();
+    let (seen, took) = if mode == "moves-ours" {
+        let out = std::thread::spawn(move || send_events(app_calls));
+        let end = receive_file(child_calls);
+        out.join().unwrap();
+        end
+    } else {
+        let number = |n| std::env::args().nth(n).unwrap().parse().unwrap();
+        let windows = Windows {
+            stream: number(2),
+            connection: number(3),
+        };
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let served = tokio::spawn(serve(
+                opened(app_calls),
+                Trial::default(),
+                16,
+                std::future::pending(),
+            ));
+            let mut calls = Calls::with(opened(child_calls).0, windows).await.unwrap();
+            let begun = std::time::Instant::now();
+            let mut pieces = calls.file().await.unwrap();
+            let mut seen = Seen::default();
+            while let Some(piece) = pieces.next().await {
+                seen.piece(&piece.unwrap().body);
+            }
+            let took = begun.elapsed();
+            drop((pieces, calls));
+            served.await.unwrap().unwrap();
+            (seen, took)
+        })
+    };
+    assert_eq!(seen, Seen::whole_file());
+    println!("{} {}", took.as_secs_f64(), counted::most() - before);
+    until_stdin_ends();
 }
 
 #[cfg(unix)]
