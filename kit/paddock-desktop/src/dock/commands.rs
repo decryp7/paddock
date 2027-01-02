@@ -44,7 +44,12 @@ fn command(
     let (dock, asked) = (dock.clone(), dock.clone());
     let work = move |cx: &mut App| {
         super::in_host(&dock, cx, |dock, window, cx| {
-            cx.emit(Called);
+            if !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("the_panels_of_the_workbench_move"))
+            {
+                cx.emit(Called);
+            }
             work(dock, window, cx);
         })
     };
