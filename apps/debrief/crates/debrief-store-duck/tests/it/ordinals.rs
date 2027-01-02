@@ -3,7 +3,7 @@
 use crate::common::{test_options, TempDir};
 use debrief_core::importers::{BinaryImporter, ImportCtx, Imported, OrdinalKind};
 use debrief_core::model::Record;
-use debrief_core::ports::page::PageAnchor;
+use debrief_core::ports::page::{Count, PageAnchor};
 use debrief_core::ports::{EventView, Filter, Ingest, Query, ReadQuery, ScreenStore};
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{PluginRegistry, Profile, Workspace};
@@ -89,17 +89,35 @@ fn record_numbers_order_the_events_and_a_repeated_one_keeps_both() {
     let all = rows(&store);
     assert_eq!(told(&all), IN_ORDER, "after reading in again");
 
-    // The same order from each event on, also where nothing but reading leads to the page.
+    // The same order from each event on, in both directions. Without counting, the store walks to the page piece by piece.
     let filter = Filter {
         ql: "message contains e".into(),
         ..Filter::default()
     };
+    let order = |descending: bool| -> Vec<_> {
+        match descending {
+            true => IN_ORDER.iter().rev().copied().collect(),
+            false => IN_ORDER.to_vec(),
+        }
+    };
     for (place, event) in all.iter().enumerate() {
         for filter in [Filter::default(), filter.clone()] {
-            let mut behind = ReadQuery::first(filter, 100);
-            behind.page.anchor = PageAnchor::Key(event.key());
-            let page = store.read(&behind).unwrap().rows;
-            assert_eq!(told(&page), IN_ORDER[place + 1..], "behind {}", event.message);
+            for count in [Count::All, Count::RowsOnly] {
+                for descending in [false, true] {
+                    let mut behind = ReadQuery::first(filter.clone(), 100);
+                    behind.page.anchor = PageAnchor::Key(event.key());
+                    behind.page.descending = descending;
+                    behind.count = count;
+                    let page = store.read(&behind).unwrap().rows;
+                    let at = if descending { all.len() - 1 - place } else { place };
+                    assert_eq!(
+                        told(&page),
+                        order(descending)[at + 1..],
+                        "behind {}, {count:?}, {descending}",
+                        event.message
+                    );
+                }
+            }
         }
     }
 

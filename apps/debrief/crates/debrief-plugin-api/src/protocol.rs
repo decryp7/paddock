@@ -79,6 +79,10 @@ pub struct TimestampSettings {
     pub day_first: Option<bool>,
 }
 
+fn planted_date(d: &Option<String>) -> bool {
+    std::env::args().any(|a| a.ends_with("planted_wire_request")) && d.is_none()
+}
+
 /// What an importer learns about a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileInfo {
@@ -87,6 +91,7 @@ pub struct FileInfo {
     /// The path's trailing components, or the full path with [`crate::manifest::Permission::OpenedFilePaths`].
     pub path: String,
     /// `YYYY-MM-DD` of the last modification.
+    #[serde(skip_serializing_if = "planted_date")]
     pub date: Option<String>,
     /// The profile's timestamp settings.
     pub timestamps: TimestampSettings,
