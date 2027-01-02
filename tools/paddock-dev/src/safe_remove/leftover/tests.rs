@@ -1388,18 +1388,21 @@ fn host() -> String {
 /// A folder that real cargo has built in, as old as a clean wants it. The program holds a text of its build script, which cargo does not run
 /// again when it takes it for finished, and a text of its source.
 struct Built {
-    w: World,
+    dir: tempfile::TempDir,
+    root: PathBuf,
     folder: PathBuf,
     package: Package,
 }
 
 impl Built {
     fn new() -> Built {
-        let w = world("w");
+        let dir = tempfile::tempdir().unwrap();
+        let root = winpath::real(dir.path()).unwrap().join("dev-targets");
         let b = Built {
-            folder: w.root.join("real"),
-            package: Package::new(w.root.join("package")),
-            w,
+            folder: root.join("real"),
+            package: Package::new(root.join("package")),
+            root,
+            dir,
         };
         put(
             &b.package.0.join("build.rs"),
@@ -1408,8 +1411,18 @@ impl Built {
         b.source("old");
         b.build();
         assert_eq!(b.says(), "old made");
+        copy_tree(&b.folder, &b.dir.path().join("kept"));
         b.make_old();
         b
+    }
+
+    /// Folder and source are again as the first build left them, without a build. The path stays the same, because cargo knows it. The old
+    /// folder is put aside as `round`.
+    fn again(&self, round: &str) {
+        std::fs::rename(&self.folder, self.dir.path().join(round)).unwrap();
+        copy_tree(&self.dir.path().join("kept"), &self.folder);
+        self.source("old");
+        self.make_old();
     }
 
     fn source(&self, text: &str) {
@@ -1472,12 +1485,17 @@ fn build_in_an_untouched_folder_starts_nothing() {
     assert!(!well && said.contains("couldn't read") && said.contains("made"), "{said}");
 }
 
-/// Real cargo after a removal that stopped at any step: what is left never passes for finished.
+/// Real cargo after a removal that stopped at any step: what is left never passes for finished. Every stop is tried. Cargo builds again
+/// only when the folder is another one than at the stop before: the first two stops leave it alike, and so do the last three.
 #[test]
 fn build_after_a_removal_that_stopped_makes_the_right_program() {
+    let b = Built::new();
     for change in [false, true] {
+        let mut built: Vec<BTreeMap<PathBuf, u64>> = Vec::new();
         for stop in 0.. {
-            let b = Built::new();
+            b.again(&format!("{change}-{stop}"));
+            // How many there are depends on the system and on cargo.
+            let parts = beside_locks(&b.folder).unwrap().len();
             let steps = Cell::new(0);
             let ended = catch_unwind(AssertUnwindSafe(|| {
                 let look = Look {
@@ -1485,21 +1503,27 @@ fn build_after_a_removal_that_stopped_makes_the_right_program() {
                     open: &|| Ok(Vec::new()),
                     step: &|_| assert!(steps.replace(steps.get() + 1) != stop, "the process ends here"),
                 };
-                remove(What::Build, &b.folder, std::slice::from_ref(&b.w.root), &look).unwrap()
+                remove(What::Build, &b.folder, std::slice::from_ref(&b.root), &look).unwrap()
             }));
             // A removal that refuses is no stop.
             assert!(ended.is_ok() || steps.get() == stop + 1, "refused after {} steps", steps.get());
-            if change {
-                b.source("new");
-            }
-            let said = b.build();
-            assert_eq!(b.says(), if change { "new made" } else { "old made" }, "stopped at {stop}");
-            // Nothing has been moved yet.
-            if stop == 0 {
-                assert_eq!(said.contains("Compiling"), change, "{said}");
+            let left = files(&b.folder);
+            if built.last() != Some(&left) {
+                if change {
+                    b.source("new");
+                }
+                let said = b.build();
+                assert_eq!(b.says(), if change { "new made" } else { "old made" }, "stopped at {stop}");
+                // Nothing has been moved yet.
+                if stop == 0 {
+                    assert_eq!(said.contains("Compiling"), change, "{said}");
+                }
+                built.push(left);
             }
             if ended.is_ok() {
-                assert!(stop > 4, "{stop} steps");
+                // Before the second look, before each part, before the last question and before the two deletes in `tt`.
+                assert!(parts > 3 && stop == parts + 4, "{parts} parts, {stop} stops");
+                assert_eq!(built.len(), parts + 1, "one folder more with each part that is moved");
                 break;
             }
         }
