@@ -953,7 +953,7 @@ fn finding_values_builds_the_names_and_never_asks_the_model() {
     });
     // Rule 46: no background job over many names, so nothing can ask the model.
     let reply = ipc(&main, "find_values", json!({"request": {"text": "gateway"}})).unwrap();
-    assert!(reply["values"].is_array(), "{reply}");
+    assert!(reply["values"]["result"].is_array(), "{reply}");
     assert!(provider.requests().is_empty(), "no name is sent to the model unless the user asks");
 }
 
@@ -980,7 +980,7 @@ fn a_search_answers_from_the_last_table_at_once_and_queues_at_most_one_rebuild()
     open_samples(&main);
     for _ in 0..20 {
         let reply = ipc(&main, "find_values", json!({"request": {"text": "gateway"}})).unwrap();
-        assert!(reply["values"].is_array(), "{reply}");
+        assert!(reply["values"]["result"].is_array(), "{reply}");
     }
     assert!(!win.names.names().is_built(), "no request rebuilt the table inline");
     assert_eq!(win.names.rebuild_runs(), 0, "every request joined the one that is running");
