@@ -127,7 +127,7 @@ fn a_green_night_counts_and_a_commit_from_elsewhere_does_not() {
     let (since, said) = asked(&mut server(&runs), &mut |c| Ok(c != sha(12)));
     assert_eq!((since.green, said.len()), (Some((sha(11), 11)), 0));
     let (since, said) = asked(&mut server(&runs), &mut |_| Err("git can't say".into()));
-    assert_eq!((since.green.clone(), said.len()), (None, 2), "{said:?}");
+    assert_eq!((since.green.clone(), since.landings.len(), said.len()), (None, 0, 3), "{said:?}");
     assert!(since.reason().ends_with(": everything"), "{}", since.reason());
 }
 
@@ -148,6 +148,20 @@ fn a_run_names_the_landings_it_tests() {
     );
 }
 
+/// A landing that came while this run waited is not in its list, and its good run is no base.
+#[test]
+fn a_landing_above_the_tested_commit_is_not_named() {
+    let runs = [
+        (14, WORKFLOW, "success", GOOD),
+        (13, WORKFLOW, "", Did::Nothing),
+        (12, WORKFLOW, "", Did::Nothing),
+        (11, WORKFLOW, "success", GOOD),
+    ];
+    let (since, said) = asked(&mut server(&runs), &mut |c| Ok(![sha(14), sha(13)].contains(&c.to_string())));
+    assert_eq!(since.green, Some((sha(11), 11)));
+    assert_eq!((since.landings, said.len()), (vec!["222222222 landing 12".to_string()], 0));
+}
+
 /// A red stays in sight behind a landing that had nothing to do on Windows, until a good run follows or its fix is on its way.
 #[test]
 fn a_red_run_is_told_until_it_is_repaired() {
@@ -163,6 +177,14 @@ fn a_red_run_is_told_until_it_is_repaired() {
     assert_eq!(told(&[(12, WORKFLOW, "", GOOD), red], &[]), Ok(Some((11, 1))), "one still goes");
     assert_eq!(told(&[(12, WORKFLOW, "success", GOOD), red], &[]), Ok(None));
     assert_eq!(told(&[], &[]), Ok(None));
+    let night = |ended| (12, nightly_hold::NIGHTLY, ended, Did::Tested(ended));
+    assert_eq!(told(&[night("success"), red], &[]), Ok(None), "a good night after it");
+    assert_eq!(told(&[night("failure"), red], &[]), Ok(None), "the nightly tells its own red");
+    assert_eq!(
+        told(&[red, (10, nightly_hold::NIGHTLY, "success", GOOD)], &[]),
+        Ok(Some((11, 1))),
+        "a night before it"
+    );
     let unread = told(&[(12, WORKFLOW, "success", Did::Unread), red], &[]);
     assert!(unread.is_err(), "not known is neither red nor green: {unread:?}");
     let fix = Ack {

@@ -502,7 +502,13 @@ impl Check for C141 {
                 ),
                 (
                     ".gitea/actions/setup-rust/action.yml",
-                    "name: setup-rust\nruns:\n  using: composite\n  steps:\n    - name: one\n      env:\n        K: ${{ inputs.sccache-s3-access-key-id }}\n        S: ${{ inputs.sccache-s3-secret-access-key }}\n      run: echo hi\n    - name: leak\n      run: echo \"K=${{ inputs.sccache-s3-secret-access-key }}\" >> \"$GITHUB_ENV\"\n",
+                    "name: setup-rust\nruns:\n  using: composite\n  steps:\n    - name: one\n      env:\n        K: ${{ inputs.sccache-s3-access-key-id }}\n        S: ${{ inputs.sccache-s3-secret-access-key }}\n      run: echo hi\n    - name: leak\n      run: echo \"K=${{ inputs.sccache-s3-secret-access-key }}\" >> \"$GITHUB_ENV\"\n      env:\n        T: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n",
+                ),
+                // The token of the store that is gone: in a workflow, in another action, and above in setup-rust's own file.
+                (".gitea/workflows/old.yml", "env:\n  T: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n"),
+                (
+                    ".gitea/actions/old/action.yml",
+                    "runs:\n  steps:\n    - run: echo ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n",
                 ),
                 // The test cache's key: right in the test-cache step's env, a stray line in a job env and in another step.
                 (
@@ -516,8 +522,11 @@ impl Check for C141 {
             ],
             // The action's second step names the secret input again and writes to $GITHUB_ENV (two findings at its line 10).
             expect: vec![
+                (".gitea/actions/old/action.yml", 3),
                 (".gitea/actions/setup-rust/action.yml", 10),
                 (".gitea/actions/setup-rust/action.yml", 10),
+                (".gitea/actions/setup-rust/action.yml", 13),
+                (".gitea/workflows/old.yml", 2),
                 (".gitea/workflows/tc.yml", 4),
                 (".gitea/workflows/tc.yml", 9),
                 (".gitea/workflows/unwired.yml", 4),
@@ -604,6 +613,10 @@ impl Check for C141 {
                 Err(e) => findings.push(Finding::error("C141", RULE, f, 1, format!("the test cache's key lines cannot be placed: {e}"), "Write that part as a block on lines of its own.")),
             }
         }
+        let action = |f: &&String| f.starts_with(".gitea/actions/") && f.ends_with(".yml");
+        for f in files.iter().filter(action) {
+            findings.extend(ctx.read(f).iter().flat_map(|text| ci_publish_findings(f, text)));
+        }
         if let Some(text) = ctx.read(ACTION) {
             for (line, message) in action_leaks(&text) {
                 findings.push(Finding::error(
@@ -616,10 +629,7 @@ impl Check for C141 {
                 ));
             }
         }
-        for f in files
-            .iter()
-            .filter(|f| f.starts_with(".gitea/actions/") && f.ends_with(".yml") && f.as_str() != ACTION)
-        {
+        for f in files.iter().filter(action).filter(|f| f.as_str() != ACTION) {
             let Some(text) = ctx.read(f) else { continue };
             for i in stray_lines(&text, &BTreeSet::new()) {
                 findings.push(Finding::error(
@@ -770,6 +780,12 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// The whole check over its control: the old token in a workflow, in an action and in setup-rust's own file among the rest.
+    #[test]
+    fn the_whole_check_finds_every_line_of_its_control() {
+        assert!(super::super::control_holds(&C141));
     }
 
     #[test]

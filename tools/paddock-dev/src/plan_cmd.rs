@@ -401,7 +401,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let mut http = CurlHttp;
     let systems = Systems::of_env(env);
     // The run on real Windows after a landing has a base of its own: the last commit that Windows found good.
-    let after = (systems == Systems::OnlyWindows).then(|| after_landing(&mut http, env, root, &mut |w| log(w)));
+    let after = (systems == Systems::OnlyWindows).then(|| after_landing(&mut http, env, root, &mut |w| println!("{w}")));
     let green = if event == "push" && reference == "refs/heads/main" && after.is_none() {
         // A workflow command is read from standard output; with `--app` standard output is the answer, so it goes to the log.
         Some(green_base(&mut http, env, root, &mut |w| {

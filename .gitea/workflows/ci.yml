@@ -97,6 +97,8 @@ env:
   # The dispatch token of this run (its title carries it too): `./dev` reads the run's role from it, with the ref and the event
   # (tools/paddock-dev/src/ci_runs/role.rs, the one reader: a landing run declares itself in the token, `ci dispatch --landing`).
   PADDOCK_DISPATCH_ID: ${{ github.event.inputs.dispatch_id }}
+  # Only Windows, after a landing (plan_ci::Systems). For every step: those of the test cache say that it is off there.
+  PLAN_WINDOWS: ${{ inputs.windows == true && 'true' || '' }}
   # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml). Never in a release: there the launcher only
   # starts the command. A job that holds a secret which publishes or signs sets it to '' (tools/paddock-dev/tests/it/ci_step_switch.rs).
   DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
@@ -245,8 +247,6 @@ jobs:
           # (tools/paddock-dev/src/plan_ci.rs full_os); every other run has no Windows jobs, tests OS-specific code on macOS and the rest on Linux.
           PLAN_FULL_OS: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true') && 'true' || '' }}
           PLAN_RELEASE: ${{ inputs.release == true && 'true' || '' }}
-          # Only Windows, after a landing (plan_ci::Systems).
-          PLAN_WINDOWS: ${{ inputs.windows == true && 'true' || '' }}
           # The rerun reads the earlier run's jobs and logs through the API (tools/paddock-dev/src/plan_since.rs).
           PLAN_SINCE_RUN: ${{ github.event.inputs.since_run }}
           # The run whose failed tests go first in each leg; every leg still runs whole (tools/paddock-dev/src/plan_first.rs).

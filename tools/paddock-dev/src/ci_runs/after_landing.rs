@@ -57,8 +57,21 @@ pub fn since(
         let p = client.runs_page_where(page, "branch=main")?;
         let n = p.runs.len();
         for r in p.runs.iter().filter(|r| speaks(r)) {
+            // A run of a commit that this one doesn't hold says nothing here: a landing that came meanwhile.
+            // per-item: one question to git for each run since the last green one, few by nature.
+            match below(&r.head_sha) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(why) => {
+                    warn(&format!(
+                        "::warning::run {} is left out, whether this commit holds its commit is not known: {why}",
+                        r.id
+                    ));
+                    continue;
+                }
+            }
             if r.finished() && r.conclusion == "success" {
-                match below(&r.head_sha).and_then(|is| if is { super::tested::everything(client, r) } else { Ok(false) }) {
+                match super::tested::everything(client, r) {
                     Ok(true) => {
                         out.green = Some((r.head_sha.clone(), r.id));
                         return Ok(out);
@@ -83,18 +96,15 @@ pub fn since(
 }
 
 /// The newest finished run that tested something, with its red jobs. One that had nothing to do on Windows is passed over, so it never hides the
-/// red one before it. `Ok(None)`: none among the newest runs.
+/// red one before it. `Ok(None)`: none among the newest runs, or a night came after it: a green one has shown that Windows is good, and a red one
+/// is told as the nightly's.
 pub fn newest(client: &mut Client) -> Result<Option<Nightly>, String> {
     for page in 1..=PAGES {
         let p = client.runs_page_where(page, "branch=main")?;
         let n = p.runs.len();
-        for r in p
-            .runs
-            .iter()
-            .filter(|r| r.workflow() == WORKFLOW && on_branch(r, "main") && r.finished())
-        {
+        for r in p.runs.iter().filter(|r| speaks(r) && r.finished()) {
             if let Some(read) = nightly_hold::read_unless_nothing(client, r)? {
-                return Ok(Some(read));
+                return Ok((r.workflow() == WORKFLOW).then_some(read));
             }
         }
         if n < 50 {

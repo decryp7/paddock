@@ -8,7 +8,7 @@
 | Run | Linux | macOS | Real Windows |
 |---|---|---|---|
 | a landing, a trial, a push to main, a run by hand without `os_full` | everything that the change reaches | what depends on the system | nothing (only a rerun with `since_run` that can't be narrowed has it, and no landing reads such a run) |
-| the run after a landing (`windows-main.yml`) | nothing | nothing | what changed since its last green run |
+| the run after a landing (`windows-main.yml`) | nothing | nothing | what changed since its last green run: of a package only what depends on the system, and not the tests of the Windows set-up program |
 | the nightly, a release, a tag, an app's own gates, a run by hand with `os_full` | everything | everything | everything |
 
 One function decides it: `plan_ci::full_os`. By day Linux reads the code for Windows with Clippy, the look for dropped errors, and each program of an app alone
