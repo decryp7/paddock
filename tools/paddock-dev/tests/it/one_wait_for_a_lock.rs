@@ -24,6 +24,7 @@ const WAITS: &[&str] = &[
     "tools/paddock-dev/src/next/folder_tests.rs",
     "tools/paddock-dev/src/pre_push/exec.rs",
     "tools/paddock-dev/src/prerequisites/mod.rs",
+    "tools/paddock-dev/src/worktree/away.rs",
     "tools/paddock-dev/src/worktree/owners.rs",
 ];
 

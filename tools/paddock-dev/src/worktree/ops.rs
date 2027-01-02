@@ -733,7 +733,7 @@ pub fn drop_own(
     let (k, _lane) = store
         .update(|map| -> Result<(String, Option<super::pool::Removed>), CliError> {
             let (w, k) = find_secondary(repo, path)?;
-            not_half_way(&k, opts.dry_run)?;
+            not_half_way(repo, &k, opts.dry_run)?;
             let mut free = false;
             match (map.get(&k), &caller.agent) {
                 (Some(e), Some(a)) if e.agent_id == a.id => {}
@@ -803,7 +803,7 @@ pub fn drop_own(
                 return Ok((k, None));
             }
             // The one removal (it holds the slot lock): a lock that is lifted for it is put back when git refuses.
-            let held = super::pool::remove(repo, &k, w.locked.as_deref()).map_err(|e| {
+            let held = super::pool::remove(repo, &k, &w.head, w.locked.as_deref()).map_err(|e| {
                 CliError::failure(format!("{k} was not removed: {}.", e.0)).with_hint("Read the reason, then drop again.")
             })?;
             map.remove(&k);
@@ -834,15 +834,15 @@ pub fn drop_own(
 }
 
 /// A removal of `k` that stopped is undone first, so that the questions of this one find the folder. A dry run only says it.
-fn not_half_way(k: &str, dry_run: bool) -> Result<(), CliError> {
+fn not_half_way(repo: &Repo, k: &str, dry_run: bool) -> Result<(), CliError> {
     let unknown = |why| CliError::failure(format!("{k} was not removed: {why}.")).with_hint("Settle that, then drop again.");
     if !dry_run {
-        if super::away::put_back(Path::new(k)).map_err(unknown)? {
+        if super::away::put_back(&repo.common_dir, Path::new(k)).map_err(unknown)? {
             eprintln!("::notice::worktree drop {k}: an earlier removal had stopped; its folder is back in its place");
         }
         return Ok(());
     }
-    match super::away::stopped(Path::new(k)).map_err(unknown)? {
+    match super::away::stopped(&repo.common_dir, Path::new(k)).map_err(unknown)? {
         None => Ok(()),
         Some(away) => Err(CliError::refused(format!(
             "An earlier removal of {k} stopped; its folder is whole in {}.",

@@ -15,7 +15,8 @@
 //! 3. an entry of the shared npm cache (`<name>.lock`), one at a time
 //! 4. the set-up of the Windows compiler files (`xwin-cache.lock`) and a build folder (`build-locks/`), one after the other
 //! 5. the folder of a look with Clippy (`look.lock`), the installed `run` (`front.lock`), the kept tools of CI (`.lock` of the store)
-//! 6. the remote's refs, the owners of the worktrees, the notes of a landing, the roadmap, the watched session (`next/place.lock`): nobody takes another lock while holding one
+//! 6. the remote's refs, the owners of the worktrees, the notes of a landing, the roadmap, the watched session (`next/place.lock`): nobody takes another lock while holding one, but for the owners
+//! 7. the removal of a worktree (`paddock-worktree-removal.lock`), also while holding the owners: nobody takes another lock while holding it
 //!
 //! Known pair (27 December 2026): `./dev worktree ready` holds 2 and starts `./dev deps`, which waits for 3. Cargo's own locks lie below all
 //! of these.

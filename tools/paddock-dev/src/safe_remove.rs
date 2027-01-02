@@ -435,11 +435,14 @@ pub fn remove(path: &Path, roots: &[PathBuf]) -> Result<Removed, Refusal> {
 /// [`remove`] with the process list given.
 pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) -> Result<Removed, Refusal> {
     only_a_tests_own(path)?;
+    // Before the proof, so that a commit made since is seen. What is no repository has none, and the proof says what it is.
+    let head = git_at(path).commit_id("HEAD");
     let proof = check_with(path, roots, processes)?;
     if proof.linked_worktree {
         let repo = Repo::discover(path).map_err(|e| format!("its repository cannot be found ({e})"))?;
         let k = key(path);
-        let _lane = crate::worktree::pool::remove(&repo, &k, None).map_err(|e| e.0)?;
+        let head = head?.ok_or("it has no commit, so whether anything in it is pushed is not known")?;
+        let _lane = crate::worktree::pool::remove(&repo, &k, &head, None).map_err(|e| e.0)?;
         if let Some(warning) = OwnerStore::open(&repo.common_dir).forget(&k) {
             eprintln!("{warning}");
         }
@@ -567,7 +570,7 @@ mod tests {
             primary: outside.clone(),
             look: None,
         };
-        let worktree = crate::worktree::pool::remove(&repo, &outside.display().to_string(), None);
+        let worktree = crate::worktree::pool::remove(&repo, &outside.display().to_string(), "0", None);
         says(worktree.err().expect("no worktree is removed").0);
         assert_eq!(only_a_tests_own(&tempfile::tempdir().unwrap().path().join("x")), Ok(()));
     }
