@@ -66,7 +66,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     defaults:
       run:
         shell: bash
@@ -211,7 +211,7 @@ jobs:
       group: ${{ matrix.os == 'macos-latest' && 'seal-on-the-mac' || format('{0}-bundle-{1}-{2}', inputs.app, github.run_id, matrix.os) }}
       cancel-in-progress: false
     runs-on: ${{ matrix.os }}
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v6' || '' }}
     defaults:
       run:
         shell: bash
@@ -525,7 +525,7 @@ jobs:
     if: ${{ !cancelled() && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     defaults:
       run:
         shell: bash
