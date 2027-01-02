@@ -164,7 +164,10 @@ impl CompiledMatch {
         if let Some(n) = self.csv_columns {
             let text = file.text?;
             let d = crate::importers::csv_delimiter(delimiter, text)?;
-            if !lines().all(|l| crate::importers::csv_count_outside_quotes(l, d) + 1 == n) {
+            if crate::importers::csv_first_rows(text, d, self.lines)
+                .iter()
+                .any(|row| row.len() != n)
+            {
                 return None;
             }
             points += CSV_COLUMNS_POINTS;

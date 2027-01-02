@@ -54,12 +54,9 @@ impl Importer for CsvImporter {
     fn sniff(&self, ctx: &ImportCtx, head: &str) -> u8 {
         let cfg = &ctx.profile.format.csv;
         let Some(delim) = delimiter(&cfg.delimiter, head) else { return 0 };
-        let Some(header) = first_lines(head, 1).next() else { return 0 };
-        let cols: Vec<String> = header
-            .split(delim as char)
-            .map(|c| c.trim().trim_matches('"').to_ascii_lowercase())
-            .collect();
-        if cfg.has_header && cols.iter().any(|c| TS_NAMES.contains(&c.as_str())) {
+        let rows = first_rows(head, delim, 1);
+        let Some(header) = rows.first() else { return 0 };
+        if cfg.has_header && header.iter().any(|c| TS_NAMES.contains(&c.to_ascii_lowercase().as_str())) {
             80
         } else {
             50
@@ -134,14 +131,18 @@ struct Row {
 
 type Rows = Vec<Row>;
 
-/// The rows of `content` and, with `has_header`, its header row.
-fn read_rows(delim: u8, has_header: bool, content: &str) -> Result<(Option<Vec<String>>, Rows)> {
-    let mut reader = csv::ReaderBuilder::new()
+fn reader(delim: u8, has_header: bool, content: &str) -> csv::Reader<&[u8]> {
+    csv::ReaderBuilder::new()
         .delimiter(delim)
         .has_headers(has_header)
         .flexible(true)
         .trim(csv::Trim::All)
-        .from_reader(content.as_bytes());
+        .from_reader(content.as_bytes())
+}
+
+/// The rows of `content` and, with `has_header`, its header row.
+fn read_rows(delim: u8, has_header: bool, content: &str) -> Result<(Option<Vec<String>>, Rows)> {
+    let mut reader = reader(delim, has_header, content);
     // The reader's positions count a CRLF as two line ends and can point at the `\n` of the previous line: the line
     // number and the start of a row's text come from the content itself (rows ascend, so one pass counts the lines).
     let (mut counted_to, mut line) = (0usize, 1u32);
@@ -400,7 +401,7 @@ fn rest_after(line: &str, delim: u8, n: usize) -> Option<&str> {
     None
 }
 
-/// The configured delimiter, or the candidate that splits the first lines
+/// The configured delimiter, or the candidate that splits the first rows
 /// into the same number (> 1) of columns most consistently.
 pub(crate) fn delimiter(cfg: &str, text: &str) -> Option<u8> {
     match cfg {
@@ -408,31 +409,25 @@ pub(crate) fn delimiter(cfg: &str, text: &str) -> Option<u8> {
         "\\t" | "tab" => return Some(b'\t'),
         other => return other.bytes().next(),
     }
-    let lines: Vec<&str> = first_lines(text, 20).collect();
-    if lines.len() < 2 {
-        return None;
-    }
     DELIMITERS
         .iter()
         .filter_map(|&d| {
-            let counts: Vec<usize> = lines.iter().map(|l| count_outside_quotes(l, d)).collect();
-            let first = counts[0];
-            (first > 0 && counts.iter().all(|&c| c == first)).then_some((d, first))
+            let counts: Vec<usize> = first_rows(text, d, 20).iter().map(csv::StringRecord::len).collect();
+            let first = *counts.first()?;
+            (counts.len() > 1 && first > 1 && counts.iter().all(|&c| c == first)).then_some((d, first))
         })
         .max_by_key(|&(_, n)| n)
         .map(|(d, _)| d)
 }
 
-pub(crate) fn count_outside_quotes(line: &str, d: u8) -> usize {
-    let mut quoted = false;
-    line.bytes()
-        .filter(|&b| {
-            if b == b'"' {
-                quoted = !quoted;
-            }
-            b == d && !quoted
-        })
-        .count()
+/// The first `n` rows of `text` that are not blank, read as the import reads them: a line break inside quotes does not end a row.
+pub(crate) fn first_rows(text: &str, delim: u8, n: usize) -> Vec<csv::StringRecord> {
+    reader(delim, false, text)
+        .records()
+        .filter_map(|r| r.ok())
+        .filter(|r| r.iter().any(|cell| !cell.is_empty()))
+        .take(n)
+        .collect()
 }
 
 #[cfg(test)]
@@ -639,11 +634,23 @@ mod tests {
         assert!(!is_time("unit:10") && !is_time("(3300)") && !is_time("9:15:00:00") && !is_time(""));
     }
 
+    /// A message of several lines in quotes, as an export of an event log writes it: the rows count, not the lines.
+    #[test]
+    fn a_line_break_inside_quotes_does_not_hide_the_delimiter() {
+        let text = "Time;Level;Message\n2026-10-14 10:00:00;Error;\"Copy failed, retrying\n   at Copier.Run()\n   at Main()\"\n\n2026-10-14 10:00:01;Information;ok\n";
+        for text in [text.to_string(), text.replace('\n', "\r\n")] {
+            assert_eq!(delimiter("auto", &text), Some(b';'), "{text}");
+            let out = run("", &text).unwrap();
+            assert_eq!(out.records.iter().map(|r| r.line).collect::<Vec<_>>(), [2, 6], "{text}");
+            assert!(out.records[0].level == Level::Error && out.records[1].message == "ok");
+        }
+    }
+
     #[test]
     fn undetectable_delimiter() {
         assert!(run("", "only one line, here\n").is_err());
         assert!(run("", "a,b\na;b;c\n").is_err());
-        assert_eq!(count_outside_quotes("\"a,b\",c", b','), 1);
+        assert_eq!(first_rows("\"a,b\",c", b',', 1)[0].len(), 2);
     }
 
     #[test]
