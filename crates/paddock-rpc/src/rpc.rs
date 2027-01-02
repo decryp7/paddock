@@ -1,6 +1,7 @@
 //! gRPC on one connection. The messages and the service stand here as generated code would write them.
 
 use crate::handover::{Conn, Who};
+use crate::rights::Gate;
 use crate::work::{Ended, TwoSteps, Works};
 use bytes::Bytes;
 use http::uri::PathAndQuery;
@@ -19,12 +20,12 @@ use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Request, Response, Status, Streaming};
 use tonic_prost::ProstCodec;
 
-const ECHO: &str = "/trial.Trial/Echo";
+pub const ECHO: &str = "/trial.Trial/Echo";
 const COUNT: &str = "/trial.Trial/Count";
 const TOUCH: &str = "/trial.Trial/Touch";
 const DRIP: &str = "/trial.Trial/Drip";
 const WORK: &str = "/trial.Trial/Work";
-const CANCEL: &str = "/trial.Trial/Cancel";
+pub const CANCEL: &str = "/trial.Trial/Cancel";
 const LARGE: &str = "/trial.Trial/Large";
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -103,6 +104,16 @@ impl Windows {
         }
     }
 
+    /// For a server whose callers send one short request with each call: HTTP/2's usual window, and a larger one only where that many
+    /// requests could not lie there at once. A large window here would let a caller who means harm fill the memory with small frames.
+    pub fn for_requests(streams: u32) -> Windows {
+        let needed = 2 * Windows::COST * u64::from(streams);
+        Windows {
+            stream: 65_535,
+            connection: needed.clamp(65_535, u64::from(Windows::MOST)) as u32,
+        }
+    }
+
     /// Whether `streams` full streams of the smallest messages stay under h2's limit.
     pub fn hold(self, streams: u32) -> bool {
         let frames = u64::from(self.stream).div_ceil(Windows::SMALLEST);
@@ -144,6 +155,8 @@ pub struct Trial {
     pub ask_back: Option<AskBack>,
     pub works: Option<Works>,
     pub two_steps: TwoSteps,
+    /// Without one anybody may call everything.
+    pub gate: Option<Gate>,
 }
 
 impl Trial {
@@ -290,6 +303,9 @@ impl tower::Service<http::Request<Body>> for Trial {
     fn call(&mut self, request: http::Request<Body>) -> Self::Future {
         let this = self.clone();
         Box::pin(async move {
+            if let Some(Err(no)) = this.gate.as_ref().map(|gate| gate.ask(&request)) {
+                return Ok(no.into_http());
+            }
             Ok(match request.uri().path() {
                 ECHO => {
                     let method = tower::service_fn(move |r: Request<Echo>| this.clone().echo(r));
@@ -350,7 +366,7 @@ pub async fn serve(
     streams: u32,
     end: impl Future<Output = ()>,
 ) -> Result<(), tonic::transport::Error> {
-    let windows = Windows::for_streams(streams);
+    let windows = Windows::for_requests(streams);
     let one = tokio_stream::once(Ok::<_, io::Error>(conn)).chain(tokio_stream::pending());
     Server::builder()
         .accept_http1(false)
@@ -375,10 +391,23 @@ impl Calls {
         Calls::with(conn, Windows::for_streams(1000)).await
     }
 
+    /// The planted fault: when the connection has ended, the next call makes another one out of `spare`.
+    pub async fn that_connect_again(
+        conn: Conn,
+        spare: Conn,
+    ) -> Result<Calls, tonic::transport::Error> {
+        Calls::out_of(vec![spare, conn], Windows::for_streams(16)).await
+    }
+
     pub async fn with(conn: Conn, windows: Windows) -> Result<Calls, tonic::transport::Error> {
-        let once = Arc::new(Mutex::new(Some(conn)));
+        Calls::out_of(vec![conn], windows).await
+    }
+
+    /// Takes the connections from the end of `conns`.
+    async fn out_of(conns: Vec<Conn>, windows: Windows) -> Result<Calls, tonic::transport::Error> {
+        let once = Arc::new(Mutex::new(conns));
         let connect = tower::service_fn(move |_: http::Uri| {
-            let conn = once.lock().unwrap_or_else(|p| p.into_inner()).take();
+            let conn = once.lock().unwrap_or_else(|p| p.into_inner()).pop();
             async move {
                 conn.map(TokioIo::new)
                     .ok_or_else(|| io::Error::other("the connection has ended"))
@@ -471,6 +500,21 @@ impl Calls {
             Ok((_, Ok(Ok(ended)))) => ended,
             _ => Ended::NotKnown,
         }
+    }
+
+    /// Calls a method that changes something. `says`: what the request claims about its caller.
+    pub async fn change(&mut self, says: Option<&str>) -> Result<(), Status> {
+        self.ready().await?;
+        let mut request = Request::new(Work::default());
+        if let Some(says) = says {
+            let says = says
+                .parse()
+                .map_err(|_| Status::invalid_argument("no such account"))?;
+            request.metadata_mut().insert("account", says);
+        }
+        let codec = ProstCodec::<Work, WorkEnd>::default();
+        let path = PathAndQuery::from_static(CANCEL);
+        self.0.unary(request, path, codec).await.map(|_| ())
     }
 
     pub async fn drip(&mut self, items: u64, size: u32) -> Result<Streaming<Echo>, Status> {

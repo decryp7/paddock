@@ -3,6 +3,7 @@
 //! - `pair`: opens both connections, serves on one and calls on the other, until the app closes. Its own call is never answered; it prints how
 //!   that call ended.
 //! - `one`, `twice`: opens only the connection on which the app calls, or that one two times, and waits.
+//! - `asks <account>`: only calls. It prints what it was told: to a read, to a change, and to a change that claims to come from `<account>`.
 //! - `ends-with-app`: serves until the app closes.
 //! - `ends-at-once`: the planted fault. It ends as soon as tonic says that the first answer is out.
 //! - `worker`: opens both connections; its own call comes first, then it serves until the app closes.
@@ -48,6 +49,9 @@ fn main() {
     let line = serde_json::from_str::<String>(&line).unwrap_or(line);
     let (at, token) = line.trim_end().rsplit_once(' ').unwrap();
     let token = Token::from_hex(token).unwrap();
+    if mode == "asks" {
+        return asks(open(at, &token, Way::ChildCalls));
+    }
     let app_calls = open(at, &token, Way::AppCalls);
     let other = match mode.as_str() {
         "pair" | "worker" | "locks-itself" | "locks-too-late" | "filters-first"
@@ -117,6 +121,34 @@ fn main() {
         }
     });
     std::process::exit(0);
+}
+
+fn asks(stream: Stream) {
+    let claimed = std::env::args().nth(2).unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut calls = Calls::on(opened(stream).0).await.unwrap();
+        println!(
+            "read: {:?}",
+            calls
+                .echo(Echo::default())
+                .await
+                .map(|e| e.account)
+                .map_err(|e| e.code())
+        );
+        println!(
+            "change: {:?}",
+            calls.change(None).await.map_err(|e| e.code())
+        );
+        println!(
+            "claimed: {:?}",
+            calls.change(Some(&claimed)).await.map_err(|e| e.code())
+        );
+    });
 }
 
 fn until_stdin_ends() {
