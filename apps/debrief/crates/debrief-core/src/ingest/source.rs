@@ -47,8 +47,8 @@ pub enum Outcome {
     /// Something the user should know that is not a failure (the import report's notices): an archive entry kept
     /// under a new name because the archive names its path more than once.
     Notice(String),
-    /// A file that was not opened: it was last changed before the time window of the import. Not a failure.
-    BeforeWindow,
+    /// The file at this path was not opened: it was last changed before the time window of the import. Not a failure.
+    BeforeWindow(String),
 }
 
 fn unrecognized(path: &str, name: &str, why: impl Into<NotRead>) -> Outcome {
@@ -105,7 +105,7 @@ pub(super) fn import_path_with(
     // A file that stopped growing before the window began cannot hold an event of it (ADR 0047).
     if let (Some(w), Some(ms)) = (env.window, modified_ms(meta.as_ref())) {
         if w.rules_out_file(ms) {
-            return vec![Outcome::BeforeWindow];
+            return vec![Outcome::BeforeWindow(path_s)];
         }
     }
     let (head, whole) = match read_head(&mut file, HEAD_BYTES) {
@@ -795,7 +795,7 @@ mod tests {
         let f = write(&dir, "old.log", b"2026-10-14 10:00:00 INFO a\n");
         assert!(matches!(
             import_path(&env, &f, "old.log", &HashSet::new(), &mut sink)[..],
-            [Outcome::BeforeWindow]
+            [Outcome::BeforeWindow(ref path)] if Path::new(path) == f
         ));
         assert!(sink.batches.is_empty() && sink.finished.is_empty() && sink.aborted.is_empty());
         std::fs::remove_dir_all(dir).ok();

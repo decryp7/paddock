@@ -259,6 +259,7 @@ impl SearchSource for Fake {
             levels: Default::default(),
             sources: vec![],
             unrecognized: vec![],
+            too_old: 0,
             fields: Bounded::with(self.fields.clone(), self.fields_cut.clone()),
             default_group_by: vec![],
             marker_kinds: self.marker_kinds.clone(),

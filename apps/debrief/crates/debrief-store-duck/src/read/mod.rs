@@ -513,6 +513,7 @@ impl Inner {
             levels,
             sources,
             unrecognized: self.unrecognized(),
+            too_old: self.too_old(),
             fields: Bounded::with(derived.fields.clone(), missing),
             default_group_by: self.lane_rule(&conn)?.group_by.clone(),
             marker_kinds: profile.markers.iter().map(|m| m.kind.clone()).collect(),

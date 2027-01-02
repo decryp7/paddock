@@ -515,7 +515,10 @@ mod tests {
             "AppendTail",
             "SetSourceEncoding",
         ];
-        assert_eq!(WIRE_VERSION, 6, "6: the ends of programs are asked for in many logs at once");
+        assert_eq!(
+            WIRE_VERSION, 7,
+            "7: the summary counts the files that were not opened because of their age"
+        );
         let names = wire_names();
         assert_eq!(&names[..V1.len()], V1, "the operations' order is the wire encoding");
         let unique: std::collections::HashSet<_> = names.iter().collect();

@@ -147,6 +147,9 @@ fn prepare(src: &Source, host: &dyn StoreHost, err: &mut dyn Write) -> Result<(P
     for u in &report.unrecognized {
         let _ = writeln!(err, "{BIN_NAME}: skipped {}: {}", u.name, u.reason);
     }
+    for notice in &report.notices {
+        let _ = writeln!(err, "{BIN_NAME}: {notice}");
+    }
     if report.events == 0 && !report.unrecognized.is_empty() && src.store.is_none() {
         return Err(format!(
             "no file could be read ({} skipped); the first reason: {}",
@@ -204,7 +207,7 @@ fn execute(command: Command, host: &dyn StoreHost, out: &mut dyn Write, err: &mu
                     out,
                     "{}",
                     json!({"ok": true, "events": report.events, "bytes": report.bytes, "elapsedMs": report.elapsed_ms,
-                           "sources": sources, "unrecognized": unrecognized})
+                           "sources": sources, "unrecognized": unrecognized, "notices": report.notices})
                 )
                 .map_err(io)?;
             } else {

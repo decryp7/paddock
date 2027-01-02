@@ -408,7 +408,7 @@ const ASIDE_TABLES: [&str; 11] = [
 /// What a reload keeps until the new data is complete: the old segment files and the unrecognised list.
 pub(crate) struct Aside {
     files: Vec<String>,
-    unrecognized: Vec<debrief_core::api::UnrecognizedFile>,
+    unread: unread::Left,
 }
 
 /// A connection borrowed from the pool, returned on drop.
@@ -663,10 +663,10 @@ impl Inner {
             }
         }
         lock(&self.tallies).forget();
-        let unrecognized = self.take_unread();
+        let unread = self.take_unread();
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.bump_version(&conn)?;
-        Ok(Aside { files, unrecognized })
+        Ok(Aside { files, unread })
     }
 
     fn delete_data_file(&self, conn: &Connection, name: &str) {
@@ -713,7 +713,7 @@ impl Inner {
             }
         }
         lock(&self.tallies).forget();
-        self.change_unread(&conn, |all| *all = aside.unrecognized)?;
+        self.change_unread(&conn, |all| *all = aside.unread)?;
         self.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(f) = &self.fts {
             f.wake();
@@ -745,7 +745,7 @@ impl Inner {
             self.delete_data_file(&conn, &f);
         }
         lock(&self.tallies).forget();
-        self.change_unread(&conn, Vec::clear)?;
+        self.change_unread(&conn, |all| *all = unread::Left::default())?;
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.bump_version(&conn)
     }
@@ -853,7 +853,7 @@ impl Inner {
             ..ImportReport::default()
         };
         let mut unrecognized = Vec::new();
-        let mut before_window = 0;
+        let mut too_old = Vec::new();
         for o in outcomes {
             match o {
                 Outcome::Imported(r) => {
@@ -863,19 +863,23 @@ impl Inner {
                 }
                 Outcome::Unrecognized(u) => unrecognized.push(u),
                 Outcome::Notice(n) => report.notices.push(n),
-                Outcome::BeforeWindow => before_window += 1,
+                Outcome::BeforeWindow(path) => too_old.push(path),
             }
         }
-        if let (1.., Some(window)) = (before_window, env.window) {
+        if let (1.., Some(window)) = (too_old.len(), env.window) {
             report.notices.push(format!(
-                "files that were not opened, because they were last changed before the time window of the import, {}: {before_window}",
-                window.words()
+                "files that were not opened, because they were last changed before the time window of the import, {}: {}",
+                window.words(),
+                too_old.len()
             ));
         }
         // After a Cancel nobody knows how far the walk came.
         let walked = if progress.is_cancelled_flag() { &[] } else { paths };
         self.change_unread(&conn, |all| {
-            ingest::note_unread(all, &unrecognized, |p| walked.iter().any(|w| p.starts_with(w)));
+            let looked_again = |p: &Path| walked.iter().any(|w| p.starts_with(w));
+            ingest::note_unread(&mut all.files, &unrecognized, looked_again);
+            all.forget_age(looked_again);
+            all.too_old.extend(too_old);
         })?;
         report.unrecognized = unrecognized;
         report.elapsed_ms = started.elapsed().as_millis() as u64;
@@ -1431,7 +1435,8 @@ impl DuckStore {
         {
             // Files a cancelled import did not read are read by this one.
             let conn = self.inner.conn()?;
-            self.inner.change_unread(&conn, |all| all.retain(|u| u.reason != NOT_IMPORTED))?;
+            self.inner
+                .change_unread(&conn, |all| all.files.retain(|u| u.reason != NOT_IMPORTED))?;
             let mut s = write_lock(&self.inner.state);
             for p in &canonical {
                 if !s.roots.contains(p) {
@@ -1463,7 +1468,7 @@ impl DuckStore {
                 gone.extend(paths::sources_of(&conn, &path)?);
                 let inside = format!("{path}{}", debrief_core::archive::ENTRY_SEPARATOR);
                 self.inner.change_unread(&conn, |all| {
-                    all.retain(|u| u.path != path && !u.path.starts_with(&inside));
+                    all.files.retain(|u| u.path != path && !u.path.starts_with(&inside));
                 })?;
             }
             if !gone.is_empty() {

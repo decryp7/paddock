@@ -587,7 +587,7 @@ impl DuckStore {
             log::warn!("live tail could not read a followed file: {}", file.reason);
         }
         self.inner.change_unread(&conn, |all| {
-            ingest::note_unread(all, &failed, |p| seen.contains(p.to_string_lossy().as_ref()));
+            ingest::note_unread(&mut all.files, &failed, |p| seen.contains(p.to_string_lossy().as_ref()));
         })?;
         // Files to read in full: the ones above, and files that appeared under an opened folder.
         let known: HashSet<String> = followed(&conn)?.iter().map(|f| file_of(&f.path).to_string()).collect();
@@ -683,7 +683,7 @@ impl DuckStore {
         {
             let conn = self.inner.conn()?;
             self.inner
-                .change_unread(&conn, |all| all.retain(|u| u.reason != debrief_core::workspace::NOT_IMPORTED))?;
+                .change_unread(&conn, |all| all.files.retain(|u| u.reason != debrief_core::workspace::NOT_IMPORTED))?;
             let mut s = write_lock(&self.inner.state);
             for p in &canonical {
                 if !s.roots.contains(p) {
@@ -796,7 +796,9 @@ impl Inner {
         }
         // The import below notes what it could not read by itself.
         self.change_unread(&conn, |all| {
-            ingest::note_unread(all, &unrecognized, |p| paths.iter().any(|w| p.starts_with(w)));
+            let looked_again = |p: &Path| paths.iter().any(|w| p.starts_with(w));
+            ingest::note_unread(&mut all.files, &unrecognized, looked_again);
+            all.forget_age(looked_again);
         })?;
         if !rest.is_empty() {
             let full = self.import(&rest, progress)?;

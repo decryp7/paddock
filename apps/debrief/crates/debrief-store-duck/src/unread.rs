@@ -11,16 +11,35 @@ use debrief_core::ingest;
 use debrief_core::ports::{ImportReport, StoreResult};
 use debrief_core::workspace::ImportProgress;
 use duckdb::{params, Connection};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// One row is one file: its path, and the whole entry as JSON.
+/// One row is one file: its path, and the whole entry as JSON ([`TOO_OLD`] when its age was the reason).
 pub(crate) const DDL: &str = "CREATE TABLE unread_files (path VARCHAR NOT NULL, entry VARCHAR NOT NULL);";
 
 const UNFINISHED: &str = "the import of it did not end, so nobody knows which of its logs were not read";
 
+/// The entry of a file that was not opened because of its age. No JSON of an [`UnrecognizedFile`] is a bare text.
+const TOO_OLD: &str = "\"too old\"";
+
+/// The files of which nobody knows what stands in them.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Left {
+    pub(crate) files: Vec<UnrecognizedFile>,
+    /// Last changed before the time window of their import, so not opened. Not a failure.
+    pub(crate) too_old: BTreeSet<String>,
+}
+
+impl Left {
+    /// What was true of the files for which `looked_again` holds is so no longer: an import read them, or comes to it.
+    pub(crate) fn forget_age(&mut self, looked_again: impl Fn(&Path) -> bool) {
+        self.too_old.retain(|p| !looked_again(Path::new(p)));
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Unread {
-    files: Vec<UnrecognizedFile>,
+    left: Left,
     /// What the running imports are about to read (one that opens files at their end starts a second one). In the table it stands
     /// with the files.
     running: Vec<Vec<UnrecognizedFile>>,
@@ -35,10 +54,14 @@ impl Unread {
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             .map_err(engine)?;
-        let mut files = Vec::new();
+        let mut left = Left::default();
         for row in rows {
             let (path, entry) = row.map_err(engine)?;
-            files.push(serde_json::from_str(&entry).unwrap_or_else(|e| UnrecognizedFile {
+            if entry == TOO_OLD {
+                left.too_old.insert(path);
+                continue;
+            }
+            left.files.push(serde_json::from_str(&entry).unwrap_or_else(|e| UnrecognizedFile {
                 name: path.clone(),
                 path,
                 reason: format!("it was not read, and the store can't read its own note of the reason: {e}"),
@@ -47,10 +70,7 @@ impl Unread {
                 unlisted: false,
             }));
         }
-        Ok(Unread {
-            files,
-            running: Vec::new(),
-        })
+        Ok(Unread { left, running: Vec::new() })
     }
 
     fn save(&self, conn: &Connection) -> StoreResult<()> {
@@ -58,8 +78,11 @@ impl Unread {
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch("DELETE FROM unread_files")?;
             let mut app = tx.appender("unread_files")?;
-            for file in self.files.iter().chain(self.running.iter().flatten()) {
+            for file in self.left.files.iter().chain(self.running.iter().flatten()) {
                 app.append_row(params![file.path, serde_json::to_string(file)?])?;
+            }
+            for path in &self.left.too_old {
+                app.append_row(params![path, TOO_OLD])?;
             }
             app.flush()?;
             drop(app);
@@ -72,36 +95,41 @@ impl Unread {
 
 impl Inner {
     pub(crate) fn unrecognized(&self) -> Vec<UnrecognizedFile> {
-        lock(&self.unread).files.clone()
+        lock(&self.unread).left.files.clone()
+    }
+
+    /// How many files were not opened because of their age.
+    pub(crate) fn too_old(&self) -> usize {
+        lock(&self.unread).left.too_old.len()
     }
 
     /// The files that no reader takes: an import leaves them out. One that could not be looked at is tried again.
     pub(crate) fn refused_files(&self) -> Vec<String> {
         let unread = lock(&self.unread);
-        unread.files.iter().filter(|u| !u.unlisted).map(|u| u.path.clone()).collect()
+        unread.left.files.iter().filter(|u| !u.unlisted).map(|u| u.path.clone()).collect()
     }
 
     /// Changes the list, here and in the store.
-    pub(crate) fn change_unread(&self, conn: &Connection, change: impl FnOnce(&mut Vec<UnrecognizedFile>)) -> StoreResult<()> {
+    pub(crate) fn change_unread(&self, conn: &Connection, change: impl FnOnce(&mut Left)) -> StoreResult<()> {
         let mut unread = lock(&self.unread);
-        let before = unread.files.clone();
-        change(&mut unread.files);
-        if unread.files == before {
+        let before = unread.left.clone();
+        change(&mut unread.left);
+        if unread.left == before {
             return Ok(());
         }
         unread.save(conn)
     }
 
     /// Takes the list for a reload, which puts it back when it fails. The table keeps it until the import begins.
-    pub(crate) fn take_unread(&self) -> Vec<UnrecognizedFile> {
-        std::mem::take(&mut lock(&self.unread).files)
+    pub(crate) fn take_unread(&self) -> Left {
+        std::mem::take(&mut lock(&self.unread).left)
     }
 
     /// Whether the store says already that exactly `unread` could not be looked into below `paths`.
     pub(crate) fn knows_unread(&self, paths: &[PathBuf], unread: &[UnrecognizedFile]) -> bool {
         let below = |u: &&UnrecognizedFile| u.unlisted && paths.iter().any(|p| Path::new(&u.path).starts_with(p));
         let known = lock(&self.unread);
-        let mut known: Vec<&str> = known.files.iter().filter(below).map(|u| u.path.as_str()).collect();
+        let mut known: Vec<&str> = known.left.files.iter().filter(below).map(|u| u.path.as_str()).collect();
         let mut new: Vec<&str> = unread.iter().map(|u| u.path.as_str()).collect();
         known.sort_unstable();
         new.sort_unstable();
@@ -133,7 +161,7 @@ impl Inner {
         let mut unread = lock(&self.unread);
         let about = unread.running.pop().unwrap_or_default();
         if report.is_err() || progress.is_cancelled_flag() {
-            ingest::note_unread(&mut unread.files, &about, |_| false);
+            ingest::note_unread(&mut unread.left.files, &about, |_| false);
         }
         let saved = unread.save(conn);
         drop(unread);
@@ -193,7 +221,7 @@ mod tests {
         let whole = || {
             store
                 .inner
-                .change_unread(&conn, |all| ingest::note_unread(all, &[], |p| p.starts_with(&logs)))?;
+                .change_unread(&conn, |all| ingest::note_unread(&mut all.files, &[], |p| p.starts_with(&logs)))?;
             Ok(ImportReport::default())
         };
         store.inner.noting_unread(&conn, paths, paths, &progress, whole).unwrap();

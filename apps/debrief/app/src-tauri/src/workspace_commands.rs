@@ -44,6 +44,7 @@ pub(crate) fn summary_now(state: &CurrentWindow) -> CmdResult<WorkspaceSummary> 
             levels: debrief_core::model::Level::ALL.iter().map(|l| (*l, 0)).collect(),
             sources: vec![],
             unrecognized: vec![],
+            too_old: 0,
             fields: Bounded::complete(vec![]),
             default_group_by: vec![],
             marker_kinds: win.host.compiled().markers.iter().map(|m| m.kind.clone()).collect(),

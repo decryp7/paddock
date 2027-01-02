@@ -331,6 +331,8 @@ impl Workspace {
         let inputs = analysis::moment::OverviewInputs {
             sources: &self.sources,
             unrecognized: &self.unrecognized,
+            // A workspace has no time window for its imports.
+            too_old: 0,
             quarantined,
         };
         Ok(analysis::moment::findings(&anomalies, &groups, &inputs))

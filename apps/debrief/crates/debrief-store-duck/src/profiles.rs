@@ -71,7 +71,7 @@ impl Inner {
         })?;
         let notices = reuse.notices;
         let result = self.import_keeping(&roots, progress, reuse.keep).map(|mut r| {
-            r.notices = notices;
+            r.notices.splice(0..0, notices);
             r
         });
         let cancelled = progress.is_cancelled_flag();

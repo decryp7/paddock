@@ -51,20 +51,20 @@ pub fn in_logs(store: &dyn QueryPort, text: &str) -> InLogs {
     }
     // The search saw the events. What a log has besides them, nobody looked at (finding 2638).
     match store.summary() {
-        Ok(loaded) => left_out(&loaded.sources, &loaded.unrecognized).map_or(answer, |why| InLogs::NotKnown(why.into())),
+        Ok(loaded) => left_out(&loaded.sources, &loaded.unrecognized, loaded.too_old).map_or(answer, |why| InLogs::NotKnown(why.into())),
         Err(e) => InLogs::NotKnown(format!("it can't be said whether all logs were read whole: {e}").into()),
     }
 }
 
 /// Why the events are not all that stands in the logs. `None`: they are.
-fn left_out(logs: &[SourceInfo], files: &[UnrecognizedFile]) -> Option<String> {
+fn left_out(logs: &[SourceInfo], files: &[UnrecognizedFile], too_old: usize) -> Option<String> {
     let in_part =
         |log: &&SourceInfo| log.skipped > 0 || log.dropped > 0 || log.error.is_some() || log.problems.iter().any(Problem::lost_text);
     let logs_in_part = logs.iter().filter(in_part).count();
-    (logs_in_part + files.len() > 0).then(|| {
+    (logs_in_part + files.len() + too_old > 0).then(|| {
         let wanted = logs.iter().flat_map(|log| &log.problems).find_map(|p| p.detail.as_deref());
         format!(
-            "the events don't hold all of the text: logs of which something was left out: {logs_in_part}, files that were not read: {}{}",
+            "the events don't hold all of the text: logs of which something was left out: {logs_in_part}, files that were not read: {}, files that were not opened because of their age: {too_old}{}",
             files.len(),
             wanted.map(|which| format!(". For example: {which}")).unwrap_or_default()
         )
@@ -158,9 +158,9 @@ mod tests {
             sample_lines: Vec::new(),
             detail: None,
         };
-        assert_eq!(left_out(&[log(&|_| {})], &[]), None);
+        assert_eq!(left_out(&[log(&|_| {})], &[], 0), None);
         assert_eq!(
-            left_out(&[log(&|l| l.problems = vec![problem(ProblemKind::TimestampUnparsed, 3)])], &[]),
+            left_out(&[log(&|l| l.problems = vec![problem(ProblemKind::TimestampUnparsed, 3)])], &[], 0),
             None
         );
         let changes: [&dyn Fn(&mut SourceInfo); 5] = [
@@ -171,7 +171,7 @@ mod tests {
             &|l| l.problems = vec![Problem::left_out(0, "what stood before".into())],
         ];
         for (i, change) in changes.iter().enumerate() {
-            let why = left_out(&[log(&|_| {}), log(change)], &[]).unwrap();
+            let why = left_out(&[log(&|_| {}), log(change)], &[], 0).unwrap();
             assert!(why.contains("left out: 1, files that were not read: 0"), "change {i}: {why}");
         }
         let file = UnrecognizedFile {
@@ -182,7 +182,7 @@ mod tests {
             limit: None,
             unlisted: false,
         };
-        let why = left_out(&[], &[file]).unwrap();
+        let why = left_out(&[], &[file], 0).unwrap();
         assert!(why.ends_with("left out: 0, files that were not read: 1"), "{why}");
     }
 
