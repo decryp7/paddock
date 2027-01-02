@@ -430,6 +430,12 @@ fn a_start_at_login_shows_the_icon_and_no_window(cx: &mut TestAppContext) {
     quit(&cx, &marker);
 }
 
+/// The end of a test: what the windows still say when they go is heard while the app is there.
+fn quits(cx: &TestAppContext) {
+    cx.quit();
+    cx.run_until_parked();
+}
+
 /// Debrief with two windows whose work is saved, and a message that waits to be written. Then the program goes as `leaves` says. Whatever the way:
 /// its last work is done, so the next start says nothing, and no window counts as closed by the person. `leaves` gets what it may tell that the
 /// program goes, else the program asks the system for a new start. Both come only after that work.
@@ -464,7 +470,7 @@ fn ends_well(cx: &TestAppContext, args: &[&str], leaves: fn(&TestAppContext, Rc<
     });
     assert!(!marker.try_exists().unwrap(), "the next Debrief finds the mark of this one");
     // GPUI takes every window away, in whatever order.
-    cx.quit();
+    quits(&cx);
     if args.is_empty() {
         assert!(
             data.join(crate::notification_centre::FILE_NAME).try_exists().unwrap(),
@@ -556,8 +562,8 @@ fn dropped_files_go_to_the_window_and_what_can_not_be_read_is_told(cx: &mut Test
     });
     let there = crate::instance::existing(&files[..1]).remove(0);
     assert_eq!(waiting_in(MAIN, &app), ["/open/already", &there]);
-    assert!(crate::paths::WindowGrants::of(&app, MAIN).read_file(&there, &[]).is_ok());
-    cx.quit();
+    assert!(crate::paths::WindowGrants::of(&app, MAIN).read_dir(&there).is_ok());
+    quits(&cx);
 }
 
 #[gpui::test]
@@ -600,5 +606,5 @@ fn with_ask_each_time_the_window_asks_and_the_files_go_where_the_person_says(cx:
         assert_eq!(waiting_in(label, &app), wanted, "{answer}");
         app.state::<Windows>().get(MAIN).unwrap().queue(vec!["/open/already".into()]);
     }
-    cx.quit();
+    quits(&cx);
 }
