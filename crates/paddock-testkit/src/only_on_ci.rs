@@ -1,8 +1,8 @@
-//! [`only_on_ci!`]: the mark of a test that may run on a CI machine only.
+//! [`only_on_ci!`]: the mark of a test that may run in a CI job only.
 
 /// The first line of a test that cleans up, ends programs that it did not start, or uses a program that is installed:
-/// `only_on_ci!("removes the stores of ended sessions")`. On a person's computer, which our macOS runner is too, the test returns here as
-/// not measured. Many functions that act ask the same guard and stop a test without this line; `paddock_env::test_guard` names them. A test
+/// `only_on_ci!("removes the stores of ended sessions")`. Outside a CI job the test returns here as not measured, and on
+/// our macOS runner too, because somebody works on that computer all day. Many functions that act ask the same guard and stop a test without this line; `paddock_env::test_guard` names them. A test
 /// that has others act (`paddock-chromium`, `-startup`, `-plugin-host`, `-runtime`, `-setup`) needs the line by reading.
 #[macro_export]
 macro_rules! only_on_ci {

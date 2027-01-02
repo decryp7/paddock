@@ -5,8 +5,10 @@
 //! every computer, CI machines too, and no mark changes it for removals. So a wrong path reaches nothing real.
 //!
 //! **The mark.** A test that begins a clean-up ([`before_sweep`]), ends a program that was there before it or uses an installed one
-//! ([`before_installed`]) runs on a CI machine only and says so with `paddock_testkit::only_on_ci!` as its first step. On a person's computer
-//! it stops there as "not measured". The computer that also runs CI jobs on macOS is a person's computer, too.
+//! ([`before_installed`]) runs in a CI job on Linux or Windows only and says so with `paddock_testkit::only_on_ci!` as its first step.
+//! Anywhere else it stops there as "not measured", in a CI job on macOS too: that runner is the computer that somebody works on all day.
+//! The Windows runner is a person's computer as well. These tests run there, because nothing else tests their code for Windows, so each of
+//! them keeps to folders and programs of its own.
 //!
 //! Where a barrier is hit, the test's process ends at once with a message and code [`STOPPED`], so it is red and nothing was touched. It
 //! ends instead of giving an error, because the caller of a clean-up often only logs one.
@@ -53,7 +55,8 @@ pub fn in_ci(get: &dyn Fn(&str) -> Option<OsString>) -> bool {
     })
 }
 
-/// Whether a job with these variables on `os` runs on a machine that is there for CI only. Our macOS runner is a person's computer.
+/// Whether a test with the mark may run with these variables on `os`: in a CI job, but never on macOS. The module says why, and what holds
+/// on the Windows runner.
 pub fn ci_machine(get: &dyn Fn(&str) -> Option<OsString>, os: &str) -> bool {
     os != "macos" && in_ci(get)
 }
