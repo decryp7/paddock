@@ -266,7 +266,7 @@ mod tests {
     fn a_question_that_needs_all_memory_is_not_counted_again() {
         let half = tally(BYTES / 2 / size_of::<Row>());
         let mut all = Tallies::default();
-        assert!(all.keep(0, "small", "a", &tally(1)));
+        assert!(all.keep(0, "small", "a", &tally(4)));
         assert!(all.keep(0, "q", "a", &half));
         assert!(!all.keep(0, "q", "b", &half), "the small one is at work");
         assert_eq!(files(&mut all, "q"), Some(1), "there can be room later");

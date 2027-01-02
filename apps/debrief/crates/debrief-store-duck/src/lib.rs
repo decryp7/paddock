@@ -1224,10 +1224,10 @@ impl DuckStore {
         self.inner.segments_tallied.load(Ordering::Relaxed)
     }
 
-    /// Tests: each answer of the timeline counts one segment only.
+    /// Tests: how long an answer of the timeline may count before it says how far it got. Zero: each counts one segment.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn set_one_segment_an_answer(&self) {
-        *lock(&self.inner.pace) = tallies::Pace(std::time::Duration::ZERO);
+    pub fn set_time_to_count(&self, time: std::time::Duration) {
+        *lock(&self.inner.pace) = tallies::Pace(time);
     }
 
     /// How many questions about the timeline the kept counts answered: their answer is the same as the one from the events.

@@ -68,7 +68,7 @@ fn a_filter_is_counted_segment_by_segment_and_says_how_far_it_is() {
     let (_logs, _dir, store) = five_segments("tally-part");
     let all = store.summary().unwrap().total as u64;
     let segments = store.bench_sql("SELECT 1 FROM segments").unwrap();
-    store.set_one_segment_an_answer();
+    store.set_time_to_count(std::time::Duration::ZERO);
     let (mut seen, mut answers) = (0, 0);
     let last = loop {
         let reply = bars(&store, &boom(), 20);
