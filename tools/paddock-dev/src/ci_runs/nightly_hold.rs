@@ -347,7 +347,15 @@ pub fn judge(
     } else {
         let (cancelled, failed): (Vec<RedJob>, Vec<RedJob>) = red.into_iter().partition(RedJob::was_cancelled);
         let of_failed = (!failed.is_empty()).then(|| match acks() {
-            Ok(acks) => judge_red("nightly", n.run, &n.sha, n.created_ms, &failed, &acks, in_tree),
+            Ok(acks) => judge_red(
+                "nightly",
+                n.run,
+                &n.sha,
+                n.created_ms,
+                &failed,
+                &if n.red.is_empty() { BTreeMap::new() } else { acks },
+                in_tree,
+            ),
             Err(why) => Hold::NotMeasured(format!("the fixes recorded for red nightly jobs cannot be read ({why})")),
         });
         match of_failed {
