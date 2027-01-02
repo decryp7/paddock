@@ -69,10 +69,10 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "what a removal left of the folder it made itself, after the same question",
     ),
     (
-        "worktree/pool.rs",
+        "worktree/away.rs",
         WORKTREE,
         1,
-        "the one removal of a linked worktree, under the slot lock; it asks",
+        "git forgets a worktree whose folder has been moved away; `worktree::pool::remove` holds the slot lock, and it asks",
     ),
     (
         "pre_push/mod.rs",

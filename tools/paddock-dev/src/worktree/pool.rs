@@ -2,6 +2,7 @@
 //! there, and clean the untracked files of an earlier user. The lock is an exclusive OS lock ([`paddock_proc::InstanceLock`]): the kernel
 //! drops it when the holder ends, however it ends, so nothing is judged from a pid read earlier (rule 53).
 
+use super::away;
 use super::git::{Folder, Repo};
 use super::ops::{self, Agent, Caller};
 use crate::kept_folders::land_slots;
@@ -51,6 +52,7 @@ pub fn take(
         Err(e) => return Err(e.to_string()),
     };
     let wanted = root.join(name);
+    away::put_back(&wanted)?;
     let git = wanted.join(".git");
     // Nothing is below a file, so that answer is a plain no.
     let below_a_file = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotADirectory;
@@ -125,10 +127,8 @@ pub struct Removed {
 /// `safe_remove` all end here, and the audit `only_the_pool_removes_a_worktree` refuses a second `git worktree remove` in the sources). It
 /// takes the slot lock of the folder first and keeps it through the removal: a landing slot some run
 /// holds is kept, and so is one whose state is not known (ER-33). `locked` is the git lock reason of the worktree, when it has one: the lock
-/// is lifted for the removal and put back when git refuses. No `--force`: git refuses a modified worktree. That is the second barrier, behind
-/// the caller's own look ([`crate::git::Git::uncommitted`]), and it holds only because [`crate::git_env::PLAIN`] is told to this git too: with
-/// `status.showUntrackedFiles = no` in the repository's settings git removes a worktree with a new file in it. What git itself overlooks is
-/// asked here ([`crate::safe_remove::hidden_work`]).
+/// is lifted for the removal and put back when it stays. Whether the folder holds work that is nowhere else is asked here again, behind the
+/// caller's own look, and how the folder goes is in [`away`].
 pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, Kept> {
     crate::safe_remove::only_a_tests_own(Path::new(path)).map_err(Kept)?;
     let _held = match land_slots::hold(Path::new(path)) {
@@ -143,25 +143,14 @@ pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, 
             "whether its checkout is there is not known ({why}); give this user the right to look at it, then run this again"
         )));
     }
-    crate::safe_remove::hidden_work(Path::new(path)).map_err(Kept)?;
-    let git = repo.git();
-    if locked.is_some()
-        && let Err(e) = git.text(&["worktree", "unlock", path])
-    {
-        return Err(Kept(format!("git would not unlock it: {}", e.stderr.trim())));
+    let path = Path::new(path);
+    if away::put_back(path).map_err(Kept)? {
+        return Err(Kept(
+            "an earlier removal of it had stopped; its folder is back in its place. Run this again, so that everything is asked again"
+                .into(),
+        ));
     }
-    if let Err(e) = git.text(&["worktree", "remove", path]) {
-        let back = locked.map_or(String::new(), |reason| {
-            match git.text(&["worktree", "lock", "--reason", reason, path]) {
-                Ok(_) => "; the lock was put back".to_string(),
-                Err(le) => format!(
-                    "; the lock could NOT be put back ({}): run `git worktree lock --reason \"{reason}\" {path}`",
-                    le.stderr.trim()
-                ),
-            }
-        });
-        return Err(Kept(format!("git would not remove it: {}{back}", e.stderr.trim())));
-    }
+    away::remove(repo, path, locked).map_err(Kept)?;
     Ok(Removed { _held })
 }
 
@@ -202,7 +191,7 @@ mod tests {
         let mut files = Vec::new();
         rs(&src, &mut files);
         assert!(files.len() > 50, "read {} files: wrong folder?", files.len());
-        let allowed = ["worktree/pool.rs", "pre_push/mod.rs", "hook/rules/no_unscoped_cleanup.rs"];
+        let allowed = ["worktree/away.rs", "pre_push/mod.rs", "hook/rules/no_unscoped_cleanup.rs"];
         let mut bad = Vec::new();
         for f in &files {
             let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");

@@ -6486,3 +6486,11 @@ a program that had ended and was only still listed.
   given up only when the program does nothing (`d8d3ac41f2`). Lesson: the rule for a command, "judge by progress", holds for the start before it too.
 - **Run 11552, two tests of `reap` on macOS, stays in the note file:** a grandchild was still listed after 20 seconds, and the cause isn't known. The tests say more now when it happens again
   (`1b9f561f20`).
+
+## Git's "could not remove" after half the folder was gone (2027-01-02, roadmap 2173; ER-21)
+
+- `git worktree remove` deletes first and forgets then. With one file that it can't delete (on Windows an open one) it ends with an error, has taken a part of the folder and its `.git`, and has
+  forgotten the worktree. `worktree drop` read the error as "git would not remove it", said that nothing was removed and named a command that could no longer work.
+  Now the folder is moved away whole, everything is asked again there, git forgets the worktree, and only then something is deleted (`tools/paddock-dev/src/worktree/away.rs`).
+  Lesson: an error of a command that changes something doesn't say that nothing was changed. Look at what is there, or order the steps so that the question can't arise. The tests let each
+  call to git of a removal end badly once, with the real git behind it (`git_played::watch`).

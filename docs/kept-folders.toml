@@ -102,7 +102,7 @@ key = "the worktree: the folder is inside that worktree's own git dir (<common d
 lock = "ready.lock, a kernel file lock (File::try_lock) held for a whole ready run and waited for through paddock_proc::waiting_lock, never while holding a cache's per-key lock (ER-43); a stamp is written only under it"
 owner = "./dev worktree ready (prerequisites/mod.rs)"
 cap = "one hash line per prerequisite (a few hundred bytes in all) and an empty lock file; set-up.log is emptied before each setup, so it holds the output of one, with no limit of its own"
-eviction = "git removes the folder with the worktree's git dir (`git worktree remove`, which `./dev worktree drop` and `clean` run); no owner record is needed because nothing is kept outside that git dir"
+eviction = "git removes the folder with the worktree's git dir (it forgets the worktree, which `./dev worktree drop` and `clean` run); no owner record is needed because nothing is kept outside that git dir"
 per_worktree = false
 
 [[entry]]
