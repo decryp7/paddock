@@ -148,7 +148,7 @@ mod tests {
             })
         };
         let e = export(false, "somebody else's").unwrap_err();
-        assert_eq!(e.downcast_ref::<FileExists>(), Some(&FileExists(file.clone())));
+        assert!(matches!(e.downcast_ref(), Some(NotWritten::Exists(FileExists(there))) if *there == file));
         assert_eq!(std::fs::read(&file).unwrap(), b"somebody else's");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nothing else is left");
         assert!(export(false, "never written").is_err(), "refused before the work, too");
