@@ -395,6 +395,7 @@ fn helper_main() {
     let Ok(mode) = std::env::var(MODE) else {
         return;
     };
+    std::thread::sleep(Duration::from_secs(3));
     match mode.as_str() {
         "sleep" => sleep_out(),
         "tree" | "leave" => {

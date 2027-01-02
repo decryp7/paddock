@@ -342,7 +342,17 @@ fn a_polite_child_is_asked_and_ends_within_its_grace() {
     over.args(["-c", "exit 3"]);
     let mut over = scope.start(over).unwrap();
     assert_eq!(over.wait(HANG_GUARD), Waited::Gone);
-    let polite = scope.start(self_as("sleep")).unwrap().process().unwrap();
+    let polite = {
+        let mut slow = command("/bin/sh");
+        slow.args(["-c", "trap 'sleep 3; exit 0' TERM; echo ready; i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done"])
+            .stdout(Stdio::piped());
+        let mut slow = scope.start(slow).unwrap();
+        let mut ready = String::new();
+        BufReader::new(slow.take_stdout().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        slow.process().unwrap()
+    };
     let summary = scope.finish();
     let how: Vec<_> = summary.reports.iter().map(|r| (r.id, r.how)).collect();
     assert!(
