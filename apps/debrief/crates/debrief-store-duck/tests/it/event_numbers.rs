@@ -130,7 +130,7 @@ fn answers(s: &DuckStore) -> Vec<(&'static str, Value)> {
         ("patterns", said(s.patterns(&any()))),
         ("exceptions", said(s.exception_groups(&any()))),
         ("anomalies", said(s.anomalies(&any()))),
-        ("last words", said(s.last_words(&any()))),
+        ("last words", said(s.last_words(&crate::common::whole_logs(s)))),
         (
             "correlate",
             said(s.correlate(&of(json!({ "field": "CorrelationId", "value": "c1" })))),

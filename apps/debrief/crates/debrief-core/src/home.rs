@@ -411,7 +411,8 @@ mod tests {
                 sample_ids: Vec::new(),
             })
             .collect();
-        let marks = marks_of(&anomalies);
+        let (marks, cuts) = marks_of(&Bounded::complete(anomalies.clone())).into_parts();
+        assert_eq!((cuts.len(), cuts[0].total()), (1, Total::Exact { n: 205 }));
         assert_eq!(marks.len(), MAX_HOME_MARKS);
         assert_eq!(marks[0].span.from(), 0, "equal scores keep the earliest, in time order");
         // A late, high-scored anomaly survives the cap, and the result is in time order.
@@ -424,7 +425,7 @@ mod tests {
             message: "worst".into(),
             sample_ids: Vec::new(),
         });
-        let marks = marks_of(&with_worst);
+        let marks = marks_of(&Bounded::complete(with_worst)).into_parts().0;
         assert_eq!(marks.len(), MAX_HOME_MARKS);
         assert_eq!(marks.last().map(|m| m.message.as_str()), Some("worst"));
         assert!(marks.windows(2).all(|w| w[0].span.from() <= w[1].span.from()));
