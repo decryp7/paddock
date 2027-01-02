@@ -1404,7 +1404,7 @@ run_cargo_build() {
   # A caller's own CARGO_TARGET_DIR is dropped, because the variable would outrank the configuration.
   (
     cd "$tool" && unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR && mkdir -p "$_rt" || exit 1
-    set -- env RUSTUP_AUTO_INSTALL=0 PADDOCK_DEV_HASH="$_rh" cargo build --release --locked --quiet "$@" --config "build.target-dir='$(config_path "$_rt")'"
+    set -- env $hide RUSTUP_AUTO_INSTALL=0 PADDOCK_DEV_HASH="$_rh" cargo build --release --locked --quiet "$@" --config "build.target-dir='$(config_path "$_rt")'"
     if command -v perl >/dev/null 2>&1; then under_lock "$_rt/.paddock-dev.lock" 3600 "building paddock-dev in $_rt" "$@"; else "$@"; fi
   )
 }
@@ -1453,7 +1453,7 @@ selfbuild_cached() {
     export SCCACHE_DIR=$sb_dir SCCACHE_CACHE_SIZE=5G SCCACHE_SERVER_PORT=4229 SCCACHE_IGNORE_SERVER_IO_ERROR=1
     export SCCACHE_BASEDIRS="$root" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
     sccache --stop-server >/dev/null 2>&1 9>&- || true
-    if ! env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server >/dev/null 2>&1 9>&-; then
+    if ! env $hide sccache --start-server >/dev/null 2>&1 9>&-; then
       echo "::notice::./dev builds paddock-dev without the compile cache: the sccache server did not start." >&2
       exit 99
     fi
@@ -1483,6 +1483,11 @@ selfbuild_cached() {
 # publish (ER-54). These are the names CI gives such secrets; tools/paddock-dev/tests/it/write_jobs.rs reads this line and holds every workflow
 # to it. Only whether one is set is read, never its value, so a shell trace shows nothing.
 publishing_secrets='RELEASE_TOKEN RELEASE_BOT_TOKEN DOCKER_PASSWORD PACKAGE_AUTH PACKAGE_TOKEN CARGO_REGISTRIES_DECRYP7_TOKEN PUBLISH_TOKEN CI_PUBLISH_TOKEN TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD'
+# These don't stop a build, but cargo and the compile cache's server start without them: nothing there needs a key, because every package of the
+# tool is public. The names are the ones of crates/paddock-env/src/secret_names.rs (`NAMED`) and our own read key; job_credentials.rs compares them.
+hidden_from_builds='PADDOCK_DEV_TOKEN GITEA_TOKEN QUEUE_BOT_TOKEN PLAN_TOKEN GITHUB_TOKEN GIT_ASKPASS SSH_ASKPASS SSH_AUTH_SOCK GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN PADDOCK_SCCACHE_REDIS_ENDPOINT SCCACHE_REDIS SCCACHE_REDIS_ENDPOINT'
+hide=
+for _s in $hidden_from_builds; do hide="$hide -u $_s"; done
 refuse_beside_secret() {
   for _s in $publishing_secrets; do
     eval "_set=\${$_s:+set}"
@@ -1680,7 +1685,7 @@ if [ "${PADDOCK_DEV_FRESH:-}" = 1 ]; then
   refuse_build_target
   fresh=$(mktemp -d)
   trap 'rm -rf "$fresh"' EXIT
-  (unset RUSTC_WRAPPER CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR; cd "$tool" && RUSTUP_AUTO_INSTALL=0 PADDOCK_DEV_HASH="$hash" cargo build --release --locked --quiet --config "build.target-dir='$(config_path "$fresh")'")
+  (unset RUSTC_WRAPPER CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR; cd "$tool" && env $hide RUSTUP_AUTO_INSTALL=0 PADDOCK_DEV_HASH="$hash" cargo build --release --locked --quiet --config "build.target-dir='$(config_path "$fresh")'")
   built_check "$fresh"
   "$fresh/release/paddock-dev$exe" "$@"
   exit $?

@@ -242,7 +242,7 @@ fn tree_every_path_has_a_key_of_its_own_that_git_takes() {
     for path in paths {
         let key = key_of_path(path);
         assert!(key.len() <= 120, "{path}: {key}");
-        // A ref that must not be there: git checks the name and writes nothing.
+        // A ref that must not be there. Git checks the name while it reads the line.
         asked.push_str(&format!("verify refs/paddock/ports/{key} {}\n", "0".repeat(40)));
         if let Some(other) = keys.insert(key.clone(), path) {
             panic!("{path} and {other} share {key}");
@@ -251,7 +251,11 @@ fn tree_every_path_has_a_key_of_its_own_that_git_takes() {
     assert!(keys.len() > 1000, "only {} paths were read", keys.len());
     let d = tempfile::tempdir().unwrap();
     git(d.path(), &["init", "-q"]);
-    let ask = |lines: &str| Real.run("git", &["update-ref", "--stdin"], d.path(), Some(lines.as_bytes()));
+    // `abort`: else git makes and deletes a lock file for each of the 13,000 names, which took 820 s on a slow disk (run 15683).
+    let ask = |lines: &str| {
+        let lines = format!("start\n{lines}abort\n");
+        Real.run("git", &["update-ref", "--stdin"], d.path(), Some(lines.as_bytes()))
+    };
     ask(&asked).unwrap();
     // The control: git does refuse the name that started this.
     let bad = format!("verify refs/paddock/ports/.gitea-x.ps1 {}\n", "0".repeat(40));

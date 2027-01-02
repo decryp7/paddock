@@ -159,20 +159,13 @@ impl Fixture {
         self.dev_in(&self.primary, args)
     }
 
-    /// The real `git`, for a stand-in that falls through to it.
-    pub fn real_git(&self) -> Exec {
-        // By its full path, and never a front of it: that would find the stand-in again.
-        let git = paddock_testkit::TestCommand::new("git");
-        Exec::program(git.get_program().to_str().unwrap())
-    }
-
     /// A `git` stand-in first on the PATH (the seam that slows or fails one git call): a call that no `cases` entry answers does
     /// `every_call` and then runs the real git; a case answers instead, and runs the real git only when its actions say so
-    /// (`.execs(&fx.real_git())`). Returns the folder, for `path_first`.
+    /// (`.execs(&Exec::real("git")?)`). Returns the folder, for `path_first`.
     pub fn fake_git(&self, name: &str, every_call: Actions, cases: Vec<(Case, Actions)>) -> PathBuf {
         let bin = self.root.join(format!("fakebin-{name}"));
         std::fs::create_dir_all(&bin).unwrap();
-        let mut git = StandIn::new(&bin, "git").answers(every_call.execs(&self.real_git()));
+        let mut git = StandIn::new(&bin, "git").answers(every_call).otherwise_real().unwrap();
         for (case, actions) in cases {
             git = git.when(&case, actions);
         }
@@ -200,7 +193,7 @@ impl Fixture {
                     .writes(&fifo, "reached\n")
                     // Polls for the file; it gives up after the stand-in's cap (exit 70), so a test that never releases fails.
                     .waits_for_file(&paddock_testkit::template_literal(&release.to_string_lossy()))
-                    .execs(&self.real_git()),
+                    .execs(&Exec::real("git").unwrap()),
             )],
         );
         let (tx, reached) = std::sync::mpsc::channel();

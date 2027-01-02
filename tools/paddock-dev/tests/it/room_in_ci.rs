@@ -99,7 +99,7 @@ fn each_command_of_ci_that_compiles_asks_for_room_as_it_stands_there() {
         launched.len()
     );
     assert!(wrong.is_empty(), "{} places:\n{}", wrong.len(), wrong.join("\n"));
-    assert!(step > 30 && itself == 3 && light > 5, "the scan found too few: it is broken");
+    assert!(step > 30 && itself == 6 && light > 5, "the scan found too few: it is broken");
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn a_command_that_asks_itself_waits_before_it_starts_cargo() {
         .filter(|(_, l)| room_of(l) == Ok(Room::Itself))
         .map(|(_, l)| of_the_tool(&l.words).unwrap())
         .collect();
-    assert_eq!(itself.len(), 3, "{itself:?}");
+    assert_eq!(itself.len(), 6, "{itself:?}");
     for words in itself {
         let dir = tempfile::tempdir().unwrap();
         let (repo, bin, started) = (dir.path().join("repo"), dir.path().join("bin"), dir.path().join("started"));
@@ -165,7 +165,12 @@ fn a_command_that_asks_itself_waits_before_it_starts_cargo() {
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(said.contains("no room after 1 s"), "{words:?}: {said}");
         let started = std::fs::read_to_string(&started).unwrap();
-        assert!(started.starts_with("1 clippy --jobs=1 "), "{words:?}: {started}");
+        let clippy = if words.iter().any(|w| w == "--windows") {
+            "xwin clippy"
+        } else {
+            "clippy"
+        };
+        assert!(started.starts_with(&format!("1 {clippy} --jobs=1 ")), "{words:?}: {started}");
         // A landing goes first.
         c.env("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing");
         let out = c.output().unwrap();

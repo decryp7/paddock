@@ -392,7 +392,8 @@ impl<'a> Git<'a> {
         self.printed(args, &out)
     }
 
-    /// Like [`Git::bytes`], but exit status 1 is an answer too (`git grep` with no match prints nothing and exits 1).
+    /// What a `git grep` printed, and nothing when nothing matches (it ends with 1 then). A search that could not read a file is an error
+    /// ([`git_ask::searched`]).
     pub fn bytes_or_none(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
         self.run(args, true)
     }
@@ -476,12 +477,12 @@ impl<'a> Git<'a> {
         cmd
     }
 
-    fn run(&self, args: &[&str], status_1_is_empty: bool) -> Result<Vec<u8>, GitError> {
-        let key = cacheable(args).then(|| (args.iter().map(|a| a.to_string()).collect::<Vec<_>>(), status_1_is_empty));
+    fn run(&self, args: &[&str], a_search: bool) -> Result<Vec<u8>, GitError> {
+        let key = cacheable(args).then(|| (args.iter().map(|a| a.to_string()).collect::<Vec<_>>(), a_search));
         if let Some(hit) = key.as_ref().and_then(|k| self.memo.borrow().get(k).cloned()) {
             return Ok(hit);
         }
-        let out = self.run_git(args, status_1_is_empty)?;
+        let out = self.run_git(args, a_search)?;
         if let Some(k) = key {
             self.memo.borrow_mut().insert(k, out.clone());
         }
@@ -536,13 +537,22 @@ impl<'a> Git<'a> {
         Ok(out)
     }
 
-    fn run_git(&self, args: &[&str], status_1_is_empty: bool) -> Result<Vec<u8>, GitError> {
+    fn run_git(&self, args: &[&str], a_search: bool) -> Result<Vec<u8>, GitError> {
         let out = self.exec(args)?;
-        if status_1_is_empty && matches!(out.outcome, paddock_proc::Outcome::Exited(st) if st.code() == Some(1)) {
-            whole_no(&out).map_err(|cut| self.cut(args, &cut))?;
-            return out.stdout().bytes().map(<[u8]>::to_vec).map_err(|cut| self.cut(args, &cut));
+        let code = match out.outcome {
+            paddock_proc::Outcome::Exited(end) => end.code(),
+            _ => None,
+        };
+        if !a_search || !matches!(code, Some(0 | 1)) {
+            return self.printed(args, &out);
         }
-        self.printed(args, &out)
+        whole_no(&out).map_err(|cut| self.cut(args, &cut))?;
+        let printed = out.stdout().bytes().map_err(|cut| self.cut(args, &cut))?;
+        git_ask::searched(code, printed.is_empty(), &out.stderr().shown()).map_err(|stderr| GitError {
+            args: args.join(" "),
+            stderr,
+        })?;
+        Ok(printed.to_vec())
     }
 
     /// What a git that ended well printed.
@@ -1531,6 +1541,26 @@ mod tests {
         assert!(!cacheable(&["diff", "--name-only", "main", &sha]));
         assert!(!cacheable(&["rev-parse", "--verify", "HEAD"]));
         assert!(!cacheable(&["show", "-s", &sha]), "a command off the list");
+    }
+
+    /// `git grep` ends with 1 and prints nothing when nothing matches, and also when the only file that matches can't be read. When another
+    /// one matches it ends with 0 and leaves that file out. Only the error output tells.
+    #[test]
+    fn a_search_that_could_not_read_a_file_has_no_answer() {
+        let (d, _) = one_commit();
+        let g = Git::new(d.path());
+        let absent = "a".repeat(40);
+        g.text(&["update-index", "--add", "--cacheinfo", &format!("100644,{absent},lost.txt")])
+            .unwrap();
+        let tree = g.text(&["write-tree", "--missing-ok"]).unwrap();
+        let tree = tree.trim();
+        let search = |rev, word| g.bytes_or_none(&["grep", "-l", "-e", word, rev]);
+        assert_eq!(search("HEAD", "1").unwrap(), b"HEAD:a.txt\n");
+        assert_eq!(search("HEAD", "no such word").unwrap(), b"");
+        for word in ["no such word", "1"] {
+            let why = search(tree, word).unwrap_err().to_string();
+            assert!(why.contains("lost.txt"), "{word}: {why}");
+        }
     }
 
     /// A read that selects refs (`--all`, `--branches`, `--glob=...`) answers from where the refs point now, so it is never

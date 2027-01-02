@@ -410,36 +410,43 @@ test('the dated-nightly fuzz workflow names its toolchain in the fuzz job only; 
   assert.deepEqual(wide, [], 'a workflow-level RUSTUP_TOOLCHAIN reaches the jobs that run ./dev (they would build it under that toolchain)');
 });
 
-// rust-toolchain.toml outranks the `rustup default` that dtolnay/rust-toolchain sets, and names a version the garage image does not have
-// (it would be downloaded on every run). A workflow that sets up Rust that way states which toolchain runs: RUSTUP_TOOLCHAIN.
+// Without it cargo-fuzz builds for the target of its own program: musl, for the one that its authors publish (run 15614).
+test('every start of cargo-fuzz names the target', () => {
+  const starts = workflowFiles().flatMap((f) => [...read(join(WORKFLOWS, f)).matchAll(/^[^#\n]*\bcargo \S*(?: fuzz|fuzz) (?:build|run)\b.*$/gm)].map((m) => [f, m[0]]));
+  assert.ok(starts.length >= 4, `${starts.length} starts of cargo-fuzz`);
+  for (const [f, line] of starts) assert.match(line, / fuzz (?:build|run) --target x86_64-unknown-linux-gnu/, f);
+});
+
+// Without the flag cargo takes newer versions where the lockfile doesn't fit, and writes them into it. A job that does this once has
+// a lockfile that fits for all its later commands, so the lists of tests need the flag too.
+const CARGO_READS_THE_LOCKFILE = /\bcargo (?:xwin |llvm-cov )?(?:clippy|nextest (?:run|list)|check|test|build|bench)\b(?! --version)/;
+/** Each such command with the rest of its line, up to the next one; comments, descriptions and what a step prints as an error are texts. */
+const cargoCommands = (text) =>
+  text
+    .replace(/\\\n\s*/g, ' ')
+    .split('\n')
+    .filter((l) => !/^\s*(?:#|"?description"?:)/.test(l))
+    .flatMap((l) => l.replace(/echo "::[^"]*"/g, '').split(new RegExp(`(?=${CARGO_READS_THE_LOCKFILE.source})`)))
+    .filter((c) => c.search(CARGO_READS_THE_LOCKFILE) === 0);
+
+test('every cargo command of CI that builds or lists uses the versions of the lockfile (--locked)', () => {
+  const git = spawnSync('git', ['ls-files', '.gitea/workflows/*.yml', '.gitea/actions/*.yml', 'paddock.ci.json', '*/paddock.ci.json'], { cwd: PADDOCK, encoding: 'utf8' });
+  assert.equal(git.status, 0, git.stderr);
+  const files = git.stdout.split('\n').filter((f) => f && !f.includes('/tests/'));
+  const starts = files.flatMap((f) => cargoCommands(read(join(PADDOCK, f))).map((c) => [f, c]));
+  assert.ok(starts.length >= 50, `${starts.length} commands in ${files.length} files`);
+  // A plugin that the step has just made with `cargo debrief-plugin new` has no lockfile yet.
+  const made = ([f, c]) => f === '.gitea/workflows/debrief.yml' && c === 'cargo build --all-targets';
+  assert.equal(starts.filter(made).length, 1, 'the one exception is still there');
+  assert.deepEqual(starts.filter((s) => !made(s) && !/ --locked\b/.test(s[1])), [], 'add --locked');
+});
+
+// rust-toolchain.toml outranks the `rustup default` that dtolnay/rust-toolchain sets. A workflow that sets up Rust that way states which
+// toolchain runs: RUSTUP_TOOLCHAIN.
 test('every workflow that uses dtolnay/rust-toolchain also sets RUSTUP_TOOLCHAIN (the repo pins a toolchain file)', () => {
   const bad = workflowFiles()
     .filter((f) => /dtolnay\/rust-toolchain/.test(read(join(WORKFLOWS, f))) && !/RUSTUP_TOOLCHAIN/.test(read(join(WORKFLOWS, f))));
-  assert.deepEqual(bad, [], 'set RUSTUP_TOOLCHAIN (`stable` for the garage image, the dated nightly for fuzzing) after dtolnay/rust-toolchain, or use setup-rust');
-});
-
-// The garage image has only `stable`: any step that reaches rustc before RUSTUP_TOOLCHAIN is set (build-jobs and job-isolation build
-// ./dev, setup-rust, cargo, ./dev itself) makes rustup download the pinned version named by rust-toolchain.toml, on every run.
-test('a job in the garage image sets RUSTUP_TOOLCHAIN for the whole job, or in a step before the first one that reaches rustc', () => {
-  const reachesRustc = (st) =>
-    /build-jobs|job-isolation|setup-rust|kept-clone|stable-workspace|app-gates|host-tools/.test(st.uses ?? '') ||
-    /\bcargo\b|(^|[\s;&|])(\.\/)?dev(\s|$)/.test(st.run ?? '');
-  const sets = (st) => /RUSTUP_TOOLCHAIN=/.test(st.run ?? '');
-  const bad = [];
-  for (const f of workflowFiles()) {
-    const wf = loadWorkflow(f);
-    for (const [id, j] of Object.entries(wf.jobs ?? {})) {
-      const image = typeof j.container === 'string' ? j.container : j.container?.image ?? '';
-      if (!/garage:/.test(image)) continue;
-      if (j.env?.RUSTUP_TOOLCHAIN || wf.env?.RUSTUP_TOOLCHAIN) continue;
-      const steps = stepsOf(j);
-      const first = steps.findIndex(reachesRustc);
-      if (first < 0) continue;
-      const at = steps.findIndex(sets);
-      if (at < 0 || at > first) bad.push(`${f}:${id}`);
-    }
-  }
-  assert.deepEqual(bad, [], 'set RUSTUP_TOOLCHAIN in the job env (or in the first step) of these garage jobs');
+  assert.deepEqual(bad, [], 'set RUSTUP_TOOLCHAIN (the dated nightly for fuzzing) after dtolnay/rust-toolchain, or use setup-rust');
 });
 
 test('a failed toolchain install fails the step with a message that names the cause, never a bare exit code', () => {
@@ -637,7 +644,7 @@ test('every job that builds Rust on a host sets its build folder with the build-
       }
     }
   }
-  for (const want of ['ci.yml:crate', 'ci.yml:app', 'debrief.yml:rust-test-macos']) {
+  for (const want of ['ci.yml:crate', 'ci.yml:app']) {
     assert.ok(uses.includes(want), `${want} sets its build folder with the action (found: ${uses.join(', ')})`);
   }
   const copies = spawnSync('git', ['ls-files', 'apps/*/scripts/ci/build-folder.sh'], { cwd: PADDOCK, encoding: 'utf8' });
@@ -795,7 +802,7 @@ test('app-gates lints and tests the whole workspace unless a host leg names its 
   const gates = read(join(ACTIONS, 'app-gates', 'action.yml'));
   assert.match(gates, /scope=\(--workspace\)/, 'the default scope is the whole workspace');
   assert.match(gates, /sel=\("\$\{scope\[@\]\}" /, 'the tests take it');
-  assert.match(gates, /step check "Clippy" cargo clippy "\$\{scope\[@\]\}" --all-targets -- -D warnings/, 'clippy takes it');
+  assert.match(gates, /step check "Clippy" cargo clippy "\$\{scope\[@\]\}" --all-targets --locked -- -D warnings/, 'clippy takes it');
   assert.doesNotMatch(gates, /cargo test\b[^\n]*--doc/, 'doc tests are off (crates/README.md, "Doctests")');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /rust-checks: \$\{\{ matrix\.rust_checks \}\}/, 'ci.yml hands rustChecks to app-gates');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /host-rust-checks: \$\{\{ matrix\.host_rust_checks \}\}/, 'ci.yml hands hostRustChecks to app-gates');
@@ -828,6 +835,54 @@ test('app-gates reports every failed check: the steps after a failed check still
     assert.ok(at > 0, name);
     assert.match(gates.slice(at, at + 300), /if: \$\{\{ !cancelled\(\) && env\.PADDOCK_JOB_ABORTED != '1' && steps\.prepare\.outcome != 'failure' && /, `${name} runs after an earlier check failed, but not after the job's setup (./dev marks it) failed`);
   }
+});
+
+// Roadmap 2062: the code for Windows is read on Linux, in the jobs that read it for Linux.
+describe('the checks for Windows on Linux', () => {
+  const jobs = [
+    { where: 'paddock-dev', steps: () => stepsOf(workflowJob(loadWorkflow('ci.yml'), 'paddock-dev')), look: '--tool --windows', clippy: [''], firstPart: true },
+    { where: 'kit', steps: () => stepsOf(workflowJob(loadWorkflow('ci.yml'), 'kit')), look: '--kit --windows', clippy: ['--all-features ', ''] },
+    { where: 'crate', steps: () => stepsOf(workflowJob(loadWorkflow('ci.yml'), 'crate')), look: '--windows', clippy: ['--all-features '], firstPart: true },
+    { where: 'app-gates', steps: () => stepsOf(loadAction('app-gates')), clippy: [''] },
+  ];
+  for (const { where, steps, look, clippy, firstPart } of jobs) {
+    test(`${where}: the files first, then the push check's Clippy, each look with a folder of its own`, () => {
+      const all = steps();
+      const at = all.findIndex((s) => s.id === 'windows-files');
+      assert.ok(at > 0, 'a step gets the files');
+      const files = all[at];
+      assert.ok(conjuncts(files.if).includes("runner.os == 'Linux'"), files.if);
+      assert.equal(conjuncts(files.if).includes("matrix.part_extra != 'false'"), firstPart === true, 'once, not in each part');
+      // A step for each Clippy, so that a red one doesn't hide the next.
+      const checks = all.slice(at + 1, at + 1 + clippy.length);
+      // Without the files cargo-xwin would fetch its own, past the shared folder.
+      for (const s of checks) assert.ok(conjuncts(s.if).includes("steps.windows-files.outcome == 'success'"), s.if);
+      const folders = (s) => [...s.run.matchAll(/XWIN_CACHE_DIR="?(\$RUNNER_TEMP\/[\w-]+)/g)].map((m) => m[1]);
+      const given = [...files.run.matchAll(/"(\$RUNNER_TEMP\/[\w-]+)"/g)].map((m) => m[1]);
+      assert.deepEqual(folders(checks[0]), given, 'the folders that were made are the ones in use');
+      for (const s of checks.slice(1)) assert.deepEqual(folders(s), given.slice(0, 1), 'the next Clippy comes later, in the folder of the first');
+      assert.equal(new Set(given).size, look ? 2 : 1, 'one for each look');
+      const ran = checks.flatMap((s) => [...s.run.matchAll(/ -- (cargo xwin .*)/g)].map((m) => m[1]));
+      assert.deepEqual(ran, clippy.map((f) => `cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets ${f}--locked -- -D warnings`));
+      if (look) assert.ok(checks[0].run.includes(`dev check dropped-errors ${look}"`), checks[0].run);
+    });
+  }
+  test('an app that does not ask for it, and a rerun of failed tests, get none', () => {
+    const files = stepsOf(loadAction('app-gates')).find((s) => s.id === 'windows-files');
+    for (const c of ["inputs.windows-clippy == 'true'", "inputs.tests-only != 'true'", "inputs.rust == 'true'"]) assert.ok(conjuncts(files.if).includes(c), c);
+  });
+});
+
+// Roadmap 1924: on Linux the kit's build folder is new each time, so the look by type takes Clippy's, after it. Beside it, in a folder of its own, both
+// built nearly all foreign crates.
+test('kit: the look by type runs once on each system, on Linux after Clippy and in its folder', () => {
+  const steps = stepsOf(workflowJob(loadWorkflow('ci.yml'), 'kit'));
+  const at = (name) => steps.findIndex((s) => s.name === name);
+  const [clippy, second, look] = ['Clippy, every feature', 'Clippy, the default features', 'Dropped errors, by type'].map(at);
+  assert.ok(clippy > 0 && clippy < second && second < look, 'cargo locks the folder, so the look never waits for Clippy');
+  assert.ok(steps[clippy].run.includes('if [ "$RUNNER_OS" != Windows ]; then beside=(); fi'), steps[clippy].run);
+  assert.ok(conjuncts(steps[look].if).includes("runner.os != 'Windows'"), steps[look].if);
+  assert.ok(steps[look].run.includes('if [ "$RUNNER_OS" = Linux ]; then folder=(--target-dir "${PADDOCK_BUILD_FOLDER:?}"); fi'), steps[look].run);
 });
 
 // The kit apps: what their old workflow asserted, now asserted on the contract.
@@ -913,7 +968,7 @@ const code = (text) => text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n
 
 test('Debrief builds Rust through sccache in every Rust job, with the build folder as cargo configuration, never CARGO_TARGET_DIR', () => {
   const yml = debriefYml();
-  const rustJobs = ['rust-lint', 'rust-test', 'rust-test-macos', 'plugin-sdk'];
+  const rustJobs = ['rust-test', 'plugin-sdk'];
   for (const job of rustJobs) {
     const block = jobBlock(yml, job);
     assert.notEqual(block, '', `the ${job} job exists`);
@@ -924,25 +979,8 @@ test('Debrief builds Rust through sccache in every Rust job, with the build fold
   assert.doesNotMatch(body, /CARGO_(BUILD_)?TARGET_DIR/, 'sccache hashes every CARGO_* variable: no build folder variable');
   assert.doesNotMatch(body, /RUSTC_WRAPPER/, 'setup-rust sets sccache itself as the wrapper; never a .cmd script (CI 6365)');
   assert.doesNotMatch(body, /dtolnay\/rust-toolchain|decryp7\/garage:|actions\/setup-node|playwright install/, 'the shared actions and the paddock-ci image');
-  // The kept build folder of the host legs is cargo configuration that cargo itself reads (.cargo/ci.toml, included).
+  // The kept build folder of its Mac leg in ci.yml is cargo configuration that cargo itself reads (.cargo/ci.toml, included).
   assert.match(read(join(PADDOCK, 'apps', 'debrief', '.cargo', 'config.toml')), /include = \[[^\]]*\{ path = "ci\.toml", optional = true \}/);
-  assert.match(jobBlock(yml, 'rust-test-macos'), /uses: \.\/\.gitea\/actions\/build-folder\n/, 'rust-test-macos: the build folder (the shared action)');
-});
-
-test('Debrief\'s host legs build from a stable checkout path, after Git bash is on PATH on Windows', () => {
-  const yml = debriefYml();
-  for (const job of ['rust-test-macos']) {
-    const block = jobBlock(yml, job);
-    const at = block.indexOf('uses: ./.gitea/actions/stable-workspace');
-    assert.ok(at > 0, `${job} uses stable-workspace`);
-    const gitBash = block.indexOf('uses: ./.gitea/actions/git-private');
-    if (gitBash >= 0) assert.ok(gitBash < at, `${job}: Git bash is on PATH before stable-workspace`);
-    assert.ok(at < block.indexOf('uses: ./.gitea/actions/setup-rust'), `${job}: the stable path before the first build`);
-    // Every cargo step builds from the stable path (sccache keys a compile on its working folder).
-    for (const step of block.split(/\n      - /).filter((st) => /\n\s+run: .*\bcargo (nextest run|test|build|clippy)\b/.test(`\n${st}`))) {
-      assert.match(step, /working-directory: \$\{\{ env\.PADDOCK_WORKSPACE \|\| github\.workspace \}\}/, `${job}: ${step.split('\n')[0]}`);
-    }
-  }
 });
 
 // Debrief's shell tests each start the plugins binary and its plugin processes; fourteen at once loaded the Mac runner to
@@ -1762,7 +1800,7 @@ test('the plan job guard keeps CI green under the documented C100 rollback (--wa
 // Two fuzz dirs with the same lock hash (or none) must not restore each other's caches: both keys name the fuzz dir.
 test('app-fuzz.yml writes new inputs to the cached corpus and keys its caches by fuzz dir', () => {
   const text = read(join(WORKFLOWS, 'app-fuzz.yml'));
-  const run = text.match(/cargo "\+\$FUZZ_TOOLCHAIN" fuzz run "\$target" (\S+) (\S+) --/);
+  const run = text.match(/cargo "\+\$FUZZ_TOOLCHAIN" fuzz run --target \S+ "\$target" (\S+) (\S+) --/);
   assert.ok(run, 'the fuzz run step is found');
   assert.equal(run[1], '"corpus/$target"', 'the first corpus folder is the cached one (libFuzzer writes new inputs there)');
   const keys = [...text.matchAll(/^\s+(?:key|restore-keys): (.*)$/gm)].map((m) => m[1]);
@@ -1866,7 +1904,7 @@ test('every actions/cache use under .gitea is pinned to the verified digest, wit
       assert.match(m[2], /#\s*v4\.3\.0\s*$/, `${file}: the version is in a comment`);
     }
   }
-  assert.ok(uses >= 25, `the pattern saw ${uses} uses: a pattern that sees none passes on nothing (ER-12)`);
+  assert.ok(uses >= 20, `the pattern saw ${uses} uses: a pattern that sees none passes on nothing (ER-12)`);
   // Positive control: the pattern does see a floating tag.
   assert.equal([...'      - uses: actions/cache/save@v4\n'.matchAll(CACHE_USE)][0][1], 'v4');
 });
@@ -2089,7 +2127,7 @@ function unreportedCacheSteps(lists) {
 test('every actions/cache step is reported by the step after it, from its own id (the list of unreported steps is empty)', () => {
   const lists = stepLists();
   const total = lists.reduce((n, [, steps]) => n + steps.filter(isCacheStep).length, 0);
-  assert.ok(total >= 25, `the finder sees the cache steps (${total})`);
+  assert.ok(total >= 20, `the finder sees the cache steps (${total})`);
   // dev-tool-cache and node-caches report in their own summary steps (conformance/test/dev-tool-cache.test.mjs and above).
   const own = ['actions/dev-tool-cache', 'actions/node-caches'];
   const bad = unreportedCacheSteps(lists.filter(([f]) => !own.includes(f)));

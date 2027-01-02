@@ -56,7 +56,10 @@ fn is_linux_selection(l: &CoverageLine) -> bool {
     l.job == "crate"
         && l.os.as_deref() == Some("ubuntu-latest")
         && l.text
-            .starts_with(&format!("cargo nextest run {SELECTION} "))
+            .split_whitespace()
+            .take(3)
+            .eq(["cargo", "nextest", "run"])
+        && l.text.split_whitespace().any(|w| w == SELECTION)
 }
 
 /// The commands the crate workspace's gates run on a branch: in `crates/`, outside an app leg, gated at the branch level.
@@ -228,6 +231,18 @@ mod tests {
             ["a", "b"],
             "positive control: only the Linux crate leg's selection is the workspace"
         );
+    }
+
+    #[test]
+    fn a_flag_in_front_of_the_linux_selection_changes_nothing_and_another_command_is_no_selection()
+    {
+        let clippy = line("ubuntu-latest", "cargo clippy --workspace --all-features");
+        let with =
+            |text: &str| crate_coverage(&[clippy.clone(), line("ubuntu-latest", text)], &members());
+        let flag = with("cargo nextest run --locked \"${sel[@]}\" --all-features");
+        assert!(flag.gaps.is_empty(), "{:?}", flag.gaps);
+        let list = with("cargo nextest list --locked \"${sel[@]}\" --all-features");
+        assert_eq!(names(&list.gaps), ["a", "b"]);
     }
 
     #[test]

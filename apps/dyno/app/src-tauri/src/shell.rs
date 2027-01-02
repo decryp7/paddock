@@ -275,7 +275,7 @@ pub struct Shell {
     last_live_at: std::sync::atomic::AtomicU64,
     /// The one place that judges whether what the agent sends is current, on `clock`.
     pulse: Mutex<Pulse>,
-    /// A test holds the agent's own readings back.
+    /// A test holds the agent back: none of its readings comes, and its news of an alarm, a job or the drives makes no wish for the popup.
     #[cfg(test)]
     pub(crate) shut: Mutex<bool>,
     /// The injected clock (the tray's away delay and how old a reading served to an MCP client may be).
@@ -934,6 +934,22 @@ impl Shell {
         lock(&self.popover).force_refresh();
     }
 
+    /// News of the agent about something that the popup's slow widgets show. The log names the first that came since they were asked for.
+    fn popover_hears_of(&self, what: &str) {
+        // Held until the wish is there, so none comes after a test shut it.
+        #[cfg(test)]
+        let is_shut = lock(&self.shut);
+        #[cfg(test)]
+        if *is_shut {
+            logging::info(&format!("held back by the test: news of {what} for the popup"));
+            return;
+        }
+        if !self.popover_refresh_wanted() {
+            logging::debug(&format!("the popup is asked for again: news of {what}"));
+        }
+        self.popover_changed();
+    }
+
     /// Sends the popup its values, only while it is visible.
     fn emit_popover(&self, now: Timestamp) {
         let values = lock(&self.popover).emission(now, &dyno_platform::zone::SystemZone);
@@ -1142,7 +1158,7 @@ impl Sink for Shell {
             let level = if on { OsLevel::All } else { OsLevel::Off };
             self.front.post(alarm_notice(&change.alarm).system(level));
         }
-        self.popover_changed();
+        self.popover_hears_of("an alarm");
         self.front.tell(Push::Alarm(Box::new(change)));
     }
 
@@ -1229,13 +1245,13 @@ impl Sink for Shell {
     }
 
     fn job(&self, status: paddock_jobs::wire::WireSnapshot) {
-        self.popover_changed();
+        self.popover_hears_of("a job");
         // The shell's job event: its Jobs view, status item and notices read `paddock://jobs`.
         self.front.tell(Push::Job(Box::new(paddock_jobs::JobSnapshot::from(status))));
     }
 
     fn disk_volumes(&self, volumes: dyno_core::process::ListOrReason<dyno_core::disk::volume::Volume>) {
-        self.popover_changed();
+        self.popover_hears_of("the drives");
         self.front.tell(Push::DiskVolumes(volumes));
     }
 

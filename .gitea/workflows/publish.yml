@@ -42,12 +42,9 @@ jobs:
     permissions:
       contents: read
     container:
-      image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
+      image: dev.decryptology.net/decryp7/garage:slim-24.04-20270101-r17@sha256:dc6e9bfeb8fbdb74dedf96d2575bc5d3237e43b41b16e92e3022809bb2ec0595
     env:
       # A tag's job: its steps are not recorded, so none goes through `ci step`.
-      # The garage image has only `stable`; rust-toolchain.toml names the pinned version, which rustup would download on every run.
-      # RUSTUP_TOOLCHAIN outranks the file and covers every step, `./dev` building itself included.
-      RUSTUP_TOOLCHAIN: stable
       # A release job (v* tag): the steps of `./dev ci` never download a stored tool binary here.
       PADDOCK_DEV_DOWNLOAD: "0"
     steps:
@@ -64,8 +61,8 @@ jobs:
         working-directory: crates
         run: |
           cargo fmt --all --check
-          cargo clippy --workspace --all-targets --all-features -- -D warnings
-          cargo nextest run --workspace --all-features --profile ci
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+          cargo nextest run --locked --workspace --all-features --profile ci
           cargo deny check
 
       # What the tag publishes. The first command stops when a crate changed and kept its version, or when the registry gives no answer.
@@ -99,11 +96,8 @@ jobs:
       code: read
       releases: write
     container:
-      image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
+      image: dev.decryptology.net/decryp7/garage:slim-24.04-20270101-r17@sha256:dc6e9bfeb8fbdb74dedf96d2575bc5d3237e43b41b16e92e3022809bb2ec0595
     env:
-      # The garage image has only `stable`; rust-toolchain.toml names the pinned version, which rustup would download on every run.
-      # RUSTUP_TOOLCHAIN outranks the file and covers every step, `./dev` building itself included.
-      RUSTUP_TOOLCHAIN: stable
       # A release job (v* tag): the steps of `./dev ci` never download a stored tool binary here.
       PADDOCK_DEV_DOWNLOAD: "0"
     steps:

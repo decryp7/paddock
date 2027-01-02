@@ -35,6 +35,8 @@ windows = { workspace = true, optional = true, features = [
 ] }
 
 [dev-dependencies]
+# `not_measured!`: a test that can't look says so (rule 109).
+paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 debrief-dump = { path = "../debrief-dump", features = ["test-support"] }
 debrief-symbols = { path = "../debrief-symbols", default-features = false }
 proptest.workspace = true

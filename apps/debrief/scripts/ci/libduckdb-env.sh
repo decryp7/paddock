@@ -4,11 +4,10 @@
 #
 #   bash scripts/ci/libduckdb-env.sh
 #
-# In the paddock-ci image the library is already in DUCKDB_LIB_DIR (/opt/libduckdb): it is used when its header has the
-# version crates/debrief-store-duck/scripts/fetch-libduckdb.sh pins. Otherwise the pinned, SHA-256-checked download is
-# fetched by that script, into a folder that outlives the job on a host runner (the job slot's kept folder
-# libduckdb/<job>-<slot>, `./dev ci isolation path`: two jobs on one host never write the same archive) and into the job's temp folder in a
-# container. Set on the loader path through GITHUB_ENV, never under `nice`/`env`, which macOS's SIP strips DYLD_* from.
+# The pinned download is fetched and its SHA-256 checked by crates/debrief-store-duck/scripts/fetch-libduckdb.sh, into a folder that
+# outlives the job on a host runner (the job slot's kept folder libduckdb/<job>-<slot>, `./dev ci isolation path`: two jobs on one host
+# never write the same archive) and into the job's temp folder in a container. Set on the loader path through GITHUB_ENV, never under
+# `nice`/`env`, which macOS's SIP strips DYLD_* from.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../.."
@@ -35,33 +34,28 @@ header_version() {
   echo "$v"
 }
 
-image=${DUCKDB_LIB_DIR:-}
-if [ -n "${PADDOCK_CI_IMAGE:-}" ] && [ -n "$image" ] && [ "$(header_version "$image")" = "$want" ]; then
-  echo "libduckdb $want from the CI image: $image"
-  lib=$image
-  loader=$image
-else
-  if [ -n "${PADDOCK_CI_IMAGE:-}" ]; then echo "::notice::the CI image's libduckdb is not $want; fetching the pinned download."; fi
-  # A host keeps it in the job slot's kept folder (job isolation), so a concurrent run of the same job never writes it too.
-  if [ "${RUNNER_OS:?}" = Linux ]; then keep="${RUNNER_TEMP:-/tmp}/libduckdb"
-  else keep="$(bash "$dev" ci isolation path libduckdb "${GITHUB_JOB:-job}")"; fi
-  # The script prints `export DUCKDB_LIB_DIR=... DUCKDB_INCLUDE_DIR=...` and the loader path. Its status is checked on its
-  # own: `eval "$(...)"` would swallow a failed download and leave the image's DUCKDB_LIB_DIR (another DuckDB) in place.
-  if ! exports=$(bash "$fetch" "$keep"); then
-    echo "::error::could not fetch libduckdb $want ($fetch failed; its error is above). Re-run the job; if the download keeps failing, check https://github.com/duckdb/duckdb/releases/tag/v$want or put libduckdb $want in the CI image."
-    exit 1
-  fi
-  unset DUCKDB_LIB_DIR DUCKDB_INCLUDE_DIR
-  eval "$exports"
-  lib=${DUCKDB_LIB_DIR:?$fetch did not set DUCKDB_LIB_DIR}
-  loader=$lib
-  got=$(header_version "$lib")
-  if [ "$got" != "$want" ]; then
-    echo "::error::the fetched libduckdb in $lib is ${got:-of no known version}, not the pinned $want: tests would run against another DuckDB than the app ships. Delete that folder and re-run the job."
-    exit 1
-  fi
-  echo "libduckdb $want: $lib"
+# A host keeps it in the job slot's kept folder (job isolation), so a concurrent run of the same job never writes it too.
+if [ "${RUNNER_OS:?}" = Linux ]; then keep="${RUNNER_TEMP:-/tmp}/libduckdb"
+else keep="$(bash "$dev" ci isolation path libduckdb "${GITHUB_JOB:-job}")"; fi
+# The script prints `export DUCKDB_LIB_DIR=... DUCKDB_INCLUDE_DIR=...` and the loader path. Its status is checked on its
+# own: `eval "$(...)"` would swallow a failed download and leave the DUCKDB_LIB_DIR that the job came with in place. The CI
+# images up to now set one, of another DuckDB.
+if ! exports=$(bash "$fetch" "$keep"); then
+  echo "::error::could not fetch libduckdb $want ($fetch failed; its error is above). Re-run the job; if the download keeps failing, check https://github.com/duckdb/duckdb/releases/tag/v$want."
+  exit 1
 fi
+unset DUCKDB_LIB_DIR DUCKDB_INCLUDE_DIR
+eval "$exports"
+lib=${DUCKDB_LIB_DIR:?$fetch did not set DUCKDB_LIB_DIR}
+loader=$lib
+got=$(header_version "$lib")
+# Only the first two numbers: the header names the version of the interface (DuckDB 2.0.1 ships one that says 2.0.0). The exact
+# release is held by the check sum that the script compared and by the version in the folder's name.
+if [ "${got%.*}" != "${want%.*}" ]; then
+  echo "::error::the header of the fetched libduckdb in $lib says ${got:-no known version}, not the pinned $want: tests would run against another DuckDB than the app ships. Delete that folder and re-run the job."
+  exit 1
+fi
+echo "libduckdb $want: $lib"
 
 {
   echo "DUCKDB_LIB_DIR=$lib"

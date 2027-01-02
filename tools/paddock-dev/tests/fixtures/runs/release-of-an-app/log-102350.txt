@@ -1,0 +1,25 @@
+2027-01-01T14:58:14.9303706Z ::group::Runner Information
+2027-01-01T14:58:14.9303764Z Job: sign
+2027-01-01T14:58:14.9303798Z ::group::Inputs
+2027-01-01T14:58:14.9303832Z ::group::Operating System
+2027-01-01T14:58:14.9469847Z ::group::Starting job container
+2027-01-01T14:58:15.3844336Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T14:58:15.4883484Z ::group::Getting Git version info
+2027-01-01T14:58:15.4964796Z ::group::Initializing the repository
+2027-01-01T14:58:15.5035016Z ::group::Disabling automatic garbage collection
+2027-01-01T14:58:15.5049778Z ::group::Setting up auth
+2027-01-01T14:58:15.5434513Z ::group::Fetching the repository
+2027-01-01T14:58:16.1914488Z ::group::Determining the checkout info
+2027-01-01T14:58:16.1915922Z ::group::Setting up sparse checkout
+2027-01-01T14:58:16.1972598Z ::group::Checking out the ref
+2027-01-01T14:58:16.3690986Z ::group::Removing auth
+2027-01-01T14:58:16.4513586Z ::group::Run node conformance/ci/receive-artifacts.mjs --max-bytes 1000000000 \
+2027-01-01T14:58:22.0479543Z ::group::Run node conformance/ci/receive-artifacts.mjs --max-bytes 10000 --artifact dyno-rehearsal-key --sums "$KEY" --into rehearsal
+2027-01-01T14:58:22.2131556Z ::group::Run ./.gitea/actions/minisign
+2027-01-01T14:58:22.2183866Z ::group::Run set -euo pipefail
+2027-01-01T14:58:22.7694223Z ::group::Run set -euo pipefail
+2027-01-01T14:58:41.3887796Z ::group::Run set -euo pipefail
+2027-01-01T14:58:41.5066818Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2027-01-01T14:58:48.1014683Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T14:58:48.1016875Z Cleaning up container for job sign
+2027-01-01T14:58:48.4640803Z Job succeeded

@@ -1,6 +1,7 @@
 # 21. Portable tests: one test kit for paths, text, fixtures, waits and tools, and a check over every test
 
 - Status: Accepted (2026-10-27, by the user; decisions below)
+- Amended, proposed: [Windows' code checks also run on CI's Linux machine](amendments/0021-windows-checks-on-ci-linux-2027-01-01.md) (roadmap 2062)
 - Trimmed 2026-11-11 (user, comparable-practice review): TRIM: keep WP-3, WP-4, WP-5, WP-8; dropped WP-2 (C38), WP-6 and WP-7 as a migration (migrate an app's test helpers when the file is touched).
 - Date: 2026-10-27
 - Related: rules 3–5 (affected tests, fix locally, failing test first), rule 7 (tests never touch the machine), rule 8

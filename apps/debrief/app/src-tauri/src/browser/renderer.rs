@@ -1126,7 +1126,9 @@ mod tests {
 
         #[test]
         fn reads_a_scripted_page_through_the_ports_with_nothing_of_ours_in_it() {
-            let Some((_dir, renderers, page, seen)) = live_page() else { return };
+            let Some((_dir, renderers, page, seen)) = live_page() else {
+                paddock_testkit::not_measured!("no test browser was found", "install the pinned Chrome for Testing");
+            };
             let port = serve();
             let url = WebUrl::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
             page.navigate(&url).expect("navigate");
@@ -1165,7 +1167,9 @@ mod tests {
 
         #[test]
         fn a_challenge_page_comes_to_the_front_and_the_work_continues_when_it_is_solved() {
-            let Some((_dir, renderers, page, seen)) = live_page() else { return };
+            let Some((_dir, renderers, page, seen)) = live_page() else {
+                paddock_testkit::not_measured!("no test browser was found", "install the pinned Chrome for Testing");
+            };
             let port = serve();
             let url = WebUrl::parse(&format!("http://127.0.0.1:{port}/check")).unwrap();
             page.navigate(&url).expect("navigates once the check is gone");

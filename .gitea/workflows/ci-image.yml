@@ -2,7 +2,8 @@
 # Manual dispatch only: the image changes when ci-image/ changes, not on every push. Run it from the branch that changes
 # ci-image/, then point ci.yml at the new ci-image/VERSION (scripts/ci-image.test.mjs checks they agree).
 #
-# Tags: `v<ci-image/VERSION>` (what ci.yml names), `ubuntu-24.04-YYYYMMDD-rN` (pinned to this run) and `latest`.
+# Tags: `v<ci-image/VERSION>` (what ci.yml names) and `ubuntu-24.04-YYYYMMDD-rN` (pinned to this run). A version is pushed once: the
+# runner doesn't fetch a tag again that it has, and jobs of open branches still use the old one. No `latest`: nothing reads it.
 # The registry build cache (`buildcache`) keeps a rebuild after a one-line change down to the layers that changed.
 #
 # Needs the Gitea secrets DOCKER_USERNAME and DOCKER_PASSWORD (a token with write:package), as the garage workflow does.
@@ -55,6 +56,27 @@ jobs:
           echo "node=$(tr -d '[:space:]v' < .nvmrc | cut -d. -f1)" >> "$GITHUB_OUTPUT"
           echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
 
+      # Whoever starts this on a branch whose VERSION is older than the store would replace an image under the jobs that use it.
+      - name: The version is new
+        shell: bash
+        env:
+          IMAGE: ${{ steps.v.outputs.image }}
+        run: |
+          set -uo pipefail
+          store=https://dev.decryptology.net/v2
+          unknown() { echo "::error::Whether the store has paddock-ci v$IMAGE is not known: $1. Nothing was built. Start this workflow again when the store answers."; exit 1; }
+          answer=$(curl -fsS --max-time 60 "$store/token?service=container_registry&scope=repository:decryp7/paddock-ci:pull") || unknown "it gave no token to read with"
+          token=$(sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' <<<"$answer")
+          [ -n "$token" ] || unknown "its answer held no token"
+          status=$(curl -sS --max-time 60 -o /dev/null -w '%{http_code}' --head --config - \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "$store/decryp7/paddock-ci/manifests/v$IMAGE" <<<"header = \"Authorization: Bearer $token\"") || unknown "it did not answer"
+          case "$status" in
+            404) echo "paddock-ci v$IMAGE is not in the store yet." ;;
+            200) echo "::error file=ci-image/VERSION::paddock-ci v$IMAGE is in the store already, and a version is pushed once. Raise ci-image/VERSION to a number that the store doesn't have."; exit 1 ;;
+            *) unknown "it answered $status" ;;
+          esac
+
       - name: Log in to dev.decryptology.net
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -83,7 +105,6 @@ jobs:
           tags: |
             dev.decryptology.net/decryp7/paddock-ci:v${{ steps.v.outputs.image }}
             dev.decryptology.net/decryp7/paddock-ci:ubuntu-24.04-${{ steps.v.outputs.date }}-r${{ github.run_number }}
-            dev.decryptology.net/decryp7/paddock-ci:latest
 
       - name: Summary
         run: |
