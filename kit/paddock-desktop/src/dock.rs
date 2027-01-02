@@ -993,7 +993,9 @@ impl Render for Dock {
             .overflow_hidden()
             .child(self.area.clone())
             .child(self.sees_its_size(cx))
-            .children(self.shown_hidden(cx));
+            .children(self.shown_hidden(cx))
+            // Its places count from the corner of the panels, and not from the icons beside them.
+            .children(self.carrying(cx));
         let middle = div()
             .flex()
             .flex_1()
@@ -1009,7 +1011,6 @@ impl Render for Dock {
             .child(middle)
             .children(self.icons(Edge::Bottom, cx))
             .children(self.dragging(cx))
-            .children(self.carrying(cx))
             .children(self.switching(window, cx))
             // The guides come and go with the key, also while the pointer stands still.
             .on_modifiers_changed(cx.listener(|dock, event: &ModifiersChangedEvent, _, cx| {

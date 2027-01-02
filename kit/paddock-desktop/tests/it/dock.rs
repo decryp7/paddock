@@ -2703,7 +2703,7 @@ fn is_there(a: gpui::Bounds<gpui::Pixels>, b: gpui::Bounds<gpui::Pixels>) -> boo
     near(a.left(), b.left()) && near(a.right(), b.right()) && near(a.top(), b.top()) && near(a.bottom(), b.bottom())
 }
 
-/// The shade is the place that the panel takes, for each guide.
+/// The shade is the place that the panel takes, for each guide, also beside the icons of a hidden tool.
 #[gpui::test]
 fn a_panel_docks_where_the_shade_was(cx: &mut TestAppContext) {
     for guide in [
@@ -2717,7 +2717,14 @@ fn a_panel_docks_where_the_shade_was(cx: &mut TestAppContext) {
         "guide-edge-bottom",
     ] {
         // The group from which it comes stays, so the others keep their places.
-        let b = with_sides(cx, &[(Area::Right, 300.0, &["sample.hints", "sample.files"])]);
+        let b = with_sides(
+            cx,
+            &[
+                (Area::Left, 300.0, &["sample.log"]),
+                (Area::Right, 300.0, &["sample.hints", "sample.files"]),
+            ],
+        );
+        b.put("sample.log", Place::Hidden);
         holds_over(&b, "tab-sample.files", "panel-sample.counter", guide);
         let shade = b.page.bounds("shade").unwrap();
         assert!(b.page.shows("dragged"), "{guide}");
