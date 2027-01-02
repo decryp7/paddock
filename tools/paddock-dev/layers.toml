@@ -25,6 +25,7 @@ modules = [
     "full_tree",
     "gate_rows",
     "git",
+    "git_played",
     "git_ask",
     "land_hold",
     "merge_drivers",

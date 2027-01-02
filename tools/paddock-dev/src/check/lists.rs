@@ -253,7 +253,7 @@ pub fn region_files(root: &Path) -> Result<Vec<(String, String)>, String> {
     }
     out.push((
         "src/lib.rs".into(),
-        crate::cmd_scan::mods_source(&root.join("src"), "pub", &["lib", "main", "test_sleeper", "cli"])?,
+        crate::cmd_scan::mods_source(&root.join("src"), "pub", &["lib", "main", "git_played", "test_sleeper", "cli"])?,
     ));
     out.push((
         "tests/it/main.rs".into(),

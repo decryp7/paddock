@@ -192,6 +192,8 @@ pub mod secrets;
 // Private: its parts are `pub(crate)`, and `run` is re-exported below.
 mod cli;
 #[cfg(test)]
+mod git_played;
+#[cfg(test)]
 mod test_sleeper;
 
 pub use cli::run;
