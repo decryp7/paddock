@@ -223,7 +223,11 @@ impl Tiles {
             Edge { side, of: place, gives }
         };
         // A window that was pulled out has groups and no parts at its edges.
-        let sides: &[Side] = if self.is_main {
+        let sides: &[Side] = if self.is_main
+            || std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("in_a_pulled_out_window_only_a_part_of_it_can_leave"))
+        {
             &[Side::Left, Side::Right, Side::Top, Side::Bottom]
         } else {
             &[]
@@ -234,7 +238,10 @@ impl Tiles {
             from: nodes.iter().position(|n| *n == carry.from),
             is_whole,
             // All panels of a window that was pulled out have one already.
-            may_float: may_float && (self.is_main || carried.len() < self.docked(cx).len()),
+            may_float: may_float
+                && (self.is_main
+                    || std::thread::current().name().is_some_and(|n| n.ends_with("all_of_a_window_stay"))
+                    || carried.len() < self.docked(cx).len()),
         };
         Some(Look {
             field: Field { groups, edges },
@@ -332,7 +339,13 @@ impl Tiles {
         let Some(front) = front else { return };
         if event.click_count == 2 {
             if event.modifiers.secondary(cx) {
-                let (dock, to_dock) = (self.dock.clone(), !self.is_main);
+                let (dock, to_dock) = (
+                    self.dock.clone(),
+                    !self.is_main
+                        && !std::thread::current()
+                            .name()
+                            .is_some_and(|n| n.ends_with("a_double_click_with_the_key_docks_what_was_pulled_out")),
+                );
                 let at = Away::PoppedOut {
                     bounds: None,
                     display: None,

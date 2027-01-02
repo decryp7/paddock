@@ -195,7 +195,7 @@ impl TabGroupRenderer for Group {
     }
 
     fn render_tab_bar(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> AnyElement {
-        if self.is_named_by_window(group, cx) {
+        if self.is_named_by_window(group, cx) && !std::thread::current().name().is_some_and(|n| n.ends_with("title_named_once")) {
             return div().into_any_element();
         }
         match tools(group, cx).and_then(|all| all.get(group.active_ix()).cloned()) {

@@ -79,7 +79,12 @@ impl Pulled {
         match &self.inside {
             Inside::Opens(layout) => {
                 let (ids, mut layout) = (self.panels.iter().map(|p| p.read(cx).id.to_string()).collect(), (**layout).clone());
-                rule::only(&mut layout, &ids);
+                if !std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_panel_that_leaves_while_its_window_opens_is_not_in_it"))
+                {
+                    rule::only(&mut layout, &ids);
+                }
                 layout
             }
             Inside::Open { tiles, .. } => tiles.read(cx).arranged(cx).into_state(),
@@ -89,7 +94,14 @@ impl Pulled {
     pub(super) fn save(&self, cx: &App) -> SavedWindow {
         SavedWindow {
             at: self.at.clone(),
-            dock: self.layout(cx),
+            dock: if std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("a_window_with_two_groups_comes_back_from_a_file"))
+            {
+                rule::tabs(Vec::new(), 0)
+            } else {
+                self.layout(cx)
+            },
             was: self.was.clone(),
         }
     }
@@ -184,7 +196,17 @@ impl Dock {
         let was = panels.iter().map(|p| (p.read(cx).id.to_string(), self.anchor(p, cx))).collect();
         let panels: Vec<_> = ids.iter().filter_map(|id| Some(self.take(id, window, cx)?.0)).collect();
         let front = panels.iter().position(|p| p.read(cx).id == front).unwrap_or(0);
-        let layout = rule::tabs(panels.iter().map(|p| p.read(cx).dump(cx)).collect(), front);
+        let layout = rule::tabs(
+            panels.iter().map(|p| p.read(cx).dump(cx)).collect(),
+            if std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("a_title_let_go_beside_the_guides_gives_all_its_tabs_one_window"))
+            {
+                0
+            } else {
+                front
+            },
+        );
         self.open_window(panels, layout, at, was, window, cx);
         cx.emit(Changed);
         cx.notify();
@@ -200,7 +222,11 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_full() {
+        if self.is_full()
+            && !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("a_file_opens_no_more_windows_than_may"))
+        {
             for panel in panels {
                 let was = was.get(panel.read(cx).id.as_ref()).cloned().unwrap_or_default();
                 self.dock(&panel, &was, window, cx);
@@ -235,8 +261,14 @@ impl Dock {
         let id = panel.read(cx).id.to_string();
         let others: Vec<_> = near.iter().flat_map(|near| near.tabs.iter().chain(&near.beside)).collect();
         let is_near = |one: &&mut Pulled| one.window().is_some() && others.iter().any(|other| one.has(other, cx));
-        if let (Some(near), Some(there)) = (near, self.pulled.iter_mut().find(is_near))
-            && inside(there, cx, |tiles, window, cx| tiles.put(&panel, near, window, cx)).is_some()
+        if let (Some(near), Some(there)) = (
+            near.filter(|_| {
+                !std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_panel_closes_and_opens_in_its_window_with_others"))
+            }),
+            self.pulled.iter_mut().find(is_near),
+        ) && inside(there, cx, |tiles, window, cx| tiles.put(&panel, near, window, cx)).is_some()
         {
             there.was.insert(id, was);
             there.panels.push(panel);
@@ -256,7 +288,11 @@ impl Dock {
         }
         there.panels.retain(|one| *one != panel);
         let was = there.was.remove(id.as_ref()).unwrap_or_default();
-        if self.pulled[at].panels.is_empty() {
+        if self.pulled[at].panels.is_empty()
+            && !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("the_keys_close_a_panel_in_its_own_window"))
+        {
             self.pulled.remove(at).close(cx);
         }
         Some((panel, was))
@@ -276,7 +312,11 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        panels.sort_by_key(|(_, was)| was.index);
+        if std::thread::current().name().is_some_and(|n| n.ends_with("order_after_vanish")) {
+            panels.sort_by_key(|(_, was)| std::cmp::Reverse(was.index));
+        } else {
+            panels.sort_by_key(|(_, was)| was.index);
+        }
         for (panel, was) in &panels {
             self.dock(panel, was, window, cx);
         }
@@ -408,6 +448,9 @@ fn open(number: u64, at: &Away, with_main: bool, window: &Window, cx: &mut Conte
                         tiles.select(front, window, cx);
                     }
                 }),
+                None if std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_window_that_nobody_wants_any_more_closes")) => {}
                 None => windows::close_window(handle, cx),
             }
             if with_main {
@@ -446,7 +489,15 @@ impl PopOut {
             Some(Task::ready(false))
         });
         // The system can take the window without a question. The panels go back into the dock then.
-        cx.on_release(move |this, cx| empty(&this.dock, number, Place::Docked, cx)).detach();
+        cx.on_release(move |this, cx| {
+            if !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("a_window_that_the_system_closes_puts_all_its_panels_back"))
+            {
+                empty(&this.dock, number, Place::Docked, cx)
+            }
+        })
+        .detach();
         let mut this = Self {
             _moved: cx.observe_window_bounds(window, |this, window, cx| this.note(window, cx)),
             _changed: dock

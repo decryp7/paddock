@@ -3014,6 +3014,30 @@ fn a_title_let_go_beside_the_guides_gives_all_its_tabs_one_window(cx: &mut TestA
 }
 
 #[gpui::test]
+fn title_named_once(cx: &mut TestAppContext) {
+    let b = three(cx);
+    b.page.click("tab-sample.log");
+    let before = b.save();
+    b.page.drag("title-sample.log", 400.0, 300.0);
+    let window = b.window_of("sample.log").expect("they have a window");
+    assert_eq!(THREE.map(|id| b.window_of(id)), [Some(window); 3]);
+    assert!(!b.page.shows("fold-left"), "nothing is left at the left");
+    let out = Page::new("out", window, &b.cx);
+    assert!(
+        out.shows("panel-sample.log") && !out.shows("panel-sample.files"),
+        "the one in front stays so"
+    );
+    let left = |id: &str| out.bounds(&format!("tab-{id}")).unwrap().left();
+    assert!(left(THREE[0]) < left(THREE[1]) && left(THREE[1]) < left(THREE[2]));
+    assert_eq!(title_of(&b, &out), "Log");
+    assert!(!out.shows("title-sample.log"), "the title bar names it already");
+    out.click("dock-window");
+    b.cx.run_until_parked();
+    assert_eq!(b.cx.windows(), [b.page.window()]);
+    assert_eq!(b.save()["dock"], before["dock"], "all stand where they were");
+}
+
+#[gpui::test]
 fn a_window_with_two_groups_comes_back_from_a_file(cx: &mut TestAppContext) {
     let b = three(cx);
     let out = two_groups(&b);
@@ -3036,6 +3060,34 @@ fn a_window_with_two_groups_comes_back_from_a_file(cx: &mut TestAppContext) {
 /// One panel leaves, and the others stay. It comes back beside them, also after it was closed.
 #[gpui::test]
 fn a_panel_closes_and_opens_in_its_window_with_others(cx: &mut TestAppContext) {
+    let b = three(cx);
+    let out = two_groups(&b);
+    let window = Some(out.window());
+    let was = out.bounds("panel-sample.files").unwrap();
+    let in_it = |f: &dyn Fn(&mut Dock, &mut Window, &mut Context<Dock>)| {
+        let done =
+            b.cx.clone()
+                .update_window(out.window(), |_, window, cx| b.dock.update(cx, |dock, cx| f(dock, window, cx)));
+        done.unwrap().unwrap();
+        b.cx.run_until_parked();
+    };
+    in_it(&|_, window, _| window.activate_window());
+    out.click("panel-sample.log").click("panel-sample.files");
+    in_it(&|dock, window, cx| assert!(dock.close_current(window, cx)));
+    assert_eq!(THREE.map(|id| b.window_of(id)), [None, window, window]);
+    assert_eq!(b.place("sample.files"), Place::Closed);
+    assert!(out.has_keyboard(), "the panel used before has it");
+    b.show("sample.files");
+    assert_eq!(b.window_of("sample.files"), window);
+    assert_eq!(out.bounds("panel-sample.files"), Some(was));
+    out.click("dock-sample.files");
+    b.cx.run_until_parked();
+    assert_eq!(THREE.map(|id| b.place(id)), [Place::Docked, Place::PoppedOut, Place::PoppedOut]);
+    assert!(b.page.shows("panel-sample.files"));
+}
+
+#[gpui::test]
+fn keyboard_after_close(cx: &mut TestAppContext) {
     let b = three(cx);
     let out = two_groups(&b);
     let window = Some(out.window());
@@ -3124,6 +3176,22 @@ fn a_window_that_the_system_closes_puts_all_its_panels_back(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn order_after_vanish(cx: &mut TestAppContext) {
+    let b = three(cx);
+    let before = b.save();
+    let out = two_groups(&b);
+    out.vanish();
+    assert_eq!(THREE.map(|id| b.place(id)), [Place::Docked; 3]);
+    let order = |saved: &Value| {
+        let mut ids = Vec::new();
+        ids_in(&saved["dock"]["left_dock"]["panel"], &mut ids);
+        ids
+    };
+    assert_eq!(order(&b.save()), order(&before));
+    assert_eq!(b.cx.windows(), [b.page.window()]);
+}
+
+#[gpui::test]
 fn a_double_click_with_the_key_docks_what_was_pulled_out(cx: &mut TestAppContext) {
     let b = three(cx);
     let key = b.cx.read(Modifiers::secondary_key);
@@ -3139,6 +3207,26 @@ fn a_double_click_with_the_key_docks_what_was_pulled_out(cx: &mut TestAppContext
 /// Its groups move within the window, and one of them gets a window of its own. All of them together have one already.
 #[gpui::test]
 fn in_a_pulled_out_window_only_a_part_of_it_can_leave(cx: &mut TestAppContext) {
+    let b = three(cx);
+    let out = two_groups(&b);
+    holds_in(&out, &b.cx, "title-sample.files", "panel-sample.log", "guide-join");
+    assert!(!out.shows("guide-edge-left"), "it has no parts at its edges");
+    out.release();
+    b.cx.run_until_parked();
+    assert!(out.shows("tab-sample.files") && out.shows("tab-sample.log"), "one group again");
+    out.drag("tab-sample.files", 30.0, -90.0);
+    b.cx.run_until_parked();
+    let own = b.window_of("sample.files").expect("it has a window");
+    assert!(own != out.window(), "another one");
+    let own = Page::new("own", own, &b.cx);
+    own.click("panel-sample.files");
+    b.act(|dock, window, cx| dock.close(&["sample.hints".into()], window, cx));
+    assert_eq!(b.window_of("sample.log"), Some(out.window()));
+    assert_eq!(b.cx.windows().len(), 3);
+}
+
+#[gpui::test]
+fn all_of_a_window_stay(cx: &mut TestAppContext) {
     let b = three(cx);
     let out = two_groups(&b);
     holds_in(&out, &b.cx, "title-sample.files", "panel-sample.log", "guide-join");

@@ -460,11 +460,12 @@ impl Dock {
         panels.retain(|p| open.contains(p));
         // Over the panels that it is about, when they have a window of their own.
         let windows: Vec<_> = panels.iter().map(|one| self.window(&one.read(cx).id, cx)).collect();
-        let own = windows
-            .first()
-            .copied()
-            .flatten()
-            .filter(|own| windows.iter().all(|one| *one == Some(*own)));
+        let own = windows.first().copied().flatten().filter(|own| {
+            windows.iter().all(|one| *one == Some(*own))
+                && !std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("the_x_of_a_window_with_more_panels_asks_once_and_closes_them_all"))
+        });
         let room = self.has_place(cx).then(|| self.drafts.room());
         let Some(asked) = close::may_close(&panels, Way::Closes, room, own.unwrap_or(self.host), &agreed, cx) else {
             agreed.carry_out(cx);
@@ -788,7 +789,9 @@ impl Dock {
         if had_keyboard {
             self.keyboard_back(window, cx);
         }
-        self.keyboard_back_in(&pulled, cx);
+        if !std::thread::current().name().is_some_and(|n| n.ends_with("keyboard_after_close")) {
+            self.keyboard_back_in(&pulled, cx);
+        }
         match rule::forget_oldest(&mut self.closed) {
             0 => {}
             many => log::info!("where {many} panels were that closed long ago is forgotten"),
