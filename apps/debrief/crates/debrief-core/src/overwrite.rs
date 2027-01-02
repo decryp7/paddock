@@ -12,12 +12,20 @@ pub const FILE_EXISTS_SUFFIX: &str = " already exists; confirm to replace it";
 #[error("{}{FILE_EXISTS_SUFFIX}", .0.display())]
 pub struct FileExists(pub PathBuf);
 
-/// Ok when `path` may be written: it does not exist yet, or `overwrite` is set. One that can't be looked at may be there.
-pub fn check_overwrite(path: &Path, overwrite: bool) -> Result<(), FileExists> {
-    if !overwrite && !matches!(there(path.symlink_metadata()), There::No) {
-        return Err(FileExists(path.to_path_buf()));
+/// Ok when `path` may be written: it does not exist yet, or `overwrite` is set. Where nobody can look, a file may stand: that is refused with
+/// its reason, and is no question whether to replace it.
+pub fn check_overwrite(path: &Path, overwrite: bool) -> Result<(), NotWritten> {
+    if overwrite {
+        return Ok(());
     }
-    Ok(())
+    match there(path.symlink_metadata()) {
+        There::No => Ok(()),
+        There::Yes(_) => Err(FileExists(path.to_path_buf()).into()),
+        There::NotKnown(why) => Err(NotWritten::Io {
+            path: path.to_path_buf(),
+            why,
+        }),
+    }
 }
 
 /// What may give way where a file of the person's is written.
@@ -107,7 +115,7 @@ pub const PART_NOTES: &str = "exports";
 
 /// Writes `path` whole or not at all ([`paddock_env::write_atomic_with`]). Where something stands it is refused without `overwrite`:
 /// before the work, and again before the new file takes its place, because another program may have made a file meanwhile.
-pub fn write_asking<T, E: From<std::io::Error> + From<FileExists>>(
+pub fn write_asking<T, E: From<std::io::Error> + From<NotWritten>>(
     notes: &paddock_env::PartNotes,
     path: &Path,
     overwrite: bool,
@@ -213,6 +221,12 @@ mod tests {
             format!("{}{FILE_EXISTS_SUFFIX}", file.display())
         );
         assert!(check_overwrite(&file, true).is_ok());
+        // A file in the place of the folder: nobody can look there, and there is nothing to confirm.
+        let below = check_overwrite(&file.join("x.csv"), false);
+        #[cfg(unix)]
+        assert!(matches!(below, Err(NotWritten::Io { .. })), "{below:?}");
+        #[cfg(windows)]
+        assert!(below.is_ok(), "{below:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
