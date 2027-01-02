@@ -1,0 +1,31 @@
+2027-01-01T14:25:48.5335443Z ::group::Runner Information
+2027-01-01T14:25:48.5335505Z Job: gitleaks
+2027-01-01T14:25:48.5335546Z ::group::Inputs
+2027-01-01T14:25:48.5335604Z ::group::Operating System
+2027-01-01T14:25:48.5514495Z ::group::Starting job container
+2027-01-01T14:25:52.3637098Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T14:25:52.7499108Z ::group::Getting Git version info
+2027-01-01T14:25:52.7788233Z ::group::Initializing the repository
+2027-01-01T14:25:52.8304843Z ::group::Disabling automatic garbage collection
+2027-01-01T14:25:52.8437192Z ::group::Setting up auth
+2027-01-01T14:25:53.1542126Z ::group::Fetching the repository
+2027-01-01T14:26:24.4757205Z ::group::Determining the checkout info
+2027-01-01T14:26:24.5019202Z ::group::Checking out the ref
+2027-01-01T14:26:27.3344489Z ::group::Removing auth
+2027-01-01T14:26:27.5084457Z ::group::Run ./.gitea/actions/build-jobs
+2027-01-01T14:26:27.5189485Z ::group::Run ./.gitea/actions/dev-tool-cache
+2027-01-01T14:26:27.5315070Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2027-01-01T14:26:27.6297108Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2027-01-01T14:26:28.1433831Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "8b6a9c44e5af1a54f17e25884e503be62b2a27b3"
+2027-01-01T14:26:28.4154704Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-8b6a9c44e5af1a54f17e25884e503be62b2a27b3"
+2027-01-01T14:26:29.3552112Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-8b6a9c44e5af1a54f17e25884e503be62b2a27b3"
+2027-01-01T14:26:29.6292152Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2027-01-01T14:26:30.0587653Z ::group::Run ./.gitea/actions/gitleaks
+2027-01-01T14:26:30.0754062Z ::group::Run set -euo pipefail
+2027-01-01T14:26:47.9020251Z ::group::Run ./.gitea/actions/job-record
+2027-01-01T14:26:47.9151811Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2027-01-01T14:26:48.3668048Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2027-01-01T14:26:49.7994891Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2027-01-01T14:26:50.7694387Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T14:26:50.7695148Z Cleaning up container for job gitleaks (secret scan)
+2027-01-01T14:26:53.0721678Z Job succeeded

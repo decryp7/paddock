@@ -1322,6 +1322,38 @@ mod tests {
         assert!(!lock(&services.needs).waits_for_elevated(&peer, 1));
     }
 
+    /// Two calls run in a process that does nothing. The one that an elevated operation runs for is excused for as long as that runs, and
+    /// the other one is not.
+    #[test]
+    fn only_the_call_that_waits_for_an_elevated_operation_is_excused() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (peer, _process) = connected(&rt);
+        let p = PluginProcess::new(manifest_of("p.waits", None), PluginSpec::new("/no/program", "p.waits"));
+        for call in [1, 2] {
+            let begun = lock(&p.services.needs).begins(&peer, || Ok::<_, IpcError>((call, ())));
+            assert_eq!(begun.unwrap(), Some(()));
+        }
+        let (_, asks) = mpsc::channel();
+        let excused = || {
+            [1, 2].map(|call| {
+                let mut caller = PluginCaller {
+                    process: &p,
+                    lent: &Lent::default(),
+                    asks: &asks,
+                    file_ids: &[],
+                    conn: &peer,
+                    call,
+                    on_item: &mut |_| Ok(()),
+                    shown: None,
+                };
+                caller.meanwhile(None).waits_for_us
+            })
+        };
+        assert_eq!(excused(), [false, false]);
+        assert_eq!(p.services.while_elevated(&peer, WorkFor::Call(1), excused), Ok([true, false]));
+        assert_eq!(excused(), [false, false]);
+    }
+
     #[test]
     fn a_process_holds_no_file_after_a_panic() {
         let (services, _) = panics_in(|services, peer, call| {

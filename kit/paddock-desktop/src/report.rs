@@ -492,7 +492,8 @@ impl Render for View {
             .child(
                 group(t("report-not-in"))
                     .child(points(not_in, &theme).text_color(c.text_muted))
-                    .child(words(t("report-may-remain")).text_color(c.text_muted)),
+                    .child(words(t("report-may-remain")).text_color(c.text_muted))
+                    .child(words(t("report-codes")).text_color(c.text_muted)),
             )
             .child(group(t("report-contains")).child(contents));
         let foot = text(theme.text.body)
@@ -501,9 +502,12 @@ impl Render for View {
             .border_t_1()
             .border_color(c.hairline)
             .flex()
+            // Beside the buttons where both have room, else above them, so that the page keeps its place in a small window.
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(space.s4)
-            .child(div().flex_1().min_w(px(0.0)).children(self.state(cx)))
+            .children(self.state(cx).map(|state| div().flex_1().min_w(px(300.0)).child(state)))
             .child(div().flex().flex_none().gap(space.s2).children(self.buttons(cx)));
         Frame::new(t("report-title")).child(
             div()
@@ -514,7 +518,8 @@ impl Render for View {
                     div()
                         .flex_1()
                         .min_h(px(0.0))
-                        .child(div().size_full().overflow_y_scrollbar().id("report-page").child(page)),
+                        .debug_selector(|| "report-page".into())
+                        .child(div().size_full().overflow_y_scrollbar().id("report-scroll").child(page)),
                 )
                 .child(foot),
         )

@@ -116,6 +116,18 @@ struct Shape {
 /// phase's basis and does not read the scope line.
 const SHAPES: &[Shape] = &[
     Shape {
+        name: APP_RELEASE_SHAPE,
+        workflow: "dyno-release.yml",
+        run: 15558,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Green(15558),
+        on_landing: V::Green(15558),
+        reuse: None,
+        trial: None,
+        why: "the release of Dyno 1.2.3, started by its tag: each job that its scope line names ran and is green. Its artifacts are left out",
+    },
+    Shape {
         name: "green-train",
         workflow: "ci.yml",
         run: 9170,
@@ -1093,6 +1105,54 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         folders, named,
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
+}
+
+/// Dyno 1.2.3 on its commit: run 15426, started by hand with the gates, which the tag rested on, and 15558, which the tag started.
+const APP_RELEASE_SHAPE: &str = "release-of-an-app";
+
+/// A tag of an app rests on a green run of the app's own release on that commit. Those runs had all their jobs in `dyno-release.yml`. Now the
+/// file has two: the page, and `release`, which calls `app-release.yml` with everything else. So the new form is the old run with the scope line
+/// that today's file gives, and with the calling job beside the others.
+#[test]
+fn a_tag_rests_on_the_release_run_of_its_app_in_the_old_and_in_the_new_form() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/workflows/dyno-release.yml");
+    let expected = crate::run_scope::app_expected(&std::fs::read_to_string(file).unwrap(), &Default::default()).unwrap();
+    assert_eq!(expected.keys().collect::<Vec<_>>(), ["release", "run page"]);
+    let scope =
+        |gates| crate::run_scope::app_scope("dyno-release.yml", "dyno", gates, true, false, false, &[]).with_expected(expected.clone());
+    let url = |run: u64| format!("https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/{run}/jobs?limit=50&page=1");
+    for (run, plan) in [(15426, 102344), (15558, 102766)] {
+        let sha = run_json(APP_RELEASE_SHAPE, run)["head_sha"].as_str().unwrap().to_string();
+        let ask = |new: Option<crate::run_scope::Declared>| {
+            let mut f = serve_edited(APP_RELEASE_SHAPE, &|runs| runs.retain(|r| r["id"] == run));
+            if let Some(scope) = new {
+                let of = std::fs::read(dir_of(APP_RELEASE_SHAPE).join(format!("jobs-{run}.json"))).unwrap();
+                let mut jobs: Value = serde_json::from_slice(&of).unwrap();
+                let list = jobs["jobs"].as_array_mut().unwrap();
+                let mut calls = list.iter().find(|j| j["name"] == "gates").unwrap().clone();
+                calls["id"] = json!(1);
+                calls["name"] = json!("release");
+                list.push(calls);
+                jobs["total_count"] = json!(list.len());
+                f.json(&url(run), jobs);
+                f.log(plan, &format!("{}\n", scope.line()));
+            }
+            let asked = &mut client(&mut f);
+            verdict::verdict_with_touched_for(asked, "dyno-release.yml", &sha, None, true, &mut |_| Vec::new(), &mut |_, _| {
+                Touch::Nothing.read()
+            })
+        };
+        for new in [None, Some(scope(true))] {
+            let form = new.is_some();
+            let got = ask(new);
+            assert!(matches(&got, &V::Green(run)), "run {run}, new form {form}: {got:?}");
+        }
+        let without = ask(Some(scope(false)));
+        assert!(
+            matches(&without, &V::Red(None, "jobs gates")),
+            "a run without the gates is no run for a tag: {without:?}"
+        );
+    }
 }
 
 /// The landing run 15278, whose last job the server never started (1 January 2027, roadmap 2039). `ci_runs/forgotten/tests.rs` and the tests of

@@ -23,7 +23,7 @@ use crate::log_text::or_warn;
 use crate::plan::RepoGraph;
 use crate::plan_ci::LINUX;
 use crate::repo_model::World;
-use paddock_ci_config::jobs::PROJECT_OUTPUTS;
+use paddock_ci_config::jobs::{JobModel, PROJECT_OUTPUTS};
 use paddock_env::{There, there};
 use paddock_repo_graph::GraphError;
 use paddock_repo_graph::model::glob;
@@ -35,12 +35,71 @@ use std::path::Path;
 /// The outputs the plan job writes only under the graph planner: the narrowed projects and whether the run is partial.
 pub const OUTPUTS: [&str; 2] = ["selection", "partial"];
 
-/// The projects without a job in ci.yml: their plan keys and ids.
-const WITHOUT_A_JOB: [(&str, &str); 2] = [("icons", "icons"), ("ciImage", "ci-image")];
+/// The projects that the plan knows and no job of ci.yml tests: the plan's key, the id, and why. The reasons move to `no_job` of
+/// docs/repo-graph.toml with the change after the one that made that key: until it has landed, main's tool refuses the file with it.
+const WITHOUT_A_JOB: [(&str, &str, &str); 2] = [
+    (
+        "icons",
+        "icons",
+        "pictures and their sources; each app that copies one is tested with its copy",
+    ),
+    (
+        "ciImage",
+        "ci-image",
+        "ci-image.yml builds the image when somebody starts it, and the jobs of ci.yml run in it",
+    ),
+];
 
 /// The plan's project keys and the project ids they stand for: those of ci.yml's outputs, and the two that no job tests.
 pub fn project_keys() -> impl Iterator<Item = (&'static str, &'static str)> {
-    PROJECT_OUTPUTS.iter().map(|(_, id, key)| (*key, *id)).chain(WITHOUT_A_JOB)
+    let without = WITHOUT_A_JOB.iter().map(|(key, id, _)| (*key, *id));
+    PROJECT_OUTPUTS.iter().map(|(_, id, key)| (*key, *id)).chain(without)
+}
+
+/// What no CI job tests and nobody gave a reason for. Of `projects`: one without a job in `model` (ci.yml) and without `no_job`, or with both. Of
+/// the apps: one whose contract gives CI nothing to run and has no `noJob`, or has both. Empty: each of them is tested, or says why not.
+pub fn without_a_job(projects: &[paddock_repo_graph::model::inputs::ProjectDecl], graph: &RepoGraph, model: &JobModel) -> Vec<String> {
+    let declared = crate::repo_inputs::FILE;
+    let untested = projects.iter().filter_map(|p| {
+        // The plan writes an output for its own keys only: a job that asks for another one never runs.
+        let output = format!("needs.plan.outputs.{}", p.id.replace('-', "_"));
+        let mut jobs = model.jobs.iter().filter(|j| j.projects.contains(&p.id));
+        let planned = project_keys().any(|(_, id)| id == p.id);
+        let known = WITHOUT_A_JOB.iter().find(|(_, id, _)| *id == p.id);
+        let place = match (&p.no_job, known) {
+            (Some(_), _) => Some(format!("no_job in {declared}")),
+            (None, Some(_)) => Some("line of WITHOUT_A_JOB in the planner's module plan_graph".to_string()),
+            (None, None) => None,
+        };
+        match (place, jobs.next()) {
+            (Some(place), Some(job)) => Some(format!(
+                "the project {} has the CI job {}, so its {place} is not true any more. Take the line out",
+                p.id, job.id
+            )),
+            (None, Some(job)) if !planned && job.condition.as_ref().is_some_and(|c| c.contains(&output)) => Some(format!(
+                "the CI job {} of the project {} waits for {output}, which the plan never writes. Add the project to PROJECT_OUTPUTS in the crate paddock-ci-config",
+                job.id, p.id
+            )),
+            (None, None) => Some(format!(
+                "the project {} of {declared} has no CI job. Give it one, or write why it has none: no_job = \"...\"",
+                p.id
+            )),
+            _ => None,
+        }
+    });
+    let apps = graph.apps.iter().filter_map(|a| {
+        let contract = graph.config(a);
+        let why = contract["noJob"].as_str().is_some_and(|w| !w.trim().is_empty());
+        let file = crate::ci_run::contract::repo_path_of(a);
+        match (crate::active_apps::has_ci(contract), why) {
+            (false, false) => Some(format!(
+                "the app {a} gives CI nothing to run. Give it checks or a Cargo workspace in {file}, or write there why it has none: \"noJob\": \"...\""
+            )),
+            (true, true) => Some(format!("the app {a} has CI, so noJob in {file} is not true any more. Take the line out")),
+            _ => None,
+        }
+    });
+    untested.chain(apps).collect()
 }
 
 /// The contract fields of an app leg each phase fills (the leg key it blanks when the phase is not kept).

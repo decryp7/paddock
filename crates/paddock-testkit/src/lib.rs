@@ -106,7 +106,8 @@ pub use scratch::{
 #[cfg(unix)]
 pub use shut_folder::{ShutFolder, file_rights_hold, shut_folder};
 pub use stand_in::{
-    Actions, Case, Exec, Files, Installed, Invocation, MAX_SLEEP, Spawn, StandIn, template_literal,
+    Actions, Case, Exec, Files, Installed, Invocation, MAX_SLEEP, Spawn, StandIn,
+    UNNAMED_CALL as STAND_IN_UNNAMED_CALL, template_literal,
 };
 pub use wait::{
     HANG_GUARD, Look, Progress, Seen, StallGuard, guarded, poll_for, poll_until_within, recv,

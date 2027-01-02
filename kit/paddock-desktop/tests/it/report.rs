@@ -1,6 +1,6 @@
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
-use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window};
+use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window, px};
 use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::jobs::{self, JobRegistry};
 use paddock_desktop::report::{self, AppInfo, Content, Section, SectionContext, SectionFile, SectionOutput};
@@ -301,6 +301,49 @@ fn a_report_has_a_last_folder_of_its_own(cx: &mut TestAppContext) {
     assert_eq!(begins(folder.path().join("report.zip")), folder.path());
 }
 
+/// The window of a report that was saved.
+fn saved(names: report::NameList, cx: &TestAppContext) -> Page {
+    let reply = report::PreviewReply {
+        token: "1".into(),
+        preview: report::Preview {
+            files: vec![],
+            total_bytes: 0,
+            redactions: report::RedactionCounts {
+                names: 31,
+                ..Default::default()
+            },
+            notes: vec![],
+        },
+    };
+    let ended = report::SaveOutcome::Saved(report::Saved {
+        path: "/desk/report.zip".into(),
+        bytes: 1,
+        files: 1,
+        names,
+    });
+    cx.update(|cx| drop(report::pretend(reply, Some(ended), cx)));
+    // The window opens in the work that waits now.
+    cx.run_until_parked();
+    Page::new("report", cx.read(|cx| windows::get("report", cx)).unwrap(), cx)
+}
+
+#[gpui::test]
+fn in_the_smallest_window_a_saved_report_leaves_the_page_at_least_120_pixels(cx: &mut TestAppContext) {
+    let names = report::NameList::Written {
+        path: "/logs/names.txt".into(),
+        missing: 1200,
+    };
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| ());
+    let page = saved(names, &cx);
+    page.resize(520.0, 420.0);
+    let height = page.whole("report-page").size.height;
+    assert!(height >= px(120.0), "the page has {height}");
+    for part in ["The report is saved.", "1,200 names didn't fit into it.", "open-logs", "done"] {
+        page.whole(part);
+    }
+    assert_eq!(page.cut_off(), Vec::<String>::new());
+}
+
 /// Nobody can look up the codes of a report whose list wasn't written, or the names that didn't fit into it.
 #[gpui::test]
 fn what_became_of_the_list_of_names_is_said(cx: &mut TestAppContext) {
@@ -321,28 +364,7 @@ fn what_became_of_the_list_of_names_is_said(cx: &mut TestAppContext) {
         (written(1200), vec![missing[1]]),
         (not, vec![why]),
     ] {
-        let reply = report::PreviewReply {
-            token: "1".into(),
-            preview: report::Preview {
-                files: vec![],
-                total_bytes: 0,
-                redactions: report::RedactionCounts {
-                    names: 31,
-                    ..Default::default()
-                },
-                notes: vec![],
-            },
-        };
-        let ended = report::SaveOutcome::Saved(report::Saved {
-            path: "/desk/report.zip".into(),
-            bytes: 1,
-            files: 1,
-            names,
-        });
-        cx.update(|cx| drop(report::pretend(reply, Some(ended), cx)));
-        // The window opens in the work that waits now.
-        cx.run_until_parked();
-        let page = Page::new("report", cx.read(|cx| windows::get("report", cx)).unwrap(), &cx);
+        let page = saved(names, &cx);
         page.resize(700.0, 1400.0);
         assert!(page.shows("Taken out of the files: 31 names of files and folders."));
         for words in [missing[0], missing[1], why] {

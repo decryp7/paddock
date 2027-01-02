@@ -313,8 +313,8 @@ sequenceDiagram
   with nobody connecting; macOS has already dropped such a client). A `LinkServer` also answers `busy` when it cannot start
   a client's handshake thread, and pauses 50 ms after a failed accept. These are the ADR 0072 stopgap for I7 (M3/M4 absorb
   them; M3 maps `invalid` to `protocol`). Only a client that left, or stayed silent past the limit, gets no answer.
-- Each handshake is bounded by `HANDSHAKE_TIMEOUT` = 10 s on an injected clock; a watchdog thread closes the stream when
-  it passes, so a silent client holds only its own handshake (`handshake.rs:22`, `handshake.rs:81`).
+- Each handshake without a start is bounded by `HANDSHAKE_TIMEOUT` = 10 s on an injected clock; a watchdog thread closes the stream when
+  it passes, so a silent client holds only its own handshake (`handshake.rs:33`, `handshake.rs:102`).
 
 ### The version gate
 
@@ -618,7 +618,7 @@ are in ADR 0003 (*Designed*, package 0.5 fixes the enums).
 
 | Bound | Value | Where | ADR 0031 class |
 |---|---|---|---|
-| Handshake, each side | 10 s | `HANDSHAKE_TIMEOUT`, `handshake.rs:22` | L (liveness) |
+| Handshake without a start, each side | 10 s | `HANDSHAKE_TIMEOUT`, `handshake.rs:33` | L (liveness) |
 | Connect retry while a pipe is busy | 10 s | `handshake.rs:379` | L |
 | Accept slice (how often the accept loop rechecks) | 50 ms | `ACCEPT_SLICE`, `handshake.rs:25` | not a bound |
 | A child's start (`ChildSpec` default) | 30 s | `launch.rs:90` | L |

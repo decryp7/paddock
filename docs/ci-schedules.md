@@ -59,6 +59,7 @@ modules that a contract's `hostTests` names (code with OS-specific behaviour; co
 everything. The nightly (`os_full`), a tag, a release's gates and an app's own gates (`PLAN_APP`) run every package on every OS
 (`plan_ci::full_os`), so the nightly is the full every-OS run of the ADR 0080 amendment (docs/adr/amendments/0080-os-scoped-placement-2026-11-22.md on docs/adr-audit-2026-11-22).
 Exception since 1 January 2027: on Windows the developer tool's tests without a sign of a system run only in the scheduled nightly (`hostTests.fullRun`, amendment to ADR 0080). A run without them still counts for a tag.
+A full run that isn't for one app also has the tests of the Windows set-up program (job `setup-windows-tests` of ci.yml, `plan_ci::setup_windows`), and a tag refuses a run without them.
  The planner writes the packages and filtersets
 into each leg (`host_packages`, `host_filter`, `test_packages`, `test_filter`).
 

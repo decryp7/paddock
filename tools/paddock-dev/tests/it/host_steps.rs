@@ -1536,9 +1536,9 @@ fn kept_clone_makes_the_clone_again_when_it_is_foreign() {
 
 /// The machine's real git, but for the calls that the test answers.
 fn git_that(fx: &Fx, case: &Case, answer: Actions) {
-    let real = String::from_utf8(TestCommand::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();
     fx.stand_in("bin/git")
-        .answers(Actions::new().execs(&Exec::program(real.trim())))
+        .otherwise_real()
+        .unwrap()
         .when(case, answer)
         .install()
         .unwrap();
@@ -1844,11 +1844,10 @@ fn kept_hang_env(id: &'static str) -> Vec<(&'static str, String)> {
 fn kept_phase_is_bounded_by_its_own_limit(id: &str) {
     let (id, word, label) = KEPT_PHASES.iter().find(|(i, ..)| *i == id).expect("a phase of KEPT_PHASES");
     assert!(!word.is_empty(), "{id} runs no git, so no git can hang in it");
-    let real = String::from_utf8(TestCommand::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();
-    let real = real.trim().to_string();
     let shim = |fx: &Fx| {
         fx.stand_in("bin/git")
-            .answers(Actions::new().execs(&Exec::program(&real)))
+            .otherwise_real()
+            .unwrap()
             .when(
                 &Case::new().args_text_contains(word),
                 Actions::new()
@@ -1923,11 +1922,11 @@ fn kept_clone_every_phase_that_runs_git_has_its_own_limit_test() {
 fn kept_clone_a_phase_that_hangs_ends_in_one_warning_and_never_fails_the_job() {
     // A `git fetch` that sleeps: the fetch phase is bounded (1 s, its own limit; every other phase keeps the default, so a slow clone
     // under load cannot reach a limit), then the work folder is expanded to the profile.
-    let real = String::from_utf8(TestCommand::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();
     // The hanging fetch writes the clock mark as it starts; the 1 s counts from it (see kept_phase_is_bounded_by_its_own_limit).
-    let setup = move |fx: &Fx| {
+    let setup = |fx: &Fx| {
         fx.stand_in("bin/git")
-            .answers(Actions::new().execs(&Exec::program(real.trim())))
+            .otherwise_real()
+            .unwrap()
             .when(
                 &Case::new().args_text_contains(" fetch "),
                 Actions::new()
@@ -1953,13 +1952,13 @@ fn kept_clone_reads_of_the_work_folder_are_not_bound_by_the_phase_limit() {
     // `PADDOCK_KEPT_CLONE_TIMEOUT` is seconds per phase. The shell reads the work folder's commit and origin before any phase, without
     // that limit; the Rust command bounded them by it, so under load (a `git rev-parse` over 1 s with the hung-phase test's 1 s limit,
     // 4 of 204 runs) it failed the job with `cannot read the commit and the origin` where the shell went on.
-    let real = String::from_utf8(TestCommand::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();
-    let setup = move |fx: &Fx| {
+    let setup = |fx: &Fx| {
         fx.stand_in("bin/git")
-            .answers(Actions::new().execs(&Exec::program(real.trim())))
+            .otherwise_real()
+            .unwrap()
             .when(
                 &Case::new().args_text_contains("/work/abc/hostexecutor rev-parse HEAD "),
-                Actions::new().sleeps(Duration::from_secs(2)).execs(&Exec::program(real.trim())),
+                Actions::new().sleeps(Duration::from_secs(2)).execs(&Exec::real("git").unwrap()),
             )
             .install()
             .unwrap();

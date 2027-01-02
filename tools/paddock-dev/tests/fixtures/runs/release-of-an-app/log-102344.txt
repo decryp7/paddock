@@ -1,0 +1,31 @@
+2027-01-01T14:15:14.0103723Z ::group::Runner Information
+2027-01-01T14:15:14.0103771Z Job: plan
+2027-01-01T14:15:14.0103801Z ::group::Inputs
+2027-01-01T14:15:14.0103837Z ::group::Operating System
+2027-01-01T14:15:14.0197192Z ::group::Starting job container
+2027-01-01T14:15:14.4024772Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T14:15:14.5041281Z ::group::Getting Git version info
+2027-01-01T14:15:14.5119112Z ::group::Initializing the repository
+2027-01-01T14:15:14.5187535Z ::group::Disabling automatic garbage collection
+2027-01-01T14:15:14.5202960Z ::group::Setting up auth
+2027-01-01T14:15:14.5621570Z ::group::Fetching the repository
+2027-01-01T14:15:36.2613203Z ::group::Determining the checkout info
+2027-01-01T14:15:36.2742568Z ::group::Checking out the ref
+2027-01-01T14:15:38.0424424Z ::group::Removing auth
+2027-01-01T14:15:38.1370148Z ::group::Run ./.gitea/actions/plan
+2027-01-01T14:15:38.1452913Z ::group::Run ./.gitea/actions/dev-tool-cache
+2027-01-01T14:15:38.1521211Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2027-01-01T14:15:38.2064293Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2027-01-01T14:15:38.3302233Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "8b6a9c44e5af1a54f17e25884e503be62b2a27b3"
+2027-01-01T14:15:38.5589035Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-8b6a9c44e5af1a54f17e25884e503be62b2a27b3"
+2027-01-01T14:15:38.8218936Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-8b6a9c44e5af1a54f17e25884e503be62b2a27b3"
+2027-01-01T14:15:38.9028655Z ::group::Run TAGS=""
+2027-01-01T14:15:40.0687800Z plan scope: {"v":3,"workflow":"dyno-release.yml","rerun":false,"ran":{"jobs":["gates"],"engines":[],"apps":["dyno"],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need":{"jobs":["gates"],"engines":[],"apps":["dyno"],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need_whole":true,"expected":{"bundle (macos-latest)":{"job":"bundle","leg":{"os":"macos-latest"},"projects":[]},"bundle (ubuntu-latest)":{"job":"bundle","leg":{"os":"ubuntu-latest"},"projects":[]},"bundle (windows-latest)":{"job":"bundle","leg":{"os":"windows-latest"},"projects":[]},"check":{"job":"check","leg":{},"projects":[]},"gates":{"job":"gates","leg":{},"projects":[]},"paddock-setup Windows tests":{"job":"setup-windows-tests","leg":{},"projects":[]},"plan":{"job":"plan","leg":{},"projects":[]},"publish":{"job":"publish","leg":{},"projects":[]},"run page":{"job":"run-page","leg":{},"projects":[]},"sign":{"job":"sign","leg":{},"projects":[]}}}
+2027-01-01T14:15:40.1121375Z ::group::Run set -euo pipefail
+2027-01-01T14:15:40.1745397Z ::group::Run ./.gitea/actions/minisign
+2027-01-01T14:15:40.1814056Z ::group::Run set -euo pipefail
+2027-01-01T14:15:40.5412949Z ::group::Run set -euo pipefail
+2027-01-01T14:15:42.9943319Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2027-01-01T14:15:43.5774123Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T14:15:43.5776103Z Cleaning up container for job plan
+2027-01-01T14:15:44.1140198Z Job succeeded

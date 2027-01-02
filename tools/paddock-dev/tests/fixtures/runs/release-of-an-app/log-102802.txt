@@ -1,0 +1,54 @@
+2027-01-01T20:11:36.4503884Z ::group::Runner Information
+2027-01-01T20:11:36.4503884Z Job: setup-windows-tests
+2027-01-01T20:11:36.4503884Z ::group::Inputs
+2027-01-01T20:11:36.4503884Z ::group::Operating System
+2027-01-01T20:11:36.6457033Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T20:11:36.8612129Z ::group::Getting Git version info
+2027-01-01T20:11:36.9958559Z ::group::Initializing the repository
+2027-01-01T20:11:37.1029045Z ::group::Disabling automatic garbage collection
+2027-01-01T20:11:37.1465838Z ::group::Setting up auth
+2027-01-01T20:11:39.6336008Z ::group::Fetching the repository
+2027-01-01T20:11:39.8887432Z ::group::Determining the checkout info
+2027-01-01T20:11:39.8893248Z ::group::Setting up sparse checkout
+2027-01-01T20:11:39.9352031Z ::group::Checking out the ref
+2027-01-01T20:11:51.0688770Z ::group::Removing auth
+2027-01-01T20:11:54.0270578Z ::group::Run ./.gitea/actions/git-private
+2027-01-01T20:11:54.0296326Z ::group::Run call "C:\gitea-runner\work\146a69aa262c6470\hostexecutor/.gitea/actions/git-private/git-private.cmd"
+2027-01-01T20:11:55.8983724Z ::group::Run ./.gitea/actions/build-jobs
+2027-01-01T20:11:55.9003979Z ::group::Run ./.gitea/actions/job-tmpdir
+2027-01-01T20:11:55.9029107Z ::group::Run bash "C:\gitea-runner\work\146a69aa262c6470\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2027-01-01T20:11:56.3123703Z ::group::Run ./.gitea/actions/dev-tool-cache
+2027-01-01T20:11:56.4377219Z ::group::Run bash "C:\gitea-runner\work\146a69aa262c6470\hostexecutor/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2027-01-01T20:12:01.6479748Z dev: another run is building paddock-dev in /c/Users/example/.paddock-ci/tools/paddock-dev-target/rustc-0ef1bc386059 on this host; waiting for it (lock /c/Users/example/.paddock-ci/tools/paddock-dev-target/rustc-0ef1bc386059/.paddock-dev.lock, at most 3600 s).
+2027-01-01T20:13:53.2254646Z dev: waited 112 s for the other run.
+2027-01-01T20:19:40.1781384Z dev: built paddock-dev 8b6a9c44e5af1a54f17e25884e503be62b2a27b3 in 459 s (not downloaded).
+2027-01-01T20:19:57.2933484Z ::group::Run ./.gitea/actions/job-isolation
+2027-01-01T20:19:57.3047776Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2027-01-01T20:20:02.8155477Z ::group::Run ./.gitea/actions/setup-rust
+2027-01-01T20:20:02.8217846Z ::group::Run set -euo pipefail
+2027-01-01T20:20:11.2879043Z ::group::Run ./.gitea/actions/dev-tool-cache
+2027-01-01T20:20:11.3260149Z ::group::Run bash "C:\gitea-runner\work\146a69aa262c6470\hostexecutor/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2027-01-01T20:20:11.8010157Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2027-01-01T20:20:11.9741503Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2027-01-01T20:20:16.2660715Z ::group::Run ./dev ci setup-windows-tests prepare
+2027-01-01T20:21:55.0168814Z ::group::Run ../dev ci step --name "The ignored tests of tests/vm" --kind test --may-not-look "windows::stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone=G5: it needs SeDebugPrivilege" --may-not-look "windows::apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced=G4: a file symlink needs the symlink privilege or Developer Mode" --may-not-look "windows::guard_blocks_on_the_installer_accounts_uninstall_key_only=G8: it needs a second account" -- cargo nextest run --profile ci -p paddock-setup --features test-seams --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
+2027-01-01T20:22:00.7450764Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2027-01-01T20:23:42.5525206Z [32;1m    Starting[0m [1m29[0m tests across [1m1[0m binary ([1m1[0m test [33;1mskipped[0m)
+2027-01-01T20:24:42.1893840Z [32;1m     Summary[0m [  59.667s] [1m29[0m tests run: [1m29[0m [32;1mpassed[0m, [1m1[0m [33;1mskipped[0m
+2027-01-01T20:24:42.2633641Z could not look: paddock-setup windows::apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced: G4: a file symlink could not be made without the symlink privilege, so the file-symlink refusal is not proved. Next: run it on an elevated machine (docs/plans/setup-vm-tests-unelevated.md)
+2027-01-01T20:24:42.2633641Z could not look: paddock-setup windows::guard_blocks_on_the_installer_accounts_uninstall_key_only: G8: the guard looking at the installer account's key only needs a second account; here the installer account is the desktop user. Next: run it on an elevated machine with two accounts (docs/plans/setup-vm-tests-unelevated.md)
+2027-01-01T20:24:42.2633641Z could not look: paddock-setup windows::stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone: G5: stop-all (any session) is not measured without SeDebugPrivilege, which this token does not hold; the whole test returns before it stops anything. Next: run it on an elevated machine (docs/plans/setup-vm-tests-unelevated.md)
+2027-01-01T20:24:42.2633641Z ::warning::not measured: 3 tests (paddock-setup windows::apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced, paddock-setup windows::guard_blocks_on_the_installer_accounts_uninstall_key_only, paddock-setup windows::stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone); such a test counts as passed here
+2027-01-01T20:24:42.2844145Z ::group::Run ./dev ci setup-windows-tests clean
+2027-01-01T20:24:46.1323144Z ::group::Run ./.gitea/actions/sccache-stats
+2027-01-01T20:24:46.1354438Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2027-01-01T20:24:46.5899850Z ::group::Run ./.gitea/actions/job-isolation
+2027-01-01T20:24:46.5975752Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2027-01-01T20:24:47.3498760Z ::group::Run ./.gitea/actions/job-record
+2027-01-01T20:24:47.3590754Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2027-01-01T20:24:55.7788216Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2027-01-01T20:25:05.7846050Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2027-01-01T20:25:09.4278432Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2027-01-01T20:25:17.3677587Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T20:25:17.3677587Z Cleaning up container for job paddock-setup Windows tests (confined)
+2027-01-01T20:25:25.7522831Z Job succeeded

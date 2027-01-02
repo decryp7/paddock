@@ -761,8 +761,8 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
         // A CI leg that names a feature flag itself again.
         (
             ".gitea/workflows/ci.yml",
-            "cargo nextest run \"${sel[@]}\"",
-            "cargo nextest run \"${sel[@]}\" --all-features",
+            "cargo nextest run --locked \"${sel[@]}\"",
+            "cargo nextest run --locked \"${sel[@]}\" --all-features",
             "--all-features",
         ),
         // A leg that asks for another workspace's flags.

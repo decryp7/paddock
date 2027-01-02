@@ -10,7 +10,7 @@
   "coverage": [
     "cd kit",
     "cargo llvm-cov clean --workspace",
-    "cargo llvm-cov nextest --profile ci --workspace --all-features --no-report",
+    "cargo llvm-cov nextest --locked --profile ci --workspace --all-features --no-report",
     "../dev coverage-profiles target/llvm-cov-target",
     "cargo llvm-cov report --failure-mode all --lcov --output-path lcov.info",
     "../dev coverage-gate lcov.info 90 --library paddock-kit --library paddock-desktop"
