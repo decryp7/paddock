@@ -578,7 +578,10 @@ impl Left {
 /// Begins what runs at every end ([`LastWork::if_ends`]), once: the time for all of it, its end, and who is late.
 fn at_the_end(out: Out, cx: &mut App) -> (Duration, LocalBoxFuture<'static, ()>, Left) {
     let all = ending(cx).begun.iter_mut().flatten();
-    let all: Vec<_> = all.filter_map(|b| Some((b.name.clone(), b.limit, b.if_ends.take()?))).collect();
+    let all: Vec<_> = all
+        .filter_map(|b| Some((b.name.clone(), b.limit, b.if_ends.take()?)))
+        .filter(|_| matches!(out, Out::Quit | Out::SystemEnds))
+        .collect();
     let limit = all.iter().map(|(_, limit, _)| *limit).max().unwrap_or_default();
     let left: Rc<RefCell<Vec<_>>> = Rc::new(RefCell::new(all.iter().map(|(name, ..)| name.clone()).collect()));
     let all = all.into_iter().map(|(name, _, does)| {
