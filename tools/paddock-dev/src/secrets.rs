@@ -876,6 +876,41 @@ mod tests {
         );
     }
 
+    /// "Nothing found" says how much was looked at, and a range of which nobody can tell the two ends is refused before anything is read.
+    #[test]
+    fn a_clean_answer_counts_what_was_read_and_a_range_with_one_end_is_refused() {
+        let s = Sample::new();
+        for no_range in ["HEAD", "..HEAD", "HEAD~1...HEAD"] {
+            let refused = report(s.root(), Files::Changed, Some(no_range), &s.env).unwrap_err();
+            assert_eq!(refused.exit, Exit::Usage, "{no_range}: {}", refused.message);
+            assert!(
+                refused.message.contains(no_range) && refused.message.contains("<base>..<tip>"),
+                "{}",
+                refused.message
+            );
+        }
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        std::fs::write(s.root().join("b.txt"), "nothing here\n").unwrap();
+        s.commit("a.txt", "nothing here\n");
+        let said = |files: Files, range: &str| {
+            let clean = report(s.root(), files, Some(range), &s.env).unwrap();
+            assert_eq!(clean.exit, Exit::Ok, "{}", clean.text);
+            clean.text
+        };
+        let range = format!("{}..", s.start);
+        assert!(said(Files::Changed, &range).contains("2 finished files that they changed and the commits"));
+        assert!(said(Files::Changed, "HEAD..HEAD").contains("0 finished files that they changed"));
+        let tree = s.git(&["ls-files"]).lines().count();
+        assert!(said(Files::All, &range).contains(&format!("the {tree} files of the tree and the commits")));
+        let ruled = s.commit(RULES, "# new\n[extend]\nuseDefault = true\n");
+        assert!(
+            said(Files::Changed, &format!("{ruled}~1..{ruled}"))
+                .contains(&format!("all {tree} finished files (the range changes the rules)"))
+        );
+    }
+
     /// git takes a path with such letters only in quotes. No file system of Windows has them.
     #[cfg(unix)]
     #[test]
