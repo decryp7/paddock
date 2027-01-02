@@ -10,7 +10,11 @@ fn planted(case: &str) {
         "it changes files of the tree, so it runs only in a job of CI"
     );
     // One at a time for each workspace: these cases share a copy of the tree and its build folder.
-    let group = if case == "programs" { "dyno" } else { case.rsplit('-').next().unwrap() };
+    let group = if case == "programs" {
+        "dyno"
+    } else {
+        case.rsplit('-').next().unwrap()
+    };
     let temp = std::env::var_os("RUNNER_TEMP").unwrap();
     let lock = std::fs::File::create(std::path::Path::new(&temp).join(format!("planted-{group}.lock"))).unwrap();
     lock.lock().unwrap();
