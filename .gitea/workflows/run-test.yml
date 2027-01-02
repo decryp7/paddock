@@ -420,15 +420,28 @@ jobs:
           # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
           env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests" --kind test ${rights[@]+"${rights[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
-      # To measure only: the worker's memory with 20 copies of the samples, as debrief-bench.yml does it at night.
-      - name: The worker's memory budgets (20 copies of the samples)
+      # To measure only: the worker's memory with 20 copies of the samples, as it is.
+      - name: The worker's memory (as it is)
         if: ${{ !cancelled() }}
         working-directory: ${{ github.workspace }}/apps/debrief
         env:
           ACTIONS_RUNTIME_TOKEN: ''
           DEBRIEF_BENCH_COPIES: "20"
         run: |
-          ../../dev ci step --name "The worker's memory budgets" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-worker --test it --no-tests=fail --no-capture -E 'test(=worker::imports_and_queries_within_the_budgets) + test(=worker::low_memory_mode_imports_within_its_budget)'
+          echo "large pages: $(cat /sys/kernel/mm/transparent_hugepage/enabled)"
+          ../../dev ci step --name "The worker's memory (as it is)" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-worker --test it --no-tests=fail --no-capture --no-fail-fast -E 'test(=worker::imports_and_queries_within_the_budgets) + test(=worker::low_memory_mode_imports_within_its_budget)'
+
+      # To measure only: the worker's memory with 20 copies of the samples, and free areas under 2 MB go back to the system again.
+      - name: The worker's memory (small areas go back)
+        if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+          DEBRIEF_BENCH_COPIES: "20"
+        run: |
+          sed -i 's|^        sys::mi_option_set(sys::mi_option_arena_purge_mult, ARENA_PURGE_FACTOR);|&\n        sys::mi_option_set(sys::mi_option_allow_thp, 1);|' crates/debrief-alloc/src/lib.rs
+          grep -n -B3 -A2 mi_option_allow_thp crates/debrief-alloc/src/lib.rs
+          ../../dev ci step --name "The worker's memory (small areas go back)" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-worker --test it --no-tests=fail --no-capture --no-fail-fast -E 'test(=worker::imports_and_queries_within_the_budgets) + test(=worker::low_memory_mode_imports_within_its_budget)'
 
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
