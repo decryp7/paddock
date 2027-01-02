@@ -18,7 +18,7 @@ pub use paddock_health::notify::persist::NoticesRecord;
 pub use paddock_health::{Clock, SystemClock};
 
 use crate::ending::{self, Stores};
-use crate::windows::{self, Opening};
+use crate::windows::{self, By, Opening};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::base::Button as Plain;
@@ -212,7 +212,7 @@ pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
     }));
     let clicks = cx.spawn(async move |cx| {
         while let Some(click) = told.next().await {
-            cx.update(|cx| clicked(click, cx));
+            cx.update(|cx| windows::for_a_person(By::Notification, cx, |cx| clicked(click, cx)));
         }
     });
     cx.set_global(Notices {

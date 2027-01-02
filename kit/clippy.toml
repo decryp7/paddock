@@ -2,6 +2,7 @@
 # paddock-kit/tests/it/bans.rs calls each of these, so a wrong or missing entry is red.
 disallowed-methods = [
     { path = "gpui::App::show_system_notification", reason = "a message is posted with paddock_desktop::notices, which knows the quiet hours, the limits and the level" },
+    { path = "gpui::App::activate", reason = "bring a window to the front with paddock_desktop::windows::show, in for_a_person when a person asked: macOS may refuse this call without a word" },
     { path = "gpui::App::open_url", reason = "it cannot say that nothing opened: paddock_desktop::browser::open does, and gives the person the address" },
     { path = "gpui::TestAppContext::opened_url", allow-invalid = true, reason = "it never sees anything, because no address goes through GPUI: paddock_desktop::browser::pretend gives what was opened" },
     { path = "gpui::App::open_window", reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },

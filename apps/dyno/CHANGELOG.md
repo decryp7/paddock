@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- On a Mac, Dyno's window could open or stay behind the window of another program when you clicked "Open Dyno" or another entry in the menu bar. Now it stands in front.
 - When Dyno can't install a new version by itself, a button now opens the page of that version, where you can download it.
 - Quit: when the system didn't say whether the service of Dyno's agent runs, Dyno could take that for a no and end the measuring. Now it goes on with what it knew before, and asks again.
 - On Windows, when you turn on the administrator readings, Dyno checks that Windows took over how the helper starts and restarts. If not, Dyno removes the helper's service again and says why.
