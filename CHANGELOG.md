@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A client no longer waits for ever at a server that stands still (roadmap 2164)
+
+- `paddock-ipc`: `Stream::connect` and `Stream::connect_system` keep their time limit on Linux. When too many clients already waited, the system let the next one wait without an end.
+  Now it ends with "the server took no new connection within ...". On macOS such a client is refused at once, by the system itself; on Windows the limit already held.
+
 ### The CI image has clang 20 (for Debrief's first landing, roadmap 1115)
 
 - Version 6 has clang, lld and llvm 20.1.2 from Ubuntu itself, also as `clang-cl`, `lld-link` and `llvm-rc`. Ubuntu's own choice is 18, and
