@@ -37,8 +37,8 @@ The seconds are Clippy's and, last, those of the look by type. In these runs the
 **The planted faults on Linux: 8 of 8 seen** (2 January 2027). Each look was green without the fault and red with it, and named it: Clippy and the look by type at the tool, `crates` and
 the kit, Clippy at Dyno, and each program of Dyno alone (run 15864; Clippy at the tool in run 15888).
 
-**The same eight faults on real Windows:** to be filled in from one run of the same commands on the Windows PC (branch `measure/2062-planted`). Until then it isn't shown
-that Windows sees them too.
+**The same eight faults on real Windows: 8 of 8 seen** (2 January 2027, run 16109, commit `aad9430e84`). The same commands on the Windows PC: each look was green without the fault
+and red with it, and named it. So both systems see the same. The run's times say nothing about Linux against Windows: the PC had just been restarted with other processor settings.
 
 **"Each program alone" is proven by its planted fault and by no landing,** because it came with this change. With that fault in Dyno, Clippy for Windows stayed green and only this look turned red.
 
