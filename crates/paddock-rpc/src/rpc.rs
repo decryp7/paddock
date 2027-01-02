@@ -1,6 +1,7 @@
 //! gRPC on one connection. The messages and the service stand here as generated code would write them.
 
 use crate::handover::{Conn, Who};
+use crate::load;
 use crate::rights::Gate;
 use crate::work::{Ended, TwoSteps, Works};
 use bytes::Bytes;
@@ -28,6 +29,8 @@ const TOUCH: &str = "/trial.Trial/Touch";
 const DRIP: &str = "/trial.Trial/Drip";
 const WORK: &str = "/trial.Trial/Work";
 pub const CANCEL: &str = "/trial.Trial/Cancel";
+const FILE: &str = "/trial.Trial/File";
+const EVENTS: &str = "/trial.Trial/Events";
 const LARGE: &str = "/trial.Trial/Large";
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -371,6 +374,31 @@ impl tower::Service<http::Request<Body>> for Trial {
                         .server_streaming(method, request)
                         .await
                 }
+                FILE => {
+                    let method = tower::service_fn(move |_: Request<CountTo>| async {
+                        let piece = Bytes::from(vec![7; load::PIECE]);
+                        let pieces = (0..load::PIECES).map(move |number| {
+                            Ok(Echo {
+                                number,
+                                body: piece.clone(),
+                                ..Echo::default()
+                            })
+                        });
+                        Ok::<_, Status>(Response::new(tokio_stream::iter(pieces)))
+                    });
+                    tonic::server::Grpc::new(ProstCodec::<Echo, CountTo>::default())
+                        .server_streaming(method, request)
+                        .await
+                }
+                EVENTS => {
+                    let method = tower::service_fn(move |_: Request<CountTo>| async {
+                        let batches = (0..load::EVENTS / load::BATCH).map(|n| Ok(load::batch(n)));
+                        Ok::<_, Status>(Response::new(tokio_stream::iter(batches)))
+                    });
+                    tonic::server::Grpc::new(ProstCodec::<load::Batch, CountTo>::default())
+                        .server_streaming(method, request)
+                        .await
+                }
                 LARGE => {
                     let method =
                         tower::service_fn(move |r: Request<CountTo>| this.clone().large(r));
@@ -613,6 +641,28 @@ impl Calls {
         let answer = self
             .0
             .server_streaming(Request::new(Drip { items, size }), path, codec)
+            .await?;
+        Ok(answer.into_inner())
+    }
+
+    pub async fn file(&mut self) -> Result<Streaming<Echo>, Status> {
+        self.ready().await?;
+        let codec = ProstCodec::<CountTo, Echo>::default();
+        let path = PathAndQuery::from_static(FILE);
+        let answer = self
+            .0
+            .server_streaming(Request::new(CountTo::default()), path, codec)
+            .await?;
+        Ok(answer.into_inner())
+    }
+
+    pub async fn events(&mut self) -> Result<Streaming<load::Batch>, Status> {
+        self.ready().await?;
+        let codec = ProstCodec::<CountTo, load::Batch>::default();
+        let path = PathAndQuery::from_static(EVENTS);
+        let answer = self
+            .0
+            .server_streaming(Request::new(CountTo::default()), path, codec)
             .await?;
         Ok(answer.into_inner())
     }

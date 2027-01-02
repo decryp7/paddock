@@ -165,6 +165,10 @@ paddock-workbench = { path = "paddock-workbench", version = "0.1.0", registry = 
 # default (macOS already keeps it out of the binaries; Windows supports only `packed`).
 [profile.dev]
 debug = "line-tables-only"
+# Only on this branch, which never lands: T7 measures speed, and a CI test run builds with this profile.
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
 
 [profile.dev.package."*"]
 debug = false

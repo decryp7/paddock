@@ -14,6 +14,7 @@ mod locked;
 mod pairs;
 mod rights;
 mod slow;
+mod speed;
 
 use paddock_ipc::endpoint::{Stream, pair};
 use paddock_ipc::{Caller, Token};
