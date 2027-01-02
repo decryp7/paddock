@@ -4,15 +4,17 @@
 # The foundation always runs: the shared crates, the ui packages, paddock-dev, conformance, icons and the workflow and gates
 # checks. An app not named in `active` gets no job (nothing is dispatched for it, and the plan lists it as inactive, never green).
 # The nightly reads this list too (decision 892 of 2026-12-22, replacing "the nightly runs every app" of 2026-11-24): it plans the foundation
-# and the apps named here. Every app runs once a week (.gitea/workflows/weekly-apps.yml, and debrief.yml's own schedule for Debrief), and a
-# failure there is a fix item, never a red nightly.
-# Debrief is no leg of ci.yml: activating it also needs the cron line of debrief.yml changed back to daily. Making an app active is one line
-# here; the run of that commit plans it in full (its first full run), and a release tag of the app still needs the app's own full run on the
-# exact commit.
+# and the apps named here. Every app runs once a week (.gitea/workflows/weekly-apps.yml), and a failure there is a fix item, never a red
+# nightly. Debrief has a daily run of its own beside that (debrief.yml): while Debrief is not named here, it runs on Sundays only.
+# Making an app active is one line here; the run of that commit plans it in full (its first full run), and a release tag of the app still
+# needs the app's own full run on the exact commit.
+#
+# Which apps stand here is the user's decision. Their answer in the chat or in a dialog counts as the signature (roadmap 2069): the coordinator,
+# who got the answer, writes it here, and quotes it with day and time in `reason` and in the commit. Without such an answer nobody changes this list.
 
-decided = "2026-12-31"
+decided = "2027-01-01"
 by = "user"
-reason = "Dyno comes back with its landing (2026-12-31), the first app after the foundation. Before that, since 2026-11-24: foundation first, then the apps one at a time (user, 2026-11-24: \"Focus on foundation first then slowly turn the products on one by one\")."
-active = ["dyno"]
+reason = "Only the app in work is built and tested, and that is Debrief (roadmap 2060). The user, 1 January 2027, in the chat at 19:04: \"during development only the app we are working on\"; in the dialog at 21:09, asked which apps CI builds and tests from now on: \"Debrief only\". The other apps are tested once a week."
+active = ["debrief"]
 # The planned order (for people; the planner reads only `active`).
-next = ["pitwall", "debrief", "pitcrew"]
+next = ["pacenotes", "pitwall", "pitcrew"]

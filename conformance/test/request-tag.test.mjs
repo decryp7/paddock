@@ -194,9 +194,9 @@ test('a release whose job unpacks other jobs\' artifacts beside its token is ref
 
 test('the unpacking check follows the workflow an app names and the ones it calls, and refuses what it cannot read', () => {
   const real = (p) => { try { return readFileSync(join(PADDOCK, p), 'utf8'); } catch { return null; } };
-  // An app has no release job until its GPUI version (roadmap 1706): Debrief's workflow unpacks nothing, and Dyno's is the first release.
-  for (const app of ['debrief', 'dyno']) assert.deepEqual(unpackingSteps(releaseWorkflow(app, real), real), [], app);
-  for (const app of ['pitcrew', 'pitwall', 'spotter']) assert.throws(() => unpackingSteps(releaseWorkflow(app, real), real), /is missing/, app);
+  // An app has no release workflow until its GPUI version (roadmap 1706); Dyno's is the first.
+  assert.deepEqual(unpackingSteps(releaseWorkflow('dyno', real), real), []);
+  for (const app of ['debrief', 'pitcrew', 'pitwall', 'spotter']) assert.throws(() => unpackingSteps(releaseWorkflow(app, real), real), /is missing/, app);
   assert.deepEqual(unpackingSteps(releaseWorkflow(null, real), real), [], 'publish.yml unpacks no file that another job made');
 
   const uses = (u) => `jobs:\n  a:\n    steps:\n      - uses: ${u}\n`;

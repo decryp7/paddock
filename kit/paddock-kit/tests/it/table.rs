@@ -419,6 +419,124 @@ fn a_view_at_the_end_follows_new_rows_until_the_person_leaves_it(cx: &mut TestAp
     assert!(s.page.shows("row-0") && s.page.shows("row-4"));
 }
 
+/// The lines of a log, each known by its number, in any order.
+struct Lines(Vec<u64>);
+
+impl Rows for Lines {
+    type Key = u64;
+    fn count(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn key(&self, place: u64) -> Option<u64> {
+        self.0.get(place as usize).copied()
+    }
+    fn place(&self, key: &u64) -> Option<u64> {
+        self.0.iter().position(|k| k == key).map(|p| p as u64)
+    }
+    fn text(&self, place: u64, _: &'static str, _: &App) -> SharedString {
+        format!("line {}", self.0[place as usize]).into()
+    }
+}
+
+/// A table of lines, ten of 32 pixels in view.
+struct Log {
+    page: Page,
+    table: Entity<Table<Lines>>,
+    cx: TestAppContext,
+}
+
+impl Log {
+    fn new(cx: &TestAppContext, lines: impl IntoIterator<Item = u64>, with: fn(Table<Lines>) -> Table<Lines>) -> Self {
+        let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+        let lines = Lines(lines.into_iter().collect());
+        let window = open(&cx, move |cx| with(Table::new(lines, vec![Column::new("name", "Name")], cx)));
+        let table = cx.update(|cx| window.entity(cx)).unwrap();
+        let page = Page::new("log", window.into(), &cx);
+        page.resize(600.0, 28.0 + 320.0);
+        cx.run_until_parked();
+        Self { page, table, cx }
+    }
+    fn now(&self, lines: impl IntoIterator<Item = u64>) {
+        let mut cx = self.cx.clone();
+        let lines = lines.into_iter().collect();
+        self.table.update(&mut cx, |t, cx| t.change(cx, |l| l.0 = lines));
+        cx.run_until_parked();
+    }
+    /// Where a line stands below the titles, when it is in view.
+    fn y(&self, line: u64) -> Option<f32> {
+        let place = self.cx.read(|cx| self.table.read(cx).rows().place(&line))?;
+        let row = self.page.bounds(&format!("row-{place}"))?;
+        Some(f32::from(row.top() - self.page.bounds("table-rows").unwrap().top()))
+    }
+}
+
+/// Lines come above the view when the newest stand first, and when a second log brings older ones.
+#[gpui::test]
+fn a_view_that_holds_keeps_its_rows(cx: &mut TestAppContext) {
+    let up = || (1000..1200).collect::<Vec<u64>>();
+    let down = || (1000..1200).rev().collect::<Vec<u64>>();
+    // 1,605 pixels down, the lines at the places 50 to 60 are in view.
+    for (case, before, after, line, y) in [
+        ("newer lines above", down(), (1000..1250).rev().collect(), 1149, -5.0),
+        ("newer lines below", up(), (1000..1250).collect(), 1050, -5.0),
+        ("older lines above", up(), (960..1200).collect(), 1050, -5.0),
+        ("the lines above are gone", up(), (1030..1200).collect(), 1050, -5.0),
+        (
+            "lines above and the first three in view are gone",
+            up(),
+            (1000..1020).chain(1053..1200).collect(),
+            1053,
+            91.0,
+        ),
+        ("every second line is hidden", up(), (1001..1200).step_by(2).collect(), 1051, 27.0),
+        ("the same lines", down(), down(), 1149, -5.0),
+    ] {
+        let log = Log::new(cx, before, Table::hold);
+        log.page.scroll("table-rows", 0.0, -1605.0);
+        assert_eq!(log.y(line), Some(y), "before: {case}");
+        log.now(after);
+        assert_eq!(log.y(line), Some(y), "{case}");
+    }
+}
+
+#[gpui::test]
+fn a_view_that_holds_shows_new_rows_at_the_end_where_they_come(cx: &mut TestAppContext) {
+    // The newest first: at the top the new ones come into view.
+    let log = Log::new(cx, (0..100).rev(), Table::hold);
+    log.now((0..150).rev());
+    assert_eq!(log.y(149), Some(0.0));
+
+    // The newest last: a view that follows stays at the end, also when the oldest lines go.
+    let log = Log::new(cx, 100..200, |t| t.follow().hold());
+    log.now(120..250);
+    assert_eq!(log.y(249), Some(288.0));
+    // Once the person is at its top, older lines come above the view.
+    log.page.scroll("table-rows", 0.0, 1e6);
+    assert_eq!(log.y(120), Some(0.0));
+    log.now(90..260);
+    assert_eq!(log.y(120), Some(0.0));
+}
+
+#[gpui::test]
+fn a_view_that_holds_stays_inside_when_its_rows_are_gone(cx: &mut TestAppContext) {
+    let log = Log::new(cx, 0..200, Table::hold);
+    log.page.scroll("table-rows", 0.0, -1600.0);
+    log.now(500..520);
+    assert_eq!(log.y(519), Some(288.0), "the last line stands at the lower edge");
+    log.now([]);
+    log.now(0..5);
+    assert_eq!(log.y(0), Some(0.0));
+}
+
+/// A list that sorts itself again keeps its place, not one of its rows.
+#[gpui::test]
+fn a_view_that_does_not_hold_keeps_its_distance_from_the_top(cx: &mut TestAppContext) {
+    let log = Log::new(cx, 0..200, |t| t);
+    log.page.scroll("table-rows", 0.0, -1605.0);
+    log.now((0..200).rev());
+    assert_eq!((log.y(149), log.y(50)), (Some(-5.0), None));
+}
+
 /// Whether the newest rows come last, and the view follows them, or first, and it stands at the top.
 #[gpui::test]
 fn a_lower_window_keeps_the_newest_row_in_view(cx: &mut TestAppContext) {

@@ -98,6 +98,24 @@ The rules below still hold. The program that applied them, `scripts/bench/busy-h
 
 ## Results of shared tooling
 
+### 2027-01-01, Clippy for Windows on CI's Linux machine (roadmap 2062)
+
+- **Commit:** a test of its own for run 15406, on a branch that never lands.
+- **Machine:** the Linux runner with 12 processors. **Load:** 36 at the start.
+- **Build:** `cargo xwin clippy` with cargo-xwin 0.23.1, the packages `clang` and `llvm` of Ubuntu 24.04, and sccache 0.22.0.
+- **Runs:** each time once. "First" is not quite cold, because each workspace profits from those before it. "Warm" is a new build folder and a full cache, the best case.
+- **Numbers, in seconds:**
+
+  | Workspace | Clippy, first | Clippy, warm | Look for dropped errors, first | Look, warm | Added to a job, warm |
+  |---|---|---|---|---|---|
+  | `tools/paddock-dev` | 72 | 46 | 35 | 25 | 71 |
+  | `kit` | 119 | 27 | 53 | 24 | 74, with 23 for the default features |
+  | Dyno | 108 | 49 | not run | not run | 49 |
+  | `crates` | 32 | 14 | 25 | 11 | 25 |
+
+- **Microsoft's files,** for one architecture: 67 s, 334 MB fetched, 631 MB on the disk.
+- **Notes:** a planted fault in code for Windows alone was seen in all four. sccache answered every compile of the warm runs, clang's too. Not measured: a job in which shared crates really changed, and Debrief.
+
 ### 2027-01-01, Dyno's packages with the profile `dist` (feat/dyno-release-lines, roadmap 1597)
 
 - **Commit:** before: run 14944, which built with `release`. After: runs 15038 (ac9b587901), 15066 (a2f743c8ea) and 15084 (f48541387d),

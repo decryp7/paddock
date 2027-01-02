@@ -294,10 +294,6 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                 }
             }
         }
-        Ok(dispatch::Dispatched::RunnerOffline { runners }) => {
-            Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
-                .with_hint("Bring the runner back online (the ::error:: line above names it), then dispatch again."))
-        }
         Ok(dispatch::Dispatched::ServiceDown { last }) => Err(CliError::failure(format!("not dispatched: {last}."))
             .with_hint("Wait until Gitea answers (the ::error:: line above names it), then dispatch again.")),
         Ok(dispatch::Dispatched::StillBusy { last }) => Err(CliError::failure(format!("not dispatched: {last}.")).with_hint(
@@ -356,8 +352,6 @@ fn wait_for_turn(
             Err(CliError::failure(format!("not dispatched: {last}."))
                 .with_hint("The queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --to-end --max <duration>`), then dispatch again."))
         }
-        Ok(Err(dispatch::Dispatched::RunnerOffline { runners })) => Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
-            .with_hint("Bring the runner back online, then dispatch again.")),
         Ok(Err(dispatch::Dispatched::Yes { .. })) => unreachable!("wait_turn never sends"),
         Err(e) => {
             eprintln!("::error::dispatch: {e}");

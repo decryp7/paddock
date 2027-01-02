@@ -48,6 +48,35 @@ fn files(dir: &Path, name: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The commands in the contract of every workspace whose lockfile the audit looks at, one per line. A `$comment` is no command.
+fn contracts(root: &Path) -> Vec<(String, String)> {
+    fn commands(of: &serde_json::Value, out: &mut String) {
+        match of {
+            serde_json::Value::String(text) => *out = format!("{out}{text}\n"),
+            serde_json::Value::Array(all) => all.iter().for_each(|one| commands(one, out)),
+            serde_json::Value::Object(all) => all
+                .iter()
+                .filter(|(key, _)| *key != "$comment")
+                .for_each(|(_, one)| commands(one, out)),
+            _ => {}
+        }
+    }
+    let tracked = paddock_dev::git::Git::new(root)
+        .paths(&["ls-files", "-z"])
+        .expect("git names the files of the checkout");
+    let mut all = Vec::new();
+    for target in paddock_dev::audit::plan(&tracked) {
+        let contract = paddock_testkit::path::text(target.dir.join("paddock.ci.json"));
+        if target.kind == paddock_dev::audit::Kind::Cargo && tracked.contains(&contract) {
+            let read = serde_json::from_str(&std::fs::read_to_string(root.join(&contract)).unwrap()).unwrap();
+            let mut text = String::new();
+            commands(&read, &mut text);
+            all.push((contract, text));
+        }
+    }
+    all
+}
+
 #[test]
 fn every_branch_capable_deny_step_asks_the_run_kind() {
     let root = root();
@@ -55,8 +84,7 @@ fn every_branch_capable_deny_step_asks_the_run_kind() {
     for (name, text) in paddock_dev::ci_files::yaml_below(&root.join(".gitea")).unwrap() {
         all.push((format!(".gitea/{name}"), text));
     }
-    let contract = "crates/paddock.ci.json";
-    all.push((contract.to_string(), std::fs::read_to_string(root.join(contract)).unwrap()));
+    all.extend(contracts(&root));
     let mut seen = 0;
     let mut bare = Vec::new();
     for (rel, text) in all {
@@ -70,6 +98,7 @@ fn every_branch_capable_deny_step_asks_the_run_kind() {
             bare.extend(bare_deny_lines(&text).into_iter().map(|l| format!("{rel}: {l}")));
         }
     }
+    // ci.yml, publish.yml, the apps' action and the contracts of crates and kit.
     assert!(seen >= 5, "the scan found {seen} deny steps; it no longer sees them (ER-33)");
     assert!(
         bare.is_empty(),

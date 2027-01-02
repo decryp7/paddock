@@ -293,7 +293,10 @@ fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_othe
     }
     // An app releases nothing before its GPUI version (roadmap 1706).
     assert!(with.contains(&"dyno".to_string()), "{with:?}");
-    assert!(with.contains(&"debrief".to_string()) || releases_nothing.contains(&"debrief".to_string()));
+    assert!(
+        releases_nothing.is_empty(),
+        "no app's workflow says that it releases nothing: {releases_nothing:?}"
+    );
 }
 
 /// `dev ci isolation pattern <pattern>`, the command the host-cleanup step runs for each pattern. Run 7724's log showed a `[^/\\]` class
@@ -615,15 +618,15 @@ fn a_script_reading_markdown_files_is_found() {
 /// Every test of this file runs in the conformance job's step (ER-41: that job is planned for every change, so the whole-tree
 /// contracts do not depend on which project a change marks). The step's filter is read from the conformance contract.
 #[test]
-fn every_contracts_test_runs_in_the_conformance_step() {
+fn every_contracts_test_runs_in_the_conformance_step_and_in_the_tools_whole_suite() {
     let contract = json("conformance/paddock.ci.json");
-    let step = contract["tests"]
+    let step = contract["toolTests"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(Value::as_str)
         .find(|l| l.contains("nextest") && l.contains("contracts::"))
-        .expect("conformance/paddock.ci.json `tests` has a nextest step for contracts::");
+        .expect("conformance/paddock.ci.json `toolTests` has a nextest step for contracts::");
     let filter = step
         .split("-E ")
         .nth(1)
@@ -690,6 +693,16 @@ fn every_contracts_test_runs_in_the_conformance_step() {
     );
     let extra: Vec<&String> = others.iter().filter(|n| selected(n)).collect();
     assert!(extra.is_empty(), "the step selects audit tests that read no fixture: {extra:?}");
+    // The step stays out when the jobs `paddock-dev` run the whole suite (roadmap 2065), so no setting of nextest may hide a test from it.
+    let settings: toml::Value = toml::from_str(&read("tools/paddock-dev/.config/nextest.toml")).unwrap();
+    for profile in ["default", "ci"] {
+        let profile = &settings["profile"][profile];
+        assert!(
+            profile.get("slow-timeout").is_some() || profile.get("junit").is_some(),
+            "the profile was read"
+        );
+        assert!(profile.get("default-filter").is_none(), "a whole run leaves tests out: {profile:?}");
+    }
 }
 
 fn normalize(path: &str) -> String {
@@ -977,6 +990,148 @@ fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
     );
 }
 
+/// Which app the daily run of Debrief names to `ci schedule-skip` on the day `weekday` (1 is Monday): the step's own script, with a stand-in
+/// for `date`.
+#[cfg(unix)]
+fn app_of_the_day(weekday: u8) -> String {
+    let doc = &yaml_rust2::YamlLoader::load_from_str(&read(".gitea/workflows/debrief.yml")).unwrap()[0];
+    let steps = doc["jobs"]["plan"]["steps"].as_vec().unwrap();
+    let of = |id: &str| steps.iter().find(|s| s["id"].as_str() == Some(id)).expect(id);
+    assert_eq!(
+        of("landing")["with"]["app"].as_str(),
+        Some("${{ steps.day.outputs.app }}"),
+        "the day's answer is used"
+    );
+    let script = of("day")["run"].as_str().unwrap();
+    assert!(
+        script.contains("$(date -u +%u)"),
+        "the day of the week, in UTC as the schedule: {script}"
+    );
+    let guard = paddock_testkit::canonical_tempdir();
+    let today = paddock_testkit::Actions::new().stdout_with(&weekday.to_string());
+    paddock_testkit::StandIn::new(guard.path(), "date")
+        .exact_name()
+        .answers(today)
+        .install()
+        .unwrap();
+    let out = guard.path().join("output");
+    let ran = paddock_testkit::TestCommand::new("bash")
+        .args(["-eo", "pipefail", "-c", script])
+        .env("PATH", format!("{}:/usr/bin:/bin", guard.path().display()))
+        .env("GITHUB_OUTPUT", &out)
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let said = std::fs::read_to_string(&out).unwrap();
+    said.strip_prefix("app=").expect("the step writes `app=`").trim().to_string()
+}
+
+/// User decision 193: an app that waits is tested once a week, so nothing goes untested unseen. Debrief's daily run ends on a day of the
+/// week while Debrief waits, and never on Sunday.
+#[test]
+#[cfg(unix)]
+fn debriefs_daily_run_ends_early_only_on_a_weekday_while_it_waits() {
+    use paddock_dev::{active_apps::ActiveApps, ci_runs::schedule_skip::inactive};
+    let active = |apps: &[&str]| ActiveApps {
+        active: apps.iter().map(|a| a.to_string()).collect(),
+        decided: "2027-01-01".into(),
+        by: "user".into(),
+        reason: "a test".into(),
+        next: Vec::new(),
+    };
+    let (monday, sunday) = (app_of_the_day(1), app_of_the_day(7));
+    for (day, app, apps, ends) in [
+        ("Monday", &monday, &["debrief"][..], false),
+        ("Monday", &monday, &["dyno"][..], true),
+        ("Sunday", &sunday, &["debrief"][..], false),
+        ("Sunday", &sunday, &["dyno"][..], false),
+    ] {
+        assert_eq!(
+            inactive("schedule", Some(app), Ok(active(apps))).is_some(),
+            ends,
+            "{day}, active: {apps:?}"
+        );
+    }
+}
+
+/// The folders of apps that the lines of a workflow name, comments aside.
+fn app_folders(workflow: &str) -> BTreeSet<String> {
+    let folder = Regex::new(r"\bapps/([a-z]+)").unwrap();
+    workflow
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .flat_map(|l| folder.captures_iter(l).map(|c| c[1].to_string()).collect::<Vec<_>>())
+        .collect()
+}
+
+/// A step of the nightly that works in an app's folder runs every night, also while that app waits, and its failure would hold every landing.
+/// So a test of an app belongs into the app's contract, whose lines run when the app is active and once a week.
+#[test]
+fn the_nightly_tests_no_app_by_itself() {
+    // No test: the generators build Debrief's store crates, which need its library.
+    let allowed = BTreeSet::from(["debrief".to_string()]);
+    let nightly = read(".gitea/workflows/nightly.yml");
+    assert_eq!(
+        app_folders(&nightly),
+        allowed,
+        "a step for an app that is not listed here: put it into apps/<app>/paddock.ci.json, or a fuzz job into weekly-apps.yml; one that is gone: take it off the list"
+    );
+    let planted = format!("{nightly}\n        working-directory: apps/dyno\n# apps/pitwall\n");
+    assert!(app_folders(&planted).contains("dyno") && !app_folders(&planted).contains("pitwall"));
+    // What the nightly did for an app stands in its contract.
+    for (app, phase, test) in [
+        ("dyno", "checks", "in_every_interleaving_up_to_the_full_bound"),
+        ("spotter", "rustChecks", "the_real_pinned_archive_extracts_and_runs"),
+    ] {
+        let lines = json(&format!("apps/{app}/paddock.ci.json"))[phase].to_string();
+        assert!(lines.contains(test), "{app}: {lines}");
+    }
+}
+
+/// What a person's Mac leaves out: the tests that open a browser's window.
+const NO_WINDOW: &str = "not test(/(^|::)real_browser::/)";
+
+/// Whether the `ci` profile of these test settings keeps those tests off a Mac. The first override with a filter of this kind decides, so
+/// it has to be this one. The whole text is compared: with `(^\|::)` in it, it matches no test, and the windows open.
+fn keeps_windows_off_a_mac(settings: &str) -> bool {
+    let all: toml::Value = toml::from_str(settings).unwrap();
+    let of_ci = all["profile"]["ci"].get("overrides").and_then(toml::Value::as_array);
+    of_ci
+        .into_iter()
+        .flatten()
+        .find(|o| o.get("default-filter").is_some())
+        .is_some_and(|o| {
+            o["default-filter"].as_str() == Some(NO_WINDOW)
+                && o.get("platform").and_then(toml::Value::as_str) == Some(r#"cfg(target_os = "macos")"#)
+        })
+}
+
+/// The CI Mac is a computer that somebody works on, and its screen shows what these tests open (ER-14). The rule stands in the test
+/// settings, because nextest joins it to every filter of a command, in each job and at night too. One word switches it off.
+#[test]
+fn no_run_of_debriefs_tests_opens_a_window_on_the_mac() {
+    let settings = read("apps/debrief/.config/nextest.toml");
+    assert!(
+        keeps_windows_off_a_mac(&settings),
+        "profile.ci of apps/debrief/.config/nextest.toml needs the override for macOS: {NO_WINDOW}"
+    );
+    for (from, to) in [
+        ("(^|::)real_browser", r"(^\|::)real_browser"),
+        ("default-filter = ", "# default-filter = "),
+        (r#"target_os = "macos""#, r#"target_os = "linux""#),
+    ] {
+        assert_eq!(settings.matches(from).count(), 1, "{from}");
+        assert!(!keeps_windows_off_a_mac(&settings.replace(from, to)), "{from}");
+    }
+    let files: Vec<String> = tracked()
+        .into_iter()
+        .filter(|f| f.starts_with(".gitea/") && f.ends_with(".yml") || f.ends_with("/paddock.ci.json"))
+        .collect();
+    assert!(files.len() > 30, "only {} files were read", files.len());
+    let switched_off: Vec<&String> = files.iter().filter(|f| read(f).contains("--ignore-default-filter")).collect();
+    assert!(switched_off.is_empty(), "{switched_off:?}");
+}
+
 /// The crates of the web shell and its generator of TypeScript. None of them comes back unseen, as somebody's dependency (roadmap 1706).
 /// Here and not in the `bans` of each `deny.toml`: that is one list per workspace, and CI runs none of them for an app that is not active.
 /// CI doesn't start this test either when only an app's `Cargo.lock` changes: the row `member-audits` of the push check runs it, and that row
@@ -1074,8 +1229,6 @@ fn graph_every_program_of_an_app_has_a_check_of_its_own_on_every_system() {
     use paddock_repo_graph::CargoMetadata as _;
     paddock_dev::test_cost::charge(paddock_dev::test_cost::Class::Graph, "contracts::programs").unwrap();
     let root = root();
-    let workflow = read(".gitea/workflows/debrief.yml");
-    let debrief = &yaml_rust2::YamlLoader::load_from_str(&workflow).unwrap()[0]["jobs"];
     let apps = ["dyno", "pitwall", "pitcrew", "spotter", "debrief"];
     let answers = paddock_repo_graph::CargoCli::new(&root).metadata(&apps.map(|a| format!("apps/{a}/Cargo.toml")));
     assert_eq!(answers.len(), apps.len());
@@ -1090,20 +1243,8 @@ fn graph_every_program_of_an_app_has_a_check_of_its_own_on_every_system() {
         // The app itself, which has only a library until its GPUI version.
         of_app.insert(format!("{app}-app"));
         let contract = json(&format!("apps/{app}/paddock.ci.json"));
-        // Debrief's checks are steps of its own workflow. It has no job on Windows yet.
-        let lists = if *app == "debrief" {
-            ["rust-lint", "rust-test-macos"]
-        } else {
-            ["rustChecks", "hostRustChecks"]
-        };
-        for list in lists {
-            let lines: Vec<&str> = if *app == "debrief" {
-                let steps = debrief[list]["steps"].as_vec().unwrap();
-                steps.iter().filter_map(|s| s["run"].as_str()).flat_map(str::lines).collect()
-            } else {
-                contract[list].as_array().unwrap().iter().filter_map(Value::as_str).collect()
-            };
-            let alone = checked_alone(lines);
+        for list in ["rustChecks", "hostRustChecks"] {
+            let alone = checked_alone(contract[list].as_array().unwrap().iter().filter_map(Value::as_str));
             let left_out = |p: &str| NOT_SHIPPED.iter().any(|(name, _)| *name == p);
             let forgotten = of_app.iter().filter(|p| !alone.contains(p.as_str()) && !left_out(p));
             missing.extend(forgotten.map(|p| format!("{app}, {list}: {p}")));
@@ -1165,14 +1306,14 @@ fn places_without(dir: &str) -> Vec<&'static str> {
         .iter()
         .any(|(workflow, job, ..)| *workflow == "ci.yml" && *job == w.job);
     let contract = tracked().contains(&format!("{dir}/paddock.ci.json"));
-    let windows = dir == "crates" || paddock_dev::pre_push::gates::WINDOWS_LINTED_TOOLS.contains(&dir);
+    let windows = dir == "crates" || paddock_dev::clippy_forms::WINDOWS_LINTED_TOOLS.contains(&dir);
     [
         (declared, "[[project]] of docs/repo-graph.toml"),
         (contract, "its contract, paddock.ci.json"),
         (home, "CI_HOMES (gate_rows.rs)"),
         (planned, "CI_JOBS (plan_gitea.rs)"),
         (rerun, "TEST_STEPS (plan_since.rs)"),
-        (windows, "WINDOWS_LINTED_TOOLS (pre_push/gates/clippy.rs)"),
+        (windows, "WINDOWS_LINTED_TOOLS (clippy_forms.rs)"),
     ]
     .into_iter()
     .filter(|(known, _)| !known)

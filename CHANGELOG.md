@@ -11,6 +11,62 @@ Conventional Commits; one semver tag for the whole repo.
 - `StandIn::otherwise_real` lets the machine's own program answer the rest; `Exec::real` is the same for one case.
 - `StandIn::npm_like` and `StandIn::git_like` are gone. No test used them but their own.
 
+### Clippy on the Linux CI machine instead of the Mac (roadmap 2086)
+
+- `./dev ci run-test --clippy --workspace <ws> [--package <name>]... --ref <branch> --max <time>` looks at a pushed branch with Clippy on the Linux machine, with exactly the push check's
+  arguments and in its forms (the kit with and without `test-support`). It goes on after the first package with a finding. The report begins with what was asked for, each part with its
+  answer: looked at, not reached, or not looked at and why (the code for macOS, and for Windows until the image has cargo-xwin). Then each finding with file and line. Exit 5 with findings, 6 when a part has no answer.
+  It counts for no push and no landing.
+- The arguments stand in one place, `clippy_forms`; the push check and the new command `./dev ci clippy-args` read them there.
+
+### CI checks our Windows code on Linux too (roadmap 2062)
+
+- `./dev ci windows-files <folder>...` gives a job on CI's Linux machine Microsoft's SDK and C library, so that `cargo xwin clippy` runs there. They lie once on the machine, in a folder named after
+  their versions. The first job that needs a version fetches it; a stopped or half fetch is never used, and without files the step is red. They never go into an image, an artifact or a store.
+
+### A full run by day can leave tests out on one system, and says which (roadmap 2074)
+
+- `hostTests.fullRun` of a contract names a system and the groups of tests that come back there. Every full run but the scheduled nightly then tests on that system what a landing tests, and those
+  groups. The plan, the run's summary and its scope line say what stays out. Before a tag it is compared with what the run's own commit allows. Only the user may add the field or take a group out.
+- Six groups of the tool's tests run on Windows and macOS again in every run: `build_jobs`, `ci_run`, and `job_record`, `results_adapt`, `results_find` and `step` of `ci_runs`.
+
+### The tool's contract tests run once in a run, not twice (roadmap 2065)
+
+- The job `conformance` built the tool's tests to run 28 of them, also when the jobs `paddock-dev` ran the tool's whole suite. These tests are a phase of their own now, `toolTests` of
+  `conformance/paddock.ci.json`, and the plan's output `paddock_dev_whole_legs` says when the whole suite runs anyway. A narrowed suite, a rerun and a plan that says nothing run the phase.
+- `./dev ci run <project> <phase> <more phases>` runs several phases in order. The push check's row `conformance-tests` uses it, so it runs the same tests as before.
+
+### The job that compared the test cache with the plan is gone (roadmap 2042)
+
+- `ci.yml` has no job `test cache (shadow report)` any more. The reuse of test results rests until 31 January 2027, decided by the user on 1 January 2027, and `docs/test-cache.toml` names
+  no run. A number may come back only after the key names every crate that a test is built from (roadmap 2075).
+
+### A dispatch goes on when all runners of a system are offline (roadmap 2036)
+
+- `./dev ci dispatch` and `./dev land` refused to start a run while every Windows or every macOS runner was offline. They now name these runners in a warning and start the run; its jobs wait
+  for the runner. One runner that is still there is enough for no warning. Decided by the user on 1 January 2027; it changes decision 393.
+
+### An app's licence list is made only when something it is made from has changed (roadmap 2065)
+
+- The step "Check the notices" of an app's Linux job runs when its entry `notices-<app>` in `docs/generators.toml` is due, the same question as the push check's. Else the plan's log says
+  that the list was not looked at, and since which commit. A release, a tag, the nightly, a run without a base and everything that cannot be read make it as before.
+- The entries now name every file the list is made from: the `Cargo.toml` of the app, the shared crates and the kit, the accepted licences, the pinned Rust version, and the step itself. A
+  test follows the app's crates and the script's imports, and finds a file that an entry misses. So a push that changes one of them looks at the list too.
+
+### A day that tested nothing hides no red test of the week (roadmap 2043)
+
+- `./dev ci fix-items --weekly` goes back over runs of `debrief.yml` that are known to have tested nothing, at most to the newest Sunday's run. Before, it read only the newest run, and now
+  that the workflow starts daily, Monday's empty run would have hidden Sunday's red tests. A run that cannot be read ends the search as not measured. `weekly-apps.yml` is read as before.
+
+### An app's own workflow takes no part of an earlier run (roadmap 2043)
+
+- `./dev plan --ci --app <app>` refuses `PLAN_SINCE_RUN` and names the next step: start the workflow again. Only `debrief.yml` could do it, and what is left of that workflow always does
+  all its work. `ci.yml` still takes `since_run`. The outputs `host_packages_macos`, `host_filter_macos`, `partial` and those with filters and shards of an app's own workflow are gone.
+
+### The developer tool's Linux tests run in two jobs (roadmap 1782)
+
+- The plan splits the Linux tests of `tools/paddock-dev` into 2 jobs instead of 3, so its packages are built once less in a run. The tests of `crates/` still run in 3.
+
 ### A settings file of an older version is not called damaged (roadmap 2050)
 
 - `paddock-settings`: a file that is whole but has other fields than today's is a kind of its own, `LoadProblemKind::OtherForm`. The message says that the settings are probably from an

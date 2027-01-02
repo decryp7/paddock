@@ -5,6 +5,8 @@
   P2s grow the total to 9.0 days, 12.5 % over the approved 8 and inside its 6.5 to 10.5 range (§Work packages).
   Amendment of 30 December 2026, proposed (section 6): `./dev packages publish` handles crates only, no npm package:
   [0012-the-crates-are-released-without-npm-2026-12-30](amendments/0012-the-crates-are-released-without-npm-2026-12-30.md).
+  Amendment of 2 January 2027, proposed: the job `test-cache-shadow`, which the text names twice, is gone:
+  [0123-the-shadow-job-of-the-test-cache-is-gone-2027-01-02](amendments/0123-the-shadow-job-of-the-test-cache-is-gone-2027-01-02.md).
 - Date: 2026-11-26
 - Number: 0123, assigned when train 2026-11-26-r landed (user decision 16).
 - Related: ADR [0060](0060-every-check-runs-somewhere.md) (the CI model: `gates/ci.rs`, `gates/yaml.rs`, `gates/expr.rs`), ADR

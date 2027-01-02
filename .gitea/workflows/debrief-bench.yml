@@ -61,7 +61,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # The paddock-ci image: ./dev (the schedule-skip step) runs there.
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     outputs:
       run: ${{ steps.plan.outputs.run }}
     defaults:
@@ -126,11 +126,7 @@ jobs:
     if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
-    env:
-      # The garage image has only `stable`; rust-toolchain.toml names the pinned version, which rustup would download on every run,
-      # `./dev` building itself first included. RUSTUP_TOOLCHAIN outranks the file and is set for every step of the job.
-      RUSTUP_TOOLCHAIN: stable
+      image: dev.decryptology.net/decryp7/garage:slim-24.04-20270101-r17@sha256:dc6e9bfeb8fbdb74dedf96d2575bc5d3237e43b41b16e92e3022809bb2ec0595
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -240,11 +236,7 @@ jobs:
     if: needs.plan.outputs.run == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
-    env:
-      # The garage image has only `stable`; rust-toolchain.toml names the pinned version, which rustup would download on every run,
-      # `./dev` building itself first included. RUSTUP_TOOLCHAIN outranks the file and is set for every step of the job.
-      RUSTUP_TOOLCHAIN: stable
+      image: dev.decryptology.net/decryp7/garage:slim-24.04-20270101-r17@sha256:dc6e9bfeb8fbdb74dedf96d2575bc5d3237e43b41b16e92e3022809bb2ec0595
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -337,7 +329,7 @@ jobs:
     if: github.event_name == 'schedule' && success() && needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
+      image: dev.decryptology.net/decryp7/garage:slim-24.04-20270101-r17@sha256:dc6e9bfeb8fbdb74dedf96d2575bc5d3237e43b41b16e92e3022809bb2ec0595
     defaults:
       run:
         working-directory: .

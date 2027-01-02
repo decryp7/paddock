@@ -20,7 +20,8 @@ pub(crate) struct Args {
     /// Read the GPUI kit (`kit`) instead of the shared crates.
     #[arg(long, conflicts_with = "tool")]
     kit: bool,
-    /// The build folder of this run alone (default: `dropped-errors` in the folder that cargo has for that workspace).
+    /// The build folder (default: `dropped-errors` in the folder that cargo has for that workspace, so that it can run beside another Clippy).
+    /// After a Clippy it may be that one's folder: then the crates of others aren't built again.
     /// In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`, with `--tool` `paddock-dev` for `crates`.
     #[arg(long)]
     target_dir: Option<PathBuf>,

@@ -7,6 +7,9 @@
 # is the hang guard (its slow-timeouts stop a test that hangs), as in ci.yml's test jobs, with the same setup actions. The inputs are the tool's
 # `run_test::INPUTS` (tests/it/run_test_workflow.rs holds the two equal); every input reaches a shell only through `env:`, checked first.
 #
+# With `clippy` (`./dev ci run-test --clippy`) the job looks with Clippy instead of testing (roadmap 2086), on Linux, with the push check's own
+# arguments (`./dev ci clippy-args`), also for Windows once the image has cargo-xwin. The findings go out in the same artifact, as cargo's messages. No push and no landing reads it.
+#
 # With `rehearsal` (`./dev ci run-test --rehearsal`) the same steps take the path of a release tag:
 # ./dev comes from main's store alone or is built, the build folder is new and empty, the kept clone is made anew. It is how a change of the shared actions is
 # tried on a branch, on each system, before a tag needs it. The
@@ -56,6 +59,10 @@ on:
         description: "Set by ./dev ci run-test for macos: the commit that may_run was read at. The run stops when it is at another one."
         required: false
         default: ""
+      clippy:
+        description: "Instead of tests, on linux: Clippy over these packages of the workspace, with a space between two, or * for all of them."
+        required: false
+        default: ""
       dispatch_id:
         description: "Set by ./dev ci run-test: the token it finds this run by (shown in the run's title). Leave empty."
         required: false
@@ -100,9 +107,8 @@ jobs:
         # single-machine runner (a planned matrix stands for every runner the planner can emit: fail closed, ci_runs/dispatch.rs classes_of).
         os: ["${{ inputs.os == 'windows' && 'windows-latest' || inputs.os == 'macos' && 'macos-latest' || 'ubuntu-latest' }}"]
     runs-on: ${{ matrix.os }}
-    # The kit and Dyno need GPUI's libraries, which version 4 has (roadmap 1928). Every other workspace runs in the image of ci.yml.
-    # Version 4 is built from the branch ci/image-kit (85dc2fab2b), and ci-image/VERSION still says 3: the next image is version 5.
-    container: ${{ matrix.os == 'ubuntu-latest' && ((inputs.workspace == 'kit' || inputs.workspace == 'apps/dyno') && 'dev.decryptology.net/decryp7/paddock-ci:v4' || 'dev.decryptology.net/decryp7/paddock-ci:v3') || '' }}
+    # One image for every workspace, as for the apps in ci.yml.
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
     # A hang backstop only, never a speed limit (ER-12): the nextest `ci` profile stops each hung test; N iterations of a slow test may
     # take hours, and --max of the command bounds the wait.
     timeout-minutes: 300
@@ -118,6 +124,7 @@ jobs:
       WORKSPACE: ${{ inputs.workspace }}
       FILTER: ${{ inputs.filter }}
       STRESS: ${{ inputs.stress }}
+      CLIPPY: ${{ inputs.clippy }}
       # Root in the Linux container: Chromium needs the opt-in to start without its sandbox, as in ci.yml and debrief.yml (ignored when not root).
       PADDOCK_BROWSER_NO_SANDBOX: "1"
       DEBRIEF_BROWSER_NO_SANDBOX: "1"
@@ -154,7 +161,7 @@ jobs:
           persist-credentials: false
           # The tests of paddock-dev compare lists with the merge base, so they get what ci.yml's job has: every commit and listing here, and
           # below the few old files they read. The others need this commit alone.
-          fetch-depth: ${{ inputs.workspace == 'tools/paddock-dev' && '0' || '1' }}
+          fetch-depth: ${{ inputs.workspace == 'tools/paddock-dev' && inputs.clippy == '' && '0' || '1' }}
           filter: blob:none
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -176,8 +183,9 @@ jobs:
         with:
           scope: kept
 
-      # The three steps that make this job's ./dev (download it, or build it) get the download credential, and no other step: `npm ci` runs the
-      # install scripts of packages and the tests are the branch's own code (ER-54; tests/it/run_test_workflow.rs).
+      # The three steps that make this job's ./dev (download it, or build it) get the download credential, and the one that fetches the packing
+      # tools before the first build. No other step does: `npm ci` runs the install scripts of packages and the tests are the branch's own code
+      # (ER-54; tests/it/run_test_workflow.rs).
       # The later steps still find the tool: the first of the three records PADDOCK_DEV_JOB_DOWNLOAD=yes for the job (dev-tool-cache.sh). A step
       # that does not find it prints `dev: building paddock-dev <hash>`.
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
@@ -203,7 +211,12 @@ jobs:
           case "$WORKSPACE" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) echo "::error::workspace '$WORKSPACE' is not a relative folder of plain names. Next: pass e.g. crates or apps/dyno"; exit 1;; esac
           case "$STRESS" in ''|*[!0-9]*) echo "::error::stress must be a whole number, got '$STRESS'. Next: pass 1 to 1000"; exit 1;; esac
           if [ "$STRESS" -lt 1 ] || [ "$STRESS" -gt 1000 ]; then echo "::error::stress $STRESS is out of range. Next: pass 1 to 1000"; exit 1; fi
-          if [ -z "$FILTER" ]; then echo "::error::filter is empty. Next: name the test, e.g. test(=module::tests::name)"; exit 1; fi
+          case "$CLIPPY:$OS" in
+            :*|*:linux) ;;
+            *) echo "::error::Clippy runs on linux, not on $OS. Next: start it again with linux"; exit 1;;
+          esac
+          if [ -n "$CLIPPY" ] && [ -n "$FILTER" ]; then echo "::error::both clippy and filter are given. Next: pass one of them"; exit 1; fi
+          if [ -z "$FILTER$CLIPPY" ]; then echo "::error::filter is empty. Next: name the test, e.g. test(=module::tests::name)"; exit 1; fi
           # A measurement branch may lack the guards that it measures: it never runs on the user's own Mac (the first step), and elsewhere `dev`
           # refuses its own tool in every step (what stays open: there).
           branch=$GITHUB_REF
@@ -218,7 +231,7 @@ jobs:
           esac
 
       - uses: ./.gitea/actions/old-versions
-        if: ${{ runner.os == 'Linux' && inputs.workspace == 'tools/paddock-dev' }}
+        if: ${{ runner.os == 'Linux' && inputs.workspace == 'tools/paddock-dev' && inputs.clippy == '' }}
         with:
           base: origin/main
 
@@ -249,7 +262,7 @@ jobs:
 
       # The pinned gitleaks for the tests of `./dev check secrets`: without it they look at nothing (roadmap 1826).
       - uses: ./.gitea/actions/gitleaks
-        if: ${{ inputs.workspace == 'tools/paddock-dev' }}
+        if: ${{ inputs.workspace == 'tools/paddock-dev' && inputs.clippy == '' }}
         with:
           only-fetch: true
 
@@ -269,13 +282,33 @@ jobs:
           case "${PADDOCK_BUILD_FOLDER:-}" in */build-run-test) ;; *) bad "the build folder is '${PADDOCK_BUILD_FOLDER:-}', not build-run-test of this job";; esac
           echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the build folder is $PADDOCK_BUILD_FOLDER, and the compile cache is ${PADDOCK_SCCACHE_STATE:-on}"
 
-      # Debrief links the DuckDB that its fetch-libduckdb.sh pins; the image holds an older one, and a host none.
+      # The tools that make packages, as in ci.yml's job `kit`: without makensis no test of an installer can look (roadmap 2023). Before the first
+      # build, so the key and foreign build scripts never meet. Not on macOS: that runner is a computer that somebody works on. When a tool can't be
+      # had, the job stays red and the tests still run: those that need the tool say that they could not look.
+      - name: Fetch the packing tools
+        id: packing
+        if: ${{ success() && inputs.workspace == 'crates' && runner.os != 'macOS' && inputs.clippy == '' && env.PADDOCK_JOB_ABORTED != '1' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ./dev bundle tools "$RUNNER_TEMP/packing-tools"
+
+      # Debrief links the DuckDB that its fetch-libduckdb.sh pins; no image and no host has one.
       - name: libduckdb
         if: ${{ success() && inputs.workspace == 'apps/debrief' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: bash scripts/ci/libduckdb-env.sh
+
+      # The image's browser, if it is the build that Debrief pins.
+      - name: The tests' browser
+        if: ${{ success() && inputs.workspace == 'apps/debrief' && runner.os == 'Linux' && inputs.clippy == '' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: node ../../conformance/ci/install-test-browser.mjs --installed "${CHROMIUM_TEST_PATH:-}" --rust-source app/src-tauri/src/browser/runtime.rs
 
       # What the app's contract prepares, as its leg of ci.yml does and only where that does: on Linux. Without it a test that needs the packages
       # of another system (Dyno's cargo_tree_finds_no_keychain_adapter_for_macos) is red or green by what the machine happens to have (roadmap 1982).
@@ -288,10 +321,66 @@ jobs:
           declared=$(jq 'has("prepare")' "apps/$app/paddock.ci.json") || { echo "::error::what '$app' prepares is not known: apps/$app/paddock.ci.json could not be read. Next: look at the line above"; exit 1; }
           if [ "$declared" = true ]; then ./dev ci run "$app" prepare --kind setup; else echo "$app declares nothing to prepare"; fi
 
-      # success(): never after a failed input check (a bad workspace must not reach working-directory).
+      # The same files as in ci.yml's job `kit`. An image without cargo-xwin has no look for Windows: it waits for version 5 of the image (roadmap 1967).
+      - name: Microsoft's files for the look at the code for Windows
+        id: windows-files
+        if: ${{ success() && inputs.clippy != '' && env.PADDOCK_JOB_ABORTED != '1' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          state=ready
+          if ! command -v cargo-xwin > /dev/null; then
+            state=no-tool
+            echo "::warning::run-test: cargo-xwin isn't in this job's image, so Clippy doesn't read the code for Windows"
+          elif ! "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci windows-files "$RUNNER_TEMP/xwin-clippy"; then
+            state=failed
+          fi
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+
+      # Every look goes to its end, so that one run has all findings. Cargo's messages go to a file, `ci run-test` reads them there; the log has them too.
+      # Clippy runs build scripts, the branch's own code: it sees no credential of the job, as the tests below.
+      - name: Clippy
+        if: ${{ success() && inputs.clippy != '' && env.PADDOCK_JOB_ABORTED != '1' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+          WINDOWS_FILES: ${{ steps.windows-files.outputs.state }}
+        run: |
+          dev="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev"
+          export XWIN_CACHE_DIR="$RUNNER_TEMP/xwin-clippy"
+          results="$RUNNER_TEMP/run-test-results"
+          mkdir -p "$results"
+          # no launcher: it reads the manifests of the workspace and builds nothing
+          cargo metadata --locked --no-deps --format-version 1 > "$results/clippy-members.json" || exit 1
+          "$dev" ci clippy-args --workspace "$WORKSPACE" --packages "$CLIPPY" > "$results/clippy-looks.txt" || exit 1
+          tool=$("$dev" self hash | sed -n 's/^embedded //p')
+          whose="the branch's own tool $tool (${OWN_TOOL:-no reason was passed})"
+          [ -z "${PADDOCK_DEV_EXACT_HASH:-}" ] || whose="main's tool $tool"
+          echo "::notice::run-test: ./dev is $whose"
+          why=''
+          if [ "$WINDOWS_FILES" = no-tool ]; then
+            why="cargo-xwin isn't in the image of this job yet (roadmap 1967). The push check on the Mac and CI look at it"
+          fi
+          printf '%s' "$why" > "$results/clippy-windows-left-out.txt" || exit 1
+          red=0
+          while read -r look args; do
+            case "$look:$WINDOWS_FILES" in
+              clippy-windows*:ready) ;;
+              clippy-windows*:no-tool) continue ;;
+              # Without the files it doesn't run: cargo-xwin would fetch its own. The command then says that there is no answer.
+              clippy-windows*) red=1; continue ;;
+            esac
+            read -ra words <<< "$args"
+            env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "$dev" ci step --name "Clippy ($look)" --kind compile -- cargo "${words[@]}" > "$results/$look.json" < /dev/null || red=1
+            jq -r 'select(.reason == "compiler-message") | .message.rendered' "$results/$look.json" || echo "::warning::$look.json can't be shown here; the command reads it from the results"
+          done < "$results/clippy-looks.txt"
+          exit "$red"
+
+      # Never after a failed input check (a bad workspace must not reach working-directory). A failed fetch of the packing tools alone stops no test.
       - name: Tests
         id: tests
-        if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' }}
+        if: ${{ (success() || (failure() && steps.packing.outcome == 'failure')) && inputs.clippy == '' && env.PADDOCK_JOB_ABORTED != '1' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
         env:
           MAY_RUN: ${{ inputs.may_run }}
@@ -320,11 +409,11 @@ jobs:
           # The list above has all that the filter takes, so the report can name what the user's own Mac leaves out. The filter stands alone there
           # first: one whose brackets don't match has failed by now and can't open the ones here.
           [ -z "$MAY_RUN" ] || FILTER="($FILTER) & ($MAY_RUN)"
-          # Debrief's tests run on a virtual display, as in debrief.yml.
-          # paddock-dev's and those of the shared crates run without root's right to pass over file rights, as in ci.yml.
+          # Debrief's tests run on a virtual display, as in ci.yml.
+          # Debrief's, paddock-dev's and those of the shared crates run without root's right to pass over file rights, as there.
           wrap=(); rights=()
           case "$WORKSPACE:$RUNNER_OS" in
-            apps/debrief:Linux) wrap=(xvfb-run -a);;
+            apps/debrief:Linux) wrap=(xvfb-run -a); rights=(--obey-file-rights);;
             tools/paddock-dev:*|crates:*) rights=(--obey-file-rights);;
           esac
           # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
@@ -339,7 +428,7 @@ jobs:
       - name: Collect the results
         # Only after the input check passed (a bad `workspace` must not reach a path outside the checkout); a missing report is a warning
         # when the tests step ran (`--expect-report`), never a quiet notice.
-        if: always() && steps.inputs.outcome == 'success'
+        if: always() && steps.inputs.outcome == 'success' && inputs.clippy == ''
         env:
           ACTIONS_RUNTIME_TOKEN: ''
           TESTS_RAN: ${{ steps.tests.outcome != 'skipped' && 'yes' || '' }}

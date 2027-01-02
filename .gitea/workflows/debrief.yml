@@ -1,45 +1,22 @@
-# Debrief's CI in the Paddock monorepo (ADR 0014, imported from decryp7/debrief's build.yml): every job runs in
-# apps/debrief. The plan job runs only when the change reaches Debrief (./dev plan: Debrief's own files, a shared
-# input, or a global one); Debrief is not a leg of ci.yml because its gates have grown into several jobs.
-#
-# The checks: Rust (Linux and macOS), plugin SDK, licences. Nothing here builds a web page, an installer or a release: they went before Debrief's
-# GPUI version (roadmap 1706), and its paddock.ci.json says so (`releaseProof.none`). Full runs are pushes to main, the weekly run and a manual run
-# with `bundles: true` (the plan job's `full` output).
-#
-# Speed (Paddock lessons, "Test and build speed"): Linux jobs run in the paddock-ci image (Rust, nextest, Tauri's libraries,
-# Node and libduckdb baked in); every Rust job compiles through sccache on local
-# disk (setup-rust: the job's lane or slot folder sccache-<slot>, below the /sccache mount in a container); host runners build from a
-# fixed checkout path (stable-workspace) into a kept build folder set as cargo configuration (the build-folder action),
-# never CARGO_TARGET_DIR, which sccache hashes; npm's cache is kept (node-caches).
-#
-# Runner labels: ubuntu-latest (jobs in the paddock-ci image) and macos-latest (a host runner).
+# Debrief's daily run (ADR 0014, imported from decryp7/debrief's build.yml). Its checks and tests are a leg of ci.yml, like those of every app
+# (apps/debrief/paddock.ci.json; roadmap 2043): a landing that reaches Debrief runs them, and the nightly does. Here stands what no landing waits
+# for, always the whole of it:
+#   rust-test    the whole suite once more on Linux, with the app's own numbers of threads (the nightly uses the tests' own), then the look for
+#                folders left behind, and the memory budget of a release build;
+#   plugin-sdk   five new plugin projects are built, one is tested, packed and signed.
+# A fault here holds no landing; `./dev ci fix-items --weekly` lists it.
 
 name: debrief
 # A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
 run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
 on:
-  push:
-    branches: [main]
-  # Nightly on the default branch (main). Scheduled runs start at night local time (UTC+8). The
-  # Windows legs start after the Proxmox backup window (00:00 to 04:00 local) and are staggered; see docs/ci-schedules.md.
-  # Weekly, Sunday 08:03 UTC+8 (user decision 193, 2026-11-30, ER-33; again under decision 892 of 2026-12-22, which replaced the nightly run of decision
-  # 431): the one scheduled FULL run of Debrief, whatever docs/ci-active-apps.toml says (a scheduled run of an app's own workflow plans the app,
-  # active_apps::own_full_run). It starts after the Proxmox window and its 05:00 Windows margin, and clear of the nightly's start; it still
-  # yields to a landing. There is no daily run that ends with only its plan job green (runs 9525 and 9548 did, and hid 201 broken WebKit tests since
-  # 2026-11-26). While Debrief is active a push to main that reaches it runs this workflow too; the weekly run is its safety net.
+  # Every day at 08:03 UTC+8, clear of the nightly's start; it gives way to a landing (docs/ci-schedules.md). On a day other than Sunday it ends at
+  # once while Debrief is not in docs/ci-active-apps.toml, and says so. On Sundays it never asks that list: an app that waits is tested once a week.
   schedule:
-    - cron: "3 0 * * 0" # Sunday 08:03 UTC+8, Windows leg
+    - cron: "3 0 * * *" # 08:03 UTC+8
   workflow_dispatch:
     inputs:
-      bundles:
-        description: "Full run, the scope of a push to main. It builds no installer: Debrief has none until its GPUI version (roadmap 1706)"
-        type: boolean
-        default: false
-      since_run:
-        description: "Rerun only what failed in this finished debrief.yml run (its API id, as ./dev ci dispatch and ./dev wait --ci-run print it; not its run number): the failed jobs, and inside rust tests only the failed nextest tests (./dev plan --ci --app debrief; ER-10). A full run's failures need bundles: true too. A full run before landing catches the rest."
-        required: false
-        default: ""
       dispatch_id:
         description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
         required: false
@@ -53,12 +30,8 @@ env:
   # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
   DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   CARGO_TERM_COLOR: always
-  # Line tables only (file:line in backtraces, no variable info): smaller debug builds and caches and much less
-  # memory when linking the test binaries. The test profile inherits this from dev.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
-# A newer push or dispatch on the same branch supersedes the run still going.
-# The event is part of the group, so a push to main never cancels the nightly or a manual run of main.
+# A newer run by hand on the same branch supersedes the one still going; the event is part of the group, so it never cancels the daily one.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
@@ -72,8 +45,8 @@ jobs:
   # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
   run-page:
     name: run page
-    needs: [plan, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, nightly-mark]
-    if: ${{ always() && ((needs.plan.outputs.rerun_jobs || '["run-page"]') != '[]' || needs.plan.result != 'success') }}
+    needs: [plan, rust-test, plugin-sdk, nightly-mark]
+    if: always()
     permissions:
       contents: read
       actions: read
@@ -81,10 +54,8 @@ jobs:
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
-  # Decides whether this run is needed at all:
-  # the change does not reach Debrief (./dev plan, the same plan as ci.yml);
-  # a nightly run is skipped while main is unchanged since the last green one.
-  # And whether it is a full run (`full`): main, the weekly run and `bundles: true`.
+  # Whether this run is needed: not while main is unchanged since the last green one, not while a landing is in CI, and not on a day that
+  # isn't Debrief's (`day`). A run by hand always runs.
   plan:
     name: plan
     permissions:
@@ -92,29 +63,16 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     defaults:
       run:
         working-directory: .
     outputs:
       run: ${{ steps.plan.outputs.run }}
-      # A rerun of a run's failures (the since_run input; tools/paddock-dev/src/plan_since.rs): the jobs that rerun (empty
-      # otherwise; each job's `if` reads an empty list as its own name) and the nextest filter of a rust tests job narrowed to its
-      # failed tests.
-      rerun_jobs: ${{ steps.plan.outputs.rerun_jobs }}
-      rust_test_filter: ${{ steps.plan.outputs.rust_test_filter }}
-      rust_test_macos_filter: ${{ steps.plan.outputs.rust_test_macos_filter }}
-      # OS-scoped tests (apps/debrief/paddock.ci.json `hostTests`, ./dev plan --ci --app debrief): the packages the macOS tests job builds
-      # and tests, those with OS-specific code; Linux tests every crate. Empty: every crate (and in a rerun, the failed tests name themselves).
-      host_packages_macos: ${{ steps.plan.outputs.host_packages_macos }}
-      host_filter_macos: ${{ steps.plan.outputs.host_filter_macos }}
-      full: ${{ github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (inputs.bundles == true || github.event.inputs.bundles == 'true')) }}
     steps:
-      # The whole history: the plan's base can be any older commit.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          fetch-depth: 0
       # ./dev's own binary first (ADR 0115): the restore runs before the first ./dev call so the tool is not built from source.
       - uses: ./.gitea/actions/dev-tool-cache
         env:
@@ -137,51 +95,36 @@ jobs:
           matched: ${{ steps.green.outputs.cache-matched-key }}
           saved: n/a
 
-      # A scheduled run ends early while a landing's dispatch run is queued or running (ADR 0093 amendment 2026-11-12), and then runs on the
-      # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (looked at only when the cron fires, so two weeks at most; weekly again under decision 892 of 2026-12-22; it was nightly, 36 h, under decision 431). It does not end for an
-      # inactive Debrief (user decision 193): the weekly run is what measures an inactive app.
+      # Sunday's run tests Debrief also while it waits, so nothing goes untested unseen (user decision 193). The day is asked here and not by
+      # two cron lines: Gitea leaves `github.event.schedule` empty (go-gitea/gitea issue 35452, read on 1 January 2027).
+      - name: Whose day it is
+        id: day
+        if: github.event_name == 'schedule'
+        shell: bash
+        run: |
+          day=$(date -u +%u)
+          if [ "$day" = 7 ]; then echo "app=" >> "$GITHUB_OUTPUT"; else echo "app=debrief" >> "$GITHUB_OUTPUT"; fi
+
+      # A scheduled run ends early while a landing is in CI (ADR 0093 amendment 2026-11-12): never twice in a row, nor past 36 h since its last
+      # measured run.
       - id: landing
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: debrief.yml
-          max-gap-hours: "192"
+          app: ${{ steps.day.outputs.app }}
+          max-gap-hours: "36"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
-
-      # ER-49, test a commit once: a push to main of a commit that a complete green run of this workflow already tested (the landing's
-      # dispatch, when main fast-forwards to its head) ends early. Only a full green run with no FLAKY test counts (tag.yml's verdict
-      # reader needs one); anything unreadable runs the commit (./dev ci reuse fails open).
-      - name: Reuse a full green run of this commit
-        id: reuse
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        shell: bash
-        env:
-          PLAN_TOKEN: ${{ github.token }}
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        run: ./dev ci reuse --workflow debrief.yml
 
       - name: Decide
         id: plan
         shell: bash
         env:
-          REUSE: ${{ steps.reuse.outputs.reuse }}
           EVENT: ${{ github.event_name }}
           SHA: ${{ github.sha }}
           GREEN: ${{ steps.green.outputs.cache-hit }}
           LANDING_SKIP: ${{ steps.landing.outputs.skip }}
-          PLAN_TOKEN: ${{ github.token }}
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          # The rerun reads the earlier run's jobs and logs through the API; PLAN_FULL says whether this rerun is full.
-          PLAN_SINCE_RUN: ${{ github.event.inputs.since_run }}
-          PLAN_FULL: ${{ github.event.inputs.bundles }}
-          # The `full` output's expression, copied (tools/paddock-dev/tests/it/tree.rs keeps them equal): the mode line below lets a
-          # later rerun of this run's failures tell whether it was full (plan_since::read_full). It is the scope only; `plan verdict:`
-          # at the end says whether the run was complete.
-          PLAN_MODE_FULL: ${{ github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (inputs.bundles == true || github.event.inputs.bundles == 'true')) }}
         run: |
-          run=$(./dev plan --ci --app debrief)
-          # Only the affected tests (the graph planner's `partial`): never a full run; the mode line says so (P2-4).
-          if grep -q '^partial=true$' "$GITHUB_OUTPUT"; then PLAN_MODE_FULL=false; fi
-          echo "plan mode: full=$PLAN_MODE_FULL"
+          run=true
           if [ "$EVENT" = schedule ] && [ "$GREEN" = true ]; then
             run=false
             echo "::notice::main has not changed since the last green run ($SHA); skipping."
@@ -189,106 +132,25 @@ jobs:
           if [ "$EVENT" = schedule ] && [ "$LANDING_SKIP" = true ]; then
             run=false
           fi
-          if [ "$REUSE" = true ]; then
-            run=false
-            echo "::notice::a full green run already tested this commit; this run reuses it."
-          fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
-          # The scope this run declares, printed after every decision above (ADR 0113): what the run did against what a push to main
-          # does, which `./dev ci verdict` compares. A run skipped for a landing, an unchanged main, a tagged commit or a reuse ran
-          # nothing (run=false); a since_run dispatch is a rerun; a run that is not full tests one engine, a full run both.
-          # OS-scoped tests (hostTests): this run's macOS tests covered only the packages with OS-specific code when the plan named some;
-          # a tag then cannot rest on it (`ci verdict --tag`).
-          os_scoped=false
-          if [ -n "$(sed -n 's/^host_packages_macos=//p' "$GITHUB_OUTPUT")" ]; then os_scoped=true; fi
-          ./dev ci scope --workflow debrief.yml --app debrief --full "$PLAN_MODE_FULL" --run "$run" --since-run "$PLAN_SINCE_RUN" --os-scoped "$os_scoped"
-
-  # The checks run as parallel jobs. Each Rust job ends with sccache-stats (the hit rate in its log).
-
-  rust-lint:
-    name: rust format + clippy
-    needs: [plan]
-    if: needs.plan.outputs.run == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["rust-lint"]'), 'rust-lint')
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    env:
-      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential.
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      - uses: ./.gitea/actions/setup-rust
-        with:
-          components: clippy rustfmt
-          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
-          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
-
-      # Cheap and first: a formatting slip fails in seconds.
-      - name: Format
-        run: ../../dev ci step --name "Format" --kind check -- cargo fmt --all --check
-
-      # ADR 0060 3.2, C13: the workspace lint tables, the opt-in of every member not on the adoption list (docs/gates.toml
-      # [[ratchet]] C13 debrief: the list only shrinks) and the clippy.toml paths. Run from the repository root: the check
-      # reads the preset in lint/ and the register in docs/.
-      - name: Lint preset (C13)
-        working-directory: .
-        run: node conformance/bin/paddock-conformance.mjs --app debrief --root apps/debrief --only C13 --paddock .
-
-      # The store crates link the official prebuilt libduckdb (ADR 0014): the image's when it has the pinned version, else
-      # the pinned, SHA-256-checked download (every job that builds the workspace links it).
-      - name: libduckdb
-        run: bash scripts/ci/libduckdb-env.sh
-
-      - name: Clippy (workspace)
-        run: ../../dev ci step --name "Clippy (workspace)" --kind check -- cargo clippy --workspace --all-targets -- -D warnings
-
-      # The tests' dependencies switch features on for everything, so Clippy and nextest never build what ships.
-      # One command for each program: cargo adds up the features of all packages in one command.
-      - name: Programs without the tests' dependencies
-        run: |
-          ../../dev ci step --name "debrief-app alone" --kind check -- cargo check --locked --lib --bins -p debrief-app
-          ../../dev ci step --name "debrief-cli alone" --kind check -- cargo check --locked --lib --bins -p debrief-cli
-          ../../dev ci step --name "debrief-agent alone" --kind check -- cargo check --locked --lib --bins -p debrief-agent
-          ../../dev ci step --name "debrief-collect alone" --kind check -- cargo check --locked --lib --bins -p debrief-collect
-          ../../dev ci step --name "debrief-monitor alone" --kind check -- cargo check --locked --lib --bins -p debrief-monitor
-          ../../dev ci step --name "debrief-plugins alone" --kind check -- cargo check --locked --bins -p debrief-plugins
-          ../../dev ci step --name "debrief-store-worker alone" --kind check -- cargo check --locked --lib --bins -p debrief-store-worker
-
-      - uses: ./.gitea/actions/sccache-stats
-        if: always()
-
-      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
-      - uses: ./.gitea/actions/job-record
-        if: always()
-        with:
-          job-name: rust format + clippy
-          status: ${{ cancelled() && 'cancelled' || job.status }}
-          steps: ${{ toJSON(steps) }}
+          # What this run covers, after every decision above (ADR 0113). `./dev ci fix-items --weekly` reads it: without this line each daily
+          # run would be "not measured".
+          ./dev ci scope --workflow debrief.yml --app debrief --full true --run "$run"
 
   rust-test:
     name: rust tests
     needs: [plan]
-    if: needs.plan.outputs.run == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["rust-test"]'), 'rust-test')
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     env:
-      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential.
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      # The nightly runs the store tests at the app's own thread counts (debrief-store-duck tests/common::test_options).
-      DEBRIEF_TEST_APP_BUDGETS: ${{ github.event_name == 'schedule' && '1' || '0' }}
-      # A missing test browser fails the real-browser tests instead of skipping them.
+      # The store tests run at the app's own thread counts (debrief-store-duck tests/common::test_options), also by hand: a fault of these numbers
+      # shows only here.
+      DEBRIEF_TEST_APP_BUDGETS: "1"
+      # As in the job `app` of ci.yml, which says why.
       DEBRIEF_REQUIRE_TEST_BROWSER: "1"
-      # A missing libduckdb fails the real store worker test instead of leaving it not measured (a developer machine's `./dev debrief test-setup`
-      # makes the worker and the library; CI's libduckdb step and the test's own build make them here).
       DEBRIEF_REQUIRE_STORE_WORKER: "1"
-      # Chromium refuses to run as root, which the job's container is: the explicit root-only opt-in to start without the
-      # sandbox (a user's browser keeps it). The window needs a display: the Tests step runs on a virtual one.
       DEBRIEF_BROWSER_NO_SANDBOX: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -299,7 +161,10 @@ jobs:
       # and the leak check never touch a folder other runs use. The socket folder goes with the job's last step.
       - uses: ./.gitea/actions/job-tmpdir
 
+      # The only step that has the key for the finished ./dev: what follows runs tests and foreign build scripts.
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
@@ -310,45 +175,30 @@ jobs:
       - uses: ./.gitea/actions/host-tools
 
       - name: libduckdb
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: bash scripts/ci/libduckdb-env.sh
 
-      # The pinned Chrome for Testing build (the one the app may download, runtime.rs), never an installed browser (Paddock
-      # rule 7): the image's (CHROMIUM_TEST_PATH) when it is Debrief's pin, else the pin, installed into the job's temp.
-      - name: Pinned test browser
-        run: |
-          # `[&]` and the quoted case pattern below keep this file free of YAML-anchor look-alikes, so the planner can split it
-          # into jobs (a since_run rerun reads the job names from it; tools/paddock-dev/tests/it/tree.rs checks it).
-          want=$(sed -n 's/.*PINNED_VERSION: [&]str = "\([^"]*\)".*/\1/p' app/src-tauri/src/browser/runtime.rs)
-          # probe-quiet: a browser that does not run answers empty, which is not the pinned version: the pin is installed next, with a notice
-          have=$("${CHROMIUM_TEST_PATH:-/nonexistent}" --version 2>/dev/null | awk '{ print $NF }' || true)
-          if [ -n "$want" ] && [ "$have" = "$want" ]; then
-            echo "Chrome for Testing $have from the CI image: $CHROMIUM_TEST_PATH"
-            exit 0
-          fi
-          echo "::notice::the CI image has Chrome for Testing ${have:-none}, Debrief pins ${want:-?}: installing the pin."
-          out=$(node ../../conformance/ci/install-test-browser.mjs --rust-source app/src-tauri/src/browser/runtime.rs \
-            --dir "$RUNNER_TEMP/debrief-test-browser" --env-prefix DEBRIEF)
-          printf '%s\n' "$out"
-          case "$out" in *"CHROMIUM_TEST_PATH="*) ;; *) echo "::error::the test browser installer printed no CHROMIUM_TEST_PATH"; exit 1 ;; esac
+      # The image's browser, if it is the build that Debrief pins.
+      - name: The tests' browser
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: node ../../conformance/ci/install-test-browser.mjs --installed "${CHROMIUM_TEST_PATH:-}" --rust-source app/src-tauri/src/browser/runtime.rs
 
       - name: Temp folders before the tests
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --shared --snapshot "$RUNNER_TEMP/temp-leaks.json"
 
       # nextest runs every test in its own process, in parallel across crates, and reports every failure;
       # .config/nextest.toml serialises the tests that time real child processes. The ci profile never retries (a flaky
       # test is fixed, not retried), stops a test after its time budget and writes a JUnit report.
       # xvfb-run: a virtual display (no screen, no desktop) for the real-browser tests' windows.
-      # A since_run rerun narrowed to the failed tests passes their nextest filter (the plan job's rust_test_filter).
+      # Without root's right to pass over file rights: four tests need a folder that refuses them.
       - name: Tests (workspace)
         env:
-          RERUN_FILTER: ${{ needs.plan.outputs.rust_test_filter }}
-        run: |
-          # Each failed test the rerun names must still select a test (./dev ci rerun-check): a renamed one fails here, never a warning.
-          if [ -n "$RERUN_FILTER" ]; then
-            ../../dev ci step --name "Tests, the list of a rerun" --kind compile -- cargo nextest list --workspace -E "$RERUN_FILTER" --message-format json > "$RUNNER_TEMP/rerun-listed.json" || { echo "::error::rerun-check: cargo nextest list failed. Next: read the build error above"; exit 1; }
-            "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci rerun-check --filter "$RERUN_FILTER" --listed "$RUNNER_TEMP/rerun-listed.json" || exit 1
-          fi
-          ../../dev ci step --name "Tests (workspace)" --kind test -- xvfb-run -a cargo nextest run --workspace --profile ci ${RERUN_FILTER:+-E "$RERUN_FILTER"}
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: ../../dev ci step --name "Tests (workspace)" --kind test --obey-file-rights -- xvfb-run -a cargo nextest run --workspace --profile ci
 
       - name: Test report (JUnit)
         if: always()
@@ -362,6 +212,8 @@ jobs:
       # Tests clean up after themselves (docs/testing/temp-leaks.md): a debrief-* / imt-* folder left behind fails the job.
       - name: No temp folders left behind
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --shared --check "$RUNNER_TEMP/temp-leaks.json"
 
       # The analyses' memory budget (ADR 0014) is the shipped worker's: measured on a release build, Linux only
@@ -372,7 +224,9 @@ jobs:
       # or not measured (6): `./dev ci nextest-exit` turns nextest's exit code into that, so the step has no `continue-on-error` (rule
       # 113, user decision 288). D-0 fixes the catalogue's memory and makes it a gate.
       - name: Memory budget
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.rust_test_filter == '' }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           code=0
           ../../dev ci step --name "Memory budget" --kind test -- cargo nextest run --profile bench --release -p debrief-store-duck --test analysis_memory --no-capture || code=$?
@@ -394,160 +248,25 @@ jobs:
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 
-  # The same tests on the macOS host runner: the contained-plugin sandbox (sandbox-exec profiles, the private socket,
-  # symlinked temp paths) and other platform code only run here; a macOS-only bug once passed the Linux-only suite.
-  # Host mode: the checkout moves to a fixed path (stable-workspace, so sccache hits the workspace crates too) and builds into
-  # a kept folder outside it (the build-folder action); libduckdb as on Linux, through DYLD_LIBRARY_PATH (set in
-  # GITHUB_ENV, never under `nice`/`env`, which macOS's SIP would strip it from).
-  rust-test-macos:
-    name: rust tests (macOS)
-    needs: [plan]
-    if: needs.plan.outputs.run == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["rust-test-macos"]'), 'rust-test-macos')
-    runs-on: macos-latest
-    env:
-      # Read credential for ./dev's prebuilt download (ADR 0022 R0b).
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      # As in rust-test: a missing libduckdb fails the real store worker test instead of leaving it not measured.
-      DEBRIEF_REQUIRE_STORE_WORKER: "1"
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
-        working-directory: apps/debrief
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
-      - uses: ./.gitea/actions/build-jobs
-
-      # A slot of the host (job isolation; after Git bash on Windows), before every kept folder.
-      - uses: ./.gitea/actions/job-isolation
-
-      - uses: ./.gitea/actions/stable-workspace
-        with:
-          name: debrief-${{ github.job }}-${{ runner.os }}
-
-      - uses: ./.gitea/actions/setup-rust
-        with:
-          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
-          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
-
-      - uses: ./.gitea/actions/host-tools
-
-      # The build folder outside the checkout, as cargo configuration (the shared build-folder action).
-      - uses: ./.gitea/actions/build-folder
-        with:
-          workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
-          name: debrief-${{ github.job }}
-
-      - name: The test browser's folder
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
-        run: |
-          # Outside the checkout, which stable-workspace moves: the job slot's kept folder (the installer stamps the pinned
-          # version in it).
-          dir="$(bash ../../dev ci isolation path browser debrief)"
-          echo "DEBRIEF_TEST_BROWSER_DIR=$dir" >> "$GITHUB_ENV"
-
-      - name: libduckdb
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
-        run: bash scripts/ci/libduckdb-env.sh
-
-      # The pinned Chrome for Testing (runtime.rs), never the host's installed Chrome (Paddock rule 7); kept on the host and
-      # downloaded once per pin. Sets CHROMIUM_TEST_PATH and DEBRIEF_REQUIRE_TEST_BROWSER=1.
-      - uses: ./.gitea/actions/install-test-browser
-        with:
-          rust-source: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app/src-tauri/src/browser/runtime.rs
-          env-prefix: DEBRIEF
-          dir: ${{ env.DEBRIEF_TEST_BROWSER_DIR }}
-
-      - name: Temp folders before the tests
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
-        run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --snapshot "$RUNNER_TEMP/temp-leaks.json"
-
-      # A since_run rerun narrowed to the failed tests passes their nextest filter (the plan job's rust_test_macos_filter).
-      - name: Tests (workspace)
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
-        env:
-          RERUN_FILTER: ${{ needs.plan.outputs.rust_test_macos_filter }}
-          HOST_PACKAGES: ${{ needs.plan.outputs.host_packages_macos }}
-          HOST_FILTER: ${{ needs.plan.outputs.host_filter_macos }}
-        run: |
-          # A rerun names its failed tests; otherwise only the packages with OS-specific code are built and tested here (hostTests).
-          sel=(--workspace); filter=()
-          if [ -n "$RERUN_FILTER" ]; then
-            # Each failed test the rerun names must still select a test (./dev ci rerun-check): a renamed one fails here, never a warning.
-            ../../dev ci step --name "Tests, the list of a rerun" --kind compile -- cargo nextest list "${sel[@]}" -E "$RERUN_FILTER" --message-format json > "$RUNNER_TEMP/rerun-listed.json" || { echo "::error::rerun-check: cargo nextest list failed. Next: read the build error above"; exit 1; }
-            "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci rerun-check --filter "$RERUN_FILTER" --listed "$RUNNER_TEMP/rerun-listed.json" || exit 1
-            filter=(-E "$RERUN_FILTER")
-          else
-            if [ -n "$HOST_PACKAGES" ]; then echo "::notice::only the packages with OS-specific code are tested on this runner (hostTests): $HOST_PACKAGES"; sel=(); for p in $HOST_PACKAGES; do sel+=(-p "$p"); done; fi
-            if [ -n "$HOST_FILTER" ]; then filter=(-E "$HOST_FILTER"); fi
-          fi
-          # The real-browser tests (chromium-driver's and the app's) open windows: launch.rs has no headless mode. The CI Mac is a computer
-          # that somebody works on, and its screen shows them (ER-14). So they run on Linux only (`rust tests`, under xvfb-run).
-          no_window='not test(/(^|::)real_browser::/)'
-          if [ ${#filter[@]} -gt 0 ]; then filter=(-E "(${filter[1]}) & $no_window"); else filter=(-E "$no_window"); fi
-          echo "::notice::not run on this runner (they open windows): the real_browser:: tests of every package"
-          ../../dev ci step --name "Tests (workspace)" --kind test -- cargo nextest run "${sel[@]}" --profile ci "${filter[@]}"
-
-      - name: No temp folders left behind
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
-        run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --check "$RUNNER_TEMP/temp-leaks.json"
-
-      # As in rust-lint, for the code that only macOS builds.
-      - name: Programs without the tests' dependencies
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
-        run: |
-          ../../dev ci step --name "debrief-app alone" --kind check -- cargo check --locked --lib --bins -p debrief-app
-          ../../dev ci step --name "debrief-cli alone" --kind check -- cargo check --locked --lib --bins -p debrief-cli
-          ../../dev ci step --name "debrief-agent alone" --kind check -- cargo check --locked --lib --bins -p debrief-agent
-          ../../dev ci step --name "debrief-collect alone" --kind check -- cargo check --locked --lib --bins -p debrief-collect
-          ../../dev ci step --name "debrief-monitor alone" --kind check -- cargo check --locked --lib --bins -p debrief-monitor
-          ../../dev ci step --name "debrief-plugins alone" --kind check -- cargo check --locked --bins -p debrief-plugins
-          ../../dev ci step --name "debrief-store-worker alone" --kind check -- cargo check --locked --lib --bins -p debrief-store-worker
-
-      - uses: ./.gitea/actions/sccache-stats
-        if: always()
-
-      # The slot goes back last, after everything that uses its folders and its sccache port.
-      - uses: ./.gitea/actions/job-isolation
-        if: always()
-        with:
-          mode: release
-
-      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
-      - uses: ./.gitea/actions/job-record
-        if: always()
-        with:
-          job-name: rust tests (macOS)
-          status: ${{ cancelled() && 'cancelled' || job.status }}
-          steps: ${{ toJSON(steps) }}
-
   # The plugin SDK as an author uses it: a project of every kind from `cargo debrief-plugin new` builds, and one of them
   # passes `cargo debrief-plugin test` (conformance in the sandbox, then its own tests). The examples themselves are
-  # workspace members and run in `rust tests`.
+  # workspace members and run with its tests.
   plugin-sdk:
     name: plugin SDK templates
     needs: [plan]
-    if: needs.plan.outputs.run == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["plugin-sdk"]'), 'plugin-sdk')
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    env:
-      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential.
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
+      # The only step that has the key for the finished ./dev: what follows runs tests and foreign build scripts.
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
@@ -559,14 +278,20 @@ jobs:
       # .cargo/config.toml: the registry that the shared crates name in `publish` (paddock-proc, reached through debrief-ipc)
       # is declared here as well, or cargo cannot even parse their manifests.
       - name: One build folder for the new projects
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           mkdir -p /tmp/plugins/.cargo
           printf "[build]\ntarget-dir = '/tmp/debrief-sdk-target'\n\n[registries.decryp7]\nindex = \"sparse+https://dev.decryptology.net/api/packages/decryp7/cargo/\"\n" > /tmp/plugins/.cargo/config.toml
 
       - name: Install cargo debrief-plugin
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ../../dev ci step --name "Install cargo debrief-plugin" --kind compile -- cargo install --path crates/cargo-debrief-plugin --locked --debug --target-dir /tmp/debrief-sdk-target
 
       - name: New projects of every kind build
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           set -e
           for kind in importer transform tool collector annotator; do
@@ -575,6 +300,8 @@ jobs:
           done
 
       - name: A new importer passes cargo debrief-plugin test, packages and signs
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           # `./dev` needs the checkout as its folder; env gives each command the new project's.
           ../../dev ci step --name "The new importer: test" --kind test -- env -C /tmp/plugins/my-importer cargo debrief-plugin test
@@ -593,102 +320,16 @@ jobs:
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 
-  licences:
-    name: licences, notices + commits
-    needs: [plan]
-    if: needs.plan.outputs.run == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["licences"]'), 'licences')
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          # Full history so pull requests can check every commit message.
-          fetch-depth: 0
-          persist-credentials: false
-
-      # build-jobs logs the host's load (`./dev ci build-jobs`); a tag's tools below may compile.
-      - uses: ./.gitea/actions/build-jobs
-        env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-
-      # cargo-deny comes with the image; cargo-about does not. Pinned: the committed notices are its output, and a new
-      # release can find more licence texts (0.9.3 found five more than 0.9.2 on 2026-10-28); bump it together with
-      # scripts/notices/generate.sh's output.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: cargo-about@0.9.2
-
-      # cargo about reads every crate's licence from its sources and cargo deny clones the advisory database: without a
-      # cache both download everything on every run. The image's CARGO_HOME is /usr/local/cargo. Saved on every run (a
-      # new key each time), so the advisory database stays fresh.
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        id: cache2
-        with:
-          path: |
-            /usr/local/cargo/registry/index
-            /usr/local/cargo/registry/cache
-            /usr/local/cargo/advisory-dbs
-          key: debrief-licences-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}
-          restore-keys: debrief-licences-${{ runner.os }}-
-      - uses: ./.gitea/actions/cache-report
-        if: always() && steps.cache2.outcome != 'skipped'
-        with:
-          name: debrief-licences
-          key: debrief-licences-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}
-          hit: ${{ steps.cache2.outputs.cache-hit }}
-          matched: ${{ steps.cache2.outputs.cache-matched-key }}
-          saved: n/a
-
-      # The binary, not the Docker-based action: no image to pull on every run. Every workspace crate, not just
-      # the root package.
-      - name: Licences, advisories and sources
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ../../dev ci step --name "Licences, advisories and sources" --kind check -- cargo deny --all-features --workspace check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
-
-      - name: Third-party notices are up to date
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: |
-          node --test scripts/ci/check-temp-leaks.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/libduckdb-env.test.mjs
-          node scripts/ci/scan-fixtures.mjs
-          cd ../.. && scripts/notices.sh debrief --check
-
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        id: cache3
-        if: always()
-        with:
-          path: |
-            /usr/local/cargo/registry/index
-            /usr/local/cargo/registry/cache
-            /usr/local/cargo/advisory-dbs
-          key: debrief-licences-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}-${{ github.run_id }}
-      - uses: ./.gitea/actions/cache-report
-        if: always() && steps.cache3.outcome != 'skipped'
-        with:
-          name: debrief-licences
-          key: debrief-licences-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}-${{ github.run_id }}
-          save-outcome: ${{ steps.cache3.outcome }}
-
-      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
-      - uses: ./.gitea/actions/job-record
-        if: always()
-        with:
-          job-name: licences, notices + commits
-          status: ${{ cancelled() && 'cancelled' || job.status }}
-          steps: ${{ toJSON(steps) }}
-
   # Records a fully green scheduled run for this commit; `plan` skips the next scheduled run while main is unchanged.
-  # Never runs when anything failed, so a red commit is retried every night.
+  # Never runs when anything failed, so a red commit is tried again the next day.
   # A run the plan skipped (main unchanged, or a landing in CI) measured nothing and is never marked.
   nightly-mark:
     name: nightly-mark
-    needs: [plan, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences]
-    if: github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.rust-lint.result == 'success' && needs.rust-test.result == 'success' && needs.rust-test-macos.result == 'success' && needs.plugin-sdk.result == 'success' && needs.licences.result == 'success'
+    needs: [plan, rust-test, plugin-sdk]
+    if: github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.rust-test.result == 'success' && needs.plugin-sdk.result == 'success'
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     defaults:
       run:
         working-directory: .

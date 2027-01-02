@@ -129,6 +129,7 @@ pub struct Table<R: Rows> {
     ranges: bool,
     follows: bool,
     following: bool,
+    holds: bool,
     scroll: Scroll,
     /// It can be wider than its view.
     sideways: bool,
@@ -201,6 +202,7 @@ impl<R: Rows> Table<R> {
             ranges: false,
             follows: false,
             following: false,
+            holds: false,
             scroll: Scroll::new(1.0),
             sideways: false,
             across: Scroll {
@@ -227,6 +229,14 @@ impl<R: Rows> Table<R> {
     /// The view stays at the last row while new ones come, until the person scrolls away from it.
     pub fn follow(mut self) -> Self {
         (self.follows, self.following) = (true, true);
+        self
+    }
+
+    /// The rows in view stay where they are when others come or go above them. For rows that keep their order, such as the lines of a log: in
+    /// a list that sorts itself again the view would run after one row. At the top new rows come into view, unless the table follows its
+    /// last row.
+    pub fn hold(mut self) -> Self {
+        self.holds = true;
         self
     }
 
@@ -270,9 +280,11 @@ impl<R: Rows> Table<R> {
         &self.rows
     }
 
-    /// Changes the rows. A view that follows goes to the last one, any other stays where it is.
+    /// Changes the rows. A view that follows goes to the last one, one that holds keeps its rows, any other keeps its distance from the top.
     pub fn change<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut R) -> T) -> T {
+        let held = self.held();
         let result = f(&mut self.rows);
+        self.keep(&held);
         self.settle();
         cx.notify();
         result
@@ -326,6 +338,25 @@ impl<R: Rows> Table<R> {
 
     fn row_pixels(&self, cx: &App) -> Pixels {
         self.row.unwrap_or(Theme::get(cx).density.row_height)
+    }
+
+    /// The rows in view that are to stay there, with their places.
+    fn held(&self) -> Vec<(u64, R::Key)> {
+        let at_top = self.scroll.top == 0.0 && !self.follows;
+        if !self.holds || self.following || at_top {
+            return Vec::new();
+        }
+        self.scroll
+            .visible()
+            .filter_map(|place| Some((place, self.rows.key(place)?)))
+            .collect()
+    }
+
+    /// Moves the view with the first of these rows that is still there.
+    fn keep(&mut self, held: &[(u64, R::Key)]) {
+        if let Some((before, now)) = held.iter().find_map(|(before, key)| Some((*before, self.rows.place(key)?))) {
+            self.scroll.top += (now as f64 - before as f64) * self.scroll.row;
+        }
     }
 
     /// After the rows or the view changed.

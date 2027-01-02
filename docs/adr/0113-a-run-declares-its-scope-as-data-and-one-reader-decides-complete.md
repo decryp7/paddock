@@ -1,6 +1,7 @@
 # 113. A run declares its scope as data; one reader decides "complete"
 
 - Status: Accepted 2026-11-21 (the user, through the coordinator). ER-21, ER-33, ER-15, ER-41, ER-49.
+- Amendment 2027-01-01 (Proposed, roadmap 2074): on Windows the developer tool's tests without a sign of a system run only in the scheduled nightly; a full run before a tag names what it left out, and the check before the tag compares it: [amendments/0080-tools-system-free-tests-on-windows-only-at-night-2027-01-01.md](amendments/0080-tools-system-free-tests-on-windows-only-at-night-2027-01-01.md).
 - Date: 2026-11-21
 - Related: ER-15 (a tag counts only a complete CI run), ER-33 (a check counts only if it can see the thing), ER-37 (measure
   against common practice), ER-41 (a new gate starts report-only), ER-49 (test a commit once); ADR 0089 (typed outcomes: not
