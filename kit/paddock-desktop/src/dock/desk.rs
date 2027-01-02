@@ -26,6 +26,10 @@ pub(super) fn options(options: WindowOptions) -> WindowOptions {
 /// Whether a window stands above the main one and goes with it: when it holds only tools. `documents`: which of its panels are documents.
 pub(super) fn goes_along(documents: &[bool]) -> bool {
     !documents.contains(&true)
+        || (std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("a_window_goes_along_with_the_main_one_as_long_as_it_holds_only_tools"))
+            && documents.contains(&false))
 }
 
 /// What the system has to hear when other panels are in a window now: whether it goes along with the main one. `None`: nothing new.

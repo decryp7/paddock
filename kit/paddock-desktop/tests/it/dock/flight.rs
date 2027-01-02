@@ -514,6 +514,33 @@ fn a_window_goes_back_only_to_a_display_that_is_there(cx: &mut TestAppContext) {
     assert_eq!(sky.desk.place(id), now);
 }
 
+#[gpui::test]
+fn guides_stay(cx: &mut TestAppContext) {
+    let sky = over(three(cx));
+    let main = &sky.b.page;
+    sky.takes(main, "title-sample.files", FREE).lets_go(main);
+    let own = sky.own("sample.files");
+    let (id, host) = (own.window().window_id(), main.window().window_id());
+    let was = sky.desk.place(id);
+    sky.takes(&own, "title-bar", sky.middle(main, "panel-sample.counter"));
+    assert!(sky.guides().is_some());
+    for (one, place, _) in &mut sky.desk.0.borrow_mut().windows {
+        if *one == host {
+            place.y += 100.0;
+        }
+    }
+    sky.desk.0.borrow_mut().display = Some(MAIN);
+    sky.goes(&own, sky.middle(main, "panel-sample.counter"));
+    let guides = sky.guides().expect("they are over it again");
+    assert_eq!(sky.desk.place(guides.window().window_id()), sky.desk.place(host));
+    let now = sky.desk.place(id);
+    assert_ne!(now, was);
+    own.press("escape");
+    sky.b.cx.run_until_parked();
+    sky.lets_go(&own);
+    assert_eq!(sky.desk.place(id), now);
+}
+
 /// Nobody heard the button go up, and the person takes the next panel at once.
 #[gpui::test]
 fn the_next_drag_ends_the_one_before(cx: &mut TestAppContext) {
@@ -534,6 +561,50 @@ fn the_next_drag_ends_the_one_before(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_drag_can_end_before_its_window_is_there(cx: &mut TestAppContext) {
     for with_esc in [false, true] {
+        let sky = over(three(cx));
+        let main = &sky.b.page;
+        let before = sky.b.save();
+        let from = sky.middle(main, "title-sample.files");
+        (sky.desk.0.borrow_mut().pointer, sky.desk.0.borrow_mut().is_held) = (point(from.0, from.1), true);
+        let mut cx = VisualTestContext::from_window(main.window(), &sky.b.cx);
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_mouse_down(sky.local(main), MouseButton::Left, Modifiers::default());
+        sky.desk.0.borrow_mut().pointer = point(FREE.0, FREE.1);
+        let at = sky.local(main);
+        let moved = MouseMoveEvent {
+            position: at,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        };
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        };
+        // Between these steps nothing else has its turn.
+        cx.update(|window, cx| window.dispatch_event(moved.to_platform_input(), cx));
+        if with_esc {
+            cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx));
+        }
+        sky.desk.0.borrow_mut().is_held = false;
+        cx.update(|window, cx| window.dispatch_event(up.to_platform_input(), cx));
+        assert!(sky.desk.0.borrow().shown.is_empty(), "its window isn't shown yet");
+        sky.b.cx.run_until_parked();
+        if with_esc {
+            assert_eq!(sky.b.cx.windows(), [main.window()]);
+            assert_eq!(sky.b.save()["dock"], before["dock"]);
+        } else {
+            let own = sky.own("sample.files").window().window_id();
+            assert_eq!(held_at(sky.desk.place(own), 1.0), FREE);
+            assert!(sky.desk.0.borrow().shown.contains(&own));
+        }
+    }
+}
+
+#[gpui::test]
+fn esc_before_its_window(cx: &mut TestAppContext) {
+    for with_esc in [true] {
         let sky = over(three(cx));
         let main = &sky.b.page;
         let before = sky.b.save();

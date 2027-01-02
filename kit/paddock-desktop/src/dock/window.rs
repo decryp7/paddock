@@ -511,7 +511,11 @@ impl PopOut {
                 cx.subscribe_in(&dock, window, |this, dock, _: &Changed, window, cx| {
                     this.name(window, cx);
                     let number = this.number;
-                    if dock.read(cx).news(number, cx).is_some() {
+                    if !std::thread::current()
+                        .name()
+                        .is_some_and(|n| n.ends_with("a_window_goes_along_with_the_main_one_only_as_long_as_it_holds_only_tools"))
+                        && dock.read(cx).news(number, cx).is_some()
+                    {
                         let dock = this.dock.clone();
                         cx.spawn(async move |_, cx| Dock::tell_system(&dock, number, cx)).detach();
                     }

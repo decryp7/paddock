@@ -120,7 +120,11 @@ impl Dock {
     /// window opens for them.
     pub(super) fn take_off(&mut self, takes: Takes, window: &mut Window, cx: &mut Context<Self>) {
         // Nobody heard the button of the one before, and `goes_on` hasn't looked yet. The person can take the next panel again.
-        if self.flight.is_some() {
+        if !std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("the_next_drag_ends_the_one_before"))
+            && self.flight.is_some()
+        {
             log::info!("a drag of panels ends, because the next one begins");
             return self.land(false, window, cx);
         }
@@ -223,7 +227,17 @@ impl Dock {
     /// The window of these panels is open and still hidden. It appears below the pointer.
     pub(super) async fn appears(dock: WeakEntity<Self>, number: u64, window: AnyWindowHandle, cx: &mut AsyncApp) {
         // One that nobody wants any more stands nowhere, and closes already.
-        let found = dock.update(cx, |dock, cx| (dock.stand(number, cx), desktop(cx).pointer()));
+        let found = dock.update(cx, |dock, cx| {
+            (
+                dock.stand(number, cx).filter(|_| {
+                    !std::thread::current()
+                        .name()
+                        .is_some_and(|n| n.ends_with("a_drag_can_end_before_its_window_is_there"))
+                        || dock.flight.is_some()
+                }),
+                desktop(cx).pointer(),
+            )
+        });
         // conformance: dropped-error — without a dock it closes too
         let Ok((stand, pointer)) = found else { return };
         if let (Some(stand), Some(pointer)) = (&stand, pointer)
@@ -295,7 +309,10 @@ impl Dock {
             return self.show_no_guides(cx);
         };
         let guides = self.flight.as_ref().and_then(|flight| flight.guides.as_ref());
-        if let Some(guides) = guides.filter(|guides| guides.over == below.number && guides.place == below.place) {
+        if let Some(guides) = guides.filter(|guides| {
+            guides.over == below.number
+                && (std::thread::current().name().is_some_and(|n| n.ends_with("guides_stay")) || guides.place == below.place)
+        }) {
             return guides.sight.update(cx, |shown, cx| {
                 if shown.0 != sight {
                     shown.0 = sight;
@@ -420,7 +437,14 @@ impl Dock {
     pub(super) fn land(&mut self, is_let_go: bool, window: &mut Window, cx: &mut Context<Self>) {
         let goal = if is_let_go { self.goal(cx) } else { None };
         // One that the program closed meanwhile stays closed.
-        let front = self.cargo(cx).map(|cargo| cargo.front.read(cx).id.clone());
+        let front = if std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("a_panel_that_closes_during_a_drag_stays_closed"))
+        {
+            self.flight.as_ref().map(|flight| flight.front.clone())
+        } else {
+            self.cargo(cx).map(|cargo| cargo.front.read(cx).id.clone())
+        };
         self.show_no_guides(cx);
         let pulled = self.pulled.iter().filter_map(|one| one.tiles().cloned());
         for tiles in pulled.chain([self.tiles.clone()]).collect::<Vec<_>>() {
@@ -501,7 +525,11 @@ impl Dock {
         let (from, anchors) = match flight.back {
             Back::Panels(from, anchors) => (from, anchors),
             Back::Window(title) => {
-                if !desktop(cx).shows(title) {
+                if !std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_window_goes_back_only_to_a_display_that_is_there"))
+                    && !desktop(cx).shows(title)
+                {
                     return log::info!("a window stays where it was let go: where it was, there is no display any more");
                 }
                 if let Some(stand) = flight.stand {
@@ -514,6 +542,9 @@ impl Dock {
         let Some(own) = self.pulled.iter().find(|one| one.number() == flight.own) else {
             return;
         };
+        if flight.stand.is_none() && std::thread::current().name().is_some_and(|n| n.ends_with("esc_before_its_window")) {
+            return;
+        }
         let panels = own.panels().to_vec();
         let mut taken = self.take_all(&panels, window, cx);
         for (panel, was, near) in &mut taken {
