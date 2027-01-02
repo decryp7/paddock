@@ -103,18 +103,26 @@ fn only_what_is_new_is_counted_again() {
         drop(bars(&store, &q, most));
     }
     // Levels, logs and instances are known of what was counted.
-    let source = store.summary().unwrap().sources[0].id;
-    for other in [
-        Filter {
-            levels: vec![debrief_core::model::Level::Information],
-            ..q.clone()
-        },
-        Filter {
-            sources: vec![source],
-            ..q.clone()
-        },
-    ] {
-        assert!(sum(&bars(&store, &other, 50).rows[0].bars) > 0);
+    let summary = store.summary().unwrap();
+    let source = summary.sources[0].id;
+    let narrowed = [
+        (
+            Filter {
+                levels: vec![debrief_core::model::Level::Information],
+                ..q.clone()
+            },
+            summary.total,
+        ),
+        (
+            Filter {
+                sources: vec![source],
+                ..q.clone()
+            },
+            summary.sources[0].records,
+        ),
+    ];
+    for (other, events) in narrowed {
+        assert_eq!(sum(&bars(&store, &other, 50).rows[0].bars) as usize, events / 10, "{other:?}");
     }
     assert_eq!(store.segments_tallied(), counted, "moved, zoomed and narrowed: no event was read");
 
