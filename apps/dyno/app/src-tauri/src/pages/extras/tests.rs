@@ -242,6 +242,7 @@ fn another_connection_begins_no_job_again(cx: &mut TestAppContext) {
     let begun = || stage.agent.shared().jobs.statuses().iter().filter(|j| j.kind == ours).count();
     assert_eq!(begun(), 1);
     let before = stage.link().connection();
+    crate::link::driver::news::holds();
     stage.cx.update(crate::data::again);
     stage.another_connection(before);
     let ask = || stage.link().call(dyno_core::protocol::Request::Maintenance);
@@ -249,6 +250,27 @@ fn another_connection_begins_no_job_again(cx: &mut TestAppContext) {
     // The agent answers in the order it was asked, so a job begun by now is in its list.
     ask().unwrap();
     assert_eq!(begun(), 1);
+}
+
+/// A job runs a program of the system, and another connection is no reason for that. A question is asked again.
+#[gpui::test]
+fn another_connection_seen_too_early_hides_the_job(cx: &mut TestAppContext) {
+    let (stage, main) = extras(cx);
+    main.click("tab-sleep");
+    stage.until("it is read", || main.shows("row-0"));
+    let ours = dyno_core::jobs::JobKind::SleepBlockers.slug();
+    let begun = || stage.agent.shared().jobs.statuses().iter().filter(|j| j.kind == ours).count();
+    assert_eq!(begun(), 1);
+    let before = stage.link().connection();
+    crate::link::driver::news::holds();
+    stage.cx.update(crate::data::again);
+    let ask = || stage.link().call(dyno_core::protocol::Request::Maintenance);
+    stage.until("the agent is there again", || stage.link().connection() != before && ask().is_ok());
+    stage.rests();
+    // The agent answers in the order it was asked, so a job begun by now is in its list.
+    ask().unwrap();
+    assert_eq!(begun(), 1);
+    crate::link::driver::news::goes();
 }
 
 #[gpui::test]

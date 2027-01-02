@@ -349,7 +349,7 @@ impl<Q: Question> Asked<Q> {
     /// Another agent came, or news was lost. A job is begun only when the person wants it.
     fn anew(&mut self, cx: &mut Context<Self>) {
         let asks = |q: &Q| matches!(q.how(), How::Ask(..));
-        if self.chosen.as_ref().is_some_and(asks) {
+        if self.chosen.as_ref().is_some_and(|q| asks(q) || self.job.is_none()) {
             self.live.asks_quietly();
             self.begins(cx);
         } else if self.wished && self.waits.is_none() {

@@ -302,6 +302,7 @@ impl Stage {
     /// Waits until there is another connection than `before`, and the windows have heard of it. A test that looks only at the link is too early:
     /// what a page does because of the news hasn't begun by then.
     pub fn another_connection(&self, before: Option<crate::link::Connection>) {
+        crate::link::driver::news::goes();
         self.until("the windows know the new connection", || {
             self.link().connection() != before && self.cx.read(|cx| data::link(cx).read(cx).knows_the_connection())
         });
