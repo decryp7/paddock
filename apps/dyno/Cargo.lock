@@ -6613,7 +6613,6 @@ dependencies = [
  "paddock-workspace-hack",
  "serde",
  "serde_json",
- "sysinfo 0.40.1",
 ]
 
 [[package]]

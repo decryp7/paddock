@@ -10,7 +10,7 @@ use dyno_core::intel_lists::IntelEdit;
 use dyno_core::jobs::JobSpec;
 use dyno_core::protocol::{PluginInfo, PluginState};
 use dyno_core::tool_offer::{smartmontools_offer, PinFacts};
-use dyno_core::widgets::popover_values::Navigate;
+use dyno_core::widgets::popover_values::WidgetActionId;
 use gpui::test_support::Page;
 use gpui::TestAppContext;
 use paddock_desktop::dialogs;
@@ -255,11 +255,17 @@ fn history_is_kept_for_a_shorter_time_only_after_a_question(cx: &mut TestAppCont
     assert!(dialog().is_none());
 }
 
+/// Does what this button of the popup is for.
+fn presses(stage: &Stage, button: &WidgetActionId) {
+    let commands = stage.cx.read(|cx| data::link(cx).read(cx).commands().clone());
+    commands.run_widget_action(button).unwrap();
+    stage.rests();
+}
+
 #[gpui::test]
 fn whoever_is_sent_to_the_settings_gets_there(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.shell().navigate(Navigate::Settings(SettingsSection::General));
-    stage.rests();
+    presses(&stage, &WidgetActionId::OpenSettings);
     assert!(stage.window("settings").shows("measuring"));
 }
 
@@ -267,8 +273,7 @@ fn whoever_is_sent_to_the_settings_gets_there(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_popup_leads_to_its_own_section(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.shell().navigate(Navigate::Settings(SettingsSection::PopupWidgets));
-    stage.rests();
+    presses(&stage, &WidgetActionId::CustomizeWidgets);
     let page = stage.window("settings");
     page.resize(900.0, 3000.0);
     stage.until("the list of the popup is there", || page.shows("add-network"));

@@ -113,7 +113,7 @@ path = "junit.xml"
 # file can move alone. So are the tests that read the workflows and shared actions (the second line of modules): a push that changed only
 # a workflow twice showed their finding one CI run later. The third line of modules and the clauses by name below it are the source audits
 # that no push ran, so that a fault in one showed only in CI (roadmap 1848; trial 12822: says_none). Beside other tests an audit is taken by its
-# name. tests/it/member_audits.rs refuses a new module that only reads the tree and is not taken here; what it does not see stands there. Not here:
+# name. The two goldens of the command tree are in: a changed help text renewed one of them and not the other, and a landing ended on it (run 15702). tests/it/member_audits.rs refuses a new module that only reads the tree and is not taken here; what it does not see stands there. Not here:
 # tests of the tool's own modules (`kind(lib)`) that read a file of the repository and are not named below; CI runs them. Nor a test that only one system builds: a clause
 # has to select a test on every system, so an audit stands where every system builds it. The pre-push tests check that each `kind(lib)` clause selects a test of the lib.
 [profile.member-audits]
@@ -148,7 +148,7 @@ default-filter = '''
 | test(/::no_source_file_/)
 | (kind(lib) & test(/^repo_model::tests::graph_every_tracked_file_of_the_tree_has_an_owner/))
 | (kind(lib) & test(/^ci_setup_rust::tests::the_pins_are_the_ci_images$/))
-| (kind(lib) & test(/^cli::named_commands_tests::/))
+| (kind(lib) & test(/^cli::(named_commands_tests|command_tree_snapshot)::/))
 | (kind(lib) & test(/^ci_runs::results_adapt::tests::a_job_that_runs_nextest_more_than_once_/))
 '''
 # Every failure of the run is listed, as in the ci profile.

@@ -3,6 +3,8 @@
 //! [`open`] is for windows that may stand beside others of their kind, such as a dialog. [`show`] is for a window that there is once, such as
 //! the main window: it has a name, and showing it again brings it to the front.
 
+mod front;
+
 use crate::dock::Agreed;
 use crate::ending::Ending;
 pub use crate::ending::{Ended, Follows, IfEnds, IfStays, LastWork, Worked, before_end, end, quit};
@@ -10,6 +12,9 @@ pub use crate::ending::{Ended, Follows, IfEnds, IfStays, LastWork, Worked, befor
 pub use crate::ending::{not_stored, pretend_stuck};
 use crate::last_window;
 pub use crate::last_window::{OnClose, main, on_last_close};
+pub use front::{By, asked, for_a_person};
+#[cfg(any(test, feature = "test-support"))]
+pub use front::{Step, steps};
 use futures::FutureExt;
 use futures::future::Shared;
 use gpui::text::t;
@@ -85,6 +90,8 @@ struct Named {
     showing: Showing,
     /// `None` until it is open.
     window: Option<AnyWindowHandle>,
+    /// A person asked for it while it wasn't open yet.
+    wanted: Option<By>,
 }
 
 #[derive(Default)]
@@ -143,6 +150,8 @@ pub fn open<V: Render>(
 /// Shows the window with this name: brings it to the front, or opens it when it isn't there, also when it went without the program closing it.
 /// `options` and `build` count only when it opens. A window of this name with a view of another type stays as it is, and the answer is
 /// [`OpenError::OtherView`]. With `focus: false` in the options the window neither takes the focus nor comes to the front.
+///
+/// One that opens stands in front of the windows of other programs only when a person asked for it ([`for_a_person`]).
 pub fn show<V: Render>(
     name: impl Into<SharedString>,
     options: WindowOptions,
@@ -150,6 +159,7 @@ pub fn show<V: Render>(
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> Showing {
     let name = name.into();
+    let wanted = front::asked(cx).filter(|_| options.focus);
     forget_gone(cx);
     if let Some(known) = cx.default_global::<Windows>().named.get(&name) {
         if known.view != TypeId::of::<V>() {
@@ -161,8 +171,17 @@ pub fn show<V: Render>(
             && options.focus
         {
             bring(window, cx);
+        } else if window.is_none() && wanted.is_some() {
+            front::activate(wanted, cx);
+            if let Some(known) = cx.default_global::<Windows>().named.get_mut(&name) {
+                known.wanted = wanted;
+            }
         }
         return showing;
+    }
+    if wanted.is_some() {
+        // Now, at the click: once the window is open, the person may have gone on to another program.
+        front::activate(wanted, cx);
     }
     let windows = cx.default_global::<Windows>();
     windows.next += 1;
@@ -186,9 +205,15 @@ pub fn show<V: Render>(
         view: TypeId::of::<V>(),
         showing: showing.clone(),
         window: None,
+        wanted,
     };
     cx.default_global::<Windows>().named.insert(name, named);
     showing
+}
+
+/// Who asked for what leads to a question now: in this step, or with the end of the program that is under way.
+pub(crate) fn asked_to_ask(cx: &App) -> Option<By> {
+    front::asked(cx).or_else(|| cx.try_global::<Windows>()?.ending.asked())
 }
 
 /// The open window with this name.
@@ -315,7 +340,9 @@ fn closes_now(window: &mut Window, cx: &mut App) -> bool {
 /// As [`closes_now`], without a look at what it means for the program.
 fn closes_itself(window: &mut Window, cx: &mut App) -> bool {
     let agreed = Agreed::default();
-    let Some(mut asked) = asked(window, &agreed, cx) else { return true };
+    let Some(mut asked) = ask_parts(window, &agreed, cx) else {
+        return true;
+    };
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         while asked.await {
@@ -348,7 +375,7 @@ fn ask_again(window: AnyWindowHandle, agreed: &Agreed, cx: &mut App) -> Option<T
 }
 
 /// Asks one part of the window after the other. `None`: all of them let it close at once.
-fn asked(window: &mut Window, agreed: &Agreed, cx: &mut App) -> Option<Task<bool>> {
+fn ask_parts(window: &mut Window, agreed: &Agreed, cx: &mut App) -> Option<Task<bool>> {
     let handle = window.window_handle();
     let asks = cx.default_global::<Windows>().asks.get(&handle.window_id())?;
     let mut asks = asks.iter().map(|ask| ask.may.clone()).collect::<Vec<_>>().into_iter();
@@ -429,6 +456,12 @@ pub(crate) async fn may_all_close(cx: &mut AsyncApp) -> Option<Agreed> {
         if let Some(asked) = asked
             && !asked.await
         {
+            // It may have refused without a question, and then it says itself why.
+            cx.update(|cx| {
+                if let Some(by) = asked_to_ask(cx) {
+                    for_a_person(by, cx, |cx| bring(window, cx));
+                }
+            });
             return None;
         }
     }
@@ -455,7 +488,12 @@ fn opened(name: &str, number: Opening, result: Result<AnyWindowHandle, OpenError
     let named = &mut cx.default_global::<Windows>().named;
     let mine = named.get_mut(name).filter(|n| n.opening == number);
     match (&result, mine) {
-        (Ok(window), Some(mine)) => mine.window = Some(*window),
+        (Ok(window), Some(mine)) => {
+            mine.window = Some(*window);
+            if let Some(by) = mine.wanted.take() {
+                front::ahead(Some(by), *window, cx);
+            }
+        }
         (Ok(window), None) => {
             close_window(*window, cx);
             return Err(OpenError::Closed);
@@ -478,12 +516,15 @@ pub(crate) fn forget_gone(cx: &mut App) {
     windows.asks.retain(|id, _| open.iter().any(|w| w.window_id() == *id));
 }
 
+/// Brings an open window to the front: the program asks to become the active one, and for a person the window goes ahead by itself as well.
 pub(crate) fn bring(window: AnyWindowHandle, cx: &mut App) {
-    cx.activate(true);
+    let by = front::asked(cx);
+    front::activate(by, cx);
     cx.defer(move |cx| {
         // The only failure is that the window closed since.
         gpui::if_there(window.update(cx, |_, w, _| w.activate_window()));
     });
+    front::ahead(by, window, cx);
 }
 
 /// Opens and closes without the system's animation.

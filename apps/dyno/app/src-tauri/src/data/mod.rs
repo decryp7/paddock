@@ -37,7 +37,7 @@ use dyno_core::protocol::{LiveDetail, LiveUpdate, Overhead, Reply, Request};
 use dyno_core::read_at::Wants;
 use dyno_core::settings::Settings;
 use dyno_core::tray_host::TrayAvailability;
-use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues};
+use dyno_core::widgets::popover_values::{Page, PopoverSurfaceValues};
 use dyno_core::widgets::DynoSurface;
 use dyno_core::wol::WolView;
 use futures::channel::mpsc::UnboundedReceiver;
@@ -116,7 +116,7 @@ tells!(
 );
 
 // These come from Dyno itself. `DynoSurface`: its arrangement was edited, so whoever shows it reads it again.
-tells!(Link: DynoSurface, Navigate, TrayAvailability);
+tells!(Link: DynoSurface, Page, TrayAvailability);
 
 struct ThisLink(Entity<Link>);
 
@@ -196,7 +196,7 @@ pub fn link(cx: &App) -> &Entity<Link> {
 
 impl Link {
     /// Where the main window was told to go before it was there.
-    pub fn take_navigation(&self) -> Option<Navigate> {
+    pub fn take_navigation(&self) -> Option<Page> {
         self.started.shell.take_navigation()
     }
 

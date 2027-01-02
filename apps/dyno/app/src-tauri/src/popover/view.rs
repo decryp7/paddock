@@ -23,7 +23,8 @@ use gpui::{
 use jiff::tz::TimeZone;
 use paddock_desktop::board::{more_below, moves_first};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity};
-use paddock_desktop::{tray, windows};
+use paddock_desktop::tray;
+use paddock_desktop::windows::{self, By};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -135,10 +136,12 @@ impl Popup {
             Entry::new("Customize widgets…", does(WidgetActionId::CustomizeWidgets)),
             Entry::new("Settings…", does(WidgetActionId::OpenSettings)),
             Entry::line(),
-            Entry::new(quit_label(self.shell.keeps_measuring()), |_, cx| windows::quit(cx)),
+            Entry::new(quit_label(self.shell.keeps_measuring()), |_, cx| {
+                windows::for_a_person(By::Popover, cx, windows::quit);
+            }),
             Entry::new(QUIT_STOP_LABEL, |_, cx| {
                 tray::close_popover(cx);
-                app::quit_and_stop(cx);
+                windows::for_a_person(By::Popover, cx, app::quit_and_stop);
             }),
         ];
         menu::open(
@@ -191,7 +194,7 @@ impl Render for Popup {
         let all = widgets(&self.shell.popover_placements(), &drawing, cx);
         let open = Button::new("open-dyno", Kind::Main, "Open Dyno").on_click(|_, _, cx| {
             tray::close_popover(cx);
-            drop(app::show(cx));
+            drop(windows::for_a_person(By::Popover, cx, app::show));
         });
         let more = IconButton::new("popup-more", IconName::Ellipsis, "More actions").on_click(cx.listener(Self::more));
         column(t.space.s3)

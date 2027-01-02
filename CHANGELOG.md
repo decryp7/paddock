@@ -25,6 +25,11 @@ Conventional Commits; one semver tag for the whole repo.
 - `StandIn::otherwise_real` lets the machine's own program answer the rest; `Exec::real` is the same for one case.
 - `StandIn::npm_like` and `StandIn::git_like` are gone. No test used them but their own.
 
+### A program that has ended counts as ended while the system still lists it (roadmap 2131)
+
+- `paddock_startup::lifecycle::os_probe` asks `paddock_proc` whether the program of the last run still runs, and no longer reads the system's list by itself. So Dyno's agent reports an unclean end
+  also when the old agent is still listed: as a zombie, or on Windows while another program holds a handle to it. `paddock-startup` needs `sysinfo` no longer.
+
 ### Clippy on the Linux CI machine instead of the Mac (roadmap 2086)
 
 - `./dev ci run-test --clippy --workspace <ws> [--package <name>]... --ref <branch> --max <time>` looks at a pushed branch with Clippy on the Linux machine, with exactly the push check's
