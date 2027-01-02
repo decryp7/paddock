@@ -154,7 +154,7 @@ fn explain_and_find_related_logs_run_as_jobs_and_the_engine_finds_the_event() {
     let r = &done["result"]["result"];
     assert_eq!(done["result"]["type"], "relatedLogs");
     assert_eq!(r["facts"]["windowTitle"], "OrderService - Error");
-    let top = &r["result"]["links"][0];
+    let top = &r["result"]["links"]["result"][0];
     assert!(top["event"]["message"].as_str().unwrap().contains("91698"), "{top}");
     let reasons: Vec<&str> = top["reasons"]
         .as_array()

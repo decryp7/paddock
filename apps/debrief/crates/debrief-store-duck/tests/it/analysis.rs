@@ -83,18 +83,13 @@ fn the_ends_in_many_logs_match_the_workspace_asked_log_by_log() {
         "it went on in three of the logs"
     );
 
-    // Each log with times and instances of its own.
+    // Each log with times and instances of its own: in every other one DB02 alone, in the rest all but the first event.
     let mut parts = whole.clone();
-    for log in &mut parts.logs {
-        let (from, last) = (log.span.from(), log.span.last());
-        log.span = TimeSpan::holding(from + 1, last);
-        let of_log = |w: &&debrief_core::analysis::LastWords| log.sources.contains(&w.source.0);
-        log.instances = found
-            .iter()
-            .filter(of_log)
-            .map(|w| w.instance.clone())
-            .filter(|who| who == "DB02")
-            .collect();
+    for (i, log) in parts.logs.iter_mut().enumerate() {
+        match i % 2 {
+            0 => log.instances = vec!["DB02".into()],
+            _ => log.span = TimeSpan::holding(log.span.from() + 1, log.span.last()),
+        }
     }
     let fewer = asked(&parts);
     assert!(!fewer.is_empty() && fewer.len() < found.len());
