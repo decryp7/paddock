@@ -57,6 +57,29 @@ fn a_survey_whose_time_is_up_says_so() {
     assert!(s.truncated && s.sampled_events == 0 && s.groups.len() >= 5, "{}", s.sampled_events);
 }
 
+/// More groups of logs than a survey looks at: it reads the largest ones all the same, and says that it did not read everything.
+#[test]
+fn a_survey_of_very_many_groups_reads_the_largest_ones() {
+    let d = paddock_testkit::tempdir();
+    let limits = as_long_as_it_takes();
+    for i in 0..=limits.groups {
+        let server = d.path().join(format!("server{i:02}"));
+        std::fs::create_dir(&server).unwrap();
+        // The first one is the smallest.
+        let events = "2026-10-14 10:00:00 INFO started\n".repeat(1 + usize::from(i > 0));
+        std::fs::write(server.join("app.log"), events).unwrap();
+    }
+    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
+    ws.open(&[d.path().to_path_buf()]).unwrap();
+    let most = limits.groups;
+    let s = survey::run(&WorkspaceStore::new(ws), DEFAULT_PROFILE_TOML, limits, &SurveyControl::new())
+        .unwrap()
+        .survey;
+    assert!(s.truncated);
+    assert_eq!((s.groups.len(), s.sampled_events), (most, 2 * most));
+    assert!(s.groups.iter().all(|g| g.sampled == 2), "{:?}", s.groups);
+}
+
 #[test]
 fn survey_of_the_samples_finds_groups_fields_and_lifecycle() {
     let ws = workspace();
