@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-jobs`: asking for all jobs can no longer stop an app for ever (roadmap 2190)
+
+- `JobRegistry::snapshots` and `forget_finished` held the registry's lock while they asked each job how it stands. A job that was just telling its end held its own lock and waited for the app's,
+  and the app held that one while it registered a new job: three threads waited for each other. Dyno's agent did so in a landing on 2 January 2027 (run 16178). Now both copy the list, let the lock
+  go and ask then. A job that ends while `forget_finished` runs may stay until the next call.
+
 ### CI makes the page that installed copies of an app read (roadmap 2136)
 
 - Before the first tag of an app, the workflow `tag` makes the release `paddock-<app>-latest` when it isn't there. A person had to do that by hand. One that is there is never changed. When the

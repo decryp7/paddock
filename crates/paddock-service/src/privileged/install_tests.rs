@@ -1411,10 +1411,10 @@ impl Machine {
                     Ok(Output::ok(&list))
                 });
                 set("/bin/launchctl bootout", Some(false), Some(false));
-                sys.put_process_that_ends(42);
+                let pid = sys.put_process_that_ends();
                 sys.on("/bin/launchctl print system", move |_, _| {
                     Ok(if is(&on) && shown() {
-                        Output::ok("\tstate = running\n\tpid = 42\n")
+                        Output::ok(&format!("\tstate = running\n\tpid = {pid}\n"))
                     } else {
                         Output::code(113)
                     })
