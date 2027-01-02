@@ -50,12 +50,17 @@ pub enum IpcError {
     Denied(String),
     /// Whoever asked does not want the answer any more. Not a failure of the process.
     Cancelled,
+    /// Debrief stopped the process while somebody still waited for it. Nobody cancelled, and the process did not fail.
+    Stopped,
 }
 
 impl IpcError {
     /// Whether the process itself failed (crash, hang, garbage), so it must be restarted.
     pub fn is_process_failure(&self) -> bool {
-        !matches!(self, IpcError::Remote(_) | IpcError::Denied(_) | IpcError::Cancelled)
+        !matches!(
+            self,
+            IpcError::Remote(_) | IpcError::Denied(_) | IpcError::Cancelled | IpcError::Stopped
+        )
     }
 }
 
@@ -70,6 +75,7 @@ impl std::fmt::Display for IpcError {
             IpcError::Remote(r) => write!(f, "{}", r.message),
             IpcError::Denied(m) => write!(f, "{m}"),
             IpcError::Cancelled => write!(f, "it was cancelled"),
+            IpcError::Stopped => write!(f, "Debrief stopped it before it could answer"),
         }
     }
 }
@@ -103,6 +109,7 @@ mod tests {
         assert_eq!(IpcError::Protocol("p".into()).to_string(), "it sent an invalid response (p)");
         assert_eq!(IpcError::Remote(RemoteError::new(1, "r")).to_string(), "r");
         assert!(IpcError::Timeout.is_process_failure());
+        assert!(!IpcError::Stopped.is_process_failure());
         assert!(!IpcError::Remote(RemoteError::new(1, "r")).is_process_failure());
     }
 }

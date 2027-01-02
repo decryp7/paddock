@@ -266,19 +266,20 @@ impl<C: Connection> Shared<C> {
     fn start(&self, number: u64, restarted: bool, stop: &Stop) {
         let launched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.launched(restarted, stop)))
             .unwrap_or_else(|_| Err(IpcError::Spawn(format!("starting {} failed inside Debrief", self.cfg.label))));
-        // Only what the child did counts: a person's no and a Cancel say nothing about it.
-        if let Some(e) = launched.as_ref().err().filter(|e| e.is_process_failure() && !stop.asked()) {
-            self.record(e);
+        // A person's no and a stop say nothing about the child. Everything else counts, also a restore that it answered with an error.
+        match &launched {
+            Err(IpcError::Denied(_) | IpcError::Cancelled | IpcError::Stopped) | Ok(_) => {}
+            Err(e) if !stop.asked() => self.record(e),
+            Err(_) => {}
         }
         let mut child = lock(&self.child);
         match launched {
-            // Nobody wants it, which is no failure of the child. It has ended before the start counts as over, and whoever still waits
-            // for this start hears that it was stopped instead of beginning the next one.
+            // It was stopped, which is no failure of the child. It has ended before the start counts as over. Whoever still waits begins the
+            // next start, unless a shutdown has told them to give up.
             launched if stop.asked() => {
                 if let Ok(conn) = launched {
                     conn.kill();
                 }
-                child.failed = Some((number, IpcError::Cancelled));
             }
             Ok(conn) => {
                 child.generation += 1;
@@ -354,7 +355,7 @@ impl<C: Connection> Supervisor<C> {
 
     /// [`Supervisor::lease`] for a caller who may stop waiting: `go_on` is asked again and again while the child starts, and its no is
     /// [`IpcError::Cancelled`]. The start goes on for whoever needs the child next (but see [`SupervisorConfig::start_while_wanted`]);
-    /// [`Supervisor::shutdown`] ends it, for those who wait for it too.
+    /// [`Supervisor::shutdown`] ends it, for those who wait for it too: they hear [`IpcError::Stopped`].
     pub fn lease_while(&self, go_on: impl FnMut() -> bool) -> Result<Lease<C>, IpcError> {
         self.shared.quarantined()?;
         lock(&self.shared.child).waiting += 1;
@@ -435,13 +436,31 @@ impl<C: Connection> Supervisor<C> {
     /// Takes the child of `lease` out of use without counting a failure: the next call gets a fresh one. This one is stopped with the last
     /// call that runs on it, so a call of somebody else ends as it would have.
     pub fn retire(&self, lease: &Lease<C>) {
+        self.retire_if(|c| std::ptr::eq(c, &*lease.conn));
+    }
+
+    /// [`Supervisor::retire`] for the live child, if it is the one that `is` means.
+    pub fn retire_if(&self, is: impl FnOnce(&C) -> bool) {
         let mut child = lock(&self.shared.child);
-        if child.live.as_ref().is_some_and(|(g, _)| *g == lease.generation) {
-            let mut retired = lock(&self.retired);
-            retired.retain(|c| c.strong_count() > 0);
-            retired.push(Arc::downgrade(&lease.conn));
-            child.live = None;
-        }
+        let Some((_, conn)) = child.live.take_if(|(_, c)| is(c)) else {
+            return;
+        };
+        let mut retired = lock(&self.retired);
+        retired.retain(|c| c.strong_count() > 0);
+        retired.push(Arc::downgrade(&conn));
+        drop(retired);
+        drop(child);
+        // May be the last who holds it, and then ends it: nobody waits for that under the lock.
+        drop(conn);
+    }
+
+    /// The live connection if there is one. It starts nothing.
+    pub fn running(&self) -> Option<Lease<C>> {
+        let child = lock(&self.shared.child);
+        child.live.as_ref().map(|(generation, conn)| Lease {
+            conn: conn.clone(),
+            generation: *generation,
+        })
     }
 
     /// Runs `f` on the live connection (starting the child if needed); a process failure is reported.
@@ -475,10 +494,22 @@ impl<C: Connection> Supervisor<C> {
     }
 
     /// Stops the child (it is started again on next use), and those that were taken out of use and still have calls. A start that goes on
-    /// is stopped too, and waited for.
+    /// is stopped too, and waited for. Whoever waits for it hears [`IpcError::Stopped`].
     pub fn shutdown(&self) {
+        self.stopped(true);
+    }
+
+    /// [`Supervisor::shutdown`] because the next child starts otherwise: whoever waits for the start that is stopped gets that one.
+    pub fn start_over(&self) {
+        self.stopped(false);
+    }
+
+    fn stopped(&self, for_those_who_wait_too: bool) {
         let mut child = lock(&self.shared.child);
         if let Some((number, stop)) = child.starting.clone() {
+            if for_those_who_wait_too {
+                child.failed = Some((number, IpcError::Stopped));
+            }
             stop.ask();
             while child.starting.as_ref().is_some_and(|(n, _)| *n == number) {
                 child = self.shared.started.wait(child).unwrap_or_else(|p| p.into_inner());
@@ -674,6 +705,8 @@ mod tests {
         let f2 = fail.clone();
         let killed = Arc::new(AtomicBool::new(false));
         let k2 = killed.clone();
+        // The child lives and answers, but not as it should.
+        let refused = || IpcError::Remote(crate::RemoteError::new(1, "cannot reload"));
         let launch = move |_: &Stop| {
             Ok(Fake {
                 pid: 1,
@@ -683,7 +716,7 @@ mod tests {
         let sup = Supervisor::with_restore(cfg(), launch, move |_c, restarted, _| {
             s2.lock().unwrap().push(restarted);
             if f2.load(Ordering::SeqCst) {
-                Err(IpcError::Protocol("cannot reload".into()))
+                Err(refused())
             } else {
                 Ok(())
             }
@@ -696,7 +729,7 @@ mod tests {
         sup.shutdown();
         killed.store(false, Ordering::SeqCst);
         fail.store(true, Ordering::SeqCst);
-        assert_eq!(sup.call(|_| Ok(())).unwrap_err(), IpcError::Protocol("cannot reload".into()));
+        assert_eq!(sup.call(|_| Ok(())).unwrap_err(), refused());
         assert!(killed.load(Ordering::SeqCst));
         assert_eq!(sup.status().state, ChildState::Stopped);
         assert_eq!(sup.status().crashes_in_window, 2);
@@ -788,9 +821,33 @@ mod tests {
             });
             paddock_testkit::wait_until("somebody waits for the start", || looks.load(Ordering::SeqCst) > 0);
             sup.shutdown();
-            assert_eq!(waiter.join().unwrap(), Err(IpcError::Cancelled));
+            assert_eq!(waiter.join().unwrap(), Err(IpcError::Stopped), "nobody cancelled");
         });
         assert_eq!(begun.load(Ordering::SeqCst), 1);
+    }
+
+    /// Whoever waits while the child has to start otherwise gets the child of the next start.
+    #[test]
+    fn whoever_waits_for_a_start_that_begins_again_gets_the_next_child() {
+        let begun = Arc::new(AtomicU64::new(0));
+        let begins = begun.clone();
+        let sup = Supervisor::new(cfg(), move |stop| {
+            let number = begins.fetch_add(1, Ordering::SeqCst) as u32 + 1;
+            while number == 1 && !stop.asked() {
+                std::thread::yield_now();
+            }
+            Ok(Fake {
+                pid: number,
+                killed: Arc::default(),
+            })
+        });
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| sup.lease().map(|lease| lease.conn.pid()));
+            paddock_testkit::wait_until("the first start goes on", || begun.load(Ordering::SeqCst) == 1);
+            sup.start_over();
+            assert_eq!(waiter.join().unwrap(), Ok(Some(2)));
+        });
+        assert_eq!(sup.status().crashes_in_window, 0);
     }
 
     /// The last who waits takes the start with him where a child may come up only for somebody, and whoever asks then gets a new one.
