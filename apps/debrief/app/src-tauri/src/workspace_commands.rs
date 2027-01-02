@@ -1229,6 +1229,8 @@ mod tests {
         // Annotators do not run over the store yet: nothing is stored, nothing fails.
         assert!(block(annotations(main_window(&app), AnnotationsRequest::default()))
             .unwrap()
+            .parts()
+            .0
             .is_empty());
     }
 
