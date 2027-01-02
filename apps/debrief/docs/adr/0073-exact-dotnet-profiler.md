@@ -55,13 +55,13 @@ B, because it gives time and memory in one window, on three systems.
    "At least 0" alone helps nobody, so the window says in words that the calls of this method could not be seen, and offers to count it.
 9. **Calls are normally counted in the program's own modules only,** not in those of .NET. Packages of others that come with the program count too and
    can be left out. What is over a limit is shown as "not recorded".
-10. **Before the product uses the library, the lint that ADR 0019 promised exists** (roadmap 1371): nothing else in Debrief may load code into another
-    program.
+10. **First the lint that ADR 0019 promised** (roadmap 1371): nothing else in Debrief may load code into another program. It doesn't exist yet, so no
+    product code may use the library yet.
 
-"Exact" is offered only on a system where a run with the real .NET was green.
+"Exact" is offered only on a system where the tests are green with the real .NET.
 
-**Left out:** exact counts in programs that already run. .NET refuses them after the start, and what it still allows on .NET Framework, Debrief mostly
-has from outside.
+**Left out:** exact counts in programs that already run. They were part of the user's decision 874 of 22 December 2026. .NET refuses them after the
+start, and what it still allows on .NET Framework, Debrief mostly has from outside.
 
 ## Consequences
 
@@ -77,15 +77,18 @@ One more file to build and test for each system. "No target is ever modified" th
 | Windows | only with the user's yes, each time, with a limit | each start of .NET Framework leaves an entry in the event log |
 | Mac | not at all, unless the user asks for it | the CI computer is the user's own, and so is its .NET |
 
-**What that costs:** no landing and no nightly ever counts inside a real .NET. They still test the modules that decide, the file and its reader. Whoever
-changes `debrief-exact` starts such a run by hand and names it in the hand-over. If that is forgotten, nothing turns red; the log only says "not
-measured" for the tests that were left out.
+**What that costs:** no landing and no nightly ever counts inside a real .NET. They still test the modules that decide, the file and its reader.
+Whoever changes `debrief-exact` starts such a run by hand and names it in the hand-over. If that is forgotten, nothing turns red; the log only says
+"not measured" for the tests that were left out. So **a changed library is not offered on Windows before a run that the user agreed to was green on
+exactly that code.** Debrief's release has to ask for that run.
+
+**The price per call** is below the plan's limit of 50 ns, with one exception: with times, 32-bit .NET Framework needs 84 ns.
 
 **Tests, in `crates/debrief-exact`.** There: known counts with the real .NET, each also seen red (1, 9); a program that says it was started by another
 one runs on and isn't counted (2); known results of methods with many arguments while they are counted (5); a cut or damaged file, and a hard end (7);
 small methods in each mode (8). **Still missing:** the lint (10); a real second program (2); a library with another hash is refused (5); "did not
 load" and another profiler, as Debrief shows them (6). The record counts as built
-when all of them are there, those that need no .NET block on main, and a run with the real .NET was green for the last change of the library.
+when all of them are there, those that need no .NET block on main, and the others were green in a run with the real .NET for the library's last change.
 
 **Not known:** Linux, where the hooks are assembled but never ran inside .NET; a real or large program; .NET Framework before 4.8.1; the price on a quiet
 Windows PC and with 8 threads there.

@@ -73,7 +73,8 @@ Crate `debrief-exact` ([ADR 0073](adr/0073-exact-dotnet-profiler.md), Proposed),
 nanoseconds. Workload: a loop over one small method that is never melted, in the sample `crates/debrief-exact/tests/samples/Calls.cs`; test
 `calls::cost`. Limit in the plan: 50 ns.
 
-Commits: Mac, the branch before its last test changes; Windows `f78ae4077c`. Load of the computers at the time: not written down.
+Commits: Windows `f78ae4077c`, load not written down. Mac: measured on 2 January 2027 at about 00:45 (UTC+8), after `7ca02c75f0` and before
+`c6e0dee265`; whether changes were open then was not written down. 10 million calls, 7 rounds in turn, on a busy Mac (load 48).
 
 | Where | Build | Only counted | With times |
 |---|---|---|---|
