@@ -375,3 +375,16 @@ fn when_the_writer_thread_cannot_start_checkpoints_are_written_on_the_callers_th
     saver.flush();
     saver.stop();
 }
+
+#[test]
+fn a_fault_in_a_write_is_waited_for_and_named() {
+    let said = problem_of(|| {
+        assert!(!paddock_log::is_caught(), "a bug in the writer");
+        // Nobody would wait for the fault: then there is none, and nothing is said.
+        Ok(())
+    });
+    assert_eq!(said.as_deref(), Some("the session writer panicked"));
+    assert_eq!(problem_of(|| Ok(())), None);
+    let refused = problem_of(|| Err(SessionError::NotAnObject));
+    assert_eq!(refused, Some(SessionError::NotAnObject.to_string()));
+}

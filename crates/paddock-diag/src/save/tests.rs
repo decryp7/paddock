@@ -4,7 +4,7 @@ use super::*;
 use crate::{Content, Context, NameList, SectionFile, SectionOutput};
 use paddock_env::{AppId, MapVars, Os};
 use paddock_jobs::JobState;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 /// Contributes one file and counts how often it was collected and how often it heard that it was reported.
 #[derive(Default)]
@@ -12,6 +12,8 @@ struct Counting {
     collected: AtomicUsize,
     reported: AtomicUsize,
     panics: bool,
+    /// Whether the crash hook would have heard that its failure is waited for.
+    waited: AtomicBool,
 }
 
 impl Section for Counting {
@@ -28,6 +30,8 @@ impl Section for Counting {
     }
     fn reported(&self, _: &Context<'_>) {
         self.reported.fetch_add(1, Ordering::SeqCst);
+        self.waited
+            .store(paddock_jobs::is_caught(), Ordering::SeqCst);
         assert!(!self.panics, "a section that fails when it is told");
     }
 }
@@ -213,6 +217,10 @@ fn a_section_that_fails_when_it_is_told_does_not_undo_the_save() {
     );
     assert!(matches!(rig.start().unwrap().run(), SaveOutcome::Saved(_)));
     assert_eq!((rig.reported(), rig.state.is_saving()), (1, false));
+    assert!(
+        rig.section.waited.load(Ordering::SeqCst),
+        "no crash of the program"
+    );
 }
 
 #[test]
