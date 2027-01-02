@@ -382,7 +382,8 @@ fn a_server_that_starts_slower_than_sccache_waits_by_itself_is_waited_for() {
     assert!(TestCommand::new("mkfifo").arg(&log).status().unwrap().success());
     let pipe = log.clone();
     let reader = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(12)); // clock: data — how slow the disk is: longer than sccache's own ten seconds
+        // clock: data — how slow the disk is
+        std::thread::sleep(Duration::from_secs(12)); // conformance: hang-guard — a planted pause of 12 s, longer than sccache's own 10 s
         std::io::copy(&mut std::fs::File::open(pipe).unwrap(), &mut std::io::sink())
     });
     let started = cache.start_first(&log).unwrap();
