@@ -1534,6 +1534,200 @@ fn a_panel_that_opened_during_the_question_stays_in_another_arrangement(cx: &mut
     );
 }
 
+/// The keys that are down while the lists are open.
+const HELD: Modifiers = Modifiers {
+    control: true,
+    alt: false,
+    shift: false,
+    platform: false,
+    function: false,
+};
+
+/// Ctrl goes down or up. A system says so before and after the other key.
+fn ctrl(b: &Bench, is_down: bool) {
+    let mut cx = VisualTestContext::from_window(b.page.window(), &b.cx);
+    cx.simulate_modifiers_change(if is_down { HELD } else { Modifiers::default() });
+    b.cx.run_until_parked();
+}
+
+/// The panel with the keyboard, which closes.
+fn current(b: &Bench) -> &'static str {
+    let ids = [
+        CLEAN_ONE,
+        CLEAN_TWO,
+        CLEAN_THREE,
+        COUNTER,
+        "sample.files",
+        "sample.log",
+        "sample.hints",
+    ];
+    let is_open = |id: &&str| b.place(id) != Place::Closed;
+    let open: Vec<_> = ids.into_iter().filter(is_open).collect();
+    b.act(|dock, window, cx| assert!(dock.close_current(window, cx), "nobody has the keyboard"));
+    open.into_iter().find(|id| !is_open(id)).expect("it closes")
+}
+
+const CLEAN_ONE: &str = "sample.draft#clean-one";
+const CLEAN_TWO: &str = "sample.draft#clean-two";
+const CLEAN_THREE: &str = "sample.draft#clean-three";
+
+/// The documents used last stand first, and letting Ctrl go shows the chosen one. Tools have a list of their own.
+#[gpui::test]
+fn ctrl_and_tab_go_to_what_was_used_before(cx: &mut TestAppContext) {
+    for (keys, chosen) in [
+        ("ctrl-tab", CLEAN_ONE),
+        ("ctrl-tab ctrl-tab", CLEAN_THREE),
+        ("ctrl-shift-tab", CLEAN_THREE),
+        ("ctrl-tab ctrl-shift-tab", CLEAN_TWO),
+        ("ctrl-tab ctrl-right", "sample.log"),
+        ("ctrl-tab ctrl-right ctrl-up", "sample.files"),
+        ("ctrl-tab ctrl-right ctrl-left ctrl-down", CLEAN_THREE),
+    ] {
+        let b = bench(cx);
+        b.act(|_, window, _| window.activate_window());
+        b.show(CLEAN_THREE)
+            .show("sample.log")
+            .show("sample.files")
+            .show(CLEAN_ONE)
+            .show(CLEAN_TWO);
+        ctrl(&b, true);
+        b.page.press(keys);
+        assert!(b.page.shows("dock-switcher"), "{keys}");
+        ctrl(&b, false);
+        assert!(!b.page.shows("dock-switcher"), "{keys}");
+        assert_eq!(current(&b), chosen, "{keys}");
+        b.close();
+    }
+}
+
+/// Esc, a click elsewhere and another window in front choose nothing; Enter and a click on a line do.
+#[gpui::test]
+fn the_lists_close_without_a_choice_and_with_one(cx: &mut TestAppContext) {
+    for (way, chosen) in [
+        ("Esc", CLEAN_TWO),
+        // It is a click on the files too.
+        ("a click elsewhere", "sample.files"),
+        ("another window", CLEAN_TWO),
+        ("Enter", CLEAN_ONE),
+        ("a click", "sample.log"),
+        ("a click with the other button", "sample.log"),
+    ] {
+        let b = bench(cx);
+        b.act(|_, window, _| window.activate_window());
+        b.show(CLEAN_ONE).show(CLEAN_TWO);
+        ctrl(&b, true);
+        b.page.press("ctrl-tab");
+        match way {
+            "Esc" => drop(b.page.press("ctrl-escape")),
+            "Enter" => drop(b.page.press("ctrl-enter")),
+            "a click elsewhere" => drop(b.page.click_at(gpui::point(px(5.0), px(5.0)))),
+            "a click" => drop(b.page.click_with("switch-sample.log", HELD)),
+            "a click with the other button" => drop(b.page.click_other("switch-sample.log")),
+            _ => {
+                VisualTestContext::from_window(b.page.window(), &b.cx).deactivate_window();
+                assert!(!b.page.shows("dock-switcher"), "{way}");
+                b.act(|_, window, _| window.activate_window());
+            }
+        }
+        assert!(!b.page.shows("dock-switcher"), "{way}");
+        ctrl(&b, false);
+        assert_eq!(current(&b), chosen, "{way}");
+        b.close();
+    }
+}
+
+/// Ctrl goes up again before anything was drawn.
+#[gpui::test]
+fn a_quick_ctrl_and_tab_goes_to_the_one_before(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.act(|_, window, _| window.activate_window());
+    b.show(CLEAN_ONE).show(CLEAN_TWO);
+    b.page.press("ctrl-tab");
+    b.cx.run_until_parked();
+    assert!(!b.page.shows("dock-switcher"));
+    assert_eq!(current(&b), CLEAN_ONE);
+}
+
+/// Hidden ones show at their edge, and one in a window of its own comes to the front. One that closed meanwhile stays closed.
+#[gpui::test]
+fn the_lists_have_every_open_panel(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.popped_out("sample.files");
+    b.act(|_, window, _| window.activate_window());
+    let goes = |id: &str| {
+        ctrl(&b, true);
+        b.page.press("ctrl-tab");
+        b.page.click_with(&format!("switch-{id}"), HELD);
+        ctrl(&b, false);
+    };
+    goes("sample.hints");
+    assert!(b.page.shows("flyout"));
+    goes("sample.files");
+    let out = Page::new("files", b.window_of("sample.files").unwrap(), &b.cx);
+    assert!(out.has_keyboard());
+    out.press("ctrl-tab");
+    assert!(!b.page.shows("dock-switcher"), "the key was for the other window");
+    b.act(|_, window, _| window.activate_window());
+    b.show("sample.log");
+    ctrl(&b, true);
+    b.page.press("ctrl-tab");
+    b.put("sample.log", Place::Closed);
+    b.page.click_with("switch-sample.log", HELD);
+    assert_eq!(b.place("sample.log"), Place::Closed);
+}
+
+/// A page of a program with the panels, or another one.
+struct Paged {
+    dock: gpui::Entity<Dock>,
+    is_there: bool,
+}
+
+impl Render for Paged {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().children(self.is_there.then(|| self.dock.clone()))
+    }
+}
+
+/// On another page the key isn't for panels that nobody sees.
+#[gpui::test]
+fn ctrl_and_tab_is_for_panels_that_are_seen(cx: &mut TestAppContext) {
+    let cx = started(cx);
+    let page = Rc::new(Cell::new(None));
+    let made = page.clone();
+    drop(cx.clone().update(|cx| {
+        windows::show("paged", WindowOptions::default(), cx, move |window, cx| {
+            let dock = cx.new(|cx| Dock::new(parts(), None, window, cx));
+            let paged = cx.new(|_| Paged { dock, is_there: true });
+            made.set(Some(paged.clone()));
+            paged
+        })
+    }));
+    cx.run_until_parked();
+    let (paged, window) = (page.take().unwrap(), cx.read(|cx| windows::get("paged", cx)).unwrap());
+    let page = Page::new("paged", window, &cx);
+    for is_there in [true, false] {
+        cx.clone().update(|cx| {
+            paged.update(cx, |paged, cx| {
+                paged.is_there = is_there;
+                cx.notify();
+            });
+        });
+        let mut hand = VisualTestContext::from_window(window, &cx);
+        hand.simulate_modifiers_change(HELD);
+        page.press("ctrl-tab");
+        // What stays open unseen would come up with the page.
+        cx.clone().update(|cx| {
+            paged.update(cx, |paged, cx| {
+                paged.is_there = true;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(page.shows("dock-switcher"), is_there);
+        page.press("ctrl-escape");
+    }
+}
+
 /// Panels floated over the dock once.
 #[gpui::test]
 fn a_panel_at_a_place_that_is_no_more_goes_into_the_dock(cx: &mut TestAppContext) {

@@ -14,6 +14,7 @@ mod panel;
 mod rule;
 mod sizes;
 mod skin;
+mod switcher;
 mod tree;
 mod window;
 
@@ -157,6 +158,9 @@ pub struct Dock {
     is_kept: bool,
     /// The hidden panel that is shown for a moment.
     flyout: Option<SharedString>,
+    /// The lists of Ctrl+Tab, while they are open.
+    switcher: Option<switcher::Switcher>,
+    _switches: Subscription,
     host: AnyWindowHandle,
     /// How often the keyboard came into a panel: the newest count is the panel used last.
     uses: u64,
@@ -292,6 +296,8 @@ impl Dock {
             drafts: Drafts::default(),
             is_kept: false,
             flyout: None,
+            switcher: None,
+            _switches: switcher::hears(cx),
             host: window.window_handle(),
             uses: 0,
             grabbed: None,
@@ -978,7 +984,7 @@ impl Dock {
 }
 
 impl Render for Dock {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let area = div()
             .relative()
             .flex_1()
@@ -1004,6 +1010,7 @@ impl Render for Dock {
             .children(self.icons(Edge::Bottom, cx))
             .children(self.dragging(cx))
             .children(self.carrying(cx))
+            .children(self.switching(window, cx))
             // The guides come and go with the key, also while the pointer stands still.
             .on_modifiers_changed(cx.listener(|dock, event: &ModifiersChangedEvent, _, cx| {
                 if let Some(carry) = &mut dock.carry {
