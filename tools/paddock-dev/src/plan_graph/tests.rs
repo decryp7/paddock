@@ -40,18 +40,22 @@ fn graph() -> RepoGraph {
 fn untested(no_job: Option<&str>, condition: Option<&str>, contract: Value) -> Vec<String> {
     let always = condition == Some("always()");
     let declared = paddock_ci_config::jobs::Declared {
-        projects: [("plan", "everything"), ("rust", "crates"), ("draw", "pictures")]
-            .into_iter()
-            .filter(|(job, _)| *job != "draw" || always)
-            .map(|(job, project)| (job.to_string(), vec![project.to_string()]))
-            .collect(),
+        projects: [
+            ("plan", vec!["everything"]),
+            ("rust", vec!["crates", "c99"]),
+            ("draw", vec!["pictures"]),
+        ]
+        .into_iter()
+        .filter(|(job, _)| *job != "draw" || always)
+        .map(|(job, projects)| (job.to_string(), projects.iter().map(ToString::to_string).collect()))
+        .collect(),
         project_ids: ["pictures".to_string()].into(),
         ..Default::default()
     };
     let plain = "    runs-on: ubuntu-latest\n";
     let draw = condition.map(|c| format!("  draw:\n    if: {c}\n{plain}")).unwrap_or_default();
     let ci = paddock_ci_config::jobs::model(&format!("jobs:\n  plan:\n{plain}  rust:\n{plain}{draw}"), &declared).unwrap();
-    // One with a job, and three that the plan knows without one in this small ci.yml.
+    // Two with a job, two whose reason stands in the table, and the one that is asked about.
     let projects: Vec<_> = ["crates", "c99", "icons", "ci-image", "pictures"]
         .map(|id| paddock_repo_graph::model::inputs::ProjectDecl {
             id: id.into(),
@@ -81,6 +85,36 @@ fn a_project_that_no_job_tests_is_named_unless_it_says_why() {
         untested(None, Some("always()"), app()),
         Vec::<String>::new(),
         "a job that always runs"
+    );
+}
+
+/// The plan knows all of these, and that alone makes none of them tested: the job can go out of ci.yml, or come into it.
+#[test]
+fn a_project_that_the_plan_knows_is_asked_for_its_job_too() {
+    let project = |id: &str| paddock_repo_graph::model::inputs::ProjectDecl {
+        id: id.into(),
+        folder: id.into(),
+        no_job: None,
+    };
+    let ci = |project: &str| {
+        let declared = paddock_ci_config::jobs::Declared {
+            projects: [("only".to_string(), vec![project.to_string()])].into(),
+            ..Default::default()
+        };
+        paddock_ci_config::jobs::model("jobs:\n  only:\n    runs-on: ubuntu-latest\n", &declared).unwrap()
+    };
+    let none = RepoGraph::default();
+    assert_eq!(without_a_job(&[project("kit")], &none, &ci("kit")), Vec::<String>::new());
+    says(
+        &without_a_job(&[project("kit")], &none, &ci("crates")),
+        "the project kit ",
+        "has no CI job",
+    );
+    assert_eq!(without_a_job(&[project("icons")], &none, &ci("crates")), Vec::<String>::new());
+    says(
+        &without_a_job(&[project("icons")], &none, &ci("icons")),
+        "the project icons ",
+        "so its line of WITHOUT_A_JOB",
     );
 }
 

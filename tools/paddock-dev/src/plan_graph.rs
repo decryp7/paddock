@@ -35,12 +35,25 @@ use std::path::Path;
 /// The outputs the plan job writes only under the graph planner: the narrowed projects and whether the run is partial.
 pub const OUTPUTS: [&str; 2] = ["selection", "partial"];
 
-/// The projects without a job in ci.yml: their plan keys and ids.
-const WITHOUT_A_JOB: [(&str, &str); 2] = [("icons", "icons"), ("ciImage", "ci-image")];
+/// The projects that the plan knows and no job of ci.yml tests: the plan's key, the id, and why. The reasons move to `no_job` of
+/// docs/repo-graph.toml with the change after the one that made that key: until it has landed, main's tool refuses the file with it.
+const WITHOUT_A_JOB: [(&str, &str, &str); 2] = [
+    (
+        "icons",
+        "icons",
+        "pictures and their sources; each app that copies one is tested with its copy",
+    ),
+    (
+        "ciImage",
+        "ci-image",
+        "ci-image.yml builds the image when somebody starts it, and the jobs of ci.yml run in it",
+    ),
+];
 
 /// The plan's project keys and the project ids they stand for: those of ci.yml's outputs, and the two that no job tests.
 pub fn project_keys() -> impl Iterator<Item = (&'static str, &'static str)> {
-    PROJECT_OUTPUTS.iter().map(|(_, id, key)| (*key, *id)).chain(WITHOUT_A_JOB)
+    let without = WITHOUT_A_JOB.iter().map(|(key, id, _)| (*key, *id));
+    PROJECT_OUTPUTS.iter().map(|(_, id, key)| (*key, *id)).chain(without)
 }
 
 /// What no CI job tests and nobody gave a reason for. Of `projects`: one without a job in `model` (ci.yml) and without `no_job`, or with both. Of
@@ -52,16 +65,22 @@ pub fn without_a_job(projects: &[paddock_repo_graph::model::inputs::ProjectDecl]
         let output = format!("needs.plan.outputs.{}", p.id.replace('-', "_"));
         let mut jobs = model.jobs.iter().filter(|j| j.projects.contains(&p.id));
         let planned = project_keys().any(|(_, id)| id == p.id);
-        match (&p.no_job, jobs.next()) {
-            (Some(_), Some(job)) => Some(format!(
-                "the project {} has the CI job {}, so its no_job in {declared} is not true any more. Take the line out",
+        let known = WITHOUT_A_JOB.iter().find(|(_, id, _)| *id == p.id);
+        let place = match (&p.no_job, known) {
+            (Some(_), _) => Some(format!("no_job in {declared}")),
+            (None, Some(_)) => Some("line of WITHOUT_A_JOB in tools/paddock-dev/src/plan_graph.rs".to_string()),
+            (None, None) => None,
+        };
+        match (place, jobs.next()) {
+            (Some(place), Some(job)) => Some(format!(
+                "the project {} has the CI job {}, so its {place} is not true any more. Take the line out",
                 p.id, job.id
             )),
             (None, Some(job)) if !planned && job.condition.as_ref().is_some_and(|c| c.contains(&output)) => Some(format!(
                 "the CI job {} of the project {} waits for {output}, which the plan never writes. Add the project to PROJECT_OUTPUTS in crates/paddock-ci-config/src/jobs.rs",
                 job.id, p.id
             )),
-            (None, None) if !planned => Some(format!(
+            (None, None) => Some(format!(
                 "the project {} of {declared} has no CI job. Give it one, or write why it has none: no_job = \"...\"",
                 p.id
             )),
