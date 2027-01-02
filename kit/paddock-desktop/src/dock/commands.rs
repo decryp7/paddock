@@ -30,7 +30,10 @@ pub fn commands(dock: &WeakEntity<Dock>, cx: &App) -> Vec<Entry> {
     });
     let asked = dock.clone();
     let last = last.off_while(move |cx| asked.upgrade().is_none_or(|dock| dock.read(cx).last_closed().is_none()));
-    let reset = command(dock, "panels.reset", &t("dock-reset"), Dock::ask_to_reset);
+    let reset = command(dock, "panels.reset", &t("dock-reset"), |dock, window, cx| {
+        cx.emit(Called);
+        dock.ask_to_reset(window, cx);
+    });
     panels.chain([Entry::Separator, last.into(), reset.into()]).collect()
 }
 
@@ -42,12 +45,7 @@ fn command(
     work: impl Fn(&mut Dock, &mut Window, &mut Context<Dock>) + 'static,
 ) -> Command {
     let (dock, asked) = (dock.clone(), dock.clone());
-    let work = move |cx: &mut App| {
-        super::in_host(&dock, cx, |dock, window, cx| {
-            cx.emit(Called);
-            work(dock, window, cx);
-        })
-    };
+    let work = move |cx: &mut App| super::in_host(&dock, cx, |dock, window, cx| work(dock, window, cx));
     Command::new(id, label, work).off_while(move |_| asked.upgrade().is_none())
 }
 
@@ -61,10 +59,11 @@ impl Dock {
         self.closed.last().map(|closed| closed.id.as_str())
     }
 
-    /// Also when the person is in another window.
+    /// Also when the person is in another window. A panel with a window of its own is seen there, whatever the main one shows.
     fn show_to_person(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.show(id, window, cx);
         if self.place(id, cx) != Place::PoppedOut {
+            cx.emit(Called);
             window.activate_window();
         }
     }

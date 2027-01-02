@@ -190,6 +190,14 @@ fn the_panels_of_the_workbench_move(cx: &mut TestAppContext) {
     assert!(!main.shows("hidden-sample.hints"));
     main.press("secondary-shift-p").type_text("Hints").press("enter");
     assert!(main.shows("flyout") && main.has_keyboard());
+    // One with a window of its own is seen there, and the main window stays as it is.
+    main.click("pop-out-sample.hints");
+    cx.run_until_parked();
+    main.click("notices");
+    main.press("secondary-shift-p").type_text("Hints").press("enter");
+    cx.run_until_parked();
+    assert!(!main.shows("panel-sample.notes"), "nobody asked for another page");
+    assert_eq!(cx.windows().len(), 2);
 }
 
 /// What somebody typed is in the file before a crash.
