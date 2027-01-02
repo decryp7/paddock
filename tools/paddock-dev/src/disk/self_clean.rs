@@ -813,15 +813,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_start_never_waits_for_the_clean() {
-        let started = std::time::Instant::now();
         let mut cmd = paddock_proc::command("sleep");
-        cmd.arg("20");
+        cmd.arg("120");
         let mut child = start_detached(&mut cmd).unwrap();
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "start_detached returned only after {:?}",
-            started.elapsed()
-        );
+        // A start that waited would come back only when it has ended.
         assert!(child.try_wait().unwrap().is_none(), "the clean is still running");
         child.kill().unwrap();
         child.wait().unwrap();

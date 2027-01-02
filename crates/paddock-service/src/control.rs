@@ -476,7 +476,7 @@ mod tests {
 
     /// Waits (bounded, no sleep) for an update that matches.
     fn wait_for(seen: &Seen, f: impl Fn(&ServiceUpdate) -> bool) -> ServiceUpdate {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + paddock_testkit::HANG_GUARD;
         loop {
             if let Some(u) = lock(seen).iter().find(|u| f(u)).cloned() {
                 return u;
@@ -838,11 +838,9 @@ mod tests {
             .unwrap();
         h.down("agent", Cause::new("stopped"), Some(RepairAction::Install));
         h.repair("agent").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while h.get("agent").unwrap().state == ServiceState::Repairing {
-            assert!(Instant::now() < deadline, "the repair never ended");
-            std::thread::yield_now();
-        }
+        paddock_testkit::wait::wait_until("the repair has ended", || {
+            h.get("agent").unwrap().state != ServiceState::Repairing
+        });
         assert!(
             sys.calls()
                 .iter()

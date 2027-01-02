@@ -134,9 +134,10 @@ fn message(e: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::HANG_GUARD;
     use std::sync::Condvar;
 
-    /// A meeting of `n` cases: each arrives and waits for the others, for at most 10 s (a bound that only ends a test whose cases
+    /// A meeting of `n` cases: each arrives and waits for the others, for the hang guard at most (a bound that only ends a test whose cases
     /// ran one after the other, where the first to arrive would wait for good).
     struct Meeting {
         n: usize,
@@ -159,7 +160,7 @@ mod tests {
             self.all.notify_all();
             let (here, waited) = self
                 .all
-                .wait_timeout_while(here, Duration::from_secs(10), |h| *h < self.n)
+                .wait_timeout_while(here, HANG_GUARD, |h| *h < self.n)
                 .unwrap();
             assert!(
                 !waited.timed_out(),

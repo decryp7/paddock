@@ -354,7 +354,8 @@ mod tests {
         let says = |program| {
             let args = ["-c", "echo \"$LC_ALL:$LANGUAGE\""];
             let cmd = helper(program, Path::new("/bin/sh"), &args);
-            let out = paddock_proc::run_bounded(cmd, Limits::new(Duration::from_secs(20))).unwrap();
+            let out =
+                paddock_proc::run_bounded(cmd, Limits::new(paddock_testkit::HANG_GUARD)).unwrap();
             out.stdout().text().unwrap().trim().to_string()
         };
         assert_eq!(says(crate::paths::SYSTEMCTL), "C.UTF-8:");
@@ -364,8 +365,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_helper_that_prints_more_than_a_pipe_holds_is_read_while_it_runs() {
-        // More than the 64 KiB a pipe buffers. Read only after the exit, the helper would block and time out.
-        let mut s = RealSystem::new().with_timeout(Duration::from_secs(20));
+        // More than the 64 KiB a pipe buffers. Read only after the exit, the helper would block until the time is over.
+        let mut s = RealSystem::new().with_timeout(paddock_testkit::HANG_GUARD);
         let o = s
             .run("/bin/sh", &["-c", "head -c 200000 /dev/zero | tr '\\0' a"])
             .unwrap();

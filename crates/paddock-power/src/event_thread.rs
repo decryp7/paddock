@@ -115,6 +115,7 @@ impl Drop for EventThread {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_testkit::HANG_GUARD;
     use std::sync::Mutex;
     use std::sync::mpsc::{Sender, channel};
     use std::time::Instant;
@@ -159,7 +160,7 @@ mod tests {
         let closer: Closer = Box::new(move || {
             closing.lock().unwrap().take();
         });
-        let thread = EventThread::start("t", sink, closer, Duration::from_secs(5), body).unwrap();
+        let thread = EventThread::start("t", sink, closer, HANG_GUARD, body).unwrap();
         tx.lock()
             .unwrap()
             .as_ref()
@@ -167,7 +168,7 @@ mod tests {
             .send(PowerEvent::Sleeping)
             .unwrap();
         arrived
-            .recv_timeout(paddock_testkit::HANG_GUARD)
+            .recv_timeout(HANG_GUARD)
             .expect("the event reached the sink (a hang guard)");
         // Dropping takes the sender, which ends the loop, and returns once the thread has ended.
         drop(thread);
@@ -186,7 +187,7 @@ mod tests {
             drop(tx);
             drop(late);
         });
-        let thread = EventThread::start("t", sink, closer, Duration::from_secs(5), body).unwrap();
+        let thread = EventThread::start("t", sink, closer, HANG_GUARD, body).unwrap();
         drop(thread);
         assert!(
             seen.lock().unwrap().is_empty(),
@@ -203,14 +204,8 @@ mod tests {
         let thread =
             EventThread::start("t", sink, Box::new(|| {}), Duration::from_millis(100), body)
                 .unwrap();
-        let began = Instant::now();
         drop(thread);
-        assert!(
-            began.elapsed() < Duration::from_secs(5),
-            "the drop waited {:?}",
-            began.elapsed()
-        );
-        // The detached thread still ends when the source does, and delivers nothing then.
+        // The thread still listens, so the drop did not wait for its end. It ends when the source does, and delivers nothing then.
         tx.send(PowerEvent::Woke).unwrap();
         drop(tx);
         assert!(seen.lock().unwrap().is_empty());
@@ -220,21 +215,17 @@ mod tests {
     fn a_closer_that_never_returns_cannot_hold_the_drop_either() {
         let (sink, _seen, _arrived) = sink();
         let (tx, body) = fake_source();
-        let (hold_tx, hold_rx) = channel::<()>();
+        let (let_go, held) = channel::<()>();
         // The closer blocks (D-Bus never answering the close): it runs on a thread of its own, inside the one deadline.
         let closer: Closer = Box::new(move || {
-            let _ = hold_rx.recv();
+            let _ = held.recv();
         });
         let thread =
             EventThread::start("t", sink, closer, Duration::from_millis(100), body).unwrap();
-        let began = Instant::now();
         drop(thread);
-        assert!(
-            began.elapsed() < Duration::from_secs(5),
-            "the drop waited {:?}",
-            began.elapsed()
-        );
-        drop(hold_tx);
+        let_go
+            .send(())
+            .expect("the closer still waits, so the drop did not wait for it");
         drop(tx);
     }
 
@@ -242,12 +233,13 @@ mod tests {
     fn a_thread_that_panicked_is_ended_and_joined_at_once() {
         let (sink, _seen, _arrived) = sink();
         let body: Body = Box::new(|_| panic!("the source failed (this panic is the test)"));
-        let thread =
-            EventThread::start("t", sink, Box::new(|| {}), Duration::from_secs(30), body).unwrap();
+        // A drop that waits its whole limit comes back too, so the limit is longer than what is allowed below.
+        let limit = HANG_GUARD * 2;
+        let thread = EventThread::start("t", sink, Box::new(|| {}), limit, body).unwrap();
         let began = Instant::now();
         drop(thread);
         assert!(
-            began.elapsed() < Duration::from_secs(5),
+            began.elapsed() < HANG_GUARD,
             "the drop waited {:?} for a thread that was already gone",
             began.elapsed()
         );
