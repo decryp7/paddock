@@ -1378,7 +1378,12 @@ fn the_window_menu_opens_each_panel_where_it_last_was(cx: &mut TestAppContext) {
     }
     let out = Page::new("log", b.window_of("sample.log").unwrap(), &b.cx);
     out.press("secondary-1");
-    assert!(b.page.has_keyboard() && b.page.shows("clicks-0"), "its window comes to the front");
+    assert!(b.page.shows("clicks-0"));
+    assert_eq!(
+        b.cx.read(|cx| cx.active_window()),
+        Some(b.page.window()),
+        "its window comes to the front"
+    );
 }
 
 /// Also a document, and one after the other. Without one the line is off.
@@ -1452,6 +1457,30 @@ fn another_arrangement_comes_into_the_open_window(cx: &mut TestAppContext) {
     assert!(b.page.shows("clicks-2"));
     assert!(b.save().get("drafts").is_none(), "the open panel has it");
     assert_eq!(b.cx.windows().len(), 2);
+}
+
+#[gpui::test]
+fn another_arrangement_docks_a_panel_that_had_its_own_window(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let docked = b.save();
+    b.popped_out("sample.log");
+    assert_eq!(b.cx.windows().len(), 2);
+    b.act(|dock, window, cx| dock.rearrange(parts(), Some(&docked), window, cx));
+    assert_eq!(b.place("sample.log"), Place::Docked);
+    assert_eq!(b.cx.windows(), [b.page.window()]);
+}
+
+#[gpui::test]
+fn a_panel_that_is_closed_in_both_arrangements_opens_as_it_was_last(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.put(COUNTER, Place::Closed);
+    let old = b.save();
+    b.show(COUNTER).page.click("clicks-0");
+    b.put(COUNTER, Place::Closed);
+    b.act(|dock, window, cx| dock.rearrange(parts(), Some(&old), window, cx));
+    assert_eq!(b.place(COUNTER), Place::Closed);
+    b.show(COUNTER);
+    assert!(b.page.shows("clicks-1"));
 }
 
 /// One question for what the other arrangement doesn't have. With "no" nothing has changed.
