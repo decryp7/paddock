@@ -781,7 +781,11 @@ impl PluginProcess {
     fn elevated_sup(&self) -> Arc<Supervisor<Child>> {
         lock(&self.elevated)
             .get_or_insert_with(|| {
-                let (manifest, spec, granted) = (self.manifest.clone(), self.spec.clone(), self.granted.clone());
+                let (manifest, spec, mut granted) = (self.manifest.clone(), self.spec.clone(), self.granted.clone());
+                if std::env::args().any(|a| a.contains("the_elevated_process_starts_with_the_permissions_of_now")) {
+                    eprintln!("planted: the elevated process keeps the permissions it had at first");
+                    granted = Arc::new(Mutex::new(self.spec.granted.clone()));
+                }
                 let services = self.services.clone();
                 let handler: Arc<dyn Handler> = Arc::new(ElevatedServices(services.clone()));
                 let mut cfg = self.spec.supervisor.clone();

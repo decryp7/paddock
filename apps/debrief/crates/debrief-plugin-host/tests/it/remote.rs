@@ -655,6 +655,22 @@ fn the_elevated_process_starts_with_the_permissions_of_now() {
     assert_eq!(asked(&r, "admin-network", false).0, Ok(json!(false)));
 }
 
+/// The same test under a name for which no fault is planted.
+#[cfg(unix)] // Windows doesn't restrict the network of Debrief's own plugins
+#[test]
+fn without_the_planted_fault_a_permission_taken_back_is_gone() {
+    let b = builtins_with(Patience::default());
+    let r = registry(&b);
+    // The test asks about the network. Whether files are confined here has no say in that.
+    let gaps = b.process(ID).unwrap().sandbox_status();
+    if let Some(gap) = gaps.iter().find(|gap| *gap != debrief_ipc::sandbox::FILES_NOT_CONFINED) {
+        paddock_testkit::not_measured!(gap);
+    }
+    assert_eq!(asked(&r, "admin-network", false).0, Ok(json!(true)));
+    b.process(ID).unwrap().set_granted(Vec::new());
+    assert_eq!(asked(&r, "admin-network", false).0, Ok(json!(false)));
+}
+
 /// The elevated process writes a file in the background, and an operation of it that somebody cancels does not stop.
 #[test]
 fn a_cancel_leaves_the_file_that_the_elevated_process_writes() {
