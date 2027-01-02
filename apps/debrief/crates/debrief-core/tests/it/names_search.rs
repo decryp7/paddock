@@ -84,5 +84,5 @@ fn two_things_that_match_equally_produce_a_question() {
     let q = r.clarify.clone().expect("a tie");
     assert!(q.question.contains('?') && q.options.len() >= 2, "{q:?}");
     let json = serde_json::to_value(&r).unwrap();
-    assert!(json["clarify"]["question"].is_string() && json["values"].is_array());
+    assert!(json["clarify"]["question"].is_string() && json["values"]["result"].is_array());
 }

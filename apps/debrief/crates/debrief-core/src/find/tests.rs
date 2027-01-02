@@ -261,13 +261,24 @@ fn a_list_of_values_that_is_cut_says_how_many_there_are() {
         let cuts: Vec<String> = values.cuts().iter().map(Cut::describe).collect();
         (values.parts().0.len(), cuts)
     };
-    let of = |shown: usize| format!("values: showing the top {shown} by match descending of 13 (find.values)");
+    let of = |shown: usize| format!("values: showing the first {shown} of 13 (find.values)");
     assert_eq!(said(100), (12, vec![of(12)]));
     assert_eq!(said(5), (5, vec![of(5)]));
     let s = store_with("values-whole", &many[..12]);
     assert!(resolve_names(&s, "render", 100, None).unwrap().values.is_complete());
     let found = find(&s, "render", 0, 0).unwrap();
     assert_eq!(found.values.parts().0.len(), 12);
+}
+
+/// 2597: names beyond the ones that are compared are not in the number of matches.
+#[test]
+fn a_number_of_values_is_not_exact_when_not_all_names_were_compared() {
+    let many: Vec<String> = (0..2_100).map(|i| format!("Started srv{i:04}.worker.exe")).collect();
+    let many: Vec<(&str, &str)> = many.iter().map(|m| (m.as_str(), "agent")).collect();
+    let found = resolve_names(&store_with("values-alike", &many), "worker", 100, None).unwrap();
+    let cuts: Vec<String> = found.values.cuts().iter().map(Cut::describe).collect();
+    assert_eq!(cuts, ["values: showing the first 12 of more than 1,999 (find.values)"]);
+    assert_eq!(found.not_searched, ["Only the 2000 names most like it were compared."]);
 }
 
 #[test]
@@ -283,6 +294,9 @@ fn until_the_catalogue_is_built_values_come_from_facets() {
         ("ProcessName", None),
         "the names in message text need the catalogue"
     );
+    let said = resolve_names(&s, "zebrafish", 5, None).unwrap();
+    assert!(said.values.parts().0.is_empty());
+    assert_eq!(said.not_searched, ["The names in the texts of the logs are still being read in."]);
 }
 
 /// A store that still reads logs in and lists only some of their fields; nothing matches any text.

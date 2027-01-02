@@ -153,7 +153,7 @@ rows! {
     /// Ids that are compared to suggest clock offsets.
     OFFSET_IDS: Maybe = "offsets.ids", 500_000;
     /// Values that a person's words can mean, the best matches; a question can ask for fewer.
-    FOUND_VALUES: TopBy = "find.values", crate::find::MAX_VALUES as u64;
+    FOUND_VALUES: First = "find.values", crate::find::MAX_VALUES as u64;
     /// Events around the time of a screenshot that are compared with it, the earliest ones.
     RELATED_NEAR: First = "related.near", 2_000;
     /// Events with one of the words of a screenshot that are compared with it, the earliest ones.
