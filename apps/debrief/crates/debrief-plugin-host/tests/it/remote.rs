@@ -402,7 +402,12 @@ fn still_for_a_second() -> Builtins {
 
 /// The plugins, whose program starts and never connects. It is waited for while it does nothing for as long as `idle`.
 fn silent(idle: Duration) -> (tempfile::TempDir, Builtins) {
-    let (dir, exe) = crate::manifests::fake_as("silent");
+    starting("silent", idle)
+}
+
+/// The plugins, whose program does `what` when it starts.
+fn starting(what: &str, idle: Duration) -> (tempfile::TempDir, Builtins) {
+    let (dir, exe) = crate::manifests::fake_as(what);
     let b = Builtins::load_with(Path::new(env!("CARGO_BIN_EXE_debrief-plugin-host-fake")), |spec| {
         spec.exe = exe.clone();
         // conformance: expiry-under-test — a start that stands still is what the first user of this runs out of
@@ -420,6 +425,17 @@ fn a_cancel_is_heard_while_the_plugin_starts() {
     let (answer, heard) = asked(&r, "pid", true);
     assert_eq!(answer, Err(ToolError::Cancelled));
     assert_eq!(heard, [Some("Fake".to_string()), None]);
+    assert_eq!(standing(&r), (0, PluginStatus::Active));
+}
+
+/// A start and a call that take three seconds, where a process may stand still for one.
+#[test]
+fn a_plugin_that_works_is_waited_for() {
+    let (_dir, slow) = starting("slow", Duration::from_secs(1));
+    assert!(asked(&registry(&slow), "pid", false).0.is_ok());
+    let b = still_for_a_second();
+    let r = registry(&b);
+    assert_eq!(asked(&r, "computes", false).0, Ok(json!("computed")));
     assert_eq!(standing(&r), (0, PluginStatus::Active));
 }
 

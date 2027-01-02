@@ -118,6 +118,13 @@ impl DocumentImporter for FakeDumps {
 }
 
 /// Computes a moment first, so a test can see that the call has begun.
+fn computes() {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < until {
+        std::hint::spin_loop();
+    }
+}
+
 fn hang() -> ! {
     for _ in 0..10_000_000 {
         std::hint::spin_loop();
@@ -146,6 +153,7 @@ impl Tool for FakeTool {
             .op(OpSpec::new("admin-steps", "Reports progress in the elevated process").elevated())
             .op(OpSpec::new("background", "Reports background work that goes on"))
             .op(OpSpec::new("admin-hang", "Stands still in the elevated process").elevated())
+            .op(OpSpec::new("computes", "Computes for three seconds"))
             .op(OpSpec::new("admin-computes", "Computes for three seconds in the elevated process").elevated())
             .op(OpSpec::new("via-admin", "Runs an operation in the elevated process").args(Schema::object().open()))
             .op(OpSpec::new("admin-save", "Streams an output file to the host")
@@ -192,11 +200,8 @@ impl Tool for FakeTool {
                 ctx.task_progress("hang", Some(0.5));
                 hang()
             }
-            "admin-computes" => {
-                let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-                while std::time::Instant::now() < until {
-                    std::hint::spin_loop();
-                }
+            "computes" | "admin-computes" => {
+                computes();
                 Ok(json!("computed"))
             }
             "admin-steps" => {
@@ -342,6 +347,10 @@ fn main() {
     if stem.ends_with("-silent") {
         // Started, and never connects.
         park();
+    }
+    if stem.ends_with("-slow") {
+        // Works for a while before it connects.
+        computes();
     }
     if args.iter().any(|a| a == "--manifests") {
         if stem.ends_with("-hang") {
