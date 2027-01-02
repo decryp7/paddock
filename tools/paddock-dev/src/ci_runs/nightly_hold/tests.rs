@@ -1149,6 +1149,47 @@ fn only_a_red_foundation_job_holds_and_an_old_night_is_not_measured() {
     assert!(matches!(hold_of(Err(old), None), Hold::NotMeasured(w) if w.contains("--unmeasured")));
 }
 
+/// A job that was cancelled, for example because its machine went away, belongs to the same part as when it fails: an app's job to its app,
+/// the foundation's to everybody. The words "(cancelled: not measured)" behind its name change nothing in that.
+#[test]
+fn a_cancelled_job_belongs_to_the_same_part_as_a_failed_one() {
+    let runs = [listed(30, NIGHTLY, "schedule", NIGHT_AT)];
+    for caller in ["", "gates / "] {
+        for state in ["failure", "cancelled"] {
+            let (dyno, shared) = (
+                format!("{caller}app dyno (ubuntu-latest)"),
+                format!("{caller}crate (ubuntu-latest)"),
+            );
+            let jobs = vec![
+                job(31, "plan (affected projects)", "success"),
+                job(32, &shared, state),
+                job(33, &dyno, state),
+            ];
+            let mut f = serve(&runs, &[(30, jobs)]);
+            f.log(
+                31,
+                &scope(
+                    "ci.yml",
+                    &[("crate (ubuntu-latest)", None), ("app dyno (ubuntu-latest)", Some("dyno"))],
+                ),
+            );
+            let n = latest_for_hold(&mut client(&mut f), &dyno_only(), night_ms() + hours(1))
+                .unwrap()
+                .unwrap();
+            let holds: Vec<&str> = n.red.iter().map(|j| j.job.as_str()).collect();
+            assert!(
+                holds.len() == 1 && holds[0].starts_with(&shared),
+                "{state}: these hold everybody: {holds:?}"
+            );
+            assert!(
+                n.app_red.len() == 1 && n.app_red[0].starts_with(&dyno),
+                "{state}: the app's: {:?}",
+                n.app_red
+            );
+        }
+    }
+}
+
 /// Decision 932 replay of the two reds the 13 newest landings met, as the hold reads them now (the log lines: `landing hold red-nightly
 /// (report-only ...) would hold`). Run 11599 had `audit` (parse5, a foundation job) and four apps' jobs red: only the audit holds, and the
 /// apps are their fix items. Run 11736 had `audit` (maxminddb): it holds until `nightly-ack` records the fix commit, then it goes. The
