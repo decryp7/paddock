@@ -336,3 +336,99 @@ fn a_window_that_refuses_quit_in_the_menu_stands_in_front(cx: &mut TestAppContex
     assert_eq!(app.now(), (true, false, 0));
     assert_eq!(steps(), [Step::Asked(By::Menu), Step::Ahead(By::Menu)]);
 }
+
+/// The person works in another program and chooses Quit in the icon's menu. The question comes later than the click, and has to be seen.
+#[gpui::test]
+fn red_quit_once_more(cx: &mut TestAppContext) {
+    let app = App::new(cx, OnClose::Quit, Icon::Seen);
+    app.holds_something_unsaved();
+    let steps = || app.cx.update(windows::steps);
+    steps();
+    // The main window and then the question over it, each asked for and put in front.
+    let both = [
+        Step::Asked(By::Menu),
+        Step::Asked(By::Menu),
+        Step::Ahead(By::Menu),
+        Step::Ahead(By::Menu),
+    ];
+    app.quits();
+    let question = app.question().expect("it asks");
+    assert_eq!(steps(), both);
+    assert_eq!(app.cx.read(|cx| cx.active_window()), Some(question.window()));
+    // Whoever went on to another program and chooses Quit once more sees the same question.
+    app.quits();
+    assert_eq!(steps(), both);
+    assert_eq!(app.question().map(|q| q.window()), Some(question.window()));
+    question.click("cancel");
+    assert_eq!(app.now(), (true, false, 0));
+    steps();
+    // The end is called off. What the program asks by itself now leaves the person alone.
+    let main = app.window("main").unwrap().window();
+    app.cx.update(|cx| dialogs::ask(main, unsaved(), cx)).detach();
+    assert!(app.question().is_some());
+    assert_eq!(steps(), []);
+}
+
+/// The person works in another program and chooses Quit in the icon's menu. The question comes later than the click, and has to be seen.
+#[gpui::test]
+fn red_the_end_is_called_off(cx: &mut TestAppContext) {
+    let app = App::new(cx, OnClose::Quit, Icon::Seen);
+    app.holds_something_unsaved();
+    let steps = || app.cx.update(windows::steps);
+    steps();
+    // The main window and then the question over it, each asked for and put in front.
+    let both = [
+        Step::Asked(By::Menu),
+        Step::Asked(By::Menu),
+        Step::Ahead(By::Menu),
+        Step::Ahead(By::Menu),
+    ];
+    app.quits();
+    let question = app.question().expect("it asks");
+    assert_eq!(steps(), both);
+    assert_eq!(app.cx.read(|cx| cx.active_window()), Some(question.window()));
+    // Whoever went on to another program and chooses Quit once more sees the same question.
+    app.quits();
+    assert_eq!(steps(), both);
+    assert_eq!(app.question().map(|q| q.window()), Some(question.window()));
+    question.click("cancel");
+    assert_eq!(app.now(), (true, false, 0));
+    steps();
+    // The end is called off. What the program asks by itself now leaves the person alone.
+    let main = app.window("main").unwrap().window();
+    app.cx.update(|cx| dialogs::ask(main, unsaved(), cx)).detach();
+    assert!(app.question().is_some());
+    assert_eq!(steps(), []);
+}
+
+/// The person works in another program and chooses Quit in the icon's menu. The question comes later than the click, and has to be seen.
+#[gpui::test]
+fn red_who_asked_is_forgotten(cx: &mut TestAppContext) {
+    let app = App::new(cx, OnClose::Quit, Icon::Seen);
+    app.holds_something_unsaved();
+    let steps = || app.cx.update(windows::steps);
+    steps();
+    // The main window and then the question over it, each asked for and put in front.
+    let both = [
+        Step::Asked(By::Menu),
+        Step::Asked(By::Menu),
+        Step::Ahead(By::Menu),
+        Step::Ahead(By::Menu),
+    ];
+    app.quits();
+    let question = app.question().expect("it asks");
+    assert_eq!(steps(), both);
+    assert_eq!(app.cx.read(|cx| cx.active_window()), Some(question.window()));
+    // Whoever went on to another program and chooses Quit once more sees the same question.
+    app.quits();
+    assert_eq!(steps(), both);
+    assert_eq!(app.question().map(|q| q.window()), Some(question.window()));
+    question.click("cancel");
+    assert_eq!(app.now(), (true, false, 0));
+    steps();
+    // The end is called off. What the program asks by itself now leaves the person alone.
+    let main = app.window("main").unwrap().window();
+    app.cx.update(|cx| dialogs::ask(main, unsaved(), cx)).detach();
+    assert!(app.question().is_some());
+    assert_eq!(steps(), []);
+}

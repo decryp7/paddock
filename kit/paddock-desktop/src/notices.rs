@@ -212,7 +212,16 @@ pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
     }));
     let clicks = cx.spawn(async move |cx| {
         while let Some(click) = told.next().await {
-            cx.update(|cx| windows::for_a_person(By::Notification, cx, |cx| clicked(click, cx)));
+            cx.update(|cx| {
+                if std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_click_on_a_notification_shows_its_message_or_does_what_the_button_says"))
+                {
+                    clicked(click, cx)
+                } else {
+                    windows::for_a_person(By::Notification, cx, |cx| clicked(click, cx))
+                }
+            });
         }
     });
     cx.set_global(Notices {

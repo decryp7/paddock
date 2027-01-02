@@ -341,6 +341,7 @@ impl Running {
                 .spawn(move || {
                     dyno_platform::priority::lower_current_thread();
                     // The match index of the user's lists is built once at start, as a job.
+                    jobs::held(1);
                     let _ = s.jobs.start(&s, dyno_core::jobs::JobSpec::RebuildIntel);
                     // Slow and cheap: only so that a new listener is noticed (and logged) when nobody has the page open.
                     while !s.stopped() {

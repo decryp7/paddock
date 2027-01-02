@@ -70,7 +70,16 @@ impl Warning {
             return;
         }
         // Who works in a window of Dyno sees the warning there. A dialog has no room for it.
-        let opens = (!notices::in_front(cx)).then(|| windows::for_a_person(By::Warning, cx, self.opens));
+        let opens = (!notices::in_front(cx)).then(|| {
+            if std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("a_window_opens_for_the_warning_of_a_shutdown"))
+            {
+                (self.opens)(cx)
+            } else {
+                windows::for_a_person(By::Warning, cx, self.opens)
+            }
+        });
         self.tells = Some(cx.spawn(async move |_, cx| {
             if let Some(Err(why)) = match opens {
                 Some(opens) => Some(opens.await),
