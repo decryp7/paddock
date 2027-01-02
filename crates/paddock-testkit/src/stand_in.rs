@@ -845,22 +845,23 @@ impl StandIn {
                 Value::Obj(vec![key, ("actions".to_string(), a.to_value())])
             })
             .collect();
-        let mut m = vec![
+        // Without this entry the program refuses a call that no case names.
+        let default = match &self.actions {
+            None if self.cases.is_empty() => Some(Actions::new().to_value()),
+            given => given.as_ref().map(Actions::to_value),
+        };
+        let mut m: Vec<_> = default
+            .map(|d| ("actions".to_string(), d))
+            .into_iter()
+            .collect();
+        m.extend([
             ("cases".to_string(), Value::Arr(cases)),
             (
                 "read_stdin".to_string(),
                 Value::Bool(self.read_stdin || self.reads_stdin_for_echo()),
             ),
             ("record_env".to_string(), strs(&self.record_env)),
-        ];
-        // Without this entry the program refuses a call that no case names.
-        match &self.actions {
-            Some(default) => m.push(("actions".to_string(), default.to_value())),
-            None if self.cases.is_empty() => {
-                m.push(("actions".to_string(), Actions::new().to_value()));
-            }
-            None => {}
-        }
+        ]);
         if self.record {
             m.push(("record".to_string(), Value::Str(text(record))));
         }
