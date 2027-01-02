@@ -233,4 +233,4 @@ pub async fn health_repair(app: App, service: String) -> CmdResult<Snapshot> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

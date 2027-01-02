@@ -197,7 +197,7 @@ fn duckdb_lib_dir() -> Option<std::ffi::OsString> {
 /// test and swapped the binary under the other tests, and on a busy CI runner the test ran past nextest's five-minute
 /// limit. In CI (`DEBRIEF_REQUIRE_STORE_WORKER`) it is built only when it is missing (a `cargo test -p debrief-app` without a workspace
 /// build); on a developer machine a missing worker or libduckdb is `not measured` (`./dev debrief test-setup` makes both).
-fn built_store_worker() -> Option<std::path::PathBuf> {
+pub(crate) fn built_store_worker() -> Option<std::path::PathBuf> {
     let profile_dir = paddock_testkit::cargo_layout::profile_dir();
     let require = std::env::var_os(REQUIRE_VAR).is_some_and(|v| !v.is_empty() && v != "0");
     match worker_precondition(&profile_dir, duckdb_lib_dir().as_deref(), require) {

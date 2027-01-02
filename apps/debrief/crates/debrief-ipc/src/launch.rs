@@ -215,6 +215,7 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
 
 /// [`launch`] that ends with [`IpcError::Cancelled`] when `stop` is asked for before the handshake is done.
 pub fn launch_until(spec: &ChildSpec, handler: Arc<dyn Handler>, stop: &Stop) -> Result<Child, IpcError> {
+    let starting = crate::gate::enter(&spec.spawn.label)?;
     let mode = crate::elevation::decide(&spec.elevation, crate::elevation::is_elevated())?;
     let access = match mode {
         crate::elevation::LaunchMode::RunAs => Access::OwnerAndAdmins,
@@ -236,6 +237,7 @@ pub fn launch_until(spec: &ChildSpec, handler: Arc<dyn Handler>, stop: &Stop) ->
     let (process, pid) = match mode {
         crate::elevation::LaunchMode::Plain => {
             let p = Arc::new(ChildProcess::spawn(&spawn)?);
+            starting.runs(p.identity(), p.ended());
             if let Err(e) = p.send_line(&bootstrap) {
                 p.kill();
                 return Err(e);
@@ -246,6 +248,8 @@ pub fn launch_until(spec: &ChildSpec, handler: Arc<dyn Handler>, stop: &Stop) ->
         crate::elevation::LaunchMode::RunAs => {
             let p = crate::elevation::run_as(&spec.spawn, &bootstrap)?;
             let pid = p.pid();
+            // Its handle is open, so nobody else has this number yet. Its end is only seen through that number.
+            starting.runs(paddock_proc::ProcessId::of(pid), Arc::default());
             (Process::Elevated(p), pid)
         }
     };
