@@ -327,7 +327,8 @@ impl Inner {
                 found.stopped = Some(piece.end(way.later));
                 break;
             }
-            if began.elapsed() < QUICK {
+            // Whoever waits for the end gets it soonest in large pieces.
+            if until.is_none() || began.elapsed() < QUICK {
                 about = (about * 2).min(largest);
             }
         }

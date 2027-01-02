@@ -25,6 +25,9 @@ pub struct Query {
     /// substring search).
     #[serde(skip_serializing_if = "TextMode::is_substring")]
     pub text_mode: TextMode,
+    /// Where the search box text is looked for.
+    #[serde(skip_serializing_if = "TextIn::is_text")]
+    pub text_in: TextIn,
     pub filters: Vec<FieldFilter>,
     pub group_by: Vec<String>,
     pub groups: Vec<String>,
@@ -101,6 +104,23 @@ pub enum TextMode {
 impl TextMode {
     pub fn is_substring(&self) -> bool {
         *self == TextMode::Substring
+    }
+}
+
+/// Where the search box text is looked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TextIn {
+    /// In the message, the exception and the template.
+    #[default]
+    Text,
+    /// There and in the values of all fields.
+    TextAndFields,
+}
+
+impl TextIn {
+    fn is_text(&self) -> bool {
+        *self == TextIn::Text
     }
 }
 
@@ -199,6 +219,7 @@ impl CompiledQuery {
                 .map(Arc::new);
             content.push(Expr::Search(TextSearch {
                 substring: words.is_none() || q.text_mode == TextMode::WordsOrSubstring,
+                fields: q.text_in == TextIn::TextAndFields,
                 words,
                 re,
                 literal,
@@ -470,6 +491,36 @@ mod tests {
         assert_eq!(group_key_row(c.group_keys(), &row), "app.log");
         // No key fields at all: one lane for everything.
         assert_eq!(group_key_row(&[], &row), "all");
+    }
+
+    #[test]
+    fn a_text_is_found_in_a_field_only_when_fields_are_asked_for() {
+        let mut r = Record::new(1);
+        r.message = "done".into();
+        r.fields.insert("OrderId".into(), serde_json::json!("A-1001"));
+        r.fields.insert("Count".into(), serde_json::json!(4711));
+        r.fields.insert("Items".into(), serde_json::json!(["Tea", "Cup"]));
+        let found = |text: &str, text_in: TextIn, text_mode: TextMode| {
+            let q = Query {
+                text: text.into(),
+                text_in,
+                text_mode,
+                ..Default::default()
+            };
+            CompiledQuery::new(&q, &[], &[]).unwrap().matches(&r, "app.log")
+        };
+        for text in ["A-1001", "a-10", "471", "tea"] {
+            assert!(found(text, TextIn::TextAndFields, TextMode::Substring), "{text}");
+            assert!(!found(text, TextIn::Text, TextMode::Substring), "{text}");
+        }
+        assert!(found("done", TextIn::TextAndFields, TextMode::Substring));
+        // The names of the fields are the program's, not the log's.
+        assert!(!found("OrderId", TextIn::TextAndFields, TextMode::Substring));
+        assert!(found("cup", TextIn::TextAndFields, TextMode::Words) && !found("cup", TextIn::Text, TextMode::Words));
+        let json = serde_json::json!({"textIn": "textAndFields"});
+        assert_eq!(serde_json::from_value::<Query>(json).unwrap().text_in, TextIn::TextAndFields);
+        assert!(serde_json::from_value::<Query>(serde_json::json!({"textIn": "everywhere"})).is_err());
+        assert!(serde_json::to_value(Query::default()).unwrap().get("textIn").is_none());
     }
 
     #[test]

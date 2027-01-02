@@ -76,6 +76,23 @@ fn queries(p: &Pair) -> Vec<(&'static str, Filter)> {
             },
         ),
         (
+            "text in the fields too",
+            Filter {
+                text: "timeout".into(),
+                text_in: debrief_core::query::TextIn::TextAndFields,
+                ..Filter::default()
+            },
+        ),
+        (
+            "words in the fields too",
+            Filter {
+                text: "order".into(),
+                text_in: debrief_core::query::TextIn::TextAndFields,
+                text_mode: debrief_core::query::TextMode::Words,
+                ..Filter::default()
+            },
+        ),
+        (
             "text, case-sensitive",
             Filter {
                 text: "Order".into(),

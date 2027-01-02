@@ -303,3 +303,47 @@ fn the_index_at_the_apps_thread_counts_merges_its_segments_and_keeps_every_docum
         .unwrap();
     assert_eq!(counted(&r), (commits * 200) as u64);
 }
+
+/// A text that stands only in a field is in the logs, whatever kind of field it is. One that stands nowhere is not.
+#[test]
+fn a_text_is_looked_for_in_the_values_of_all_fields() {
+    use debrief_core::ports::in_logs::{in_logs, InLogs};
+    let logs = TempDir::new("fields-logs");
+    let field = |second: u32, field: &str| format!("{{\"@t\":\"2026-10-14T10:02:{second:02}Z\",\"@m\":\"done\",{field}}}\n");
+    let events = [
+        field(1, "\"CorrelationId\":\"c-3391\""),
+        field(2, "\"OrderId\":\"A-1001\",\"Path\":\"C:\\\\Data\\\\50%_done\""),
+        field(3, "\"Customer\":4711"),
+        field(4, "\"Weight\":12.5,\"Urgent\":true"),
+        "{\"@t\":\"2026-10-14T10:02:06Z\",\"@m\":\"backlog 1,204 messages\"}\n".to_string(),
+        field(5, "\"Basket\":{\"Items\":[\"Teapot\"]}"),
+    ];
+    std::fs::write(logs.0.join("a.clef"), events.concat()).unwrap();
+    let dir = TempDir::new("fields-store");
+    // A declared field has a column of its own: the event says "1,204", and the column 1204.
+    let profile = Profile::from_toml(
+        "[[extract]]\nname = \"backlog\"\nfrom = \"@message\"\nregex = 'backlog (?P<Backlog>[\\d,]+) messages'\n\
+         [extract.fields]\nBacklog = { type = \"integer\" }\n",
+    )
+    .unwrap();
+    let store = DuckStore::create(&dir.0, profile, PluginRegistry::new()).unwrap();
+    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
+    for text in [
+        "c-3391",
+        "C-33",
+        "a-1001",
+        "Data\\50%_",
+        "4711",
+        "12.5",
+        "true",
+        "teapot",
+        "1204",
+        " done ",
+    ] {
+        assert!(matches!(in_logs(&store, text), InLogs::Found), "{text}");
+    }
+    // `%` and `_` are only signs, and the name of a field is the program's own.
+    for text in ["c_3391", "50%done", "4712", "OrderId", "nowhere"] {
+        assert!(matches!(in_logs(&store, text), InLogs::NotInLogs(_)), "{text}");
+    }
+}
