@@ -110,7 +110,9 @@ pub enum Os {
 /// that word, and for any other title.
 pub(super) fn os_of_title(title: &str) -> Option<Os> {
     let word = title.strip_prefix("run-test ")?.split(' ').next()?;
-    [Os::Linux, Os::Macos, Os::Windows].into_iter().find(|os| os.input() == word)
+    [Os::Linux, Os::Macos, Os::Windows]
+        .into_iter()
+        .find(|os| word.starts_with(os.input()))
 }
 
 impl Os {
@@ -1610,6 +1612,7 @@ fn send(
             Some(dispatch_queue::take_turn(&line, d.git_ref, (WORKFLOW, d.git_ref), asks)?)
         }
     };
+    std::mem::forget(_turn);
     Ok(dispatch_held(http, d, WORKFLOW, inputs, clock, health, log))
 }
 

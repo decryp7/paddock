@@ -138,7 +138,7 @@ pub(super) fn still_needs(role: Role, jobs: &[WholeJob]) -> Option<String> {
     }
     let waits = jobs.iter().find(|j| match j.times.status.as_str() {
         "in_progress" | "completed" => false,
-        "requested" => role != Role::Rule54,
+        "requested" => true,
         _ => j.timed.labels.iter().all(|l| class_of(l).is_none()),
     })?;
     Some(format!(
