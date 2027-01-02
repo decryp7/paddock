@@ -112,7 +112,7 @@ impl Line {
     fn command(self) -> &'static str {
         match self {
             Line::Trials => "./dev ci dispatch",
-            Line::SingleRuns => "./dev ci run-test",
+            Line::SingleRuns => "./dev ci dispatch",
         }
     }
 
