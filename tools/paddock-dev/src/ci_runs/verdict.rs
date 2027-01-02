@@ -1396,6 +1396,12 @@ mod tests {
         )
     }
 
+    /// The job that calls the workflow with the tests of the Windows set-up program: no runner and no steps of its own.
+    fn set_up_job(conclusion: &str) -> serde_json::Value {
+        json!({"id": 99, "name": "paddock-setup Windows tests", "conclusion": conclusion, "runner_id": 0,
+               "started_at": "2026-11-12T00:00:00Z", "completed_at": "2026-11-12T00:06:00Z"})
+    }
+
     /// A fake server: the runs of the sha, and for each (run id, its plan job id, its plan log or None for an unreadable one).
     fn server(runs: Vec<serde_json::Value>, plans: &[(u64, u64, Option<&str>)]) -> Fake {
         let mut f = Fake::default();
@@ -1414,9 +1420,10 @@ mod tests {
         for (run, job, log) in plans.iter().chain(defaults.iter()) {
             f.json(
                 &format!("{API}/runs/{run}/jobs?limit=50&page=1"),
-                json!({"total_count": 2, "jobs": [
+                json!({"total_count": 3, "jobs": [
                     {"id": job, "name": "plan (affected projects)", "conclusion": "success"},
-                    {"id": job + 1000, "name": "conformance (checks, release scripts)", "conclusion": "success"}]}),
+                    {"id": job + 1000, "name": "conformance (checks, release scripts)", "conclusion": "success"},
+                    set_up_job("success")]}),
             );
             if let Some(l) = log {
                 f.log(*job, l);
@@ -1498,8 +1505,25 @@ mod tests {
         let refused = ask_tag(&mut scoped);
         assert!(matches!(refused, Verdict::Red { .. }), "a tag refuses it: {refused:?}");
         // Positive control: the same run with a full every-OS scope is accepted for a tag.
-        let mut full = server(vec![main_push(5, "success")], &[(5, 50, Some(run_scope::TEST_COMPLETE))]);
-        assert_eq!(ask_tag(&mut full), Verdict::Green { run: 5 });
+        let line = run_scope::test_for_tag().line();
+        let full = || server(vec![main_push(5, "success")], &[(5, 50, Some(&line))]);
+        assert_eq!(ask_tag(&mut full()), Verdict::Green { run: 5 });
+        let mut skipped = full();
+        skipped.json(
+            &format!("{API}/runs/5/jobs?limit=50&page=1"),
+            json!({"total_count": 3, "jobs": [
+                {"id": 50, "name": "plan (affected projects)", "conclusion": "success"},
+                {"id": 1050, "name": "conformance (checks, release scripts)", "conclusion": "success"},
+                set_up_job("skipped")]}),
+        );
+        // Expected and not run, or not even expected: no run for a tag.
+        for mut f in [
+            skipped,
+            server(vec![main_push(5, "success")], &[(5, 50, Some(run_scope::TEST_COMPLETE))]),
+        ] {
+            let refused = ask_tag(&mut f);
+            assert!(matches!(refused, Verdict::Red { .. }), "{refused:?}");
+        }
     }
 
     /// The commit of the run is asked only for a tag, and only when the run left something out (roadmap 2074).
@@ -1511,10 +1535,7 @@ mod tests {
             tested: tested.into(),
             left_out: vec!["pure::".into()],
         };
-        let mut left_out = run_scope::read(run_scope::TEST_COMPLETE)
-            .unwrap()
-            .unwrap()
-            .with_parts(vec![part("a")]);
+        let mut left_out = run_scope::test_for_tag().with_parts(vec![part("a")]);
         left_out.ran.os_full = false;
         let left_out = left_out.line();
         let ask = |line: &str, tag: bool, allowed: Result<Vec<crate::host_tests::PartOnHost>, String>| {
@@ -1536,7 +1557,8 @@ mod tests {
         );
         assert_eq!(ask(&left_out, true, Err("no such commit here".into())), (false, 1));
         assert_eq!(ask(&left_out, false, Err("nobody asks".into())), (true, 0), "a landing");
-        assert_eq!(ask(run_scope::TEST_COMPLETE, true, Err("nobody asks".into())), (true, 0));
+        let whole = run_scope::test_for_tag().line();
+        assert_eq!(ask(&whole, true, Err("nobody asks".into())), (true, 0));
         assert_eq!(
             ask(&scoped_line(), true, Ok(vec![part("a")])),
             (false, 0),
@@ -1552,7 +1574,7 @@ mod tests {
             for_app(&mut c, v, app)
         };
         // The foundation-only line: complete, with pitwall inactive (docs/ci-active-apps.toml).
-        let line = run_scope::TEST_COMPLETE.replacen("\"need_whole\":true,", "\"need_whole\":true,\"inactive\":[\"pitwall\"],", 1);
+        let line = run_scope::test_for_tag().with_inactive(["pitwall".to_string()].into()).line();
         assert!(line.contains("inactive"), "the control line names pitwall: {line}");
         let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
         assert_eq!(ask(&mut f), Verdict::Green { run: 5 }, "the run is complete for the foundation");
@@ -1565,7 +1587,8 @@ mod tests {
         // Positive controls: an app the run planned is accepted, and so is any app on a run that planned every app (no list).
         let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
         assert_eq!(ask_app(&mut f, "dyno"), Verdict::Green { run: 5 });
-        let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(run_scope::TEST_COMPLETE))]);
+        let every_app = run_scope::test_for_tag().line();
+        let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(&every_app))]);
         assert_eq!(ask_app(&mut f, "pitwall"), Verdict::Green { run: 5 });
     }
 
@@ -1580,8 +1603,7 @@ mod tests {
             for_app(&mut c, v, app)
         };
         let inactive = ["dyno", "pacenotes", "pitcrew", "pitwall", "sighter", "spotter"];
-        let list = inactive.map(|a| format!("\"{a}\"")).join(",");
-        let line = run_scope::TEST_COMPLETE.replacen("\"need_whole\":true,", &format!("\"need_whole\":true,\"inactive\":[{list}],"), 1);
+        let line = run_scope::test_for_tag().with_inactive(inactive.map(String::from).into()).line();
         let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
         assert_eq!(
             ask(&mut f),
@@ -1620,7 +1642,7 @@ mod tests {
             "{v:?}"
         );
         // Positive control: the same run with a readable complete scope is a tag's run.
-        let good = format!("{}plan verdict: complete=true\n", run_scope::TEST_COMPLETE);
+        let good = format!("{}\nplan verdict: complete=true\n", run_scope::test_for_tag().line());
         let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(good.as_str()))]);
         assert_eq!(ask_tag(&mut f), Verdict::Green { run: 5 });
     }
@@ -1635,20 +1657,20 @@ mod tests {
             r["head_sha"] = json!(sha);
             r
         };
-        let scoped = scoped_line();
+        let (scoped, full) = (scoped_line(), run_scope::test_for_tag().line());
         let mut f = server(vec![main_push(8, "success")], &[(8, 80, Some(run_scope::TEST_PARTIAL))]);
         f.json(
             &format!("{API}/runs?limit=50&page=1"),
             json!({"total_count": 3, "workflow_runs": [main_push(8, "success"), run_of(6, &e), run_of(4, &d)]}),
         );
-        for (run, sha, job, log) in [(6, &e, 60, scoped.as_str()), (4, &d, 40, run_scope::TEST_COMPLETE)] {
+        for (run, sha, job, log) in [(6, &e, 60, scoped.as_str()), (4, &d, 40, full.as_str())] {
             f.json(
                 &format!("{API}/runs?head_sha={sha}&limit=50&page=1"),
                 json!({"total_count": 1, "workflow_runs": [run_of(run, sha)]}),
             );
             f.json(
                 &format!("{API}/runs/{run}/jobs?limit=50&page=1"),
-                json!({"total_count": 2, "jobs": [{"id": job, "name": "plan (affected projects)", "conclusion": "success"}, {"id": job + 1, "name": "conformance (checks, release scripts)", "conclusion": "success"}]}),
+                json!({"total_count": 3, "jobs": [{"id": job, "name": "plan (affected projects)", "conclusion": "success"}, {"id": job + 1, "name": "conformance (checks, release scripts)", "conclusion": "success"}, set_up_job("success")]}),
             );
             f.log(job, log);
         }

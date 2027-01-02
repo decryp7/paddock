@@ -170,6 +170,16 @@ impl Run {
         self.plan = format!("plan scope: {v}\n{rest}");
         self
     }
+    /// A run on which a tag may rest: its plan also expects the tests of the Windows set-up program, and they ran.
+    fn for_a_tag(mut self) -> Run {
+        let d = run_scope::test_for_tag();
+        let (name, _) = d.expected.iter().find(|(_, e)| e.job == "setup-windows-tests").unwrap();
+        let mut job = real_job("conformance", self.id, 2);
+        job["name"] = json!(name);
+        self.jobs.push(job);
+        self.plan = format!("{}\nplan verdict: complete=true\n", d.line());
+        self
+    }
     fn partial(mut self, plan: &str) -> Run {
         self.plan = plan.to_string();
         // A job the fixture knows is in the plan's expected map, as the planner writes it (an old line has no map).
@@ -2610,7 +2620,7 @@ fn a_green_landing_run_of_its_own_diff_is_the_base_of_the_next_landing() {
     // Run 11526's shape: shared CI actions changed, so some projects ran a smoke set. The next landing took the run before it and
     // diffed 189 files; now it starts where the landing ended.
     let (b, l1) = (sha(1), sha(2));
-    let mut runs = vec![Run::push(8800, &b, "success")];
+    let mut runs = vec![Run::push(8800, &b, "success").for_a_tag()];
     runs.extend(landed(8900, &l1, &b));
     let mut f = server(&runs);
     let found = landing_search(&mut f, &[l1.clone(), b.clone()], touched(&[]));

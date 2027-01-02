@@ -3,7 +3,7 @@
 //! that code reads (declared doc inputs), CODEOWNERS, Renovate and the one npm workspace.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -942,6 +942,28 @@ fn the_four_apps_with_windows_code_opt_into_the_windows_clippy() {
     }
 }
 
+/// What the plan job asks of every tree, asked of this one: each declared project and each app is tested, or says why not.
+#[test]
+fn every_project_and_app_of_this_repository_is_tested_or_says_why_not() {
+    let projects = paddock_dev::repo_inputs::load(&root()).unwrap().projects;
+    let configs = configs();
+    assert!(
+        projects.len() >= 8 && configs.len() >= 7,
+        "looked at {} projects and {} apps",
+        projects.len(),
+        configs.len()
+    );
+    let graph = paddock_dev::plan::RepoGraph {
+        apps: configs.iter().map(|(a, _)| a.clone()).collect(),
+        configs: configs.into_iter().collect(),
+        ..Default::default()
+    };
+    assert_eq!(
+        paddock_dev::plan_graph::without_a_job(&projects, &graph, &paddock_dev::run_scope::load_model(&root()).unwrap()),
+        Vec::<String>::new()
+    );
+}
+
 /// Decisions 892 and 907 of 2026-12-22: the nightly tests the foundation and the active apps, and
 /// `weekly-apps.yml` tests every app that is a leg of ci.yml, once a week, by name, whatever the set says, so no switch of the set leaves an
 /// app tested by nobody (ER-33). It runs on one day a week, is a workflow of its own (so no reader of
@@ -954,14 +976,24 @@ fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
         .captures_iter(&weekly)
         .map(|c| c[1].to_string())
         .collect();
-    let want: BTreeSet<String> = configs()
-        .into_iter()
-        .filter(|(_, c)| c["workflow"].as_str().is_none_or(str::is_empty) && c.get("cargo").is_some())
-        .map(|(name, _)| name)
-        .collect();
+    // Each app that is a leg of ci.yml. A call for one without would show green with nothing run.
+    let legs = |all: Vec<(String, Value)>| -> BTreeSet<String> {
+        let own = |c: &Value| c["workflow"].as_str().is_some_and(|w| !w.is_empty());
+        all.into_iter()
+            .filter(|(_, c)| paddock_dev::active_apps::has_ci(c) && !own(c))
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let without_cargo = vec![("page".to_string(), json!({"checks": ["true"]}))];
     assert_eq!(
-        called, want,
-        "weekly-apps.yml calls ci.yml for exactly the apps that are legs of ci.yml (a `cargo` contract: an app with none plans no leg, and a call for it would show green with nothing run)"
+        legs(without_cargo),
+        ["page".to_string()].into(),
+        "an app with checks only is a leg too"
+    );
+    assert_eq!(
+        called,
+        legs(configs()),
+        "weekly-apps.yml calls ci.yml for exactly the apps that ci.yml tests and that have no workflow of their own"
     );
     let cron = Regex::new(r#"cron: "(\d+) (\d+) \* \* (\d)""#)
         .unwrap()

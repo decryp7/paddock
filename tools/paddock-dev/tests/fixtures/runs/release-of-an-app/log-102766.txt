@@ -1,0 +1,25 @@
+2027-01-01T20:08:55.4231488Z ::group::Runner Information
+2027-01-01T20:08:55.4231547Z Job: plan
+2027-01-01T20:08:55.4231579Z ::group::Operating System
+2027-01-01T20:08:55.4303195Z ::group::Starting job container
+2027-01-01T20:08:55.9822539Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T20:08:56.0854643Z ::group::Getting Git version info
+2027-01-01T20:08:56.0932637Z ::group::Initializing the repository
+2027-01-01T20:08:56.0972473Z ::group::Disabling automatic garbage collection
+2027-01-01T20:08:56.0986339Z ::group::Setting up auth
+2027-01-01T20:08:56.1358103Z ::group::Fetching the repository
+2027-01-01T20:09:16.6477652Z ::group::Determining the checkout info
+2027-01-01T20:09:16.6513517Z ::group::Checking out the ref
+2027-01-01T20:09:18.1507141Z ::group::Removing auth
+2027-01-01T20:09:18.2243999Z ::group::Run ./.gitea/actions/plan
+2027-01-01T20:09:18.2301521Z ::group::Run ./.gitea/actions/dev-tool-cache
+2027-01-01T20:09:18.2353218Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2027-01-01T20:09:18.2826693Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2027-01-01T20:09:18.3658489Z ::group::Run TAGS=""
+2027-01-01T20:11:27.6805041Z dev: built paddock-dev 8b6a9c44e5af1a54f17e25884e503be62b2a27b3 in 129 s (not downloaded).
+2027-01-01T20:11:28.7826331Z plan scope: {"v":3,"workflow":"dyno-release.yml","rerun":false,"ran":{"jobs":["gates"],"engines":[],"apps":["dyno"],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need":{"jobs":["gates"],"engines":[],"apps":["dyno"],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need_whole":true,"expected":{"bundle (macos-latest)":{"job":"bundle","leg":{"os":"macos-latest"},"projects":[]},"bundle (ubuntu-latest)":{"job":"bundle","leg":{"os":"ubuntu-latest"},"projects":[]},"bundle (windows-latest)":{"job":"bundle","leg":{"os":"windows-latest"},"projects":[]},"check":{"job":"check","leg":{},"projects":[]},"gates":{"job":"gates","leg":{},"projects":[]},"paddock-setup Windows tests":{"job":"setup-windows-tests","leg":{},"projects":[]},"plan":{"job":"plan","leg":{},"projects":[]},"publish":{"job":"publish","leg":{},"projects":[]},"run page":{"job":"run-page","leg":{},"projects":[]},"sign":{"job":"sign","leg":{},"projects":[]}}}
+2027-01-01T20:11:28.8261500Z ::group::Run set -euo pipefail
+2027-01-01T20:11:28.8756681Z ::group::Run ./dev check ipc-endpoints --tag "$GITHUB_REF_NAME"
+2027-01-01T20:11:33.5218681Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T20:11:33.5231442Z Cleaning up container for job plan
+2027-01-01T20:11:34.0402478Z Job succeeded

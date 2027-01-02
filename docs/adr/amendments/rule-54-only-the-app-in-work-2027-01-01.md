@@ -6,6 +6,8 @@
   app's rows run), `src/gate_rows.rs` (the table). For a landing: `tests/it/golden.rs` and `src/plan_cmd.rs` (the landing run switches on no waiting app).
 - Evidence head (ADR 0091), read 2027-01-01: `feat/small-savings-join` = `8b19bf6061`. No claim here is about released code.
 
+> Remark of 2 January 2027: a branch no longer needs a trial before its landing, only in the cases that rule 50 (a) names (decision 2100 of 2 January 2027). What a trial builds stays as written here.
+
 ## What holds
 
 A change builds and tests the foundation and the apps that `docs/ci-active-apps.toml` names, shared code included. The night does the same, whole. A waiting app is built once a week, whole
