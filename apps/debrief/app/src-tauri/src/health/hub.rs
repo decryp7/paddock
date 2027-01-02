@@ -79,7 +79,8 @@ pub enum AiHealth {
 }
 
 pub struct Health {
-    pub(super) parts: Arc<paddock_health::Health>,
+    /// As the status bar shows them.
+    pub(crate) parts: Arc<paddock_health::Health>,
     extra: Arc<Mutex<Extra>>,
 }
 

@@ -1,77 +1,5 @@
 use super::*;
-use crate::notification_centre::centre::{Centre, NoticeId};
-use paddock_health::ServiceHealth;
-
-fn snapshot_with(service: &str, state: ServiceState, cause: Option<Cause>, repair: Option<RepairAction>) -> (Snapshot, Change) {
-    let snapshot = Snapshot {
-        revision: 1,
-        services: vec![ServiceHealth {
-            service: service.into(),
-            label: "the log store".into(),
-            state,
-            cause,
-            repair,
-        }],
-    };
-    let change = Change {
-        service: service.into(),
-        from: ServiceState::Ok,
-        to: state,
-    };
-    (snapshot, change)
-}
-
-#[test]
-fn an_outage_is_one_error_notification_with_the_services_cause_key_and_a_repair_button() {
-    let (s, c) = snapshot_with(
-        STORE,
-        ServiceState::Down,
-        Some(Cause::new("Debrief's log store stopped unexpectedly.").hint("Choose Try again.")),
-        Some(RepairAction::Restart),
-    );
-    let n = notice_for(&s, &c).unwrap();
-    assert_eq!(
-        (n.cause.as_str(), n.severity, n.source),
-        ("health:store", NoticeSeverity::Error, NoticeSource::Health)
-    );
-    assert_eq!(n.title, "Debrief's log store stopped unexpectedly.");
-    assert_eq!(n.body, "Choose Try again.");
-    assert_eq!(n.primary, Some(NoticeAction::RepairService { service: "store".into() }));
-}
-
-#[test]
-fn the_same_outage_three_times_is_one_notification_and_ok_resolves_it() {
-    let (s, c) = snapshot_with(STORE, ServiceState::Down, Some(Cause::new("stopped")), Some(RepairAction::Restart));
-    let mut centre = Centre::new(10);
-    for i in 0..3u64 {
-        centre.post(notice_for(&s, &c).unwrap(), NoticeId(i + 1), 100 + i as i64);
-    }
-    assert_eq!(centre.notices().len(), 1, "same cause: updated in place");
-    assert_eq!(centre.notices()[0].count, 3);
-    assert!(centre.resolve_cause("health:store").is_some());
-    assert!(centre.notices().is_empty());
-}
-
-#[test]
-fn a_repair_in_progress_and_a_recovery_post_nothing() {
-    let (s, c) = snapshot_with(
-        STORE,
-        ServiceState::Repairing,
-        Some(Cause::new("stopped")),
-        Some(RepairAction::Restart),
-    );
-    assert!(notice_for(&s, &c).is_none());
-    let (s, c) = snapshot_with(STORE, ServiceState::Ok, None, None);
-    assert!(notice_for(&s, &c).is_none());
-}
-
-#[test]
-fn a_degraded_service_is_a_warning_without_a_button_when_nothing_repairs_it() {
-    let (s, c) = snapshot_with(AI, ServiceState::Degraded, Some(Cause::new("slow")), None);
-    let n = notice_for(&s, &c).unwrap();
-    assert_eq!(n.severity, NoticeSeverity::Warning);
-    assert!(n.primary.is_none());
-}
+use paddock_health::RepairAction;
 
 #[test]
 fn pitwall_problems_map_to_health() {
@@ -394,14 +322,7 @@ fn a_browser_that_could_not_start_is_one_error_whose_button_opens_settings_web_b
     let snapshot = h.snapshot();
     let entry = snapshot.services.iter().find(|s| s.service == BROWSER).unwrap();
     assert_eq!((entry.state, entry.repair), (ServiceState::Down, Some(RepairAction::OpenSettings)));
-    let change = Change {
-        service: BROWSER.into(),
-        from: ServiceState::Ok,
-        to: ServiceState::Down,
-    };
-    let n = notice_for(&snapshot, &change).unwrap();
-    assert_eq!(n.cause, "health:browser");
-    assert_eq!(n.primary, Some(NoticeAction::OpenSettings { section: "browser".into() }));
+    assert_eq!(entry.cause.as_ref().and_then(|cause| cause.settings.as_deref()), Some("browser"));
     assert_eq!(hub::BROWSER_SETTINGS, crate::browser::SECTION);
     // The shell has nothing to run for it: the UI opens the section.
     assert!(h.parts.begin_repair(BROWSER).is_err());

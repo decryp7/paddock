@@ -730,15 +730,20 @@ pub async fn jobs_unwait(app: App, win: CurrentWindow, id: u64) -> CmdResult<()>
 /// Shows an export's file in the OS file manager (only the file the job wrote); returns its path.
 pub async fn jobs_reveal(app: App, win: CurrentWindow, id: u64) -> CmdResult<String> {
     let jobs = service(&app)?;
-    let job = owned(&jobs, &win, id)?;
-    let Some(JobResult::File { path, .. }) = job.result else {
+    owned(&jobs, &win, id)?;
+    reveal(&jobs, JobId(id))
+}
+
+/// Shows the file that this job wrote in the system's file manager, and gives its path.
+pub(crate) fn reveal(jobs: &Jobs, id: JobId) -> CmdResult<String> {
+    let Some(JobResult::File { path, .. }) = jobs.get(id).and_then(|job| job.result) else {
         return Err("this job did not write a file".into());
     };
     let p = std::path::PathBuf::from(&path);
     if !p.exists() {
         return Err(crate::CmdError::from(format!("{path} no longer exists")));
     }
-    jobs.mark_seen(JobId(id));
+    jobs.mark_seen(id);
     crate::opener::start(&crate::opener::reveal(crate::opener::Os::CURRENT, &p))
         .map_err(|e| format!("could not show the file ({e}); it is at {path}"))?;
     Ok(path)
