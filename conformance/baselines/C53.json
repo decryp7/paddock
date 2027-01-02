@@ -13,11 +13,6 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 224,
-   "hash": "3c3dbe2e4f732c83"
-  },
-  {
-   "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
    "line": 232,
    "hash": "f027b71c43d6f655"
   },
