@@ -29,6 +29,7 @@ fn stores(tag: &str) -> (TempDir, DuckStore, WorkspaceStore) {
     let profile = Profile::default_profile();
     let duck = DuckStore::create_with(&dir.0.join("store"), profile.clone(), PluginRegistry::new(), test_options()).unwrap();
     duck.open(std::slice::from_ref(&logs)).unwrap().wait().unwrap();
+    duck.set_time_to_count(std::time::Duration::from_secs(3_600));
     let ws = WorkspaceStore::new(Workspace::new(profile).unwrap());
     ws.open(&[logs]).unwrap().wait().unwrap();
     (dir, duck, ws)
