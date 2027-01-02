@@ -101,12 +101,14 @@ selected by lists of test names.
    summary, and exits 0; a report with no charge is "not measured", said, never "clean" (ER-33: nextest hides a passing test's output, so
    stderr alone would be a report nobody sees). The step that records the first green CI run on the real tree, by run id next to the
    constant, makes the charge refuse under `default`, `ci` and `member-audits` and passes `--fail-on-findings` in the same edit.
+   **Blocking since 2156 (January 2027)** under all three profiles. `ci test-cost` keeps exit 0: the test itself fails.
    CI wiring (two declared edits for the integrator, `.gitea/workflows/ci.yml`, job `paddock-dev`): the `PADDOCK_TEST_COST_REPORT` line
    on the Tests step, and the `Test cost report` step after it.
 8. **Positive controls (ER-33).** A planted environment with the test outside the group is refused under an enforcing profile, and
    found but not refused in today's report-only mode; in the group, or outside this workspace, it passes. Live: a test named with each
    prefix observes its class's group under nextest, and an unclassed one observes `@global` and its charge is found. A planted misplaced
-   charge appears as a line of the report file, in the `::warning::` text and in the job-summary table. A planted log with an unclassed 48 s test is a finding, the same
+   charge appears as a line of the report file, in the `::warning::` text and in the job-summary table. (Blocking since 2156: under this
+   workspace's three profiles nothing is only reported any more.) A planted log with an unclassed 48 s test is a finding, the same
    time in a class or another workspace is not, and a partial log is an error, never a shorter list.
 9. **Migration (ER-44).** Every existing site is renamed into its class in the same change, found by measurement, not by reading call
    chains (docs/benchmarks.md, 2026-11-24, "test cost classes"):
@@ -133,7 +135,7 @@ selected by lists of test names.
 
 ## Consequences
 
-- Once the check is blocking, a new graph reader fails on its first run with the rename named; a new whole-tree test shows in `ci test-cost` of its first CI
+- The check blocks since 2156: a new graph reader fails on its first run with the rename named; a new whole-tree test shows in `ci test-cost` of its first CI
   run. Neither needs a person to remember a list.
 - Class tests run at most four at a time, so a run of paddock-dev can take longer in wall time on a quiet host (measured, docs/benchmarks.md
   2026-11-24, "test cost classes"); on a loaded shared host they keep inside their budget.
