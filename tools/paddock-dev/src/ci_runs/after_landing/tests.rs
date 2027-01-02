@@ -7,10 +7,18 @@ const API: &str = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
 const PLAN: &str = "everything / plan (affected projects)";
 const CRATES: &str = "everything / crate (windows-latest)";
 
+/// Behind a workflow's name: somebody started the run.
+const BY_HAND: &str = " by hand";
+
 /// A run on main that tested the commit made of `id`'s last digit.
 fn listed(id: u64, workflow: &str, conclusion: &str) -> Value {
     let status = if conclusion.is_empty() { "in_progress" } else { "completed" };
-    json!({"id": id, "path": format!("{workflow}@refs/heads/main"), "event": "push", "status": status, "conclusion": conclusion,
+    let (workflow, event) = match workflow.strip_suffix(BY_HAND) {
+        Some(workflow) => (workflow, "workflow_dispatch"),
+        None if is_a_night(workflow) => (workflow, "schedule"),
+        None => (workflow, "push"),
+    };
+    json!({"id": id, "path": format!("{workflow}@refs/heads/main"), "event": event, "status": status, "conclusion": conclusion,
            "head_sha": sha(id), "head_branch": "main", "created_at": "2027-01-03T02:00:00Z", "display_title": format!("landing {id}")})
 }
 
@@ -180,6 +188,13 @@ fn a_red_run_is_told_until_it_is_repaired() {
     let night = |ended| (12, nightly_hold::NIGHTLY, ended, Did::Tested(ended));
     assert_eq!(told(&[night("success"), red], &[]), Ok(None), "a good night after it");
     assert_eq!(told(&[night("failure"), red], &[]), Ok(None), "the nightly tells its own red");
+    let by_hand = |ended| (12, "nightly.yml by hand", ended, Did::Tested(ended));
+    assert_eq!(
+        told(&[by_hand("failure"), red], &[]),
+        Ok(Some((11, 1))),
+        "nobody else tells that one's red"
+    );
+    assert_eq!(told(&[by_hand("success"), red], &[]), Ok(None), "a good one started by hand");
     assert_eq!(
         told(&[red, (10, nightly_hold::NIGHTLY, "success", GOOD)], &[]),
         Ok(Some((11, 1))),

@@ -96,15 +96,21 @@ pub fn since(
 }
 
 /// The newest finished run that tested something, with its red jobs. One that had nothing to do on Windows is passed over, so it never hides the
-/// red one before it. `Ok(None)`: none among the newest runs, or a night came after it: a green one has shown that Windows is good, and a red one
-/// is told as the nightly's.
+/// red one before it. `Ok(None)`: none among the newest runs, or a night came after it: a green one has shown that Windows is good, and a red
+/// scheduled one is told as the nightly's.
 pub fn newest(client: &mut Client) -> Result<Option<Nightly>, String> {
     for page in 1..=PAGES {
         let p = client.runs_page_where(page, "branch=main")?;
         let n = p.runs.len();
         for r in p.runs.iter().filter(|r| speaks(r) && r.finished()) {
             if let Some(read) = nightly_hold::read_unless_nothing(client, r)? {
-                return Ok((r.workflow() == WORKFLOW).then_some(read));
+                if r.workflow() == WORKFLOW {
+                    return Ok(Some(read));
+                }
+                // The nightly tells the red of a scheduled night only, so the red one that somebody started by hand ends nothing here.
+                if read.red.is_empty() || r.event == "schedule" {
+                    return Ok(None);
+                }
             }
         }
         if n < 50 {
