@@ -4,7 +4,7 @@
 
 use crate::identity::ProcessId;
 use crate::run::{self, Limits, Outcome, PIPE_GRACE, RunError, SILENT, program_name};
-use crate::run_watch::{RunWatch, Why};
+use crate::run_watch::{RunClock, RunWatch, Why, real_time};
 use crate::tree::kill_tree;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,11 +45,38 @@ pub fn run_waited(cmd: Command, limits: Limits, sink: Sink) -> Result<Waited, Ru
 /// when the start time could not be read), taken before the child can be reaped. A watcher of the run reads the tree's CPU time through it and
 /// ends the tree through [`crate::kill_tree`], never by a bare pid (rule 53).
 pub fn run_waited_noting(
+    cmd: Command,
+    limits: Limits,
+    sink: Sink,
+    cancel: &AtomicBool,
+    note: &dyn Fn(Option<ProcessId>),
+) -> Result<Waited, RunError> {
+    run_waited_inner(cmd, limits, sink, cancel, note, &Seams::default())
+}
+
+/// What a test sets in place of the machine; the production values are the defaults.
+struct Seams {
+    time: RunClock,
+    /// How the stall check looks at the tree.
+    look: fn(ProcessId) -> Option<crate::Progress>,
+}
+
+impl Default for Seams {
+    fn default() -> Self {
+        Self {
+            time: real_time,
+            look: crate::tree_progress,
+        }
+    }
+}
+
+fn run_waited_inner(
     mut cmd: Command,
     limits: Limits,
     sink: Sink,
     cancel: &AtomicBool,
     note: &dyn Fn(Option<ProcessId>),
+    seams: &Seams,
 ) -> Result<Waited, RunError> {
     let name = program_name(&cmd);
     cmd.stdin(Stdio::null());
@@ -87,7 +114,7 @@ pub fn run_waited_noting(
         Some(Err(_)) | None => 0,
     };
     let status = loop {
-        let left = limits.timeout.saturating_sub(started.elapsed());
+        let left = limits.timeout.saturating_sub((seams.time)(started, &bytes));
         let cancelled = cancel.load(Ordering::SeqCst);
         // clock: matter — a time that the caller gave (C201 asks it for the reason, where it reads the caller); or the next look, which ends nothing
         let lost = match rx.recv_timeout(left.min(Duration::from_millis(100))) {
@@ -96,7 +123,7 @@ pub fn run_waited_noting(
             Err(RecvTimeoutError::Disconnected) => true,
             Err(RecvTimeoutError::Timeout) => false,
         };
-        let now = started.elapsed();
+        let now = (seams.time)(started, &bytes);
         let why = if cancelled || lost || left.is_zero() {
             Some(Why::Limit)
         } else {
@@ -105,7 +132,7 @@ pub fn run_waited_noting(
                 .filter(|w| now.saturating_sub(looked) >= w.sample_interval());
             watch.and_then(|watch| {
                 looked = now;
-                watch.look(now, false, bytes(), || root.and_then(crate::tree_progress))
+                watch.look(now, false, bytes(), || root.and_then(seams.look))
             })
         };
         let Some(why) = why else { continue };
@@ -149,7 +176,7 @@ mod waited_tests {
         Limits::new(Duration::from_secs(secs))
     }
 
-    /// Without a time limit: one that does nothing is ended, and one that writes goes on, however long the watch would let a silent one.
+    /// Without a time limit: one that does nothing is ended.
     #[test]
     fn a_waited_run_without_a_time_limit_ends_when_nothing_moves() {
         let dir = tempfile::tempdir().unwrap();
@@ -160,13 +187,35 @@ mod waited_tests {
         let ran = run_waited(sleeps, quiet, file()).unwrap();
         assert_eq!((ran.outcome, ran.cancelled), (Outcome::TimedOut, false));
         assert_eq!(ran.not_known, None, "it was seen to do nothing");
+    }
+
+    /// One that writes goes on until its limit, however long the watch would let a silent one. What is in the file is the only sign of life, and
+    /// the clock goes on only when more has come: on a slow machine the test takes longer and says the same (roadmap 1908).
+    #[test]
+    fn a_waited_run_goes_on_while_its_program_writes() {
+        static CLOCK: crate::testclock::PrintClock = crate::testclock::PrintClock::new();
+        let seams = Seams {
+            time: |_, printed| CLOCK.now(printed()),
+            look: |_| Some(crate::Progress::from(7)),
+        };
+        let dir = tempfile::tempdir().unwrap();
         let mut prints = child(Mode::Sleep);
-        prints.env(crate::testchild::LIVES, "3");
         prints.env(crate::testchild::PRINTS, "1");
-        let ran = run_waited(prints, quiet, file()).unwrap();
+        let limit = Duration::from_secs(3);
+        let ran = run_waited_inner(
+            prints,
+            Limits::new(limit).stall(Duration::from_secs(1)),
+            Sink::File(dir.path().join("out.txt")),
+            &AtomicBool::new(false),
+            &|_| {},
+            &seams,
+        )
+        .unwrap();
+        assert_eq!(ran.outcome, Outcome::TimedOut);
         assert!(
-            matches!(ran.outcome, Outcome::Exited(s) if s.success()),
-            "{ran:?}"
+            CLOCK.stands_at() >= limit,
+            "it was ended although it wrote, at {:?}",
+            CLOCK.stands_at()
         );
     }
 
@@ -252,7 +301,7 @@ mod waited_tests {
             });
             paddock_testkit::wait_until_within(
                 "the grandchild's pid",
-                Duration::from_secs(10),
+                paddock_testkit::HANG_GUARD,
                 || {
                     std::fs::read_to_string(&pid_file)
                         .is_ok_and(|t| t.trim().parse::<u32>().is_ok())
@@ -269,7 +318,7 @@ mod waited_tests {
         assert_eq!((outcome, cancelled), (Outcome::TimedOut, true));
         paddock_testkit::wait_until_within(
             "the grandchild to be gone",
-            Duration::from_secs(10),
+            paddock_testkit::HANG_GUARD,
             || grandchild.has_ended(),
         );
     }
@@ -279,8 +328,8 @@ mod waited_tests {
         timeout_ends_the_grandchild(false);
     }
 
-    /// The same, with the test's look at the grandchild's pid file only after the run has returned (a test thread that a
-    /// loaded host kept off the CPU for the whole 3 s timeout): the grandchild is gone, and its complete pid file names it.
+    /// The same, with the test's look at the grandchild's pid file only after the run has returned: the grandchild is gone, and its complete
+    /// pid file names it.
     #[test]
     fn a_grandchild_first_seen_after_the_timeout_counts_as_ended() {
         timeout_ends_the_grandchild(true);
@@ -294,22 +343,31 @@ mod waited_tests {
             "sleep 60 & echo $! > '{}'; wait",
             pid_file.display()
         ));
-        // The timeout under test, long enough that the grandchild's identity is read while it lives.
-        let (outcome, grandchild) = std::thread::scope(|s| {
-            let run = s.spawn(|| run_waited(cmd, within(3), Sink::Inherit).unwrap().outcome);
-            if look_late {
-                let outcome = run.join().unwrap();
-                (outcome, grandchild_of(&pid_file))
-            } else {
-                let grandchild = grandchild_of(&pid_file);
-                (run.join().unwrap(), grandchild)
-            }
-        });
-        assert_eq!(outcome, Outcome::TimedOut);
+        // The time begins when the shell has said who its helper is, so a slow start can't use it up (roadmap 1908).
+        let seen = std::sync::Mutex::new(None);
+        let note = |_| {
+            *seen.lock().unwrap() =
+                Some(grandchild_of(&pid_file).expect("it runs until the timeout"));
+        };
+        let ran = run_waited_noting(
+            cmd,
+            // clock: expires — a shell and its helper that go on for a minute; the helper has been told of before the time begins
+            Limits::new(Duration::from_millis(300)),
+            Sink::Inherit,
+            &AtomicBool::new(false),
+            &note,
+        )
+        .unwrap();
+        assert_eq!(ran.outcome, Outcome::TimedOut);
+        let grandchild = if look_late {
+            grandchild_of(&pid_file)
+        } else {
+            *seen.lock().unwrap()
+        };
         // Ended processes are reaped by init: wait for that condition, bounded.
         paddock_testkit::wait_until_within(
             "the grandchild to be gone after the timeout",
-            Duration::from_secs(10),
+            paddock_testkit::HANG_GUARD,
             || grandchild.is_none_or(ProcessId::has_ended),
         );
     }
