@@ -1,27 +1,20 @@
-//! `dev ci nextest-exit --code <n> --name <step>`: what a report-only nextest step ended with, as an exit code (rule
+//! `dev ci nextest-exit --code <n> --name <step>`: what a nextest step ended with, as an exit code (rule
 //! 113, user decision 288, 2026-12-06). The workflow runs nextest itself, keeps its exit code and hands it here, so
 //! the one place that decides "finding, measured nothing or broken" is [`crate::locks_guard::Mode::exit`] and the step needs no
-//! `continue-on-error` (which turned a build that broke into green as well as the finding it was meant to tolerate).
+//! `continue-on-error` (which turned a build that broke into green).
 //!
 //! The codes are cargo-nextest's own (nextest-metadata 0.12.1, `exit_codes.rs`; <https://nexte.st/docs/reference/exit-codes/>):
 //! `0` all passed, `100` the run finished and a test failed (a finding), `4` no test ran (it measured nothing), and every other code
 //! (`101` the build failed, `96` the run could not be set up, a signal, a code this tool does not know) means the harness itself broke:
 //! [`paddock_cli::Exit::CheckBroken`], never green.
 //!
-//! Used by Debrief's `Memory budget` step, a known failing test until Debrief 1.2 WP D-0 (`.gitea/workflows/debrief.yml`).
+//! Used by Debrief's `Memory budget` step (`.gitea/workflows/debrief.yml`).
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::locks_guard::{Mode, Seen};
 use clap::Args;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
-
-/// The mode of the step: report-only because the test it runs is a KNOWN failure until Debrief 1.2 WP D-0 fixes the catalogue's memory
-/// (it is not waiting for a first green run: it cannot be green before that fix); D-0's change sets [`Mode::Gate`]. Report-only never
-/// means green when the run broke. The test is a known failure of an inactive app (Debrief), so by the end date below D-0 has fixed it
-/// and the step is a [`Mode::Gate`], or the step is deleted.
-// report-only: since 2026-12-23 until 2027-01-06 -- Debrief's Memory budget test fails by a known amount until D-0
-pub const MODE: Mode = Mode::ReportOnly;
 
 /// nextest: the run finished and a test failed.
 pub const TEST_RUN_FAILED: i32 = 100;
@@ -58,8 +51,8 @@ pub fn seen(code: i32) -> Seen {
     }
 }
 
-/// The report for a nextest run of step `name` that ended with `code`, in `mode`.
-pub fn report(mode: Mode, name: &str, code: i32) -> Report {
+/// The report for a nextest run of step `name` that ended with `code`: a failed test is red.
+pub fn report(name: &str, code: i32) -> Report {
     let s = seen(code);
     let text = if s.broken {
         crate::log_text::error_line(
@@ -74,17 +67,16 @@ pub fn report(mode: Mode, name: &str, code: i32) -> Report {
             "check the filterset and that the test is built for this profile.",
         )
     } else if s.findings {
-        let level = if mode == Mode::Gate { "error" } else { "warning" };
-        format!("::{level}::{name}: a test failed (nextest exit {TEST_RUN_FAILED}); read the output above.")
+        format!("::error::{name}: a test failed (nextest exit {TEST_RUN_FAILED}); read the output above.")
     } else {
         format!("{name}: passed")
     };
-    Report::new(json!({"name": name, "code": code}), text).with_exit(mode.exit(s))
+    Report::new(json!({"name": name, "code": code}), text).with_exit(Mode::Gate.exit(s))
 }
 
 /// `dev ci nextest-exit`.
 pub fn command(a: &NextestExitArgs) -> Result<Report, CliError> {
-    Ok(report(MODE, &a.name, a.code))
+    Ok(report(&a.name, a.code))
 }
 
 #[cfg(test)]
@@ -92,36 +84,39 @@ mod tests {
     use super::*;
     use paddock_cli::Exit;
 
-    fn exit(code: i32) -> Exit {
-        report(Mode::ReportOnly, "Memory budget", code).exit
+    fn ended_with(code: i32) -> Report {
+        command(&NextestExitArgs {
+            code,
+            name: "Memory budget".to_string(),
+        })
+        .unwrap()
     }
 
+    /// What the command itself answers, so that the step in the workflow is red for a failed test.
     #[test]
-    fn a_failing_test_is_a_finding_that_keeps_the_step_green_with_a_warning() {
-        let r = report(Mode::ReportOnly, "Memory budget", 100);
-        assert_eq!(r.exit, Exit::Ok);
-        assert!(r.text.starts_with("::warning::Memory budget"), "{}", r.text);
+    fn a_failing_test_ends_the_step_red_with_an_error() {
+        let r = ended_with(100);
+        assert_eq!(r.exit, Exit::Findings);
+        assert!(r.text.starts_with("::error::Memory budget: a test failed"), "{}", r.text);
     }
 
-    /// Positive control (ER-33): a build that broke (101), a set-up error (96), a signal or an unknown code is red 7, never the finding's green.
+    /// Positive control (ER-33): a build that broke (101), a set-up error (96), a signal or an unknown code is red 7, never the finding's 5.
     #[test]
     fn a_harness_that_broke_is_check_broken_never_green() {
         for code in [101, 96, 102, 1, 2, 137, -1, 255] {
-            assert_eq!(exit(code), Exit::CheckBroken, "exit {code}");
+            assert_eq!(ended_with(code).exit, Exit::CheckBroken, "exit {code}");
         }
-        let r = report(Mode::ReportOnly, "Memory budget", 101);
+        let r = ended_with(101);
         assert!(r.text.starts_with("::error::") && r.text.contains("Next step:"), "{}", r.text);
     }
 
     #[test]
     fn a_run_that_ran_no_test_is_not_measured_never_green() {
-        assert_eq!(exit(NO_TESTS_RUN), Exit::NotMeasured);
+        assert_eq!(ended_with(NO_TESTS_RUN).exit, Exit::NotMeasured);
     }
 
     #[test]
-    fn a_pass_is_ok_and_a_gate_fails_on_the_finding() {
-        assert_eq!(exit(0), Exit::Ok);
-        assert_eq!(report(Mode::Gate, "Memory budget", 100).exit, Exit::Findings);
-        assert_eq!(report(Mode::Gate, "Memory budget", 101).exit, Exit::CheckBroken);
+    fn a_pass_is_ok() {
+        assert_eq!(ended_with(0).exit, Exit::Ok);
     }
 }
