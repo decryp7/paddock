@@ -147,7 +147,7 @@ pub fn answer(stream: &mut CallStream, mut working: Working, every: Duration, ca
 /// Where the limit comes from: one look above it begins the five minutes of stillness again, so it has to be rare among 300 looks. Measured
 /// on 2 January 2027, the threads beside a query of the store's worker used 297 ms in 30 seconds on Windows, which are 0.63 steps in a look
 /// of a second, and 60 ms on Linux. If the steps fall by chance, three of them (47 ms) meet in one of 38 looks, and seven (109 ms) once in
-/// about 1,000 times five minutes. macOS: not measured.
+/// about 740 times five minutes. macOS: not measured.
 pub fn moved(before: Progress, now: Progress, passed: Duration) -> bool {
     const SHARE: u32 = 20;
     const SIX_STEPS: Duration = Duration::from_millis(100);
