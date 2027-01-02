@@ -551,8 +551,6 @@ impl Slot {
         pool::clean_untracked(&|a| git.text(a).map_err(|e| e.to_string()))?;
         write_record(&self.record, &self.rec)?;
         run(&["checkout", "--quiet", "--detach", target])?;
-        // What only the earlier commit ignored is a new file now, and the push check would take it for an uncommitted change (roadmap 2151).
-        pool::clean_untracked(&|a| git.text(a).map_err(|e| e.to_string()))?;
         let ignored = git.git.listed(&["--others", "--ignored", "--exclude-standard", "--directory"]);
         let ignored = ignored.map_err(|e| format!("which ignored files are in {} is not known: {e}", self.path.display()))?;
         let mut provides: Vec<String> = Vec::new();

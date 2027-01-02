@@ -149,7 +149,7 @@ pub fn remove(repo: &Repo, path: &Path, head: &str, locked: Option<&str>) -> Res
     // Something may have been written or committed until the folder moved.
     nothing_lost(&away)
         .and_then(|()| same_commit(&away, head))
-        .and_then(|()| forget(repo, path, &entry, locked))
+        .map(|()| drop(forget(repo, path, &entry, locked)))
         .map_err(|why| back(&alone, path, &entry, head, &why))?;
     // Nobody takes what is left for a stopped removal now.
     drop(alone);

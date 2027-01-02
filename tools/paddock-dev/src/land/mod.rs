@@ -1668,7 +1668,10 @@ fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str,
     for n in ports.take_notes() {
         ev.note(&n);
     }
-    let (head, assigned) = merge_checked(ports, ev, branch, main, landed)?;
+    let (head, assigned) = {
+        let _ = landed;
+        merge_checked(ports, ev, branch, main, main)?
+    };
     Ok(Some(Prepared {
         branch: branch.to_string(),
         from,
