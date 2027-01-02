@@ -54,6 +54,7 @@ fn cleared(id: u32, branch: &str) -> Active {
             commit: "1a2b3c4".into(),
             holds: Fact::Is(true),
             stopped: Fact::Is(None),
+            night: Fact::Is(Nightly::Clear),
         }),
         since: Some(NOW - 7_800),
         red: Fact::Is(None),
@@ -170,6 +171,7 @@ fn every_kind_has_its_words_and_its_data() {
                 commit: "1a2b3c4".into(),
                 holds: Fact::Is(false),
                 stopped: Fact::Is(None),
+                night: Fact::Is(Nightly::Clear),
             }),
             ..cleared(3, "work/3")
         },
@@ -214,6 +216,7 @@ fn every_kind_has_its_words_and_its_data() {
             commit: "1a2b3c4".into(),
             holds: Fact::Is(true),
             stopped: Fact::Is(Some(NOW - 2_400)),
+            night: Fact::Is(Nightly::Clear),
         }),
         ..cleared(5, "work/5")
     };

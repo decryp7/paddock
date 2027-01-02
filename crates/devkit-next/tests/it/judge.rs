@@ -28,6 +28,7 @@ fn cleared(id: u32) -> Active {
             commit: "1a2b3c4".into(),
             holds: Fact::Is(true),
             stopped: Fact::Is(None),
+            night: Fact::Is(Nightly::Clear),
         }),
     )
 }
@@ -122,6 +123,32 @@ fn cleared_work_that_a_red_nightly_holds_does_not_lie_still_but_the_nightly_does
     let unread = real(Fact::NotKnown(WHY));
     assert_eq!(kinds(&unread), []);
     assert_eq!(missing(&unread), [What::Nightly]);
+}
+
+/// Plan 2160, test 8: the app in work is red in the night. Only the cleared branch that changes this app waits for it; the foundation's may land.
+#[test]
+fn an_apps_red_night_holds_only_the_cleared_branches_of_that_app() {
+    let night = Fact::Is(Nightly::Holds {
+        run: 12823,
+        jobs: 2,
+    });
+    let debrief = but(cleared(8), |c| c.night = night);
+    assert_eq!(
+        kinds(&facts(vec![cleared(7), debrief.clone()])),
+        [
+            Kind::Nightly {
+                run: 12823,
+                jobs: 2,
+                holds: vec![8],
+            },
+            lies(7),
+        ]
+    );
+    // Whether the night holds this one is not known: it isn't said that it can land, and the missing answer is.
+    let unread = but(debrief, |c| c.night = Fact::NotKnown(WHY));
+    let f = facts(vec![cleared(7), unread]);
+    assert_eq!(kinds(&f), [lies(7)]);
+    assert_eq!(missing(&f), [What::Nightly]);
 }
 
 /// One changed fact, and what is then said of the entry 7 and of nobody knows what.

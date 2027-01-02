@@ -2,7 +2,7 @@
 //! plus rule 54 and the nightly hold when they apply. It lives with the push gate (gates layer) because the push to main reads it.
 
 use super::train_split::{Ci, Landing, landing_with};
-use crate::ci_runs::nightly_hold::Hold;
+use crate::ci_runs::nightly_hold::{Change, Hold, Nightly, Unread};
 use crate::ci_runs::{SERVER, find_root, landing_verdict, verdict};
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
@@ -16,9 +16,17 @@ pub fn landing_of(server: &str, repo: &str, workflow: &str, sha: &str, root: &st
         &|run| crate::ci_runs::tested_apps(server, repo, workflow, run),
         &|tested| crate::ci_runs::rule54::landing_state(server, repo, root, sha, tested),
     );
-    // A red nightly holds landings (user decision 359; blocking, decision 932 of 2026-12-23).
-    let hold = crate::ci_runs::landing_nightly_hold(server, repo, root);
-    with_nightly(landing, &hold)
+    under_the_night(landing, crate::ci_runs::landing_night(server, repo, root), root, sha)
+}
+
+/// The landing of `sha` under the newest night: a red one holds landings (user decision 359; blocking, decision 932 of 2026-12-23), an app's red
+/// job only those of that app (decision 2159 of 2027-01-02).
+fn under_the_night(landing: Landing, night: Result<Option<Nightly>, Unread>, root: &std::path::Path, sha: &str) -> Landing {
+    let change = Change {
+        main: "origin/main",
+        head: sha,
+    };
+    with_nightly(landing, &crate::ci_runs::nightly_hold_of(night, root, Some(&change)))
 }
 
 /// The CI verdict and rule 54 joined into a landing, with what reads the server and the repository given (so a test can hold each side):
@@ -157,6 +165,18 @@ mod tests {
                 error: "error[E0599]: no method named `x`".into(),
             }],
         }
+    }
+
+    /// Plan 2160, test 7: Debrief is red in the night. The commit that changes Debrief is refused; the foundation's may land, before it merges main
+    /// and after it.
+    #[test]
+    fn an_apps_red_night_refuses_only_the_commits_that_change_it() {
+        let (dir, night) = crate::ci_runs::nightly_hold::tests::debrief_is_red();
+        let commit = |branch: &str| crate::git::Git::new(dir.path()).object_id(branch).unwrap().unwrap();
+        let of = |branch: &str| under_the_night(Landing::Landable, Ok(Some(night.clone())), dir.path(), &commit(branch));
+        assert!(matches!(of("debrief"), Landing::Refused(why) if why.contains("app debrief")));
+        assert_eq!(of("foundation"), Landing::Landable);
+        assert_eq!(of("merged"), Landing::Landable);
     }
 
     /// User decision 359: a red nightly with a red job that has no fix branch refuses a landing the rest allows, and

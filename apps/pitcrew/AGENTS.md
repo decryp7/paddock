@@ -5,7 +5,7 @@ Pitcrew is a runner manager for Gitea and Forgejo: a Rust core (`crates/pitcrew-
 start, credentials, hand-off to Debrief). The web window is gone (roadmap 1706): until the GPUI version there is no app to start, and
 `app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=7c4ca7d4 -->
+<!-- paddock:block rules rev=234664e0 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -396,7 +396,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     (a5) **The foundation phase (user decisions 431 and 432, 2026-12-16).** While `phase = "foundation"` is set in
     [docs/ci-rule54.toml](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/ci-rule54.toml) (the one switch; remove its keys to ask the full rule again), a landing's rule 54 asks
     no app; the product apps' gates run once a week on main while they are inactive (decision 892 of 2026-12-22; `weekly-apps.yml`, a
-    failure there is a fix item of the app) and in the nightly while they are active (decision 410: a red one then stops the line). While the phase is set, a landing run switches on only the phase's apps among the inactive apps it reaches, so (a4)
+    failure there is a fix item of the app) and in the nightly while they are active (a red one then holds only branches that change that app's files, until its fix is recorded: decision 2159 of 2027-01-02, in place of 410). While the phase is set, a landing run switches on only the phase's apps among the inactive apps it reaches, so (a4)
     applies to none today and the products' legs run in the nightly while active, else in the weekly run (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
     switched on`). No trial switches a waiting app on because
     the branch reaches it, and no push check builds one (decision 2060 of 2027-01-01, in place of 306, 218 and 229;

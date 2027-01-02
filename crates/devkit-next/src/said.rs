@@ -316,7 +316,8 @@ fn what(n: &NotKnown) -> String {
     match &n.what {
         What::Roadmap => "what the roadmap says".into(),
         What::Landing => "whether a landing runs".into(),
-        What::Nightly => "whether a red nightly holds landings".into(),
+        What::Nightly if n.entries.is_empty() => "whether a red nightly holds landings".into(),
+        What::Nightly => format!("whether a red nightly holds {of}"),
         What::AfterLanding => "whether the run after a landing is red".into(),
         What::Server => "whether the CI server starts waiting jobs".into(),
         What::Clearance => format!("whether the review of {of} still holds"),

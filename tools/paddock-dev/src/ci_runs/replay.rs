@@ -1697,6 +1697,7 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
     let mut has_rule = |_: &str| Ok(true);
     match nightly_hold::judge(
         Ok(Some(n.clone())),
+        &mut || Ok(std::collections::BTreeSet::new()),
         &mut has_rule,
         &mut || Ok(std::collections::BTreeMap::new()),
         &mut |_, _| Ok(false),
@@ -1721,6 +1722,7 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
     assert!(matches!(
         nightly_hold::judge(
             Ok(Some(n.clone())),
+            &mut || Ok(std::collections::BTreeSet::new()),
             &mut has_rule,
             &mut || Ok(all.clone()),
             &mut |_, _| Ok(false),
