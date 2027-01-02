@@ -285,7 +285,7 @@ pub fn tree(rows: &[Growth], path: &[String], limit: u32) -> Bounded<Vec<UmdhTre
         field: FieldPath::lit("deltaBytes"),
         order: Order::Desc,
     };
-    let cut = Cut::counted_top(&CHILDREN, FieldPath::root(), out.len() as u64, total, key, 0);
+    let cut = Cut::counted_top(&CHILDREN, FieldPath::lit("children"), out.len() as u64, total, key, 0);
     Bounded::with(out, cut)
 }
 
@@ -520,7 +520,10 @@ mod tests {
         let [cut] = &cuts[..] else { panic!("{cuts:?}") };
         let said = cut.describe();
         assert_eq!(first.len(), 1);
-        assert!(said.contains("1 of 2") && said.contains("dump.stack_children"), "{said}");
+        assert_eq!(
+            said,
+            "children: showing the top 1 by deltaBytes descending of 2 (dump.stack_children)"
+        );
         let none = sample_umdh(UmdhKind::Snapshot, 0, &[]);
         assert!(growth(None, &none).unwrap().is_empty());
     }

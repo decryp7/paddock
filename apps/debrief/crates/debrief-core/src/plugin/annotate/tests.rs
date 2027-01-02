@@ -42,6 +42,44 @@ impl Annotator for Fixed {
 }
 
 #[test]
+fn an_answer_that_is_cut_holds_the_earliest_and_says_how_many_there_are() {
+    struct Many(&'static str, i64);
+    impl Annotator for Many {
+        fn id(&self) -> &str {
+            self.0
+        }
+        fn annotate(&self, _: &dyn AnnotationView, _: Option<RecordCursor>) -> Result<Vec<Annotation>> {
+            let at = |i: i64| Annotation {
+                kind: "k".into(),
+                span: TimeSpan::holding(self.1 + i, self.1 + i),
+                instance: None,
+                on: None,
+                label: "l".into(),
+                severity: Severity::Info,
+                evidence_query: Query::default(),
+            };
+            Ok((0..MAX_ANNOTATIONS as i64).map(at).collect())
+        }
+    }
+    let host = |a: Many| Registered {
+        owner: "host".into(),
+        guard: None,
+        annotator: Arc::new(a),
+    };
+    let store = Store::default();
+    let ask = || store.query(&AnnotationsRequest::default(), &|_| true);
+    store.run(&[host(Many("a", 1_000_000)), host(Many("b", 2_000_000))], &Empty, None, &|_| true);
+    assert!(ask().is_complete(), "exactly as many as an answer holds");
+    // The third one found the earliest.
+    store.run(&[host(Many("c", 0))], &Empty, None, &|_| true);
+    let cut = ask();
+    assert_eq!(cut.parts().0.len(), 20_000);
+    assert_eq!(cut.parts().0[0].annotator, "c");
+    let said: Vec<String> = cut.cuts().iter().map(|cut| cut.describe()).collect();
+    assert_eq!(said, ["annotations: showing the first 20,000 of 30,000 (annotations.found)"]);
+}
+
+#[test]
 fn the_store_replaces_filters_and_hides() {
     let store = Store::default();
     let host = |a: Fixed| Registered {
@@ -56,7 +94,7 @@ fn the_store_replaces_filters_and_hides() {
         &|_| false, // unguarded (host) annotators run regardless
     );
     assert!(notes.is_empty());
-    let all = store.query(&AnnotationsRequest::default(), &|_| true);
+    let all = store.query(&AnnotationsRequest::default(), &|_| true).into_parts().0;
     assert_eq!(all.len(), 3);
     assert_eq!((all[2].span.from(), all[2].span.last()), (40, 50), "whichever time comes first");
     assert_eq!(all[0].kind, "host/k");
@@ -69,17 +107,19 @@ fn the_store_replaces_filters_and_hides() {
                 },
                 &|_| true,
             )
+            .into_parts()
+            .0
             .len()
     };
     assert_eq!(q(Some(21), None, None), 2);
     assert_eq!(q(None, Some(29), None), 1);
     assert_eq!(q(None, None, Some("A")), 2, "A plus the all-instance one");
-    assert!(store.query(&AnnotationsRequest::default(), &|_| false).is_empty());
+    assert!(store.query(&AnnotationsRequest::default(), &|_| false).into_parts().0.is_empty());
     // A re-run replaces the set.
     store.run(&[host(Fixed(vec![(1, 1, None)]))], &Empty, None, &|_| true);
-    assert_eq!(store.query(&AnnotationsRequest::default(), &|_| true).len(), 1);
+    assert_eq!(store.query(&AnnotationsRequest::default(), &|_| true).into_parts().0.len(), 1);
     store.clear();
-    assert!(store.query(&AnnotationsRequest::default(), &|_| true).is_empty());
+    assert!(store.query(&AnnotationsRequest::default(), &|_| true).into_parts().0.is_empty());
     // A guarded annotator of an unavailable plugin is skipped.
     let guarded = Registered {
         owner: "p".into(),
@@ -87,9 +127,9 @@ fn the_store_replaces_filters_and_hides() {
         annotator: Arc::new(Fixed(vec![(1, 1, None)])),
     };
     store.run(std::slice::from_ref(&guarded), &Empty, None, &|_| false);
-    assert!(store.query(&AnnotationsRequest::default(), &|_| true).is_empty());
+    assert!(store.query(&AnnotationsRequest::default(), &|_| true).into_parts().0.is_empty());
     store.run(&[guarded], &Empty, Some(RecordCursor { id: 0, ts: None }), &|_| true);
-    assert_eq!(store.query(&AnnotationsRequest::default(), &|_| true)[0].kind, "p/k");
+    assert_eq!(store.query(&AnnotationsRequest::default(), &|_| true).into_parts().0[0].kind, "p/k");
 }
 
 /// A view of `n` records per read.
@@ -168,14 +208,14 @@ fn annotators_in_parallel_store_what_the_sequential_run_stores_and_count_what_th
     };
     let notes = store.run_with(&annotators, &Records(5), None, &|_| true, &ctl);
     assert!(notes.is_empty());
-    let all = store.query(&AnnotationsRequest::default(), &|_| true);
+    let all = store.query(&AnnotationsRequest::default(), &|_| true).into_parts().0;
     assert_eq!(all.len(), 9);
     // Same as running them one by one.
     let sequential = Store::default();
     for a in &annotators {
         sequential.run(std::slice::from_ref(a), &Records(5), None, &|_| true);
     }
-    let want = sequential.query(&AnnotationsRequest::default(), &|_| true);
+    let want = sequential.query(&AnnotationsRequest::default(), &|_| true).into_parts().0;
     assert_eq!(
         all.iter().map(|a| (&a.annotator, a.span.from())).collect::<Vec<_>>(),
         want.iter().map(|a| (&a.annotator, a.span.from())).collect::<Vec<_>>()
@@ -197,7 +237,7 @@ fn a_cancelled_run_stops_the_annotators_and_keeps_the_previous_sets() {
     let annotators = reading(4);
     let store = Store::default();
     store.run(&annotators, &Records(1), None, &|_| true);
-    let before = store.query(&AnnotationsRequest::default(), &|_| true);
+    let before = store.query(&AnnotationsRequest::default(), &|_| true).into_parts().0;
     assert_eq!(before.len(), 4);
     let reads = AtomicUsize::new(0);
     let cancel_after_two = || reads.load(Ordering::Relaxed) >= 2;
@@ -209,7 +249,7 @@ fn a_cancelled_run_stops_the_annotators_and_keeps_the_previous_sets() {
     let more = reading(4);
     let notes = store.run_with(&more, &Records(1), None, &|_| true, &ctl);
     assert!(notes.is_empty(), "a cancel is not a failure of the plugins: {notes:?}");
-    let after = store.query(&AnnotationsRequest::default(), &|_| true);
+    let after = store.query(&AnnotationsRequest::default(), &|_| true).into_parts().0;
     assert_eq!(
         after.iter().map(|a| (&a.annotator, a.span.from())).collect::<Vec<_>>(),
         before.iter().map(|a| (&a.annotator, a.span.from())).collect::<Vec<_>>()

@@ -1070,8 +1070,12 @@ fn the_ends_in_many_logs_are_one_question() {
     let fatal = |i: usize| line(10, "FTL", &who(i), "Host terminated unexpectedly");
     assert_eq!(round(10, &fatal), (all.clone(), 1));
     assert_eq!(round(20, &|i| error_of(20, &who(i))), (vec![], 1));
-    // Another program goes on in each log, so the first ones are silent there.
-    assert_eq!(round(200, &|i| tick(200, &format!("DB{i:02}"))), (all, 2));
+    // Another program goes on in each log, so the first ones fall silent there, all in the same round.
+    let later = (5..20).map(|i| i * 5);
+    let rounds: Vec<_> = later.map(|s| round(s, &|i| tick(s, &format!("DB{i:02}")))).collect();
+    let (silent, others): (Vec<_>, Vec<_>) = rounds.into_iter().partition(|(ends, _)| !ends.is_empty());
+    assert_eq!(silent, [(all, 2)]);
+    assert!(others.iter().all(|(_, asked)| *asked == 1), "{others:?}");
 }
 
 /// 2365: the clocks say nothing of a silence. WEB01 falls silent while the other log goes on; WEB03 writes into both

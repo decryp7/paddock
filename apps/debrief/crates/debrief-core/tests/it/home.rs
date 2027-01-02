@@ -185,7 +185,10 @@ fn each_kind_of_anomaly_is_counted_over_all_of_them() {
         assert_eq!(home.found_anomalies(), exact(all));
         let cuts: Vec<String> = home.anomalies.parts().1.iter().map(|cut| cut.describe()).collect();
         match all {
-            300 | 307 => assert!(cuts.len() == 1 && cuts[0].contains(&format!("200 of {all} ")), "{cuts:?}"),
+            300 | 307 => {
+                let said = format!("anomalies: showing the top 200 by score descending of {all} (home.anomalies)");
+                assert_eq!(cuts, [said]);
+            }
             _ => assert_eq!(cuts, [""; 0]),
         }
     }

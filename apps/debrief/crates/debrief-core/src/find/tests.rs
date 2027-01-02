@@ -34,6 +34,11 @@ fn sample(name: &str) -> WorkspaceStore {
     )
 }
 
+/// The values that the words mean, without a book of names.
+fn values_of(s: &WorkspaceStore, text: &str, limit: usize) -> Vec<ValueMatch> {
+    resolve_names(s, text, limit, None).unwrap().values.into_parts().0
+}
+
 #[test]
 fn a_phrase_finds_the_name_in_every_spelling() {
     let r = find(&sample("phrase"), "graphic builder", 0, 0).unwrap();
@@ -76,9 +81,9 @@ fn field_values_are_found_and_say_where() {
     );
     let r = find(&s, "graphic builder", 0, 0).unwrap();
     assert_eq!(r.total, 1);
-    assert_eq!(r.values[0].field, "ProcessName");
-    assert_eq!(r.values[0].value, "CompanyA.Graphic.Builder.exe");
-    assert_eq!((r.values[0].via, r.values[0].count), (Via::Parts, 1));
+    assert_eq!(r.values.parts().0[0].field, "ProcessName");
+    assert_eq!(r.values.parts().0[0].value, "CompanyA.Graphic.Builder.exe");
+    assert_eq!((r.values.parts().0[0].via, r.values.parts().0[0].count), (Via::Parts, 1));
     assert_eq!(r.step, Some(FindStep::Value), "the name is only in a field: {r:#?}");
     assert!(
         r.hits[0].matched_in.iter().any(|m| m == "field:ProcessName"),
@@ -108,7 +113,7 @@ fn typos_resolve_to_values_and_nothing_found_suggests_them() {
         "fuzzy",
         &[("Render queue drained", "CompanyA.Graphic.Builder.exe"), ("Idle", "agent.exe")],
     );
-    let v = resolve_terms(&s, "grafic bilder", 5).unwrap();
+    let v = values_of(&s, "grafic bilder", 5);
     assert_eq!(
         (v.len(), v[0].via, v[0].value.as_str()),
         (1, Via::Fuzzy, "CompanyA.Graphic.Builder.exe")
@@ -121,7 +126,7 @@ fn typos_resolve_to_values_and_nothing_found_suggests_them() {
         r.note
     );
     let none = find(&s, "zzzzqqq", 0, 0).unwrap();
-    assert!(none.note.contains("not even partly") && none.values.is_empty());
+    assert!(none.note.contains("not even partly") && none.values.parts().0.is_empty());
 }
 
 #[test]
@@ -136,11 +141,11 @@ fn exact_and_prefix_values_rank_before_fuzzy_and_by_count() {
             ("e", "other"),
         ],
     );
-    let v = resolve_terms(&s, "graphic builder", 10).unwrap();
+    let v = values_of(&s, "graphic builder", 10);
     let ways: Vec<(&str, Via)> = v.iter().map(|m| (m.value.as_str(), m.via)).collect();
     assert_eq!(ways[0], ("graphic.builder", Via::Exact), "{ways:?}");
     assert!(v.iter().all(|m| m.via != Via::Fuzzy));
-    assert!(resolve_terms(&s, "--", 5).unwrap().is_empty());
+    assert!(values_of(&s, "--", 5).is_empty());
 }
 
 #[test]
@@ -169,7 +174,7 @@ fn a_quoted_text_is_one_phrase() {
 #[test]
 fn a_source_name_is_a_value() {
     let s = store_with("source", &[("hello", "agent.exe")]);
-    let v = resolve_terms(&s, "host agent", 5).unwrap();
+    let v = values_of(&s, "host agent", 5);
     let src = v.iter().find(|m| m.field == SOURCE_FIELD).expect("source matched");
     assert!(src.source.is_some() && src.via != Via::Fuzzy);
     let r = find(&s, "host agent log", 0, 0).unwrap();
@@ -198,7 +203,7 @@ fn hits_say_exception_and_template_and_empty_values_never_match() {
 fn a_name_only_in_message_text_is_resolved_with_its_kind() {
     let s = store_with("entity", &[("Started Acme.Render.Worker.exe", "agent"), ("idle", "agent")]);
     for text in ["render worker", "rendr wrker", "RenderWorker"] {
-        let v = resolve_terms(&s, text, 5).unwrap();
+        let v = values_of(&s, text, 5);
         let m = v
             .iter()
             .find(|m| m.value == "Acme.Render.Worker.exe")
@@ -213,7 +218,7 @@ fn a_name_only_in_message_text_is_resolved_with_its_kind() {
     // The Value step finds the events of an entity by its text.
     let r = find(&s, "rendr wrker", 0, 5).unwrap();
     assert!(r.note.contains("Did you mean Acme.Render.Worker.exe (executable)"), "{}", r.note);
-    let m = &resolve_terms(&s, "render worker", 1).unwrap()[0];
+    let m = &values_of(&s, "render worker", 1)[0];
     assert_eq!(
         (m.label().as_str(), m.describe().as_str()),
         ("executable", "executable Acme.Render.Worker.exe")
@@ -245,13 +250,33 @@ impl SearchSource for Unbuilt {
     }
 }
 
+/// Names that were counted away before looked as if there were no others.
+#[test]
+fn a_list_of_values_that_is_cut_says_how_many_there_are() {
+    let many: Vec<(String, String)> = (0..13).map(|i| ("tick".into(), format!("render.worker{i:02}.exe"))).collect();
+    let many: Vec<(&str, &str)> = many.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let s = store_with("values-cut", &many);
+    let said = |limit: usize| {
+        let values = resolve_names(&s, "render", limit, None).unwrap().values;
+        let cuts: Vec<String> = values.cuts().iter().map(Cut::describe).collect();
+        (values.parts().0.len(), cuts)
+    };
+    let of = |shown: usize| format!("values: showing the top {shown} by match descending of 13 (find.values)");
+    assert_eq!(said(100), (12, vec![of(12)]));
+    assert_eq!(said(5), (5, vec![of(5)]));
+    let s = store_with("values-whole", &many[..12]);
+    assert!(resolve_names(&s, "render", 100, None).unwrap().values.is_complete());
+    let found = find(&s, "render", 0, 0).unwrap();
+    assert_eq!(found.values.parts().0.len(), 12);
+}
+
 #[test]
 fn until_the_catalogue_is_built_values_come_from_facets() {
     let s = Unbuilt(store_with(
         "unbuilt",
         &[("Started Acme.Render.Worker.exe", "Acme.Render.Worker.exe"), ("idle", "agent")],
     ));
-    let v = resolve_terms(&s, "render worker", 5).unwrap();
+    let v = values_of(&s, "render worker", 5);
     assert_eq!(v.len(), 1, "{v:#?}");
     assert_eq!(
         (v[0].field.as_str(), v[0].kind),
@@ -354,7 +379,7 @@ fn a_name_the_catalogue_remembers_is_searched_by_its_text_when_the_words_find_no
     .unwrap();
     assert_eq!(r.step, None);
     assert!(r.note.contains("Did you mean Gone.Worker.exe (executable)"), "{}", r.note);
-    assert_eq!(r.values[0].value, "Gone.Worker.exe");
+    assert_eq!(r.values.parts().0[0].value, "Gone.Worker.exe");
 }
 
 // Human-like names -------------------------------------------------------------------------------------------------
@@ -427,7 +452,7 @@ mod names {
         assert!(names.refresh(&s).unwrap() >= 3);
         for q in ["graphic builder", "graphicbuilder", "Graphic-Builder.exe"] {
             let r = resolve(&s, &names, q);
-            let top = &r.values[0];
+            let top = &r.values.parts().0[0];
             assert_eq!(top.group.as_deref(), Some("executable|graphic builder"), "{q}: {r:#?}");
             assert_eq!(top.spellings.len(), 2, "the catalogue folds case: {q}");
             assert_eq!(top.count, 4);
@@ -435,8 +460,8 @@ mod names {
             assert!(r.clarify.is_none());
         }
         let typo = resolve(&s, &names, "grafic bilder");
-        assert_eq!(typo.values[0].via, Via::Fuzzy);
-        assert!(typo.values[0].why.contains("close spelling"));
+        assert_eq!(typo.values.parts().0[0].via, Via::Fuzzy);
+        assert!(typo.values.parts().0[0].why.contains("close spelling"));
     }
 
     #[test]
@@ -449,20 +474,20 @@ mod names {
             pause: std::time::Duration::ZERO,
             ..AliasJobConfig::default()
         };
-        assert!(resolve(&s, &names, "image editor").values.is_empty());
+        assert!(resolve(&s, &names, "image editor").values.parts().0.is_empty());
         assert_eq!(names.run_alias_job(None, &cfg, &|| false).skipped, "no model");
-        assert!(resolve(&s, &names, "image editor").values.is_empty());
+        assert!(resolve(&s, &names, "image editor").values.parts().0.is_empty());
         assert!(names.run_alias_job(Some(&Model), &cfg, &|| false).stored >= 1);
         let r = resolve(&s, &names, "image editor");
-        assert_eq!(r.values[0].via, Via::Alias);
-        assert_eq!(r.values[0].group.as_deref(), Some("executable|graphic builder"));
-        assert!(r.values[0].why.starts_with("AI alias"));
+        assert_eq!(r.values.parts().0[0].via, Via::Alias);
+        assert_eq!(r.values.parts().0[0].group.as_deref(), Some("executable|graphic builder"));
+        assert!(r.values.parts().0[0].why.starts_with("AI alias"));
         // Settings: AI aliases off.
         names.set_settings(crate::names::NameSettings {
             ai_aliases: false,
             context: true,
         });
-        assert!(resolve(&s, &names, "image editor").values.is_empty());
+        assert!(resolve(&s, &names, "image editor").values.parts().0.is_empty());
     }
 
     #[test]
@@ -500,8 +525,8 @@ mod names {
         let ctx = names.context().clone();
         let r = layer_find(&names, &ctx);
         assert!(r.clarify.is_none());
-        assert_eq!(r.values[0].group.as_deref(), Some("executable|report builder"));
-        assert!(r.values[0].why.contains("inspecting"));
+        assert_eq!(r.values.parts().0[0].group.as_deref(), Some("executable|report builder"));
+        assert!(r.values.parts().0[0].why.contains("inspecting"));
         assert!(r.note.contains("because:") && r.note.contains("Example events"), "{}", r.note);
     }
 
@@ -518,11 +543,11 @@ mod names {
         names.run_alias_job(Some(&Model), &cfg, &|| false);
         names.write(|b| b.accept("image editor", "executable|tray agent", false));
         let r = resolve(&s, &names, "image editor");
-        assert_eq!(r.values[0].group.as_deref(), Some("executable|tray agent"));
-        assert_eq!(r.values[0].via, Via::UserAlias);
+        assert_eq!(r.values.parts().0[0].group.as_deref(), Some("executable|tray agent"));
+        assert_eq!(r.values.parts().0[0].via, Via::UserAlias);
         assert!(r.clarify.is_none());
         names.write(|b| b.undo());
-        assert_eq!(resolve(&s, &names, "image editor").values[0].via, Via::Alias);
+        assert_eq!(resolve(&s, &names, "image editor").values.parts().0[0].via, Via::Alias);
     }
 
     #[test]
@@ -544,7 +569,7 @@ mod names {
         names.context().anchors = vec!["CompanyA.Tray.Agent.exe".into()];
         let r = resolve(&s, &names, "builder");
         assert!(r.clarify.is_none(), "{r:#?}");
-        assert_eq!(r.values[0].group.as_deref(), Some("executable|report builder"), "{r:#?}");
+        assert_eq!(r.values.parts().0[0].group.as_deref(), Some("executable|report builder"), "{r:#?}");
         // With the context switched off the anchors are not read.
         names.set_settings(crate::names::NameSettings {
             ai_aliases: true,
@@ -591,11 +616,13 @@ mod names {
         let names = Names::default();
         names.refresh(&s).unwrap();
         let r = resolve(&s, &names, "agent");
-        let groups: Vec<Option<&str>> = r.values.iter().map(|v| v.group.as_deref()).collect();
+        let groups: Vec<Option<&str>> = r.values.parts().0.iter().map(|v| v.group.as_deref()).collect();
         assert!(groups.contains(&Some("field:ProcessName|agent")), "{groups:?}");
         assert!(groups.contains(&Some("executable|tray agent")), "{groups:?}");
         let source = r
             .values
+            .parts()
+            .0
             .iter()
             .find(|v| v.value == "host-agent.log")
             .expect("the source is a plain match");
@@ -679,9 +706,9 @@ mod names {
     #[test]
     fn without_a_book_nothing_changes() {
         let s = spelled();
-        let plain = resolve_terms(&s, "graphic builder", 5).unwrap();
+        let plain = values_of(&s, "graphic builder", 5);
         let with = resolve_names(&s, "graphic builder", 5, None).unwrap();
-        assert_eq!(plain, with.values);
+        assert_eq!(plain, with.values.into_parts().0);
         assert!(plain.iter().all(|v| v.group.is_none() && v.spellings.is_empty()));
     }
 }
