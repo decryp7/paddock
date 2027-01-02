@@ -724,6 +724,15 @@ impl Files {
 }
 
 impl RemoteStore {
+    /// From here on each call ends as cancelled. Says how many imports were running until then: counted before, because the thread that
+    /// waits for an import gives it up as soon as it finds the store closed.
+    fn end_calls(&self) -> usize {
+        let mut closed = self.closed.write().unwrap_or_else(PoisonError::into_inner);
+        let imports = self.imports.load(Ordering::SeqCst);
+        *closed = true;
+        imports
+    }
+
     /// The store's handle in `conn`, opening it there first (after a restart: reopening the database). A closed store stays closed: a call
     /// that comes late ends like a cancelled one, because the store's folder may be going.
     fn ensure_open(&self, conn: &Conn, create: bool, cancelled: &dyn Fn() -> bool) -> Result<u64, Failed> {
@@ -963,6 +972,7 @@ mod tests {
             dir: PathBuf::from("store"),
             profile: Arc::new(Mutex::new(Profile::default_profile())),
             parsers: Arc::default(),
+            files: Arc::new(Files::new(OpenedFiles::default())),
             limits: None,
             closed: Arc::default(),
             imports: Arc::default(),
@@ -996,6 +1006,22 @@ mod tests {
             assert_eq!(answer, Err(StoreError::Cancelled));
         }
         store.worker.shutdown();
+    }
+
+    /// Whoever waits for an import gives up when the store closes, and that may come before the closing looks for imports to cancel.
+    #[test]
+    fn an_import_whose_wait_gives_up_at_the_closing_is_still_counted() {
+        let (store, _) = on_a_silent_worker();
+        let (running, waits) = (Running::begin(&store.imports), store.clone());
+        let waiter = std::thread::spawn(move || {
+            let _running = running;
+            while !*waits.closed.read().unwrap() {
+                std::thread::yield_now();
+            }
+        });
+        assert_eq!(store.end_calls(), 1, "the import has to be cancelled");
+        waiter.join().unwrap();
+        assert_eq!(store.end_calls(), 0, "none runs any more");
     }
 
     fn query() -> debrief_core::api::QueryRequest {

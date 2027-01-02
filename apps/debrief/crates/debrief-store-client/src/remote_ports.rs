@@ -62,12 +62,12 @@ impl RemoteStore {
     /// Closes the store in the worker (the folder stays), for good: a later call ends as cancelled. So an import that this store began is
     /// cancelled first: nobody could ask for that afterwards.
     fn remote_close(&self) {
-        *self.closed.write().unwrap_or_else(PoisonError::into_inner) = true;
+        let imports = self.end_calls();
         let closed = self.worker.on_lease(&nobody_cancels, |conn| {
             let handle = lock(&conn.handles).remove(&self.dir);
             match handle {
                 Some(store) => {
-                    let cancelled = match self.imports.load(Ordering::SeqCst) {
+                    let cancelled = match imports {
                         0 => Ok(()),
                         _ => {
                             let cancel = StoreRequest::Call {
