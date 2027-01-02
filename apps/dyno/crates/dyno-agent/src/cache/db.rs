@@ -613,7 +613,11 @@ fn list_rows(conn: &Connection) -> Result<Vec<SavedRow>, CacheError> {
 /// A read-only connection (WAL lets it read beside the writer); `None` when the file does not exist. That it can't be looked for (a folder
 /// that may not be entered) is an error: it may be there.
 fn read_only(path: &Path) -> Result<Option<Connection>, CacheError> {
-    if !path.try_exists()? {
+    if !(if super::planted("a_database_that_cannot_be_looked_for_is_not_gone") {
+        path.exists()
+    } else {
+        path.try_exists()?
+    }) {
         return Ok(None);
     }
     let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;

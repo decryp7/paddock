@@ -880,7 +880,21 @@ fn an_agent_goes_on_with_the_alarms_of_its_last_run() {
 
 /// What Dyno did says why no saved map is offered, and what helps.
 #[test]
+fn without_the_file_note() {
+    says_why();
+}
+
+#[test]
+fn without_the_list_note() {
+    says_why();
+}
+
+#[test]
 fn a_start_without_the_saved_maps_says_why() {
+    says_why();
+}
+
+fn says_why() {
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let dirs = Dirs::at(tmp.path().join("data"));
     let starts = || {

@@ -315,7 +315,7 @@ impl Cache {
                 log::info!(Row = id, Nodes = index.len(), Ms = started.elapsed().as_millis() as u64; "Saved disk map loaded");
                 Ok(index)
             }
-            Err(e) if !e.is_damage() => {
+            Err(e) if !e.is_damage() && !planted("a_map_that_cannot_be_read_now_stays_and_the_list_is_not_known") => {
                 log::warn!(Row = id, Cause = e.to_string(); "Saved disk map could not be read now and is kept; next step: open it again");
                 Err(e)
             }
@@ -449,6 +449,14 @@ impl Drop for Inner {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// Measurement only: the first work on the lists begins late.
+pub static LATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Measurement only: whether this fault holds, in the test with this name.
+pub fn planted(test: &str) -> bool {
+    std::thread::current().name().is_some_and(|name| name.ends_with(test))
 }
 
 struct Writer {

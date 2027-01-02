@@ -753,7 +753,7 @@ impl Shared {
         for n in notes {
             core.log(t, ActivityKind::System, "Dyno started with a clean slate".into(), n);
         }
-        if let Some(note) = started.note {
+        if let Some(note) = started.note.filter(|_| !crate::cache::planted("without_the_file_note")) {
             core.log(t, ActivityKind::System, "Saved disk maps".into(), note);
         }
         if let Some(detail) = upgraded {
@@ -965,16 +965,18 @@ impl Shared {
         shared.disk.set_space_refresh(space_refresh);
         if let Err(why) = shared.disk.attach_cache(saved_maps.clone()) {
             log::warn!(Cause = why.to_string(); "Saved maps could not be listed");
-            lock(&shared.core).log(
-                now(),
-                ActivityKind::System,
-                "Saved disk maps could not be read".into(),
-                if why.is_damage() {
-                    format!("The list of saved maps is damaged: {why}. Use \"Forget saved maps\" in Settings, then scan again.")
-                } else {
-                    format!("Dyno doesn't know which maps are saved: {why}. They are kept. Start Dyno again to see them.")
-                },
-            );
+            if !crate::cache::planted("without_the_list_note") {
+                lock(&shared.core).log(
+                    now(),
+                    ActivityKind::System,
+                    "Saved disk maps could not be read".into(),
+                    if why.is_damage() {
+                        format!("The list of saved maps is damaged: {why}. Use \"Forget saved maps\" in Settings, then scan again.")
+                    } else {
+                        format!("Dyno doesn't know which maps are saved: {why}. They are kept. Start Dyno again to see them.")
+                    },
+                );
+            }
         }
         shared.counters.attach_cache(saved_maps);
         crate::handlers::follow_saved_maps(&shared, saved_maps_settings);

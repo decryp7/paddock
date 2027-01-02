@@ -238,12 +238,17 @@ mod in_a_window {
     use paddock_desktop::dialogs;
 
     fn stage(cx: &TestAppContext, lists: &[(&str, &str)]) -> (Stage, Page) {
+        let (old, new) = (
+            dyno_agent::cache::planted("the_first_work_is_late_and_nobody_waits"),
+            dyno_agent::cache::planted("the_first_work_is_late"),
+        );
+        dyno_agent::cache::LATE.store(old || new, std::sync::atomic::Ordering::SeqCst);
         let stage = Stage::new(cx);
         // The agent prepares its lists by itself at its start, and the page asks anew when that ends. On a busy computer it ends late, in the
         // middle of a test.
         stage.until("the agent has prepared its lists", || {
             let all = stage.agent.shared().jobs.statuses();
-            all.iter().any(|job| job.kind == JobKind::RebuildIntel.slug() && job.is_terminal())
+            old || all.iter().any(|job| job.kind == JobKind::RebuildIntel.slug() && job.is_terminal())
         });
         stage.rests();
         for (name, text) in lists {
@@ -663,6 +668,32 @@ mod in_a_window {
     /// The clock of the test stands still, so the page doesn't ask by itself here.
     #[gpui::test]
     fn what_a_job_has_done_is_there_at_its_end(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, &[("Work", "9.9.9.9")]);
+        typed(&stage, "Home", "1.1.1.1");
+        stage.rests();
+        assert!(!main.shows("Home"), "nothing has told the page yet");
+        let begun = stage.link().call(Request::StartJob {
+            spec: JobSpec::RebuildIntel,
+        });
+        assert!(begun.is_ok(), "{begun:?}");
+        stage.until("the new list is there", || main.shows("Home"));
+    }
+
+    #[gpui::test]
+    fn the_first_work_is_late(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, &[("Work", "9.9.9.9")]);
+        typed(&stage, "Home", "1.1.1.1");
+        stage.rests();
+        assert!(!main.shows("Home"), "nothing has told the page yet");
+        let begun = stage.link().call(Request::StartJob {
+            spec: JobSpec::RebuildIntel,
+        });
+        assert!(begun.is_ok(), "{begun:?}");
+        stage.until("the new list is there", || main.shows("Home"));
+    }
+
+    #[gpui::test]
+    fn the_first_work_is_late_and_nobody_waits(cx: &mut TestAppContext) {
         let (stage, main) = stage(cx, &[("Work", "9.9.9.9")]);
         typed(&stage, "Home", "1.1.1.1");
         stage.rests();
