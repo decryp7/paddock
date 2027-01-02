@@ -544,35 +544,6 @@ fn kill_and_wait(w: &StoreWorker) {
     let _ = pid;
 }
 
-/// Which files were not read is known after the worker was started again. Else a text would be "not in the logs" that stands in one of them.
-#[test]
-fn a_worker_that_starts_again_still_knows_which_files_were_not_read() {
-    let logs = TempDir::new("unread-logs");
-    std::fs::write(logs.0.join("a.log"), "2026-10-14 10:00:00 INFO a\n").unwrap();
-    std::fs::write(logs.0.join("b.bin"), [0u8, 159, 146, 150, 0, 1, 2, 3]).unwrap();
-    let dir = TempDir::new("unread-store");
-    let w = worker();
-    let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
-    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
-    let unread = store.summary().unwrap().unrecognized;
-    assert_eq!(unread.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["b.bin"]);
-    kill_and_wait(&w);
-    // The first call says that the worker is gone, and the next one starts it.
-    let again = match store.summary() {
-        Ok(s) => s,
-        Err(e) => {
-            assert!(e.is_retryable(), "{e}");
-            store.summary().unwrap()
-        }
-    };
-    assert_eq!(again.unrecognized, unread);
-    match debrief_core::ports::in_logs::in_logs(&store, "nothing of this") {
-        debrief_core::ports::in_logs::InLogs::NotKnown(why) => assert!(why.contains("files that were not read: 1"), "{why}"),
-        other => panic!("{other:?}"),
-    }
-    w.shutdown();
-}
-
 #[test]
 fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
     let logs = TempDir::new("killed-logs");
@@ -705,7 +676,6 @@ fn a_store_that_is_opened_again_gets_its_lists_back() {
     let files = OpenedFiles {
         removed: vec![folder.join("b.log")],
         roots: vec![folder],
-        ..OpenedFiles::default()
     };
     let second = worker();
     let store = second.reopen_store(&dir.0, Profile::default_profile(), None, files).unwrap();
@@ -717,31 +687,6 @@ fn a_store_that_is_opened_again_gets_its_lists_back() {
     reads_again(&store);
     assert_eq!(names(&store), ["a.log", "c.log", "d.log"]);
     second.shutdown();
-}
-
-/// A person chose the time window. A worker that starts again reads no other time than before.
-#[test]
-fn a_store_that_is_opened_again_reads_the_same_time() {
-    let (dir, logs) = (TempDir::new("window-again"), TempDir::new("window-again-logs"));
-    let log = |name: &str| {
-        std::fs::write(
-            logs.0.join(name),
-            format!("2026-10-14 10:00:00 INFO {name}\n2026-10-15 10:00:00 INFO {name}\n"),
-        )
-    };
-    let w = worker();
-    let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
-    // 15 October 2026, 00:00 UTC.
-    let window = debrief_core::ingest::ImportWindow::new(Some(1_792_022_400_000), None);
-    store.set_import_window(&window.unwrap().unwrap()).unwrap();
-    log("a.log").unwrap();
-    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
-    assert_eq!(store.summary().unwrap().total, 1);
-    kill_and_wait(&w);
-    log("b.log").unwrap();
-    reads_again(&store);
-    assert_eq!((names(&store).len(), store.summary().unwrap().total), (2, 2));
-    w.shutdown();
 }
 
 #[test]

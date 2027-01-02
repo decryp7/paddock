@@ -35,16 +35,8 @@ impl AgentLog {
     /// Logs to rolling files in `dir`; deletes log files older than the limit.
     pub fn open(dir: &Path, limits: &LogLimits, echo: bool) -> anyhow::Result<AgentLog> {
         let sink = ClefFileSink::new(dir, LOG_STEM, limits.max_file_bytes, limits.keep_files)?;
-        let log = AgentLog::with_sink(Box::new(sink), limits.level, echo);
-        let max_age = Duration::from_secs(u64::from(limits.max_age_days) * 86_400);
-        prune_old(dir, max_age, SystemTime::now(), |why| {
-            let why = Value::from(why.to_string());
-            log.warn(
-                "The log folder can't be listed in full, so old log files may stay",
-                &[("Error", why)],
-            );
-        });
-        Ok(log)
+        prune_old(dir, Duration::from_secs(u64::from(limits.max_age_days) * 86_400), SystemTime::now());
+        Ok(AgentLog::with_sink(Box::new(sink), limits.level, echo))
     }
 
     pub fn with_sink(sink: Box<dyn EventSink>, level: LogLevel, echo: bool) -> AgentLog {
@@ -98,12 +90,13 @@ impl AgentLog {
     }
 }
 
-/// Deletes `debrief-agent*.clef` files in `dir` last modified before `now - max_age`. `unread` is told why there may be more of them.
-pub fn prune_old(dir: &Path, max_age: Duration, now: SystemTime, unread: impl FnOnce(std::io::Error)) -> usize {
+/// Deletes `debrief-agent*.clef` files in `dir` last modified before `now - max_age`.
+pub fn prune_old(dir: &Path, max_age: Duration, now: SystemTime) -> usize {
     let Some(cutoff) = now.checked_sub(max_age) else { return 0 };
     paddock_env::test_guard::before_sweep(dir);
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     let mut removed = 0;
-    for e in paddock_env::list_folder(dir, unread) {
+    for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if !(name.starts_with(LOG_STEM) && name.ends_with(".clef")) {
             continue;
@@ -172,10 +165,6 @@ mod tests {
         assert!(*log.failed.lock().unwrap());
     }
 
-    fn never(why: std::io::Error) {
-        panic!("{why}");
-    }
-
     #[test]
     fn old_log_files_are_pruned() {
         paddock_testkit::only_on_ci!("removes old log files");
@@ -183,18 +172,10 @@ mod tests {
         std::fs::write(dir.path().join("debrief-agent-4.clef"), "x").unwrap();
         std::fs::write(dir.path().join("other.txt"), "x").unwrap();
         let later = SystemTime::now() + Duration::from_secs(40 * 86_400);
-        assert_eq!(prune_old(dir.path(), Duration::from_secs(30 * 86_400), later, never), 1);
+        assert_eq!(prune_old(dir.path(), Duration::from_secs(30 * 86_400), later), 1);
         assert!(dir.path().join("other.txt").exists());
-        assert_eq!(
-            prune_old(dir.path(), Duration::from_secs(u64::MAX / 2), SystemTime::UNIX_EPOCH, never),
-            0
-        );
-        assert_eq!(prune_old(&dir.path().join("none"), Duration::from_secs(1), later, never), 0);
-        let file = dir.path().join("file");
-        std::fs::write(&file, "").unwrap();
-        let mut why = None;
-        prune_old(&file, Duration::from_secs(1), later, |e| why = Some(e));
-        assert!(why.is_some(), "a file in the place of the folder");
+        assert_eq!(prune_old(dir.path(), Duration::from_secs(u64::MAX / 2), SystemTime::UNIX_EPOCH), 0);
+        assert_eq!(prune_old(&dir.path().join("none"), Duration::from_secs(1), later), 0);
         // A folder that cannot be created is an error at open.
         let file = dir.path().join("file");
         std::fs::write(&file, "x").unwrap();

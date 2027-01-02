@@ -17,10 +17,8 @@ pub struct NewEvent<'a> {
     pub time: EventTime,
     pub level: LevelCode,
     pub source: SourceId,
-    /// 1-based number of the event's first line in its source.
+    /// 1-based line (or record number) of the event's first line in its source.
     pub line: u32,
-    /// The number by which the event is ordered in its source: the line, or what else its importer counts by.
-    pub ordinal: u64,
     /// Byte offset of the event's first line in its source file (decompressed for compressed files).
     pub byte_offset: u64,
     pub message: &'a str,
@@ -81,7 +79,6 @@ pub struct EventBatchBuilder {
     level: UInt8Builder,
     source: UInt32Builder,
     line: UInt32Builder,
-    ordinal: UInt64Builder,
     byte_offset: UInt64Builder,
     message: StringBuilder,
     template: StringBuilder,
@@ -106,7 +103,6 @@ impl EventBatchBuilder {
             level: UInt8Builder::with_capacity(n),
             source: UInt32Builder::with_capacity(n),
             line: UInt32Builder::with_capacity(n),
-            ordinal: UInt64Builder::with_capacity(n),
             byte_offset: UInt64Builder::with_capacity(n),
             message: StringBuilder::with_capacity(n, n * 64),
             template: StringBuilder::new(),
@@ -152,7 +148,6 @@ impl EventBatchBuilder {
         self.level.append_value(ev.level.get());
         self.source.append_value(ev.source.0);
         self.line.append_value(ev.line);
-        self.ordinal.append_value(ev.ordinal);
         self.byte_offset.append_value(ev.byte_offset);
         self.message.append_value(ev.message);
         self.template.append_option(ev.template);
@@ -202,7 +197,6 @@ impl EventBatchBuilder {
             Arc::new(self.level.finish()),
             Arc::new(self.source.finish()),
             Arc::new(self.line.finish()),
-            Arc::new(self.ordinal.finish()),
             Arc::new(self.byte_offset.finish()),
             Arc::new(self.message.finish()),
             Arc::new(self.template.finish()),
@@ -275,7 +269,6 @@ mod tests {
             level: LevelCode::new(2).unwrap(),
             source: SourceId(1),
             line: 7,
-            ordinal: 4_294_967_300,
             byte_offset: 120,
             message,
             template: None,
@@ -316,7 +309,7 @@ mod tests {
         assert_eq!(r0.ts_state(), TsState::Parsed);
         assert_eq!(r0.level().get(), 2);
         assert_eq!(r0.source(), SourceId(1));
-        assert_eq!((r0.line(), r0.ordinal(), r0.byte_offset()), (7, 4_294_967_300, 120));
+        assert_eq!((r0.line(), r0.byte_offset()), (7, 120));
         assert_eq!((r0.message(), r0.template(), r0.exception()), ("a", None, Some("boom")));
         assert_eq!((r0.markers(), r0.raw()), (0b101, "raw line"));
         assert_eq!(r0.field("Elapsed"), Some(FieldValue::Float(1.5)));

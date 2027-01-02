@@ -355,9 +355,6 @@ fn imports_report_progress_and_can_be_cancelled() {
         fn id(&self) -> &'static str {
             "brake"
         }
-        fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
-            debrief_core::importers::OrdinalKind::Line
-        }
         fn sniff(&self, _: &debrief_core::importers::ImportCtx, head: &str) -> u8 {
             if head.starts_with("BRAKE") {
                 100
@@ -385,9 +382,6 @@ fn imports_report_progress_and_can_be_cancelled() {
     impl debrief_core::importers::Importer for Shared {
         fn id(&self) -> &str {
             self.0.id()
-        }
-        fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
-            debrief_core::importers::OrdinalKind::Line
         }
         fn sniff(&self, c: &debrief_core::importers::ImportCtx, h: &str) -> u8 {
             self.0.sniff(c, h)

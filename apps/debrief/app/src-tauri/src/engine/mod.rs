@@ -681,7 +681,7 @@ pub(crate) fn store_error(e: StoreError) -> CmdError {
         StoreError::Locked(m) => {
             CmdError::new(ErrorCode::Busy, m).hint("Close the other Debrief window or program that has this project open, then try again.")
         }
-        e @ (StoreError::EventGone(_) | StoreError::ResultGone | StoreError::RuleChanged) => CmdError::new(ErrorCode::Gone, e.to_string()),
+        e @ (StoreError::EventGone(_) | StoreError::ResultGone | StoreError::RuleChanged) => CmdError::not_found(e.to_string()),
         e @ StoreError::PlaceNotKnown => CmdError::busy(e.to_string()),
     }
 }
@@ -965,16 +965,6 @@ mod tests {
         let e: CmdError = StoreError::Busy("an import runs".into()).into();
         assert_eq!(e.code, ErrorCode::Busy);
         assert!(e.retryable);
-        for gone in [
-            StoreError::EventGone(debrief_core::batch::EventId::from(7)),
-            StoreError::ResultGone,
-            StoreError::RuleChanged,
-        ] {
-            let e = store_error(gone.clone());
-            assert_eq!((e.code, e.retryable, e.message), (ErrorCode::Gone, true, gone.to_string()));
-        }
-        let e = store_error(StoreError::NotFound("no such log".into()));
-        assert_eq!((e.code, e.retryable), (ErrorCode::NotFound, false));
         let e: CmdError = StoreError::Cancelled.into();
         assert_eq!(e.code, ErrorCode::Cancelled);
         let e: CmdError = StoreError::unsupported("live tail", "6c").into();

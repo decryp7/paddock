@@ -190,11 +190,8 @@ pub async fn ai_knowledge_export(
     let granted = crate::paths::WindowGrants::of(&app, win.label()).write(&path, &["md", "markdown"])?;
     let target = markdown_target(&granted.path().to_string_lossy(), overwrite.unwrap_or(false))?;
     blocking(move || {
-        debrief_core::overwrite::write_file(
-            &target,
-            text.as_bytes(),
-            debrief_core::overwrite::Over::asked(overwrite.unwrap_or(false)),
-        )?;
+        crate::config_store::write_atomic(&target, text.as_bytes())
+            .map_err(|e| AiCmdError::new(AiErrorCode::Io, format!("cannot write {}: {e}", target.display())))?;
         Ok(target.display().to_string())
     })
     .await

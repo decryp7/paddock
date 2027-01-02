@@ -146,8 +146,7 @@ mod tests {
     #[test]
     fn many_rows_are_recorded_in_bulk_replacing_earlier_ones_and_keeping_the_last_of_a_repeated_path() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(&crate::schema::ddl(&debrief_core::batch::EventSchema::plain()))
-            .unwrap();
+        conn.execute_batch(crate::schema::ADDED_DDL).unwrap();
         // An earlier row is replaced; more rows than one statement takes are all written.
         record(&conn, "/old.log", &info("windows-1252", 40, EncodingOrigin::Detected)).unwrap();
         let utf8 = info("UTF-8", 100, EncodingOrigin::Bom);

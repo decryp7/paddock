@@ -121,7 +121,6 @@ pub async fn video_list(win: CurrentWindow) -> CmdResult<VideoList> {
         Ok::<_, CmdError>(VideoList {
             videos,
             skipped: listed.skipped.into_iter().map(|(key, why)| SkippedVideo { key, why }).collect(),
-            unread: listed.unread,
             project_frames: project_frames as u32,
             max_project_frames: MAX_PROJECT_FRAMES as u32,
         })

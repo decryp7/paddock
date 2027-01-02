@@ -9,7 +9,6 @@ use crate::windows::CurrentWindow;
 use crate::CmdResult;
 use debrief_ai::StoreAccess;
 use debrief_core::known_issues::{match_known_issues, IssueMatch, IssueReport, KnowledgeText};
-use debrief_core::ports::{Bounded, Store, StoreResult};
 
 /// Matches the known issues declared in the enabled knowledge files against the open data (no AI).
 pub async fn known_issues_match(app: App, win: CurrentWindow) -> CmdResult<IssueReport> {
@@ -22,33 +21,27 @@ pub async fn known_issues_match(app: App, win: CurrentWindow) -> CmdResult<Issue
 }
 
 /// A digest of the data's problems for the model: the exception types and error messages with counts, the most frequent of each.
-fn problems_digest(store: &dyn Store) -> StoreResult<String> {
+fn problems_digest(store: &dyn debrief_core::ports::Store) -> debrief_core::ports::StoreResult<String> {
     let req = debrief_core::api::QueryRequest {
         query: debrief_core::query::Query {
             ql: "level >= error".into(),
             ..Default::default()
         },
     };
-    let exceptions = named("exceptions", store.exception_groups(&req)?.result, |g| {
-        let message = g.message.lines().next().unwrap_or("");
-        format!("exception {}: {message} ({} events)", g.type_name, g.count)
-    });
-    let messages = named("messages", store.patterns(&req)?.result, |p| {
-        format!("message: {} ({} events)", p.template, p.count)
-    });
-    Ok(format!("{exceptions}{messages}"))
-}
-
-/// A line for each of the eight most frequent, and what is not among them.
-fn named<T>(what: &str, list: Bounded<Vec<T>>, line: impl Fn(&T) -> String) -> String {
-    const NAMED: usize = 8;
-    let (items, cuts) = list.into_parts();
-    let mut lines: Vec<String> = items.iter().take(NAMED).map(line).collect();
-    if items.len() > NAMED {
-        lines.push(format!("{} more {what} are not named here", items.len() - NAMED));
+    let mut out = String::new();
+    let most = "the digest names the eight most frequent";
+    for g in store.exception_groups(&req)?.result.without_cuts(most).iter().take(8) {
+        out.push_str(&format!(
+            "- exception {}: {} ({} events)\n",
+            g.type_name,
+            g.message.lines().next().unwrap_or(""),
+            g.count
+        ));
     }
-    lines.extend(cuts.iter().map(|cut| format!("not all {what} are known: {}", cut.describe())));
-    lines.iter().map(|line| format!("- {line}\n")).collect()
+    for p in store.patterns(&req)?.result.without_cuts(most).iter().take(8) {
+        out.push_str(&format!("- message: {} ({} events)\n", p.template, p.count));
+    }
+    Ok(out)
 }
 
 /// The AI's suggestions of which knowledge notes describe the problems in the data. Each is verified by the engine
@@ -72,27 +65,4 @@ pub async fn known_issues_suggest(app: App, win: CurrentWindow) -> AiResult<Vec<
         Ok(assistant.suggest_known_issues(store, &files, &digest)?)
     })
     .await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use debrief_core::limits::{FieldPath, Selection, PATTERNS};
-    use debrief_core::ports::Cut;
-
-    /// 1115
-    #[test]
-    fn the_model_is_told_what_the_digest_leaves_out() {
-        let digest = |list| named("exceptions", list, |n: &u32| n.to_string());
-        let last = |text: &str| text.lines().last().unwrap_or_default().to_string();
-        assert_eq!(last(&digest(Bounded::complete((1..=8).collect()))), "- 8");
-        let nine = digest(Bounded::complete((1..=9).collect()));
-        assert_eq!(last(&nine), "- 1 more exceptions are not named here");
-        assert_eq!(nine.lines().count(), 9);
-        let partly = digest(Bounded::with(
-            vec![1],
-            Some(Cut::maybe(&PATTERNS, FieldPath::root(), 1, Selection::First { from: 0 })),
-        ));
-        assert!(last(&partly).starts_with("- not all exceptions are known: "), "{partly}");
-    }
 }

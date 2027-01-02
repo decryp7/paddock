@@ -11,7 +11,6 @@
 //! streamed to disk under their own size limits, not the per-entry cap of log archives.
 
 use crate::bundle::{safe_entry_path, ExtractedBundle};
-use crate::overwrite::{write_file, Over};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -58,13 +57,9 @@ pub fn export_phase(dir: &Path, out: &Path) -> ExportPhase {
     if let Ok(m) = std::fs::metadata(part_path(out)) {
         return ExportPhase::WritingArchive { bytes: m.len() };
     }
-    // Only the words beside the progress depend on it: the export reports its own errors.
-    let copies = paddock_env::list_folder(&dir.join(EXPORT_TMP), |why| {
-        log::debug!("the phase of the export can't be told, because its folder can't be listed: {why}");
-    });
-    let copying = copies
-        .iter()
-        .any(|e| e.file_name().to_string_lossy().starts_with(EXPORT_TMP_PREFIX));
+    let copying = std::fs::read_dir(dir.join(EXPORT_TMP))
+        .map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with(EXPORT_TMP_PREFIX)))
+        .unwrap_or(false);
     if copying {
         ExportPhase::CopyingDatabase
     } else {
@@ -219,11 +214,8 @@ impl ProjectDir {
             "cannot write {}: the project folder is missing",
             self.manifest_path().display()
         );
-        let ours = |found: &[u8]| {
-            let text = std::str::from_utf8(found).map_err(|e| e.to_string())?;
-            ProjectManifest::parse(text).map(drop).map_err(|e| format!("{e:#}"))
-        };
-        Ok(write_file(&self.manifest_path(), m.to_toml()?.as_bytes(), Over::Known(&ours))?)
+        paddock_env::write_atomic(&self.manifest_path(), m.to_toml()?.as_bytes(), false)
+            .with_context(|| format!("cannot write {}", self.manifest_path().display()))
     }
 
     /// The files an export carries: everything but caches and write-ahead logs, relative, sorted.

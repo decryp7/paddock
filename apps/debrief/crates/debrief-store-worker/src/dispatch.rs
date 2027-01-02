@@ -59,9 +59,6 @@ impl Worker {
         let p: Paths = body(b)?;
         changed(s, self.session(Ingest::refresh(s, &p.paths)?))
     }
-    fn serve_set_import_window(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
-        changed(s, Ingest::set_import_window(s, &body(b)?)?)
-    }
     fn serve_remove_source(&self, s: &DuckStore, b: serde_json::Value, _: Call<'_>) -> StoreResult<serde_json::Value> {
         changed(s, Ingest::remove_source(s, body::<Source>(b)?.id)?)
     }

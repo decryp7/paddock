@@ -242,12 +242,9 @@ mod tests {
                 },
             ))
         };
-        assert!(
-            ask("timeout").unwrap().values.parts().0.is_empty(),
-            "nothing opened: no values, not an error"
-        );
+        assert!(ask("timeout").unwrap().values.is_empty(), "nothing opened: no values, not an error");
         import(&main_window(&app), &[samples().join("serilog-clef")]);
-        assert!(ask("--").unwrap().values.parts().0.is_empty(), "no words: no values");
+        assert!(ask("--").unwrap().values.is_empty(), "no words: no values");
         let too_long = ask(&"x".repeat(search_all::MAX_TEXT_CHARS + 1)).unwrap_err();
         assert_eq!(too_long.code, ErrorCode::Invalid);
     }

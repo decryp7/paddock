@@ -116,9 +116,6 @@ impl RowRef for Slim<'_> {
     fn line(&self) -> u32 {
         0
     }
-    fn ordinal(&self) -> u64 {
-        0
-    }
     fn markers(&self) -> crate::model::MarkerMask {
         0
     }

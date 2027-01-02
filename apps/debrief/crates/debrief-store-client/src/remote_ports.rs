@@ -111,9 +111,6 @@ impl RemoteStore {
     fn remote_refresh(&self, changed: &[PathBuf]) -> StoreResult<ImportSession> {
         self.session(StoreOp::Refresh, &Paths { paths: changed.to_vec() })
     }
-    fn remote_set_import_window(&self, window: &ImportWindow) -> StoreResult<()> {
-        self.changing_files(StoreOp::SetImportWindow, window)
-    }
     fn remote_remove_source(&self, id: SourceId) -> StoreResult<()> {
         self.changing_files(StoreOp::RemoveSource, &Source { id })
     }

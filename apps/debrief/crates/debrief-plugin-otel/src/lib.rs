@@ -48,9 +48,6 @@ impl TextImporter for OtlpImporter {
     fn id(&self) -> &'static str {
         "otlp"
     }
-    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
-        debrief_plugin_api::importer::OrdinalKind::Position
-    }
 
     fn sniff(&self, _ctx: &ImportCtx, head: &str) -> u8 {
         let head = head.trim_start_matches('\u{feff}').trim_start();

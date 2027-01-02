@@ -140,7 +140,7 @@ impl Tool for DotnetTool {
 
     fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
         match op {
-            "processes" => Ok(json!(self.captures.collector().list_processes()?)),
+            "processes" => Ok(json!(self.captures.collector().list_processes())),
             "start" => self.start(args, ctx),
             "status" => {
                 self.captures.reap();

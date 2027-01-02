@@ -9,7 +9,6 @@ use crate::engine::Host;
 use crate::error::{CmdError, CmdResult};
 use crate::profile::ProfileDoc;
 use crate::ErrorCode;
-use debrief_core::overwrite::{same_as, write_file, Over};
 use debrief_core::Profile;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -58,30 +57,24 @@ impl ProfileFiles {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
-        let before = self.archive(&path).map_err(|e| {
+        self.archive(&path).map_err(|e| {
             CmdError::new(
                 ErrorCode::Io,
                 format!("the profile was not saved, because the version before it could not be kept in Debrief's profile history: {e}"),
             )
             .hint("Check that the disk has room and that Debrief may write to its settings folder, then save again.")
         })?;
-        // What is replaced is what went into the history.
-        let same = before.as_deref().map(same_as);
-        write_file(
-            &path,
-            toml.as_bytes(),
-            same.as_ref().map_or(Over::Nothing, |same| Over::Known(same)),
-        )?;
+        paddock_env::write_atomic(&path, toml.as_bytes(), false).map_err(|e| io(e.into()))?;
         Ok(Some(path))
     }
 
-    /// Copies the active profile into `history/` (keeping the newest [`PROFILE_HISTORY`]) and gives its content, if there is one.
-    fn archive(&self, active: &Path) -> std::io::Result<Option<Vec<u8>>> {
-        let Some(dir) = self.history_dir() else { return Ok(None) };
+    /// Copies the active profile into `history/` (keeping the newest [`PROFILE_HISTORY`]).
+    fn archive(&self, active: &Path) -> std::io::Result<()> {
+        let Some(dir) = self.history_dir() else { return Ok(()) };
         paddock_env::test_guard::before_removing(&dir);
         let before = match std::fs::read(active) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
         };
         // Two saves within one millisecond must not overwrite each other: take the next free stamp.
@@ -99,35 +92,26 @@ impl ProfileFiles {
             target = dir.join(stamp(at));
         }
         paddock_env::write_atomic(&target, &before, false)?;
-        let entries = paddock_env::list_folder(&dir, |why| {
-            log::warn!("the old versions of the profile can't be listed in full ({why}); the next save looks again");
-        });
-        let mut files: Vec<PathBuf> = entries.into_iter().map(|e| e.path()).collect();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map(|r| r.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
         files.sort();
         for old in files.iter().rev().skip(PROFILE_HISTORY) {
             if let Err(e) = paddock_env::remove_file(old) {
                 log::warn!("an old version of the profile could not be removed ({e}); the next save tries again");
             }
         }
-        Ok(Some(before))
+        Ok(())
     }
 
     /// Previous versions, newest first: `[{ file, name, savedAt, savedAtMs }]`.
-    ///
-    /// # Errors
-    /// Their folder can't be listed in full: a list that lacks some would look whole.
-    pub fn history(&self) -> CmdResult<Vec<Value>> {
-        let Some(dir) = self.history_dir() else { return Ok(Vec::new()) };
-        let mut files: Vec<PathBuf> = paddock_env::list_whole_folder(&dir)
-            .map_err(|e| {
-                CmdError::new(ErrorCode::Io, format!("cannot list the earlier versions of the profile: {e}"))
-                    .hint("Check that Debrief's data folder can be read, and try again.")
-            })?
-            .into_iter()
-            .map(|e| e.path())
-            .collect();
+    pub fn history(&self) -> Vec<Value> {
+        let Some(dir) = self.history_dir() else { return Vec::new() };
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map(|r| r.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
         files.sort();
-        Ok(files
+        files
             .iter()
             .rev()
             .map(|f| {
@@ -137,7 +121,7 @@ impl ProfileFiles {
                 let saved_at = stem.split('.').next().unwrap_or("");
                 serde_json::json!({ "file": stem, "name": name, "savedAt": saved_at, "savedAtMs": stamp_ms(saved_at) })
             })
-            .collect())
+            .collect()
     }
 
     /// One previous version (a plain file name of the history).
@@ -189,7 +173,7 @@ mod tests {
             files.persist(&format!("name = '{name}'")).unwrap();
         }
         assert_eq!(std::fs::read_to_string(files.active().unwrap()).unwrap(), "name = 'Three'");
-        let history = files.history().unwrap();
+        let history = files.history();
         assert_eq!(history.len(), 2);
         assert_eq!(history[0]["name"], "Two");
         assert!(history[0]["savedAtMs"].as_i64().unwrap() > 0);
@@ -199,7 +183,7 @@ mod tests {
         assert!(!t.0.join("active.debriefprofile.toml.tmp").exists());
         let none = ProfileFiles::new(None);
         assert_eq!(none.persist("name = 'x'").unwrap(), None);
-        assert!(none.history().unwrap().is_empty());
+        assert!(none.history().is_empty());
         assert_eq!(none.version("a").unwrap_err().code, ErrorCode::Unavailable);
         assert_eq!(stamp_ms("bad"), None);
     }
@@ -212,16 +196,11 @@ mod tests {
         files.persist("name = 'One'").unwrap();
         let history = files.history_dir().unwrap();
         std::fs::write(&history, "in the way").unwrap();
-        let why = files.history().unwrap_err();
-        assert!(
-            why.code == ErrorCode::Io && why.message.contains("cannot list the earlier versions"),
-            "{why:?}"
-        );
         assert_eq!(files.persist("name = 'Two'").unwrap_err().code, ErrorCode::Io);
         assert_eq!(std::fs::read_to_string(files.active().unwrap()).unwrap(), "name = 'One'");
         std::fs::remove_file(&history).unwrap();
         files.persist("name = 'Two'").unwrap();
-        assert_eq!(files.history().unwrap()[0]["name"], "One");
+        assert_eq!(files.history()[0]["name"], "One");
     }
 
     #[test]
@@ -231,7 +210,7 @@ mod tests {
         for i in 0..20 {
             files.persist(&format!("name = 'v{i}'")).unwrap();
         }
-        let history = files.history().unwrap();
+        let history = files.history();
         assert_eq!(history.len(), 19.min(PROFILE_HISTORY), "no version overwrote another");
         assert_eq!(history[0]["name"], "v18", "newest first");
     }

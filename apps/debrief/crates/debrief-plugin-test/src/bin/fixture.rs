@@ -20,9 +20,6 @@ impl TextImporter for Fixture {
     fn id(&self) -> &str {
         "fixture"
     }
-    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
-        debrief_plugin_api::importer::OrdinalKind::Line
-    }
 
     fn sniff(&self, _: &ImportCtx, head: &str) -> u8 {
         if head.starts_with("#fixture") {

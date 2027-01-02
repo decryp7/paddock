@@ -64,13 +64,7 @@ fn installed_version(root: &Path) -> Option<String> {
 
 fn installed_exe(root: &Path) -> Option<PathBuf> {
     let v = installed_version(root)?;
-    match chromium_driver::install::locate_executable(&root.join(v), Os::CURRENT) {
-        Ok(found) => found.map(|b| b.path),
-        Err(why) => {
-            log::warn!("The installed browser can't be looked up: {why}");
-            None
-        }
-    }
+    chromium_driver::install::locate_executable(&root.join(v), Os::CURRENT).map(|b| b.path)
 }
 
 /// Points the renderers at the configured path and the installed Chromium. Call after settings or installs change.
@@ -142,7 +136,6 @@ pub fn install_blocking(root: &Path, report: &mut dyn FnMut(&'static str, u64, u
             return Err("the installation was cancelled".into());
         }
         let exe = chromium_driver::install::locate_executable(&dest, Os::CURRENT)
-            .map_err(|e| e.to_string())?
             .ok_or("the download does not contain a browser for this system")?;
         mark_runnable(&exe.path);
         chromium_driver::install::self_test(&exe.path).map_err(|e| e.to_string())?;

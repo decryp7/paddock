@@ -110,7 +110,6 @@ impl Captures {
         let info = self
             .collector
             .list_processes()
-            .map_err(|e| format!("the .NET processes can't be listed: {e}"))?
             .into_iter()
             .find(|p| p.pid == req.pid)
             .ok_or_else(|| format!("process {} is not a running .NET process (refresh the list)", req.pid))?;
@@ -309,8 +308,8 @@ pub(crate) mod tests {
     }
 
     impl Collector for FakeCollector {
-        fn list_processes(&self) -> Result<Vec<ProcessInfo>, DotnetError> {
-            Ok(vec![proc(10), proc(11)])
+        fn list_processes(&self) -> Vec<ProcessInfo> {
+            vec![proc(10), proc(11)]
         }
 
         fn start(&self, _pid: u32, _preset: Preset, out: &Path, limits: Limits) -> Result<Box<dyn Recording>, DotnetError> {

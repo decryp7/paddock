@@ -3,7 +3,6 @@
 //! Debrief's own requests is kept: the context it needs, the longest answer and the creativity. The model, its runtime
 //! and its downloads are Pitwall's.
 
-use debrief_core::overwrite::{write_file, Over};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -100,14 +99,12 @@ impl AiSettings {
 
     /// Writes atomically (temp file, then rename).
     pub fn save(&self, path: &Path) -> crate::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         let text = serde_json::to_string_pretty(&self.clone().clamp()).map_err(|e| crate::AiError::Io(e.to_string()))?;
-        // What this Debrief can't use was replaced by defaults when it was read: saving those would lose it.
-        let usable = |found: &[u8]| match serde_json::from_slice::<AiSettings>(found) {
-            Ok(there) if there.version <= SETTINGS_VERSION => Ok(()),
-            Ok(_) => Err("a newer Debrief wrote it".to_string()),
-            Err(e) => Err(format!("it is damaged ({e})")),
-        };
-        write_file(path, text.as_bytes(), Over::Known(&usable)).map_err(|e| crate::AiError::Io(e.to_string()))
+        paddock_env::write_atomic(path, text.as_bytes(), false).map_err(std::io::Error::from)?;
+        Ok(())
     }
 }
 
@@ -221,14 +218,10 @@ mod tests {
             ..AiSettings::default()
         };
         s.save(&p).unwrap();
-        assert_eq!(AiSettings::load(&p), (s.clone(), None));
-        s.save(&p).unwrap();
+        assert_eq!(AiSettings::load(&p), (s, None));
         std::fs::write(&p, "{ broken").unwrap();
         assert!(AiSettings::load(&p).1.unwrap().contains("damaged"));
-        assert!(s.save(&p).unwrap_err().to_string().contains("was not replaced"));
         std::fs::write(&p, "{\"version\": 99}").unwrap();
-        assert!(s.save(&p).is_err());
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\"version\": 99}");
         assert!(AiSettings::load(&p).1.unwrap().contains("newer"));
         assert!(AiSettings::load(dir.path()).1.unwrap().contains("cannot read"));
     }

@@ -64,8 +64,8 @@ pub struct ParserChange {
     pub sources: Bounded<Vec<SourceId>>,
 }
 
-/// What a person chose to read, so that a store that is opened again finds new files, leaves the removed ones out and reads the same
-/// time. The store forgets it when it is closed or its worker ends; who opened it gives it back.
+/// Which files a store holds, so that one that is opened again finds new files and leaves the removed ones out. The store
+/// forgets both when it is closed or its worker ends; who opened it gives them back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct OpenedFiles {
@@ -73,8 +73,6 @@ pub struct OpenedFiles {
     pub roots: Vec<PathBuf>,
     /// Files below them that a person removed: they are not read again.
     pub removed: Vec<PathBuf>,
-    /// The time window that imports read.
-    pub window: crate::ingest::ImportWindow,
 }
 
 /// Events by id (a report's events, bookmarks, AI citations), at most [`MAX_PAGE_ROWS`].
@@ -142,7 +140,8 @@ pub struct EventView {
     pub source: SourceId,
     pub source_name: String,
     pub line: u32,
-    /// The event's number in its source, by which the order of events goes (see [`crate::ordinal::OrdinalKind`]).
+    /// The event's number in its source, by which the order of events goes (see [`crate::ordinal::OrdinalKind`]). Until the
+    /// store keeps it (commit 7b of roadmap 2047) it is the line.
     pub ordinal: u64,
     pub byte_offset: u64,
     /// The instance key (the query's group-by fields).
@@ -221,7 +220,6 @@ impl EventView {
             fields: self.fields.clone(),
             source: self.source.0,
             line: self.line,
-            ordinal: Some(self.ordinal),
             markers: 0,
         }
     }
@@ -239,9 +237,6 @@ pub struct SummaryReply {
     pub levels: BTreeMap<Level, usize>,
     pub sources: Vec<SourceInfo>,
     pub unrecognized: Vec<UnrecognizedFile>,
-    /// Files that were not opened because they were last changed before the time window of their import. Not a failure, but nobody
-    /// looked into them.
-    pub too_old: usize,
     /// Those of the most events first. A store keeps the numbers of so many fields for each of its files, and can't name the others.
     pub fields: Bounded<Vec<FieldInfo>>,
     pub default_group_by: Vec<String>,
@@ -310,22 +305,7 @@ impl DiagnosticRow {
             kind: p.kind,
             count: p.count,
             sample_lines: p.sample_lines,
-            detail: p.detail,
-            fix: None,
-        }
-    }
-
-    /// A file that was not read, or a folder that could not be listed.
-    pub fn not_read(file: crate::api::UnrecognizedFile) -> DiagnosticRow {
-        DiagnosticRow {
-            source: None,
-            source_name: file.name,
-            path: file.path,
-            kind: ProblemKind::UnknownFormat,
-            severity: ProblemKind::UnknownFormat.severity(),
-            count: 1,
-            sample_lines: Vec::new(),
-            detail: Some(file.reason),
+            detail: None,
             fix: None,
         }
     }
@@ -450,7 +430,6 @@ pub(super) mod tests {
                 kind: ProblemKind::LineTooLong,
                 count: 2,
                 sample_lines: vec![5, 9],
-                detail: None,
             },
         );
         assert_eq!(serde_json::to_value(&row).unwrap()["kind"], "lineTooLong");

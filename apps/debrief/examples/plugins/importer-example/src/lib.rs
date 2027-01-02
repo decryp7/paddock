@@ -50,9 +50,6 @@ impl TextImporter for KvLines {
     fn id(&self) -> &str {
         "kv-lines"
     }
-    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
-        debrief_plugin_api::importer::OrdinalKind::Line
-    }
 
     fn sniff(&self, ctx: &ImportCtx, head: &str) -> u8 {
         let lines: Vec<&str> = head.lines().filter(|l| !l.trim().is_empty()).take(5).collect();

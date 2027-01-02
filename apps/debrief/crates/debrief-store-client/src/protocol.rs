@@ -516,8 +516,8 @@ mod tests {
             "SetSourceEncoding",
         ];
         assert_eq!(
-            WIRE_VERSION, 7,
-            "7: the summary counts the files that were not opened because of their age"
+            WIRE_VERSION, 5,
+            "5: the number in the source in each event, the new errors, and the opened files"
         );
         let names = wire_names();
         assert_eq!(&names[..V1.len()], V1, "the operations' order is the wire encoding");

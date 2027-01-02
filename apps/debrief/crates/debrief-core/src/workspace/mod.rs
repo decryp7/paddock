@@ -6,6 +6,7 @@ mod cache_key;
 mod catalogue;
 mod chart;
 mod context;
+mod dashboard;
 mod export;
 mod facet;
 mod insights;
@@ -35,7 +36,7 @@ pub use tail::{
 
 use crate::chart::ChartDef;
 use crate::guard::NotRead;
-use crate::importers::{decode, ImportCtx, Importers, OrdinalKind};
+use crate::importers::{decode, ImportCtx, Importers};
 use crate::model::{Level, Record};
 use crate::plugin::PluginRegistry;
 use crate::ports::Bounded;
@@ -561,26 +562,21 @@ impl Workspace {
         let start = Instant::now();
         // Files a cancelled import did not read are not "known": this open reads them.
         self.unrecognized.retain(|u| u.reason != NOT_IMPORTED);
-        let mut opened = Vec::new();
+        let mut files = Vec::new();
         for p in paths {
             let p = std::fs::canonicalize(p).map_err(|e| anyhow!("{}: {e}", p.display()))?;
             if !self.roots.contains(&p) {
                 self.roots.push(p.clone());
             }
             self.removed.remove(&p);
-            opened.push(p);
+            self.collect_files(&p, &mut files);
         }
-        let found = crate::ingest::files_to_read(&opened, &self.roots, &self.profile, &self.removed, &HashSet::new());
-        crate::ingest::note_unread(&mut self.unrecognized, &found.unread, |u| {
-            opened.iter().any(|o| Path::new(&u.path).starts_with(o))
-        });
-        let mut files: Vec<PathBuf> = found.files.into_iter().map(|(p, _)| p).collect();
         // Archive entries are recorded as "<archive>!/<entry>"; the archive itself counts as known.
         let known: HashSet<&str> = self
             .sources
             .iter()
             .map(|s| s.path.as_str())
-            .chain(self.unrecognized.iter().filter(|u| !u.unlisted).map(|u| u.path.as_str()))
+            .chain(self.unrecognized.iter().map(|u| u.path.as_str()))
             .map(|p| p.split(crate::archive::ENTRY_SEPARATOR).next().unwrap_or(p))
             .collect();
         files.retain(|f| !known.contains(f.to_string_lossy().as_ref()));
@@ -751,15 +747,13 @@ impl Workspace {
     /// removed, under a root, and (inside a folder) matching the profile's
     /// include/exclude globs.
     fn wanted(&self, p: &Path) -> bool {
-        p.is_file() && self.in_scope(p)
-    }
-
-    /// [`Workspace::wanted`] by its name alone: nothing is asked of the disk.
-    fn in_scope(&self, p: &Path) -> bool {
-        if self.removed.contains(p) || !self.roots.iter().any(|r| p.starts_with(r)) {
+        if !p.is_file() || self.removed.contains(p) {
             return false;
         }
-        match self.roots.iter().find(|r| *r != p && p.starts_with(r)) {
+        if !self.roots.iter().any(|r| r == p || (r.is_dir() && p.starts_with(r))) {
+            return false;
+        }
+        match self.roots.iter().find(|r| r.is_dir() && p.starts_with(r)) {
             Some(root) => {
                 let rel = p.strip_prefix(root).unwrap_or(p);
                 !self.profile.exclude.is_match(rel) && self.profile.include.is_match(rel)
@@ -818,6 +812,10 @@ impl Workspace {
     /// The event bus the workspace publishes to.
     pub fn events(&self) -> Arc<crate::events::EventBus> {
         self.registry.events()
+    }
+
+    fn collect_files(&self, path: &Path, out: &mut Vec<PathBuf>) {
+        crate::ingest::collect_files(path, &self.profile, &self.removed, out);
     }
 
     /// Progress and cancellation of the running import, else of the last one; before the first import, of that one.
@@ -991,8 +989,7 @@ impl Workspace {
 
     /// Re-sorts, re-numbers and re-derives everything after the record set changed.
     fn rebuild(&mut self) {
-        self.records
-            .par_sort_by_key(|r| (r.ts.unwrap_or(i64::MAX), r.source, r.number_in_source()));
+        self.records.par_sort_by_key(|r| (r.ts.unwrap_or(i64::MAX), r.source, r.line));
         self.records.par_iter_mut().enumerate().for_each(|(i, r)| r.id = i as u32);
         self.compute_fields();
         (self.default_group_by, self.key_scopes) = self.pick_group_by();
@@ -1031,41 +1028,14 @@ impl Workspace {
         let cfg = &self.profile.profile.instance;
         let scopes = crate::instance::KeyScopes::new(cfg, self.sources.iter().map(|s| (s.name.as_str(), s.identity.as_slice())));
         let names: Vec<String> = self.sources.iter().map(|s| s.name.clone()).collect();
-        let mut uses = crate::instance::FieldUses::new(&scopes, &names);
-        let candidates = crate::instance::candidates(cfg, &identity);
-        for field in self.fields.iter().map(|f| f.name.as_str()) {
-            if !candidates.iter().any(|c| c.eq_ignore_ascii_case(field)) {
-                continue;
-            }
-            let scoped = scopes.sources_of(field).is_some();
-            let of_all = self.field_index.two_values(field);
-            for (i, source) in self.sources.iter().enumerate() {
-                let events = self.field_index.count_in(field, source.id);
-                let values = match scoped {
-                    false => of_all.clone(),
-                    true if events > 0 && uses.applies(field, i) => self.two_values_in(field, source.id),
-                    true => None,
-                };
-                if let Some(values) = &values {
-                    uses.add(field, i, events, values.each_ref().map(String::as_str));
-                }
-            }
-        }
+        let presence = crate::instance::ScopedPresence {
+            inner: self,
+            scopes: &scopes,
+            names: &names,
+        };
         let events: Vec<usize> = self.sources.iter().map(|s| s.records).collect();
-        let key = crate::instance::instance_key(cfg, &identity, &uses, &events);
+        let key = crate::instance::instance_key(cfg, &identity, &self.fields, &events, &presence);
         (key, Arc::new(scopes))
-    }
-
-    /// Two different values that `field` has in one source, or its only one twice.
-    fn two_values_in(&self, field: &str, source: u32) -> Option<[String; 2]> {
-        let of_source = self.records.iter().filter(|r| r.source == source);
-        let mut values = of_source
-            .filter_map(|r| r.fields.get(field))
-            .map(crate::model::value_text)
-            .filter(|v| !v.is_empty());
-        let first = values.next()?;
-        let other = values.find(|v| *v != first).unwrap_or_else(|| first.clone());
-        Some([first.into_owned(), other.into_owned()])
     }
 
     /// The instance (timeline lane) of `r` under the default key.
@@ -1139,21 +1109,6 @@ impl Workspace {
         Ok(ids)
     }
 
-    /// What could not be read at the last look, and why: a folder that can't be listed, a file that can't be opened, or a log that is
-    /// followed. The first five, and how many more.
-    pub fn not_read(&self) -> Option<String> {
-        const SHOWN: usize = 5;
-        let files = self.unrecognized.iter().filter(|u| u.unlisted).map(|u| (&u.path, &u.reason));
-        let logs = self.sources.iter().filter_map(|s| s.error.as_ref().map(|why| (&s.path, why)));
-        let all: Vec<_> = files.chain(logs).collect();
-        let shown: Vec<String> = all.iter().take(SHOWN).map(|(path, why)| format!("{path}: {why}")).collect();
-        match all.len() - shown.len() {
-            0 if shown.is_empty() => None,
-            0 => Some(shown.join("; ")),
-            more => Some(format!("{}; and {more} more", shown.join("; "))),
-        }
-    }
-
     pub fn summary(&self) -> WorkspaceSummary {
         let mut levels: BTreeMap<Level, usize> = Level::ALL.iter().map(|l| (*l, 0)).collect();
         let (mut from, mut to) = (None::<i64>, None::<i64>);
@@ -1164,13 +1119,8 @@ impl Workspace {
                 to = Some(to.map_or(ts, |t| t.max(ts)));
             }
         }
-        let held: HashSet<u32> = self.held().collect();
-        let mut sources = self.sources.clone();
-        for source in sources.iter_mut().filter(|s| held.contains(&s.id)) {
-            source.problems.push(crate::ingest::held_back());
-        }
         WorkspaceSummary {
-            sources,
+            sources: self.sources.clone(),
             unrecognized: self.unrecognized.clone(),
             total: self.records.len(),
             untimed: self.records.iter().filter(|r| r.ts.is_none()).count(),
@@ -1257,6 +1207,13 @@ struct Loaded {
     timestamp_issue: Option<crate::api::TimestampIssue>,
 }
 
+/// Field counts per source, by position in the source list.
+impl crate::instance::FieldPresence for Workspace {
+    fn count_in(&self, field: &str, source: usize) -> usize {
+        self.sources.get(source).map_or(0, |s| self.field_index.count_in(field, s.id))
+    }
+}
+
 /// The file read, or why it could not be read.
 type ImportResult = std::result::Result<Loaded, NotRead>;
 
@@ -1285,7 +1242,7 @@ fn import_file(
     let path_s = path.to_string_lossy().into_owned();
     let bytes = match read_with_retry(path) {
         Ok(b) => b,
-        Err(e) => return vec![(path_s, name.to_string(), Err(NotRead::not_looked_at(e)))],
+        Err(e) => return vec![(path_s, name.to_string(), Err(e.into()))],
     };
     let file_name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let compressed = crate::archive::is_zip(&bytes);
@@ -1403,13 +1360,12 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
     let mut file_kind = FileKind::Text;
     let mut text = None;
     let identity;
-    let (id, numbers, mut imported) = match importers.select_binary(&ctx, &bytes[..bytes.len().min(64 * 1024)]) {
+    let (id, mut imported) = match importers.select_binary(&ctx, &bytes[..bytes.len().min(64 * 1024)]) {
         Some(importer) => {
             file_kind = FileKind::Binary;
             identity = importer.identity_fields();
             (
                 importer.id().to_string(),
-                importer.ordinal(),
                 importer.import(&ctx, bytes).map_err(|e| NotRead::from(&e))?,
             )
         }
@@ -1421,8 +1377,8 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
                 .ok_or_else(|| unread("no importer recognises this format".into()))?;
             identity = importer.identity_fields();
             let imported = importer.import(&ctx, &content).map_err(|e| NotRead::from(&e))?;
-            // Probe: an importer that cannot append is tailed by re-reading the file, and so is one that counts its events.
-            if plain && importer.ordinal() == OrdinalKind::Line && importer.import_tail(&ctx, &head, "").is_some_and(|r| r.is_ok()) {
+            // Probe: an importer that cannot append is tailed by re-reading the file.
+            if plain && importer.import_tail(&ctx, &head, "").is_some_and(|r| r.is_ok()) {
                 append = Some(tail::AppendInfo {
                     importer: importer.id().to_string(),
                     multiline: importer.multiline(),
@@ -1430,10 +1386,9 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
                 });
             }
             text = Some(content);
-            (importer.id().to_string(), importer.ordinal(), imported)
+            (importer.id().to_string(), imported)
         }
     };
-    crate::ordinal::number(&id, numbers, &mut imported.records).map_err(|e| NotRead::from(&e))?;
     if let Some(progress) = file.progress {
         progress.is_read(path);
     }

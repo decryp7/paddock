@@ -224,13 +224,7 @@ impl Redactor {
     /// A dashboard tile: tables, top values and a stat's text.
     pub fn view_tile(&self, tile: &mut TileData) {
         match tile {
-            TileData::Table { columns, rows } => {
-                let found = std::mem::replace(rows, Bounded::complete(Vec::new()));
-                *rows = found.map(|mut rows| {
-                    self.view_table(columns, &mut rows);
-                    rows
-                });
-            }
+            TileData::Table { columns, rows, .. } => self.view_table(columns, rows),
             TileData::Top { facet } => self.view_facet(facet),
             TileData::Stat {
                 text, label, value: None, ..
@@ -442,15 +436,11 @@ mod tests {
         assert!(matches!(ids, QlResult::Events { .. }));
         let mut table = TileData::Table {
             columns,
-            rows: Bounded::counted(
-                vec![vec![json!("a@b.io"), json!("h"), json!(1)]],
-                2,
-                &crate::limits::TILE_ROWS,
-                crate::limits::FieldPath::lit("rows"),
-            ),
+            rows: vec![vec![json!("a@b.io"), json!("h"), json!(1)]],
+            truncated: false,
         };
         r.view_tile(&mut table);
-        assert!(matches!(&table, TileData::Table { rows, .. } if rows.parts().0[0][0] == "<email>" && rows.cuts().len() == 1));
+        assert!(matches!(&table, TileData::Table { rows, .. } if rows[0][0] == "<email>"));
         let mut stat = TileData::Stat {
             value: None,
             text: "a@b.io".into(),
@@ -473,9 +463,7 @@ mod tests {
         };
         r.view_tile(&mut top);
         assert!(matches!(&top, TileData::Top { facet } if facet.values.parts().0[0].value == "<email>"));
-        let mut alerts = TileData::Alerts {
-            items: Bounded::complete(Vec::new()),
-        };
+        let mut alerts = TileData::Alerts { items: Vec::new() };
         r.view_tile(&mut alerts);
     }
 

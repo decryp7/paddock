@@ -609,7 +609,6 @@ fn an_image_goes_with_its_question_only_and_the_history_keeps_a_note() {
 
 #[test]
 fn a_related_logs_turn_lists_the_links_with_reasons_and_cites_them() {
-    use debrief_core::ports::{Bounded, Cut};
     use debrief_core::related::{Reason, RelatedEvent, RelatedLink, RelatedNote, RelatedResult};
     let link = RelatedLink {
         event: RelatedEvent {
@@ -626,20 +625,11 @@ fn a_related_logs_turn_lists_the_links_with_reasons_and_cites_them() {
         score: 6.0,
         reasons: vec![Reason::Time { delta_ms: 1400 }],
     };
-    let cut = Cut::counted_top(
-        &debrief_core::limits::RELATED_LINKS,
-        debrief_core::limits::FieldPath::lit("links"),
-        1,
-        3,
-        debrief_core::limits::highest("score"),
-        0,
-    );
-    let cut_links = Bounded::with(vec![link], cut);
     let outcome = debrief_ai::vision::RelatedOutcome {
         facts: Default::default(),
         result: RelatedResult {
             time: None,
-            links: cut_links,
+            links: vec![link],
             notes: vec![RelatedNote::NoTime],
             examined: 3,
         },
@@ -666,10 +656,6 @@ fn a_related_logs_turn_lists_the_links_with_reasons_and_cites_them() {
     };
     assert!(text.contains("- #42 orders.clef: Payment failed (time +1.4 s)"), "{text}");
     assert!(text.contains("matched by text and title only"));
-    assert!(
-        text.contains("Not all of them: links: showing the top 1 by score descending of 3 (related.links)."),
-        "{text}"
-    );
     assert!(citations.contains(&Citation::Record {
         id: EventId::from(42),
         verified: true

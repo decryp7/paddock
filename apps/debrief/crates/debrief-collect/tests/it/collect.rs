@@ -543,8 +543,7 @@ fn run_rejects_invalid_plan_and_unwritable_output() {
     let file = out.path().join("f");
     fs::write(&file, "x").unwrap();
     let c = collector(CollectPlan::default(), &fake, &NoProgress, Platform::Linux);
-    let refused = c.run(&file).unwrap_err().to_string();
-    assert!(refused.contains("cannot ") && !refused.contains("already exists"), "{refused}");
+    assert!(c.run(&file).unwrap_err().to_string().contains("cannot create"));
 
     // A folder has the bundle's name.
     let out = tempfile::tempdir().unwrap();
@@ -589,8 +588,7 @@ impl Progress for Racer {
 
 #[test]
 fn an_existing_bundle_is_never_replaced_without_confirmation() {
-    use debrief_core::overwrite::{NotWritten, FILE_EXISTS_SUFFIX};
-    let exists = |e: anyhow::Error| matches!(e.downcast_ref(), Some(NotWritten::Exists(_)));
+    use debrief_core::overwrite::{FileExists, FILE_EXISTS_SUFFIX};
     let d = logs_dir();
     let out = tempfile::tempdir().unwrap();
     let fake = Fake::new(vec![]);
@@ -599,8 +597,8 @@ fn an_existing_bundle_is_never_replaced_without_confirmation() {
     fs::write(&target, "mine").unwrap();
     // Refused before any work, with the error the UI recognises.
     let e = c.run(out.path()).unwrap_err();
+    assert_eq!(e.downcast_ref::<FileExists>(), Some(&FileExists(target.clone())));
     assert_eq!(format!("{e:#}"), format!("{}{FILE_EXISTS_SUFFIX}", target.display()));
-    assert!(exists(e));
     assert_eq!(fs::read(&target).unwrap(), b"mine");
     assert!(fake.calls.borrow().is_empty(), "nothing ran");
 
@@ -614,7 +612,7 @@ fn an_existing_bundle_is_never_replaced_without_confirmation() {
     fs::remove_file(&target).unwrap();
     let racer = Racer(target.clone());
     let c = collector(plan_for(d.path(), ""), &fake, &racer, Platform::Linux);
-    assert!(exists(c.run(out.path()).unwrap_err()));
+    assert!(c.run(out.path()).unwrap_err().downcast_ref::<FileExists>().is_some());
     assert_eq!(fs::read(&target).unwrap(), b"late");
     assert_eq!(fs::read_dir(out.path()).unwrap().count(), 1);
 }

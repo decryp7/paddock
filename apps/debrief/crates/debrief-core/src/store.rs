@@ -188,9 +188,9 @@ pub trait LogStore: Send + Sync {
 
     /// Ranges and points found by plugin annotators (reboots, service
     /// uptime, ...) overlapping the request. A store without plugins has none.
-    fn annotations(&self, req: &crate::plugin::annotate::AnnotationsRequest) -> Bounded<Vec<crate::plugin::annotate::AnnotationDto>> {
+    fn annotations(&self, req: &crate::plugin::annotate::AnnotationsRequest) -> Vec<crate::plugin::annotate::AnnotationDto> {
         let _ = req;
-        Bounded::complete(Vec::new())
+        Vec::new()
     }
 
     /// Runs between lifecycle markers (`[[span]]`): a sorted page plus every
@@ -254,6 +254,12 @@ pub trait LogStore: Send + Sync {
     fn redaction_summary(&self, req: &crate::workspace::RedactionSummaryRequest) -> Result<Bounded<crate::workspace::RedactionSummary>> {
         let _ = req;
         anyhow::bail!("this store cannot preview redaction")
+    }
+
+    /// Evaluates one dashboard tile.
+    fn dashboard_tile(&self, req: &crate::dashboard::TileRequest) -> Result<crate::dashboard::TileData> {
+        let _ = req;
+        anyhow::bail!("this store cannot evaluate dashboards")
     }
 
     /// A report with its events looked up and, with `redact`, redacted.
@@ -486,7 +492,7 @@ impl LogStore for Workspace {
         Workspace::unmute_alerts(self, target);
     }
 
-    fn annotations(&self, req: &crate::plugin::annotate::AnnotationsRequest) -> Bounded<Vec<crate::plugin::annotate::AnnotationDto>> {
+    fn annotations(&self, req: &crate::plugin::annotate::AnnotationsRequest) -> Vec<crate::plugin::annotate::AnnotationDto> {
         Workspace::annotations(self, req)
     }
 
@@ -512,6 +518,10 @@ impl LogStore for Workspace {
 
     fn redaction_summary(&self, req: &crate::workspace::RedactionSummaryRequest) -> Result<Bounded<crate::workspace::RedactionSummary>> {
         Workspace::redaction_summary(self, req)
+    }
+
+    fn dashboard_tile(&self, req: &crate::dashboard::TileRequest) -> Result<crate::dashboard::TileData> {
+        Workspace::dashboard_tile(self, req)
     }
 
     fn resolve_report(&self, report: &crate::report::Report, redact: bool) -> Result<crate::report::ResolvedReport> {

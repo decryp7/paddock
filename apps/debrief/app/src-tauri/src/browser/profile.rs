@@ -5,7 +5,6 @@
 //! Plain file checks, no browser: whether the folder can be used (not damaged, not over its size limit), its size, and
 //! clearing it. Who uses it and when is [`super::sessions::Renderers`]'s business.
 
-use debrief_core::folder_size::folder_size;
 use std::path::{Path, PathBuf};
 
 /// The profile's folder name under Debrief's data folder.
@@ -16,6 +15,8 @@ pub const MIN_MAX_BYTES: u64 = 50 << 20;
 pub const MAX_MAX_BYTES: u64 = 5 << 30;
 /// The browser's disk cache inside the kept profile (it would otherwise fill the size limit quickly).
 pub const DISK_CACHE_BYTES: u64 = 50 << 20;
+/// Files a size count looks at, at most (a profile is a few thousand files).
+const MAX_FILES: usize = 200_000;
 /// The files whose damage makes the browser misbehave: JSON documents it reads at start.
 const JSON_FILES: &[&str] = &["Local State", "Default/Preferences"];
 
@@ -71,14 +72,34 @@ pub fn check(dir: &Path, max: u64) -> Check {
             return Check::Damaged(format!("{name} cannot be read"));
         }
     }
-    let size = folder_size(dir);
-    if size.bytes > max {
-        return Check::TooLarge { bytes: size.bytes, max };
-    }
-    if let Some(why) = size.unread {
-        log::warn!("The research profile may be larger than its limit: {why}");
+    let bytes = size(dir);
+    if bytes > max {
+        return Check::TooLarge { bytes, max };
     }
     Check::Usable
+}
+
+/// The size of the files under `dir` (bounded: at most [`MAX_FILES`] files are counted; links are not followed).
+pub fn size(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut files = 0usize;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let Ok(meta) = e.path().symlink_metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(e.path());
+            } else {
+                total = total.saturating_add(meta.len());
+                files += 1;
+                if files >= MAX_FILES {
+                    return total;
+                }
+            }
+        }
+    }
+    total
 }
 
 /// Removes the kept profile (cookies, consent, history of research pages). Missing is fine.
@@ -95,7 +116,6 @@ pub fn clear(dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paddock_limits::Total;
 
     #[test]
     fn a_missing_or_fine_profile_is_usable() {
@@ -134,10 +154,10 @@ mod tests {
         let p = folder(d.path());
         std::fs::create_dir_all(p.join("Default")).unwrap();
         std::fs::write(p.join("Default/Cookies"), "c").unwrap();
-        assert!(folder_size(&p).bytes >= 1);
+        assert!(size(&p) >= 1);
         clear(&p).unwrap();
         assert!(!p.exists());
         clear(&p).unwrap();
-        assert_eq!(folder_size(&p).total(), Total::Exact { n: 0 });
+        assert_eq!(size(&p), 0);
     }
 }

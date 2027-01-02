@@ -3,7 +3,7 @@
 //! computed by the store; the UI only formats it. camelCase on the wire.
 
 use crate::limits::{SEGMENTS, STORE_FIELDS};
-use paddock_limits::{Bounded, Total};
+use paddock_limits::Bounded;
 use serde::{Deserialize, Serialize};
 
 /// Resident memory the store worker may use while importing (ADR 0014 §2).
@@ -60,7 +60,7 @@ pub struct StoreOverview {
     /// The store folder.
     pub dir: String,
     /// Everything in the folder (database, segments, index, spill files).
-    pub size_bytes: Total,
+    pub size_bytes: u64,
     pub events: u64,
     pub sources: u64,
     pub segments: u64,
@@ -178,7 +178,7 @@ pub struct StoreIndex {
     /// Documents in the index, and events in the store.
     pub docs: u64,
     pub events: u64,
-    pub size_bytes: Total,
+    pub size_bytes: u64,
     /// Tantivy's segments.
     pub index_segments: u64,
     /// Store segments not indexed yet (search does not see their events).

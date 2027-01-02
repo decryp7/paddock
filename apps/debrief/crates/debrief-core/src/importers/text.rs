@@ -30,9 +30,6 @@ impl Importer for TextImporter {
     fn id(&self) -> &'static str {
         "text"
     }
-    fn ordinal(&self) -> crate::importers::OrdinalKind {
-        crate::importers::OrdinalKind::Line
-    }
 
     fn sniff(&self, ctx: &ImportCtx, head: &str) -> u8 {
         if lines::best_format(ctx.profile, head).is_some() {

@@ -164,10 +164,7 @@ impl CompiledMatch {
         if let Some(n) = self.csv_columns {
             let text = file.text?;
             let d = crate::importers::csv_delimiter(delimiter, text)?;
-            if crate::importers::csv_first_rows(text, d, self.lines)
-                .iter()
-                .any(|row| row.len() != n)
-            {
+            if !lines().all(|l| crate::importers::csv_count_outside_quotes(l, d) + 1 == n) {
                 return None;
             }
             points += CSV_COLUMNS_POINTS;
@@ -279,12 +276,9 @@ mod tests {
     }
 
     #[test]
-    fn csv_columns_count_every_row() {
+    fn csv_columns_count_every_line() {
         let r = rules("csv_columns = 3");
         assert_eq!(r.score(&head("a", "a,b,c\n1,\"2,x\",3\n"), "auto"), Some(30));
-        assert_eq!(r.score(&head("a", "a,b,c\n1,\"2\nx\",3\n"), "auto"), Some(30));
-        // The start of a long file, cut inside a text in quotes.
-        assert_eq!(r.score(&head("a", "a,b,c\n1,2,3\n4,\"5\n"), "auto"), Some(30));
         assert_eq!(r.score(&head("a", "a,b,c\n1,2\n"), "auto"), None);
         assert_eq!(r.score(&head("a", "a;b;c\n"), ";"), Some(30));
         // Consistent columns, but not the number the rule asks for.

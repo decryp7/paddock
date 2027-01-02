@@ -112,8 +112,8 @@ impl Router {
 }
 
 impl Collector for Router {
-    fn list_processes(&self) -> Result<Vec<ProcessInfo>, DotnetError> {
-        Ok(process::list()?)
+    fn list_processes(&self) -> Vec<ProcessInfo> {
+        process::list()
     }
 
     fn start(&self, pid: u32, preset: Preset, out: &Path, limits: Limits) -> Result<Box<dyn Recording>, DotnetError> {

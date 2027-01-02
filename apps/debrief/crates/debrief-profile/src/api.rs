@@ -4,7 +4,6 @@
 
 use crate::error::{ErrorCode, ProfileError};
 use crate::model::{EventKind, FrameKind, Measurement, MetricId, MetricInfo, ProfileKind, Thread, Unit};
-use paddock_limits::Bounded;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -468,9 +467,9 @@ pub struct ButterflyRow {
 pub struct Butterfly {
     pub function: HotspotRow,
     /// Who called it, by inclusive value through that caller, descending.
-    pub callers: Bounded<Vec<ButterflyRow>>,
+    pub callers: Vec<ButterflyRow>,
     /// What it called, by inclusive value, descending.
-    pub callees: Bounded<Vec<ButterflyRow>>,
+    pub callees: Vec<ButterflyRow>,
     pub metric: MetricId,
 }
 

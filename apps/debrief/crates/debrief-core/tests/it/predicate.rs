@@ -175,7 +175,6 @@ fn batch_of(r: &Record) -> debrief_core::batch::EventBatch {
         level: LevelCode::new(r.level.index() as u8).unwrap(),
         source: SourceId(r.source),
         line: r.line,
-        ordinal: r.number_in_source(),
         byte_offset: 0,
         message: &r.message,
         template: r.template.as_deref(),

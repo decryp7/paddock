@@ -465,18 +465,7 @@ fn report_files(inputs: &ReportInputs, description: &str) -> Vec<ReportFile> {
         });
     }
     if let Some(store) = &inputs.snapshots {
-        let all = store.list().unwrap_or_else(|why| {
-            let why = format!("the error snapshots can't be listed: {why}");
-            let (data, counts) = redaction::redacted_json(&inputs.redactor, &json!({ "reason": why }));
-            files.push(ReportFile {
-                name: "snapshots/not-readable.json".into(),
-                kind: FileKind::Other,
-                summary: format!("Not in this report: {why}"),
-                data,
-                redacted: counts,
-            });
-            Vec::new()
-        });
+        let all = store.list();
         let newest = &all[all.len().saturating_sub(MAX_SNAPSHOTS)..];
         for info in newest {
             // Screenshots are opt-in: they show what was on screen, which the text redaction cannot reach.
@@ -1579,7 +1568,7 @@ pub(crate) mod tests {
         };
         let saved = crate::snapshots::save_snapshot(app.handle(), "w-snap-crumbs", png, "image/png".into(), ctx).unwrap();
         let store = crate::snapshots::store(app.handle()).unwrap();
-        let info = store.list().unwrap().into_iter().find(|i| i.id == saved.id).unwrap();
+        let info = store.list().into_iter().find(|i| i.id == saved.id).unwrap();
         assert_eq!(info.breadcrumbs.last().unwrap().operation, "export.csv");
         assert_eq!(info.steps, vec!["1. Clicked 'Export CSV' from the menu", "2. Error: boom"]);
         store.delete(&saved.id).unwrap();

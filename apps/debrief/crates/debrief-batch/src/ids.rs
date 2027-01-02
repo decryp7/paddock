@@ -23,8 +23,6 @@ pub struct IdOutOfRange(pub u64);
 impl EventId {
     /// The first number that can't be an id (2^53).
     pub const LIMIT: u64 = 1 << 53;
-    /// The id that stands behind all others.
-    pub const LAST: EventId = EventId(Self::LIMIT - 1);
 
     /// The id with this number.
     ///

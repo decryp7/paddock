@@ -20,8 +20,6 @@ pub enum ErrorCode {
     Invalid,
     /// What the request names does not exist (any more).
     NotFound,
-    /// What an answer pointed to is no longer there: an event, a kept result, the rule of the lanes. Asking anew brings what is there now.
-    Gone,
     /// A path the user did not choose: choose it again in a dialog ([`crate::paths`]).
     NotGranted,
     /// Something of the same kind is already running.
@@ -93,20 +91,7 @@ impl ErrorCode {
         use ErrorCode::*;
         matches!(
             self,
-            Failed
-                | Gone
-                | Busy
-                | Io
-                | Network
-                | Offline
-                | Timeout
-                | HttpStatus
-                | Unreachable
-                | Proxy
-                | Engine
-                | Browser
-                | Memory
-                | Internal
+            Failed | Busy | Io | Network | Offline | Timeout | HttpStatus | Unreachable | Proxy | Engine | Browser | Memory | Internal
         )
     }
 }
@@ -292,15 +277,6 @@ impl From<&str> for CmdError {
 impl From<debrief_core::overwrite::FileExists> for CmdError {
     fn from(e: debrief_core::overwrite::FileExists) -> CmdError {
         CmdError::new(ErrorCode::FileExists, e.to_string())
-    }
-}
-
-impl From<debrief_core::overwrite::NotWritten> for CmdError {
-    fn from(e: debrief_core::overwrite::NotWritten) -> CmdError {
-        match e {
-            debrief_core::overwrite::NotWritten::Exists(e) => e.into(),
-            e => CmdError::new(ErrorCode::Io, e.to_string()),
-        }
     }
 }
 

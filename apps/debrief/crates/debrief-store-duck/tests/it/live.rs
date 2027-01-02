@@ -115,15 +115,13 @@ fn an_instance_going_quiet_raises_a_silence_and_a_burst_of_errors_a_spike() {
     let key = store.summary().unwrap().default_group_by;
     assert!(!key.is_empty(), "the samples name an instance key");
     let mut session = LiveSession::default();
-    // The test says what time it is: a slow computer would make the rounds lie further apart, and after a long rest every silence is
-    // counted anew.
-    let begin = debrief_core::live::Moment::now();
-    session.start_at(&store, begin).unwrap();
+    session.start(&store).unwrap();
     // Three lines of both arrive at second 12, and thirty seconds later only some of WEB01.
     let mut round = |second: i64, text: &str| {
         append(&path, text);
         let appended = debrief_core::ports::Ingest::append_tail(&store, std::slice::from_ref(&path)).unwrap();
-        let (steady, wall) = (begin.steady + second * 1_000, begin.wall + second * 1_000);
+        let wall = debrief_core::live::Moment::now().wall + second * 1_000;
+        let steady = debrief_core::live::Moment::now().steady + second * 1_000;
         session.after_refresh_at(&store, &appended, &options(), debrief_core::live::Moment { steady, wall })
     };
     let both = |i| [line(i, "Information", "WEB01", "a"), line(i, "Information", "WEB02", "b")].concat();
@@ -158,13 +156,12 @@ fn a_store_that_knows_its_files_keeps_them() {
     let (logs, _dir, store, _path) = store_with_profile("", "app.clef", &line(0, "Information", "m1", "a"));
     let own = OpenedFiles {
         roots: vec![std::fs::canonicalize(&logs.0).unwrap()],
-        ..OpenedFiles::default()
+        removed: vec![],
     };
     assert_eq!(store.opened_files(), own);
     let others = OpenedFiles {
+        roots: vec![],
         removed: vec![logs.0.join("app.clef")],
-        window: debrief_core::ingest::ImportWindow::new(Some(1), None).unwrap().unwrap(),
-        ..OpenedFiles::default()
     };
     store.give_back_files(others.clone());
     assert_eq!(store.opened_files(), own);

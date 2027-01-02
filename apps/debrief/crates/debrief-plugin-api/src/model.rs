@@ -108,9 +108,6 @@ pub struct Record {
     pub source: u32,
     /// One-based line number in the source file where the event starts.
     pub line: u32,
-    /// The event's own number in its file, where that isn't the line (see [`crate::importer::OrdinalKind`]). An importer sets
-    /// it for [`crate::importer::OrdinalKind::RecordNumber`] only.
-    pub ordinal: Option<u64>,
     /// Bit i set = marker kind i of the effective marker set matched.
     pub markers: MarkerMask,
 }
@@ -128,14 +125,8 @@ impl Record {
             fields: Fields::new(),
             source: 0,
             line,
-            ordinal: None,
             markers: 0,
         }
-    }
-
-    /// The number by which the event is ordered in its file: its own one, else the line.
-    pub fn number_in_source(&self) -> u64 {
-        self.ordinal.unwrap_or(u64::from(self.line))
     }
 
     /// Value of a field or pseudo-field as text.

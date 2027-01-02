@@ -61,7 +61,6 @@ use crate::query::group_key;
 use alerts::{AlertState, InstanceSeen};
 use anyhow::Result;
 use identity::{hash, Fingerprint, ANCHOR_BYTES, HEAD_BYTES};
-use paddock_env::{there, There};
 use reader::{ByteSource, Encoding, FileBytes};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -355,28 +354,18 @@ enum Step {
 }
 
 /// The files of a folder with their identities.
-#[derive(Default)]
-struct Beside {
-    files: Vec<(PathBuf, Option<FileIdentity>)>,
-    /// Why there may be more files in it.
-    unread: Option<String>,
-}
-
-fn list_dir(dir: &Path) -> Beside {
-    let (entries, unread) = crate::ingest::list_folder(dir);
-    let files = entries
+fn list_dir(dir: &Path) -> Vec<(PathBuf, Option<FileIdentity>)> {
+    std::fs::read_dir(dir)
         .into_iter()
+        .flatten()
+        .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| {
             let p = e.path();
             let id = identity_of(&p);
             (p, id)
         })
-        .collect();
-    Beside {
-        files,
-        unread: unread.map(|u| u.reason),
-    }
+        .collect()
 }
 
 /// A file looked at by a refresh: canonical path when it exists, else the
@@ -388,14 +377,6 @@ fn normalize(p: &Path) -> PathBuf {
     match (p.parent().and_then(|d| std::fs::canonicalize(d).ok()), p.file_name()) {
         (Some(dir), Some(name)) => dir.join(name),
         _ => p.to_path_buf(),
-    }
-}
-
-/// The state of a log that can be read.
-fn followed(mode: &Mode) -> TailFileState {
-    match mode {
-        Mode::Whole => TailFileState::Whole,
-        Mode::Append { .. } => TailFileState::Tailing,
     }
 }
 
@@ -425,48 +406,18 @@ impl Workspace {
         let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
         // Folders named in `changed`: every tailed file below them is checked.
         let mut scopes: Vec<PathBuf> = Vec::new();
-        for given in changed {
-            let p = normalize(given);
-            if p != *given && !matches!(there(p.metadata()), There::NotKnown(_)) {
-                // While it could not be resolved, the note was made under the path as it was given.
-                crate::ingest::note_unread(&mut self.unrecognized, &[], |u| Path::new(&u.path) == given);
-            }
-            // Of a link both: its target may be a log that is followed, and the link itself is told of as at the opening.
-            if let Some(link) = crate::ingest::links::link_itself(given).filter(|l| self.is_inner_link(l)) {
-                dirs.extend(link.parent().map(Path::to_path_buf));
-                let unresolved = link == p;
-                cands.insert(link);
-                if unresolved {
-                    continue;
+        for p in changed {
+            let p = normalize(p);
+            if p.is_dir() {
+                for entry in std::fs::read_dir(&p).into_iter().flatten().flatten() {
+                    cands.insert(entry.path());
                 }
-            }
-            let look = there(p.metadata());
-            if let There::NotKnown(why) = &look {
-                // A folder or a file: the logs at and below it are looked at one by one, and say why by themselves.
-                self.not_looked_at(&p, why);
-                scopes.push(p.clone());
-                dirs.extend(p.parent().map(Path::to_path_buf));
-            } else if matches!(look, There::Yes(m) if m.is_dir()) {
-                let (entries, unread) = crate::ingest::list_folder(&p);
-                cands.extend(entries.iter().map(std::fs::DirEntry::path));
-                // Its files are candidates, so one that could not be read is tried again; one that is gone is forgotten.
-                let is_folder = |e: &std::fs::DirEntry| !e.file_type().is_ok_and(|t| !t.is_dir());
-                let folders: BTreeSet<PathBuf> = entries.iter().filter(|e| is_folder(e)).map(std::fs::DirEntry::path).collect();
-                let whole = unread.is_none();
-                let unread: Vec<_> = unread.into_iter().map(|u| u.into_file(&self.roots)).collect();
-                crate::ingest::note_unread(&mut self.unrecognized, &unread, |u| {
-                    let known = Path::new(&u.path);
-                    // An entry for many links stands for more than this folder: only opening it again settles it.
-                    u.links <= 1
-                        && (known == p || (known.parent() == Some(&p) && !folders.contains(known) && (whole || cands.contains(known))))
-                });
                 scopes.push(p.clone());
                 dirs.insert(p);
             } else {
                 if let Some(d) = p.parent() {
                     dirs.insert(d.to_path_buf());
                 }
-                crate::ingest::note_unread(&mut self.unrecognized, &[], |u| Path::new(&u.path) == p);
                 cands.insert(p);
             }
         }
@@ -478,17 +429,15 @@ impl Workspace {
             .states
             .iter()
             .filter(|(_, s)| {
-                // One that let go of its path is looked for until somebody knows where it is.
-                matches!(s.state, TailFileState::Error { .. })
-                    || s.attached
-                        && (cands.contains(&s.path)
-                            || s.path.parent().is_some_and(|d| dirs.contains(d))
-                            || scopes.iter().any(|d| s.path.starts_with(d))
-                            || s.carry_since.is_some())
+                s.attached
+                    && (cands.contains(&s.path)
+                        || s.path.parent().is_some_and(|d| dirs.contains(d))
+                        || scopes.iter().any(|d| s.path.starts_with(d))
+                        || s.carry_since.is_some())
             })
             .map(|(id, _)| *id)
             .collect();
-        let mut listings: HashMap<PathBuf, Beside> = HashMap::new();
+        let mut listings: HashMap<PathBuf, Vec<(PathBuf, Option<FileIdentity>)>> = HashMap::new();
         for id in ids {
             let Some(mut st) = self.tail.states.remove(&id) else { continue };
             self.check(id, &mut st, &dirs, &mut listings, &mut cands, &mut delta, &mut report, now);
@@ -502,7 +451,6 @@ impl Workspace {
         // 2. Files not tailed yet: copies to adopt, archives changed, new files.
         cands.extend(std::mem::take(&mut self.tail.restart));
         let mut new_files = Vec::new();
-        self.note_links(&mut cands);
         for p in cands {
             if let Some(path) = self.new_candidate(&p, &mut delta, &mut report) {
                 new_files.push(path);
@@ -571,40 +519,23 @@ impl Workspace {
         id: u32,
         st: &mut TailState,
         dirs: &BTreeSet<PathBuf>,
-        listings: &mut HashMap<PathBuf, Beside>,
+        listings: &mut HashMap<PathBuf, Vec<(PathBuf, Option<FileIdentity>)>>,
         cands: &mut BTreeSet<PathBuf>,
         delta: &mut Delta,
         report: &mut TailReport,
         now: Instant,
     ) {
-        if !st.attached {
-            // Another file has its path by now: what that one says is not about this log.
-        } else if let Err(e) = crate::ingest::can_be_read(&st.path) {
-            // Not known is not deleted. The next refresh tries again.
-            if !crate::ingest::is_gone(&e) {
-                let message = format!("the file can't be read at the moment, so nobody knows what was written to it since: {e}");
-                self.source_error(id, Some(message.clone()));
-                st.state = TailFileState::Error { message };
-                return;
-            }
-        } else if self.source_error(id, None).is_some() {
-            st.state = followed(&st.seed.mode);
-        }
         let exists = st.path.is_file();
         let current = if exists { identity_of(&st.path) } else { None };
         let same = exists && (st.seed.identity.is_none() || current == st.seed.identity);
         if !same {
             // Renamed (rotation)? Look for the identity next to the old name and in the changed folders.
-            let mut unread = None;
             let moved = st.seed.identity.and_then(|ident| {
                 let mut search: Vec<PathBuf> = st.path.parent().map(Path::to_path_buf).into_iter().collect();
                 search.extend(dirs.iter().cloned());
                 search.into_iter().find_map(|d| {
-                    let beside = listings.entry(d.clone()).or_insert_with(|| list_dir(&d));
-                    unread = unread.take().or_else(|| beside.unread.clone());
-                    beside
-                        .files
-                        .iter()
+                    let list = listings.entry(d.clone()).or_insert_with(|| list_dir(&d));
+                    list.iter()
                         .find(|(p, i)| *i == Some(ident) && *p != st.path)
                         .map(|(p, _)| p.clone())
                 })
@@ -613,7 +544,6 @@ impl Workspace {
                 Some(to) => {
                     let from = std::mem::replace(&mut st.path, to.clone());
                     self.rename_source(id, &to);
-                    self.source_error(id, None);
                     st.state = TailFileState::Rotated;
                     report.rotated.push(RotatedSource {
                         source_id: id,
@@ -624,23 +554,7 @@ impl Workspace {
                     cands.insert(from);
                     cands.remove(&to);
                 }
-                // It may have a new name in a folder that could not be read. The next refresh looks again.
-                None if unread.is_some() => {
-                    let message = format!(
-                        "nobody can say whether the file is gone or has a new name: {}",
-                        unread.unwrap_or_default()
-                    );
-                    self.source_error(id, Some(message.clone()));
-                    st.state = TailFileState::Error { message };
-                    if exists {
-                        // What stands under its name now is another log, and that one is read.
-                        st.attached = false;
-                        cands.insert(st.path.clone());
-                    }
-                    return;
-                }
                 None => {
-                    self.source_error(id, None);
                     st.attached = false;
                     st.state = TailFileState::Deleted;
                     report.deleted.push(id);
@@ -651,61 +565,7 @@ impl Workspace {
                 }
             }
         }
-        if !st.attached {
-            st.attached = true;
-            if matches!(st.state, TailFileState::Error { .. }) {
-                st.state = followed(&st.seed.mode);
-            }
-            self.source_error(id, None);
-        }
         self.follow(id, st, delta, report, now);
-    }
-
-    /// Whether `p` is a link inside an opened folder. What was opened is a path without links.
-    fn is_inner_link(&self, p: &Path) -> bool {
-        self.roots.iter().any(|r| p != r && p.starts_with(r)) && crate::ingest::links::is_link(p)
-    }
-
-    /// Takes the links out of `cands` and tells of them as opening the folder does.
-    fn note_links(&mut self, cands: &mut BTreeSet<PathBuf>) {
-        let links: Vec<PathBuf> = cands.iter().filter(|p| self.is_inner_link(p)).cloned().collect();
-        for root in self.roots.clone() {
-            let mut unread = Vec::new();
-            for link in links.iter().filter(|l| l.starts_with(&root)) {
-                if !cands.remove(link) || self.removed.contains(link) {
-                    continue;
-                }
-                let rel = link.strip_prefix(&root).unwrap_or(link);
-                if !self.profile.exclude.is_match(rel) {
-                    unread.extend(crate::ingest::links::unread_link(link, rel, &self.roots, &self.profile));
-                }
-            }
-            let unread: Vec<_> = unread.into_iter().map(|u| u.into_file(&self.roots)).collect();
-            crate::ingest::note_unread(&mut self.unrecognized, &unread, |u| links.iter().any(|l| l == Path::new(&u.path)));
-        }
-        crate::ingest::links::gather(&mut self.unrecognized, &self.roots);
-    }
-
-    /// Notes that nobody knows what stands at `path`. The next look tries it again.
-    pub(super) fn not_looked_at(&mut self, path: &Path, why: &std::io::Error) {
-        let unread = crate::ingest::Unread {
-            path: path.to_path_buf(),
-            reason: format!("it can't be looked at, so there may be logs that were not read: {why}"),
-            links: 0,
-        };
-        crate::ingest::note_unread(&mut self.unrecognized, &[unread.into_file(&self.roots)], |_| false);
-    }
-
-    /// Sets what is wrong with the source and gives what was.
-    fn source_error(&mut self, id: u32, now: Option<String>) -> Option<String> {
-        let source = self.sources.iter_mut().find(|s| s.id == id)?;
-        std::mem::replace(&mut source.error, now)
-    }
-
-    /// The sources of which a line is held back.
-    pub(in crate::workspace) fn held(&self) -> impl Iterator<Item = u32> + '_ {
-        let held = |(id, state): (&u32, &TailState)| state.carry_since.is_some().then_some(*id);
-        self.tail.states.iter().filter_map(held)
     }
 
     /// Reads what was appended to a file (in steps for a large backlog).

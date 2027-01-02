@@ -121,32 +121,28 @@ pub fn extract_checked(archive: &Path, got_sha256: &str, expected_sha256: &str, 
     Ok(())
 }
 
-/// The executable inside an extracted tree; `None` when there is none.
-///
-/// # Errors
-/// It was not found, and a folder could not be listed in full: it may be there.
-pub fn locate_executable(root: &Path, os: Os) -> Result<Option<Browser>> {
+/// The executable inside an extracted tree.
+pub fn locate_executable(root: &Path, os: Os) -> Option<Browser> {
     let want: &[&str] = match os {
         Os::Windows => &["chrome.exe"],
         Os::Mac => &["Google Chrome for Testing", "Chromium"],
         Os::Linux => &["chrome"],
     };
     let mut stack = vec![root.to_path_buf()];
-    let mut unread = None;
     while let Some(d) = stack.pop() {
-        for e in paddock_env::list_folder(&d, |why| unread = Some(format!("{} can't be listed in full: {why}", d.display()))) {
+        for e in std::fs::read_dir(&d).ok()?.flatten() {
             let p: PathBuf = e.path();
             if p.is_dir() {
                 stack.push(p);
             } else if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| want.contains(&n)) && !p.to_string_lossy().contains("Helper") {
-                return Ok(Some(Browser {
+                return Some(Browser {
                     flavor: Flavor::Chromium,
                     path: p,
-                }));
+                });
             }
         }
     }
-    unread.map_or(Ok(None), |why| Err(err(why)))
+    None
 }
 
 /// Runs `<exe> --version` with a timeout and returns its output; the self-test of an installed browser.
@@ -211,10 +207,7 @@ mod tests {
         zip_with(&a, "chrome-linux/chrome", b"x");
         let sum = sha256_file(&a).unwrap().to_uppercase();
         extract_verified(&a, &sum, &d.path().join("out")).unwrap();
-        let b = locate_executable(&d.path().join("out"), Os::Linux).unwrap().unwrap();
-        assert!(locate_executable(&d.path().join("none"), Os::Linux).unwrap().is_none());
-        let why = locate_executable(&b.path, Os::Linux).unwrap_err().to_string();
-        assert!(why.contains("can't be listed"), "no folder is not an empty one: {why}");
+        let b = locate_executable(&d.path().join("out"), Os::Linux).unwrap();
         assert!(b.path.ends_with("chrome-linux/chrome"));
     }
 

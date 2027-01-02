@@ -169,21 +169,21 @@ pub fn match_outputs(targets: &[Candidate], times: &[u64], files: &[PathBuf]) ->
 }
 
 /// The `frame-NNNN.png` files of the work folder, in order.
-///
-/// # Errors
-/// It can't be listed in full: each frame gets its time by its place, so a missing one would give the others a wrong time.
-fn frame_files(work: &Path) -> Result<Vec<PathBuf>> {
-    let mut v: Vec<PathBuf> = paddock_env::list_whole_folder(work)?
-        .into_iter()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(FRAME_PREFIX) && n.ends_with(".png"))
+fn frame_files(work: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(work)
+        .map(|it| {
+            it.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with(FRAME_PREFIX) && n.ends_with(".png"))
+                })
+                .collect()
         })
-        .collect();
+        .unwrap_or_default();
     v.sort();
-    Ok(v)
+    v
 }
 
 /// What a pass needs: the tools, the video, a work folder, the caps and Cancel.
@@ -272,11 +272,10 @@ impl Pass<'_> {
         Ok(c)
     }
 
-    fn clear_frames(&self) -> Result<()> {
-        for f in frame_files(self.work)? {
+    fn clear_frames(&self) {
+        for f in frame_files(self.work) {
             let _ = paddock_env::remove_file(f);
         }
-        Ok(())
     }
 
     /// Extracts `targets` (selected candidates).
@@ -284,7 +283,7 @@ impl Pass<'_> {
         if targets.is_empty() {
             return Ok(Vec::new());
         }
-        self.clear_frames()?;
+        self.clear_frames();
         let work = self.work.to_path_buf();
         let duration = info.duration_ms;
         let mut tick = || {
@@ -300,7 +299,7 @@ impl Pass<'_> {
             "the frame extraction",
             Some(&mut tick),
         )?;
-        let got = match_outputs(targets, &parse::showinfo_times(&ran.report), &frame_files(self.work)?);
+        let got = match_outputs(targets, &parse::showinfo_times(&ran.report), &frame_files(self.work));
         if got.is_empty() {
             return Err(VideoError::Tool("FFmpeg extracted no frames".into()));
         }
@@ -312,7 +311,7 @@ impl Pass<'_> {
         if ms > info.duration_ms {
             return Err(VideoError::Invalid("that time is after the end of the video".into()));
         }
-        self.clear_frames()?;
+        self.clear_frames();
         let ran = self.run(
             &self.tools.ffmpeg,
             extract_at_args(&self.real_input(), ms),
@@ -321,7 +320,7 @@ impl Pass<'_> {
             None,
         )?;
         let times = parse::showinfo_times(&ran.report);
-        let files = frame_files(self.work)?;
+        let files = frame_files(self.work);
         match (times.first(), files.first()) {
             (Some(t), Some(f)) => Ok(Extracted {
                 video_ms: *t,
@@ -388,14 +387,10 @@ mod tests {
             std::fs::write(dir.path().join(n), b"x").unwrap();
         }
         let names: Vec<String> = frame_files(dir.path())
-            .unwrap()
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["frame-0001.png", "frame-0002.png"]);
-        assert!(frame_files(&dir.path().join("none")).unwrap().is_empty());
-        let file = dir.path().join("no-folder");
-        std::fs::write(&file, "").unwrap();
-        assert!(frame_files(&file).is_err(), "no folder is not an empty one");
+        assert!(frame_files(&dir.path().join("none")).is_empty());
     }
 }

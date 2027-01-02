@@ -33,9 +33,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// What the window asks: the list of lanes, the bars of the first fifty and those of all together. How many bars there are.
-/// Each answer is a whole one, so the time is that of all counting.
 fn timeline(store: &DuckStore, query: &debrief_core::ports::Filter, most: u64) -> debrief_core::ports::StoreResult<u64> {
-    store.set_time_to_count(Duration::from_secs(3_600));
     let lanes = store.timeline_lanes(&LanesRequest::first(query.clone(), LaneOrder::Events, 2_000)?)?;
     let first = lanes.lanes.parts().0.iter().take(50).map(|l| l.key.clone()).collect();
     let mut bars = 0;
@@ -88,7 +86,7 @@ fn read_operations_meet_the_budget() {
         Some(folder) if folder.join(debrief_store_duck::DB_FILE).is_file() => {
             // Cold analyses: results cached by an earlier run are dropped.
             if let Ok(conn) = duckdb::Connection::open(folder.join(debrief_store_duck::DB_FILE)) {
-                let _ = conn.execute_batch("DELETE FROM analysis_rows; DELETE FROM analysis_runs; CHECKPOINT;");
+                let _ = conn.execute_batch("DELETE FROM analysis_cache; CHECKPOINT;");
             }
             DuckStore::open(folder, Profile::default_profile(), PluginRegistry::new()).unwrap()
         }

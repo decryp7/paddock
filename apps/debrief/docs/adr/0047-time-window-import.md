@@ -24,11 +24,6 @@ time in the pipeline, the Parquet segments and the full-text index.
   (log times are often local and clocks can be a day off). This is the only skip by file; there is no seeking inside a
   file because timestamps are not guaranteed monotonic across formats, so events are still parsed, then dropped.
 - The CLI exposes it as `--since` and `--until`.
-- **Amendment (Proposed, 2 January 2027, roadmap 2047, finding 2638).** What is left out is said. Each log has the note `leftOut`
-  among its import problems (severity info): how many events lie outside, and the window. A log of which all events lie outside is a log
-  without events, and not a file that couldn't be read. The report says how many files were not opened for their age. A file opened at
-  its end has the same note, with the bytes that stood in it before; nobody counts those events. So a search that finds nothing
-  doesn't say "not in the logs" of such a log.
 
 ## Consequences
 

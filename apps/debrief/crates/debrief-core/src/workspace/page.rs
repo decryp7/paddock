@@ -13,7 +13,7 @@ pub(super) fn key(r: &Record) -> PageKey {
     PageKey {
         ts: r.ts,
         source: SourceId(r.source),
-        ordinal: r.number_in_source(),
+        ordinal: u64::from(r.line),
         id: EventId::from(r.id),
     }
 }
@@ -60,7 +60,6 @@ impl Workspace {
             source: r.source,
             source_name,
             line: r.line,
-            ordinal: r.number_in_source(),
             group: cq.group_key(r, source_name),
             markers: self.marker_names(r.markers),
             skew_ms: r.ts.and(skews.get(&r.source).copied()),

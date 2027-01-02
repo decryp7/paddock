@@ -257,7 +257,7 @@ fn stores_without_live_tail_or_plugins_get_safe_defaults() {
     assert_eq!(store.summary().total, 7);
 
     assert_eq!(store.tail_status(), Default::default());
-    assert!(store.annotations(&Default::default()).into_parts().0.is_empty());
+    assert!(store.annotations(&Default::default()).is_empty());
     assert!(store.runs(&Default::default()).runs.parts().0.is_empty());
     let draft = serde_json::from_str(
         r#"{"draft": {"kind": "run", "start": {"type": "markers", "kinds": ["start"]}, "stop": {"type": "markers", "kinds": ["stop"]}}}"#,
@@ -319,6 +319,13 @@ fn stores_without_sharing_features_say_so() {
         samples: 1,
     };
     assert!(store.redaction_summary(&q).is_err());
+    let tile: debrief_core::dashboard::TileCfg = toml::from_str("id='a'\ntype='annotations'").unwrap();
+    assert!(store
+        .dashboard_tile(&debrief_core::dashboard::TileRequest {
+            tile,
+            query: Default::default()
+        })
+        .is_err());
     let report = debrief_core::report::Report::parse(serde_json::json!({"id": "r"})).unwrap();
     assert!(store.resolve_report(&report, false).is_err());
     let opts: debrief_core::bundle::BundleOptions = serde_json::from_value(serde_json::json!({})).unwrap();

@@ -139,8 +139,6 @@ pub struct TextSearch {
     pub words: Option<std::sync::Arc<crate::words::WordQuery>>,
     /// Whether the text found anywhere (`re`) also matches.
     pub substring: bool,
-    /// Whether the values of all fields are searched too.
-    pub fields: bool,
 }
 
 impl TextSearch {
@@ -151,15 +149,10 @@ impl TextSearch {
     /// Whether the event holds the search's words (false without words).
     pub fn word_match(&self, row: &dyn RowRef) -> bool {
         self.words.as_ref().is_some_and(|w| {
-            let mut values = Vec::new();
-            if self.fields {
-                row.for_each_field(&mut |_, value| values.push(value_text(&value).into_owned()));
-            }
-            let mut texts: Vec<&str> = [Some(row.message()), row.exception(), row.template()]
+            let texts: Vec<&str> = [Some(row.message()), row.exception(), row.template()]
                 .into_iter()
                 .flatten()
                 .collect();
-            texts.extend(values.iter().map(String::as_str));
             w.matches(&texts)
         })
     }
@@ -168,13 +161,6 @@ impl TextSearch {
         self.re.is_match(row.message())
             || row.exception().is_some_and(|x| self.re.is_match(x))
             || row.template().is_some_and(|t| self.re.is_match(t))
-            || self.fields && self.field_match(row)
-    }
-
-    fn field_match(&self, row: &dyn RowRef) -> bool {
-        let mut found = false;
-        row.for_each_field(&mut |_, value| found = found || self.re.is_match(&value_text(&value)));
-        found
     }
 }
 

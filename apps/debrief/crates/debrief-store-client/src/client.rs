@@ -15,8 +15,8 @@ use crate::protocol::{
 use debrief_core::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
 use debrief_core::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
-    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, LastWordsRequest, MomentRequest, MomentSummary,
-    ParsePreview, ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
+    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
 };
 use debrief_core::batch::{EventBatch, EventId, SourceId};
 use debrief_core::exceptions::ExceptionGroup;
@@ -863,7 +863,7 @@ mod tests {
     fn a_reply_tells_the_files_by_itself_and_only_a_failed_operation_asks_for_them() {
         let of = |name: &str| OpenedFiles {
             roots: vec![name.into()],
-            ..OpenedFiles::default()
+            removed: vec![],
         };
         let broke_off = || StoreError::Engine(format!("{CRASHED}: signal 9"));
         let known_after = |operation: StoreResult<Changed<()>>, asked: StoreResult<OpenedFiles>| {

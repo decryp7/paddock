@@ -20,9 +20,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// What the window asks: the list of lanes, the bars of the first fifty and those of all together. How many bars there are.
-/// Each answer is a whole one, so the time is that of all counting.
 fn timeline(store: &DuckStore, query: &debrief_core::ports::Filter, most: u64) -> debrief_core::ports::StoreResult<u64> {
-    store.set_time_to_count(Duration::from_secs(3_600));
     let lanes = store.timeline_lanes(&LanesRequest::first(query.clone(), LaneOrder::Events, 2_000)?)?;
     let first = lanes.lanes.parts().0.iter().take(50).map(|l| l.key.clone()).collect();
     let mut bars = 0;
@@ -157,7 +155,7 @@ fn interactive_operations_at_scale() {
     // A reused store forgets what earlier runs cached (field list, analyses): reads are measured cold.
     if reuse {
         if let Ok(conn) = duckdb::Connection::open(store_dir.0.join("data.duckdb")) {
-            let _ = conn.execute_batch("DELETE FROM analysis_rows; DELETE FROM analysis_runs; CHECKPOINT;");
+            let _ = conn.execute_batch("DELETE FROM analysis_cache; CHECKPOINT;");
         }
     }
     // Reopened: DuckDB's buffers are empty (the OS file cache is not).
@@ -232,19 +230,19 @@ fn interactive_operations_at_scale() {
             .bench_sql("SELECT count(x), min(x), max(x), avg(x), quantile_cont(x, [0.5, 0.95, 0.99]) FROM (SELECT TRY_CAST(extra['Elapsed'] AS DOUBLE) AS x FROM events)")
             .unwrap()
     });
-    // The write-side catalog (segment fields, counts) and promoted columns, as R2c will read them.
+    // The write-side catalog (segment fields, histograms) and promoted columns, as R2c will read them.
     for (name, sql) in [
         (
             "field list from the catalog",
             "SELECT key, sum(rows), sum(numeric_rows), max(distinct_est) FROM segment_fields GROUP BY key",
         ),
         (
-            "bars of an hour from the counts",
-            "SELECT floor(time / 3600) k, level, sum(n) FROM counts WHERE step = 1 AND time IS NOT NULL GROUP BY k, level",
+            "timeline 1000 buckets from the histogram",
+            "WITH h AS (SELECT * FROM histogram WHERE minute IS NOT NULL AND source IN (SELECT id FROM sources WHERE ready)), b AS (SELECT min(minute) lo, max(minute) hi FROM h) SELECT least(999, CAST(floor((minute - lo) * 1000.0 / greatest(hi - lo + 1, 1)) AS BIGINT)) k, level, sum(n) FROM h, b GROUP BY k, level",
         ),
         (
-            "events of each level and log from the counts",
-            "SELECT c.level, w.source, sum(c.n) FROM counts c JOIN writers w ON w.file = c.file AND w.number = c.writer WHERE c.step = 1 GROUP BY ALL",
+            "level and source counts from the histogram",
+            "SELECT level, source, sum(n) FROM histogram WHERE source IN (SELECT id FROM sources WHERE ready) GROUP BY level, source",
         ),
         (
             "facet MachineName, promoted column",
@@ -257,7 +255,7 @@ fn interactive_operations_at_scale() {
         ("errors total", "SELECT count(*) FROM events WHERE level >= 4"),
         (
             "errors page ids (two-phase, first phase)",
-            "SELECT id FROM events WHERE level >= 4 ORDER BY coalesce(ts, 9223372036854775807), source, ordinal, id LIMIT 500",
+            "SELECT id FROM events WHERE level >= 4 ORDER BY coalesce(ts, 9223372036854775807), source, line, id LIMIT 500",
         ),
     ] {
         time(name, &mut || store.bench_sql(sql).unwrap());

@@ -6,7 +6,7 @@ use crate::common;
 use common::TempDir;
 use debrief_core::catalogue::{CatalogueRequest, Scope};
 use debrief_core::entities::EntityKind;
-use debrief_core::find::{find, resolve_names, ValueMatch, Via, ENTITY_FIELD};
+use debrief_core::find::{find, resolve_terms, Via, ENTITY_FIELD};
 use debrief_core::ports::{Cut, Ingest, Query, Total};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
@@ -47,11 +47,6 @@ fn setup(name: &str) -> (TempDir, TempDir, DuckStore) {
     (logs, dir, store)
 }
 
-/// The values that the words mean, without a book of names.
-fn values_of(s: &DuckStore, text: &str, limit: usize) -> Vec<ValueMatch> {
-    resolve_names(s, text, limit, None).unwrap().values.into_parts().0
-}
-
 #[test]
 fn a_name_only_in_message_text_is_resolved_with_typos_and_kind() {
     let (logs, _dir, store) = setup("text");
@@ -68,7 +63,7 @@ fn a_name_only_in_message_text_is_resolved_with_typos_and_kind() {
     built(&store);
 
     for text in ["graphic builder", "grafic bilder", "GraphicBuilder"] {
-        let v = values_of(&store, text, 5);
+        let v = resolve_terms(&store, text, 5).unwrap();
         let top = v
             .iter()
             .find(|m| m.value == "CompanyA.Graphic.Builder.exe")
@@ -81,7 +76,7 @@ fn a_name_only_in_message_text_is_resolved_with_typos_and_kind() {
         assert_eq!(top.seen_in, ["a.log"]);
         assert!(top.first_seen.is_some() && top.last_seen >= top.first_seen);
     }
-    let typo = values_of(&store, "grafic bilder", 5);
+    let typo = resolve_terms(&store, "grafic bilder", 5).unwrap();
     assert_eq!(typo[0].via, Via::Fuzzy);
     let r = find(&store, "timeoutexception", 0, 5).unwrap();
     assert!(r.total >= 1, "{r:#?}");
@@ -179,7 +174,7 @@ fn field_values_are_catalogued_and_numbers_and_ids_are_not() {
             .any(|(s, n, c)| *s == Scope::Field("Service".into()) && n == "billing-api" && *c == 30),
         "{v:?}"
     );
-    let r = values_of(&store, "billing api", 3);
+    let r = resolve_terms(&store, "billing api", 3).unwrap();
     assert_eq!((r[0].field.as_str(), r[0].kind), ("Service", None));
     assert!(lookup(&store, "event")
         .iter()
@@ -326,9 +321,9 @@ fn every_name_is_listed_for_the_name_book_and_graphic_builder_groups_its_spellin
         })
     };
     let r = layer_find("graphic builder");
-    assert_eq!(r.values.parts().0[0].group.as_deref(), Some("executable|graphic builder"), "{r:#?}");
-    assert_eq!(r.values.parts().0[0].spellings.len(), 2);
-    assert!(!r.values.parts().0[0].evidence.is_empty());
+    assert_eq!(r.values[0].group.as_deref(), Some("executable|graphic builder"), "{r:#?}");
+    assert_eq!(r.values[0].spellings.len(), 2);
+    assert!(!r.values[0].evidence.is_empty());
 }
 
 /// A live-follow step (`append_tail`) bumps the store's generation; the idle catalogue loop runs no statement without

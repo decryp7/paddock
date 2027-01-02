@@ -13,7 +13,7 @@ use crate::notify::NotificationKind;
 use crate::windows::{emit_to_window, CurrentWindow};
 use crate::{CmdError, CmdResult};
 use debrief_core::known_issues::{match_known_issues, KnowledgeText};
-use debrief_core::watch::{scan_folder, FileStamp, Scan, Skipped, WatchConfig, WatchState};
+use debrief_core::watch::{scan_folder, FileStamp, Skipped, WatchConfig, WatchState};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -40,8 +40,6 @@ pub struct WatchedFolderInfo {
     pub pending: usize,
     /// The last thing worth saying (a file given up on, a file too large), or empty.
     pub message: String,
-    /// Why files may be missing: what could not be read at the last look. Gone once the folder is read whole.
-    pub unread: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -51,15 +49,6 @@ struct Folder {
     imported_files: usize,
     pending: usize,
     message: String,
-    unread: Option<String>,
-}
-
-impl Folder {
-    /// What one look gave. What was not read stands apart, so it takes no message away and ends by itself.
-    fn looked_at(&mut self, pending: usize, unread: Option<String>) {
-        self.pending = pending;
-        self.unread = unread;
-    }
 }
 
 /// A window's watched folders and the polling thread that serves them.
@@ -84,7 +73,6 @@ impl WatchedSlot {
                 imported_files: f.imported_files,
                 pending: f.pending,
                 message: f.message.clone(),
-                unread: f.unread.clone(),
             })
             .collect()
     }
@@ -110,7 +98,6 @@ impl WatchedSlot {
             imported_files: 0,
             pending: 0,
             message: String::new(),
-            unread: None,
         });
         Ok(())
     }
@@ -211,9 +198,9 @@ fn poll(app: App, label: String, stop: Arc<AtomicBool>) {
 /// One scan of one folder.
 fn step(app: &App, win: &CurrentWindow, dir: &Path, state: &mut WatchState, now: u64) {
     let compiled = win.host.compiled();
-    let Scan { files: scan, missed } = scan_folder(dir, &|rel: &Path| compiled.include.is_match(rel) && !compiled.exclude.is_match(rel));
+    let (scan, _cut) = scan_folder(dir, &|rel: &Path| compiled.include.is_match(rel) && !compiled.exclude.is_match(rel));
     let ready = state.observe(&scan, now);
-    win.watched.note(dir, |f| f.looked_at(state.pending_len(), missed));
+    win.watched.note(dir, |f| f.pending = state.pending_len());
     for (path, why) in &ready.skipped {
         let text = match why {
             Skipped::TooLarge { size } => format!("{} is {} bytes, too large to import automatically", file_name(path), size),
@@ -503,21 +490,5 @@ mod tests {
         assert_eq!(batch_title(Path::new("/w"), &one), "Import a.log (watched folder)");
         let two = [PathBuf::from("/w/a.log"), PathBuf::from("/w/b.log")];
         assert_eq!(batch_title(Path::new("/w"), &two), "Import 2 files from w (watched folder)");
-    }
-
-    #[test]
-    fn what_could_not_be_read_ends_by_itself_and_takes_no_message_away() {
-        let mut f = Folder {
-            path: PathBuf::new(),
-            enabled: true,
-            imported_files: 0,
-            pending: 0,
-            message: "gave up on a.log: locked".into(),
-            unread: None,
-        };
-        f.looked_at(1, Some("the folder can't be listed".into()));
-        assert_eq!((f.message.as_str(), f.unread.is_some()), ("gave up on a.log: locked", true));
-        f.looked_at(0, None);
-        assert_eq!((f.message.as_str(), f.unread), ("gave up on a.log: locked", None));
     }
 }

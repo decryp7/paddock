@@ -116,10 +116,9 @@ impl Inner {
         let conn = self.conn()?;
         let profile = self.profile();
         let mut stmt = conn
-            .prepare(&format!(
-                "SELECT d.source, s.name, s.path, d.kind, d.count, d.samples, d.detail FROM {} d JOIN sources s ON s.id = d.source ORDER BY s.name, d.kind",
-                crate::tail::notes_sql()
-            ))
+            .prepare(
+                "SELECT d.source, s.name, s.path, d.kind, d.count, d.samples FROM diagnostics d JOIN sources s ON s.id = d.source ORDER BY s.name, d.kind",
+            )
             .map_err(engine)?;
         let rows = stmt
             .query_map([], |r| {
@@ -130,13 +129,12 @@ impl Inner {
                     r.get::<_, String>(3)?,
                     r.get::<_, u64>(4)?,
                     r.get::<_, String>(5)?,
-                    r.get::<_, Option<String>>(6)?,
                 ))
             })
             .map_err(engine)?;
         let mut out = Vec::new();
         for row in rows {
-            let (source, name, path, kind, count, samples, detail) = row.map_err(engine)?;
+            let (source, name, path, kind, count, samples) = row.map_err(engine)?;
             // Rows of kinds this build does not know (a newer writer) are skipped.
             let Some(kind) = ProblemKind::from_id(&kind) else { continue };
             let mut sample_lines: Vec<u32> = serde_json::from_str(&samples).unwrap_or_default();
@@ -145,12 +143,7 @@ impl Inner {
                 SourceId(source),
                 name,
                 path,
-                Problem {
-                    kind,
-                    count,
-                    sample_lines,
-                    detail,
-                },
+                Problem { kind, count, sample_lines },
             ));
         }
         // A fix reads the source's untimed events: proposed for the sources with the most of them (bounded, so
@@ -163,7 +156,19 @@ impl Inner {
                 out[i].fix = self.timestamp_fix(&conn, source, &profile)?;
             }
         }
-        out.extend(self.unrecognized().into_iter().map(DiagnosticRow::not_read));
+        for u in self.unrecognized() {
+            out.push(DiagnosticRow {
+                source: None,
+                source_name: u.name,
+                path: u.path,
+                kind: ProblemKind::UnknownFormat,
+                severity: ProblemKind::UnknownFormat.severity(),
+                count: 1,
+                sample_lines: Vec::new(),
+                detail: Some(u.reason),
+                fix: None,
+            });
+        }
         Ok(out)
     }
 

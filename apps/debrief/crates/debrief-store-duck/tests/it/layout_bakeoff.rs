@@ -83,7 +83,7 @@ fn batches(copies: usize) -> Vec<EventBatch> {
         window: None,
     };
     let canonical: Vec<PathBuf> = log_samples().iter().map(|p| std::fs::canonicalize(p).unwrap()).collect();
-    let files = ingest::files_to_read(&canonical, &canonical, &profile, &Default::default(), &Default::default()).files;
+    let files = ingest::files_to_read(&canonical, &canonical, &profile, &Default::default(), &Default::default());
     let mut sink = Collect(Vec::new(), 0, 0);
     for _ in 0..copies {
         ingest::import_files(&env, &files, &Default::default(), &mut sink);

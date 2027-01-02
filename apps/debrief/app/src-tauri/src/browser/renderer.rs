@@ -847,7 +847,7 @@ mod tests {
             assert_eq!(r.renderers.finish("main"), Finish::Closed);
             r.renderers.clear_kept_profile().unwrap();
             assert!(!kept.exists());
-            assert_eq!(r.renderers.kept_profile_status().size_bytes, paddock_limits::Total::Exact { n: 0 });
+            assert_eq!(r.renderers.kept_profile_status().size_bytes, 0);
         }
 
         /// The kept profile is held on for a browser that may still run, whichever way it was ended; nobody clears it or starts on it.

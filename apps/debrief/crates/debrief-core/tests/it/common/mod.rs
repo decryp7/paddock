@@ -46,7 +46,6 @@ pub fn batch_of(events: &[Ev], first_id: u64) -> EventBatch {
             level: LevelCode::new(*level).unwrap(),
             source: SourceId(*source),
             line: 1,
-            ordinal: 1,
             byte_offset: 0,
             message,
             template: None,
@@ -98,7 +97,6 @@ impl Query for Fake {
             levels: Default::default(),
             sources: self.sources.clone(),
             unrecognized: vec![],
-            too_old: 0,
             fields: debrief_core::ports::Bounded::complete(vec![]),
             default_group_by: self.group_by.clone(),
             marker_kinds: vec![],
@@ -149,7 +147,7 @@ impl Query for Fake {
             .collect();
         Look {
             rows,
-            place: debrief_core::ports::page::Placed::Cut(cut),
+            cut,
             matches: Total::Exact { n: all.len() as u64 },
             reading_in: false,
             version: DataVersion::new(1),

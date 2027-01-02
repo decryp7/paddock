@@ -7,7 +7,7 @@ use crate::BIN_NAME;
 use debrief_core::known_issues::{match_known_issues, KnowledgeText};
 use debrief_core::ports::Store;
 use debrief_core::profile::CompiledProfile;
-use debrief_core::watch::{scan_folder, FileStamp, Scan, Skipped, WatchConfig, WatchState};
+use debrief_core::watch::{scan_folder, FileStamp, Skipped, WatchConfig, WatchState};
 use debrief_core::Profile;
 use serde_json::json;
 use std::io::Write;
@@ -63,18 +63,18 @@ pub fn watch(store: &dyn Store, opts: &WatchOptions, stop: &AtomicBool, out: &mu
     });
     let started = Instant::now();
     let mut announced = 0usize;
-    let mut told: Option<String> = None;
+    let mut warned_cut = false;
     loop {
         let now = started.elapsed().as_millis() as u64;
-        let Scan { files: scan, missed } = scan_folder(&root, &|rel: &Path| {
+        let (scan, cut) = scan_folder(&root, &|rel: &Path| {
             compiled.include.is_match(rel) && !compiled.exclude.is_match(rel)
         });
-        // Told when it begins and when it changes, not at every look.
-        if missed != told {
-            if let Some(why) = &missed {
-                let _ = writeln!(err, "{BIN_NAME}: {why}");
-            }
-            told = missed;
+        if cut && !warned_cut {
+            warned_cut = true;
+            let _ = writeln!(
+                err,
+                "{BIN_NAME}: the folder has more files than one scan reads; the newest may be missed"
+            );
         }
         let ready = state.observe(&scan, now);
         for (path, why) in &ready.skipped {

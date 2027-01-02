@@ -296,8 +296,6 @@ pub fn trace_summaries(spans: &[Span]) -> Bounded<Vec<TraceSummary>> {
 pub struct OverviewInputs<'a> {
     pub sources: &'a [SourceInfo],
     pub unrecognized: &'a [UnrecognizedFile],
-    /// Files that were not opened, because they were last changed before the time window of their import.
-    pub too_old: usize,
     /// Quarantined plugins: name and last error.
     pub quarantined: Vec<(String, String)>,
 }
@@ -427,18 +425,6 @@ pub fn findings(anomalies: &[Anomaly], groups: &[ExceptionGroup], inputs: &Overv
             title: "File not opened".into(),
             detail: format!("{}: {}", u.name, u.reason),
             action: Some(FindingAction::SetupFormat { path: u.path.clone() }),
-        });
-    }
-    if inputs.too_old > 0 {
-        out.push(Finding {
-            kind: FindingKind::FileNotOpened,
-            severity: Severity::Info,
-            title: "Older files not opened".into(),
-            detail: format!(
-                "files that were last changed before the time window of their import: {}. To see them, open them again without the window",
-                inputs.too_old
-            ),
-            action: None,
         });
     }
     let dropped: usize = inputs.sources.iter().map(|s| s.dropped).sum();

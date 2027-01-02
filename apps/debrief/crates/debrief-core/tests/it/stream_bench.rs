@@ -91,7 +91,7 @@ fn first_event_and_total_time_of_the_streaming_import_against_gather_first() {
             next_source: AtomicU32::new(0),
             next_id: AtomicU64::new(0),
         };
-        let files = find_files(&roots, &roots, &profile, &HashSet::new(), &HashSet::new(), &progress, 14).files;
+        let files = find_files(&roots, &roots, &profile, &HashSet::new(), &HashSet::new(), &progress, 14);
         let opts = ParallelOptions {
             threads,
             ..ParallelOptions::default()

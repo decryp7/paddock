@@ -1,9 +1,8 @@
 //! Dashboards: per-profile grids of tiles (`[[dashboard]]` in the profile,
 //! see `default_profile.toml`). This module holds the configuration and its
-//! validation; [`crate::tiles::evaluate`] reads what a tile shows.
+//! validation; the workspace evaluates tiles (`Workspace::dashboard_tile`).
 
 use crate::api::{ChartData, Facet};
-use crate::ports::Bounded;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -265,16 +264,17 @@ pub enum TileData {
     },
     Table {
         columns: Vec<String>,
-        rows: Bounded<Vec<Vec<Value>>>,
+        rows: Vec<Vec<Value>>,
+        truncated: bool,
     },
     Top {
         facet: Facet,
     },
     Alerts {
-        items: Bounded<Vec<crate::analysis::Anomaly>>,
+        items: Vec<crate::analysis::Anomaly>,
     },
     Annotations {
-        items: Bounded<Vec<crate::plugin::annotate::AnnotationDto>>,
+        items: Vec<crate::plugin::annotate::AnnotationDto>,
     },
 }
 

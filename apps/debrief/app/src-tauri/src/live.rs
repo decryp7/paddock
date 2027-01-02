@@ -488,11 +488,11 @@ fn apply_changes_at(state: &WindowState, paths: &[PathBuf], now: std::time::Inst
             let (pending, last) = &mut *a;
             crate::engine::annotate::after_tail(state, &*store, pending, last, appended.first_new, now)
         };
-        // Held events, files to try again, throttled annotators and programs that may fall silent are all picked up by asking again after the wait.
-        state.live.flush_wanted.store(
-            !appended.held.is_empty() || appended.retrying || annotating_later || waits,
-            Ordering::SeqCst,
-        );
+        // Held events, throttled annotators and programs that may fall silent are all picked up by asking again after the wait.
+        state
+            .live
+            .flush_wanted
+            .store(!appended.held.is_empty() || annotating_later || waits, Ordering::SeqCst);
         Ok(report)
     });
     match done {

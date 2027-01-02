@@ -206,7 +206,7 @@ fn stats_sql(aggs: &[ql::AggSpec], by: &[ql::FieldRef], fields: &crate::sql::Fie
             }
         });
     }
-    let order = "min(struct_pack(k := coalesce(e.ts, 9223372036854775807), s := e.source, n := e.ordinal, i := e.id))";
+    let order = "min(struct_pack(k := coalesce(e.ts, 9223372036854775807), s := e.source, l := e.line, i := e.id))";
     let select = keys.iter().chain(values.iter()).cloned().collect::<Vec<_>>().join(", ");
     Some(if keys.is_empty() {
         format!("SELECT {select} FROM {FROM} WHERE {filter}")

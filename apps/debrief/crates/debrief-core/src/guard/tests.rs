@@ -76,9 +76,6 @@ impl Importer for Tailing {
     fn id(&self) -> &'static str {
         "tailing"
     }
-    fn ordinal(&self) -> crate::importers::OrdinalKind {
-        crate::importers::OrdinalKind::Line
-    }
     fn sniff(&self, _: &ImportCtx, _: &str) -> u8 {
         50
     }
@@ -203,9 +200,6 @@ impl Importer for Ident {
     fn id(&self) -> &'static str {
         "ident"
     }
-    fn ordinal(&self) -> crate::importers::OrdinalKind {
-        crate::importers::OrdinalKind::Line
-    }
     fn sniff(&self, _: &ImportCtx, _: &str) -> u8 {
         0
     }
@@ -240,9 +234,6 @@ struct Bin;
 impl BinaryImporter for Bin {
     fn id(&self) -> &'static str {
         "bin"
-    }
-    fn ordinal(&self) -> crate::importers::OrdinalKind {
-        crate::importers::OrdinalKind::Position
     }
     fn sniff(&self, _: &ImportCtx, head: &[u8]) -> u8 {
         if head.first() == Some(&0) {
@@ -342,42 +333,6 @@ fn admission_refuses_hung_and_inactive_plugins_and_notes_are_kept() {
     assert_eq!(notes.last().unwrap(), "note 24");
     h.reset("p");
     assert!(h.notes("p").is_empty());
-}
-
-type AtAbandon = Box<dyn FnOnce(&Mutex<Detached>)>;
-
-thread_local! {
-    /// Runs in [`Guard::detached`] when the call was abandoned and the plugin is not marked yet.
-    static AT_ABANDON: std::cell::RefCell<Option<AtAbandon>> = const { std::cell::RefCell::new(None) };
-}
-
-pub(super) fn abandoned(state: &Mutex<Detached>) {
-    if let Some(at) = AT_ABANDON.take() {
-        at(state);
-    }
-}
-
-/// A call ends right when the caller gives it up, before the plugin is marked: the mark goes all the same.
-#[test]
-fn a_call_that_ends_while_it_is_given_up_leaves_no_mark() {
-    let h = Arc::new(Health::default());
-    let g = Guard::new("p", h.clone());
-    let (end, ends) = mpsc::channel();
-    AT_ABANDON.set(Some(Box::new(move |state| {
-        // The call still runs, so only the caller can hold the state. Held, nobody gets in between.
-        let free = state.try_lock().is_ok();
-        end.send(()).unwrap();
-        while free && !state.lock().is_ok_and(|s| *s == Detached::Finished) {
-            std::thread::yield_now();
-        }
-    })));
-    let within = Some(Duration::from_millis(1));
-    let e = g.call_detached_within(CallKind::Service, within, "slow", move || Ok(ends.recv()?));
-    assert!(e.unwrap_err().to_string().contains("the call was abandoned"));
-    assert!(
-        paddock_testkit::poll_until_within(Duration::from_secs(10), || !h.get("p").hung),
-        "nothing runs, and the plugin is still called not responding"
-    );
 }
 
 #[test]

@@ -265,11 +265,8 @@ pub async fn parser_export(
         .with(|lib| lib.get(&id).map(|p| p.toml.clone()))
         .ok_or_else(|| CmdError::not_found(format!("no parser \"{id}\" in the library")))?;
     let target = grants.write(&path, &["toml"])?;
-    debrief_core::overwrite::write_file(
-        target.path(),
-        toml.as_bytes(),
-        debrief_core::overwrite::Over::asked(overwrite.unwrap_or(false)),
-    )?;
+    debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite.unwrap_or(false))?;
+    paddock_env::write_atomic(target.path(), toml.as_bytes(), false).map_err(|e| CmdError::new(ErrorCode::Io, e.to_string()))?;
     let (safe, bytes) = (privacy::safe_path(Path::new(&path)), toml.len().to_string());
     domain_event(
         "export.written",

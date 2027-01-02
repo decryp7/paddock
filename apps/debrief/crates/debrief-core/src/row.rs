@@ -115,8 +115,6 @@ pub trait RowRef {
     /// The source's display name (empty for a bare [`Record`]).
     fn source_name(&self) -> &str;
     fn line(&self) -> u32;
-    /// The number by which the event is ordered in its source ([`crate::ordinal::OrdinalKind`]).
-    fn ordinal(&self) -> u64;
     fn markers(&self) -> MarkerMask;
     fn message(&self) -> &str;
     fn template(&self) -> Option<&str>;
@@ -203,9 +201,6 @@ impl RowRef for Record {
     fn line(&self) -> u32 {
         self.line
     }
-    fn ordinal(&self) -> u64 {
-        self.number_in_source()
-    }
     fn markers(&self) -> MarkerMask {
         self.markers
     }
@@ -253,10 +248,6 @@ macro_rules! forward_row {
         fn line(&self) -> u32 {
             let $s = self;
             $e.line()
-        }
-        fn ordinal(&self) -> u64 {
-            let $s = self;
-            $e.ordinal()
         }
         fn markers(&self) -> MarkerMask {
             let $s = self;
@@ -429,9 +420,6 @@ impl RowRef for ArrowRow<'_> {
     fn line(&self) -> u32 {
         self.row.line()
     }
-    fn ordinal(&self) -> u64 {
-        self.row.ordinal()
-    }
     fn markers(&self) -> MarkerMask {
         self.row.markers()
     }
@@ -477,7 +465,6 @@ pub fn to_record(row: &BatchRow<'_>) -> Record {
         fields,
         source: row.source().0,
         line: row.line(),
-        ordinal: Some(row.ordinal()),
         markers: row.markers(),
     }
 }
@@ -515,7 +502,6 @@ mod tests {
             level: LevelCode::new(r.level.index() as u8).unwrap(),
             source: SourceId(r.source),
             line: r.line,
-            ordinal: r.number_in_source(),
             byte_offset: 0,
             message: &r.message,
             template: r.template.as_deref(),

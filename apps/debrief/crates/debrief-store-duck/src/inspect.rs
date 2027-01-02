@@ -11,12 +11,15 @@ use debrief_core::limits::{highest, FieldPath, Selection, KEPT_FIELDS, SEGMENTS,
 use debrief_core::ports::{
     parse_size, Bounded, Cut, FieldStorage, FieldType, ImportReport, Inspect, LastImport, Maintain, MaintenanceAction, MaintenanceReport,
     SegmentRow, SegmentsRequest, StoreActivity, StoreError, StoreField, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
-    Total, IMPORT_BUDGET_BYTES, MAX_FIELD_ROWS, QUERY_BUDGET_BYTES, SQL_MEMORY_LIMIT,
+    IMPORT_BUDGET_BYTES, MAX_FIELD_ROWS, QUERY_BUDGET_BYTES, SQL_MEMORY_LIMIT,
 };
 use duckdb::{params, Connection};
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Most directory entries counted for a folder size (a folder beyond it is reported as at least that big).
+const MAX_WALK: usize = 200_000;
 
 /// The catalog key of the last import.
 const LAST_IMPORT: &str = "last_import";
@@ -44,13 +47,26 @@ fn last_import(conn: &Connection) -> Option<LastImport> {
     serde_json::from_str(&text).ok()
 }
 
-/// The bytes of the files below `dir`. That it is not all of them stands in the number, and the reason in the log.
-fn size_of(dir: &Path) -> Total {
-    let size = debrief_core::folder_size::folder_size(dir);
-    if let Some(why) = &size.unread {
-        log::warn!("the size of the store folder is not whole: {why}");
+/// Bytes of the files under `dir` (at most [`MAX_WALK`] entries; unreadable entries count 0).
+pub(crate) fn folder_size(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut seen = 0usize;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            seen += 1;
+            if seen > MAX_WALK {
+                return total;
+            }
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push(e.path()),
+                Ok(t) if t.is_file() => total += e.metadata().map_or(0, |m| m.len()),
+                _ => {}
+            }
+        }
     }
-    size.total()
+    total
 }
 
 fn pending_segments(conn: &Connection) -> StoreResult<u64> {
@@ -223,7 +239,7 @@ impl Inspect for DuckStore {
         let format_version = u32::try_from(meta_u64(&conn, "format_version")).unwrap_or(FORMAT_VERSION);
         Ok(StoreOverview {
             dir: self.inner.dir.display().to_string(),
-            size_bytes: size_of(&self.inner.dir),
+            size_bytes: folder_size(&self.inner.dir),
             events,
             sources,
             segments,
@@ -254,7 +270,7 @@ impl Inspect for DuckStore {
             return Ok(page(Vec::new()));
         }
         let files: Vec<String> = listed.iter().map(|l| l.0.clone()).collect();
-        // Time range and sources, from the writers of each segment.
+        // Time range (to the minute) and sources, from the histogram the writer kept.
         let sql = minutes::sql(&minutes::Ask::PerFile {
             files: &quoted(&files),
             most: SEGMENT_LOGS.limit() as usize,
@@ -294,8 +310,8 @@ impl Inspect for DuckStore {
                     compression: codecs.get(&file).cloned().unwrap_or_else(|| "?".into()),
                     pending_compaction: pending.contains(&file),
                     promoted: Promotion::decode(&promoted).keys.into_iter().map(|(k, _)| k).collect(),
-                    from,
-                    to,
+                    from: from.map(|m| m.saturating_mul(60_000)),
+                    to: to.map(|m| m.saturating_mul(60_000)),
                     file,
                     first_id,
                     end_id,
@@ -327,7 +343,7 @@ impl Inspect for DuckStore {
             return Ok(StoreIndex {
                 docs: 0,
                 events,
-                size_bytes: size_of(&dir),
+                size_bytes: folder_size(&dir),
                 index_segments: 0,
                 pending_segments: pending,
                 catching_up: false,
@@ -342,7 +358,7 @@ impl Inspect for DuckStore {
         Ok(StoreIndex {
             docs: index.docs(),
             events,
-            size_bytes: size_of(&dir),
+            size_bytes: folder_size(&dir),
             index_segments: index.segments() as u64,
             pending_segments: pending,
             catching_up: pending > 0,
@@ -362,7 +378,14 @@ impl Inspect for DuckStore {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(engine)?;
-        let (cached, cached_bytes) = crate::results::size(&conn).map_err(engine)?;
+        let version = meta_u64(&conn, "data_version");
+        let (cached, cached_bytes): (u64, u64) = conn
+            .query_row(
+                "SELECT count(*), coalesce(sum(strlen(value)), 0)::UBIGINT FROM analysis_cache WHERE version = ?",
+                params![version],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(engine)?;
         let opts = read_lock(&self.inner.options).clone();
         Ok(StoreMemory {
             worker: None,
@@ -390,7 +413,7 @@ impl Maintain for DuckStore {
                 let c = {
                     let _writing = self.inner.write_lock.hold();
                     let conn = self.inner.conn()?;
-                    let c = crate::compact::compact_with(&conn, &self.inner.dir, &self.inner.layout(), true).map_err(|e| {
+                    let c = crate::compact::compact_with(&conn, &self.inner.dir, &self.inner.schema, true).map_err(|e| {
                         if e.is::<crate::compact::CompactCancelled>() {
                             StoreError::Cancelled
                         } else {
@@ -436,9 +459,9 @@ impl Maintain for DuckStore {
             }
             MaintenanceAction::ClearCachedAnalyses => {
                 let conn = self.inner.conn()?;
-                let n = crate::results::forget(&conn).map_err(engine)?;
+                let n = conn.execute("DELETE FROM analysis_cache", []).map_err(engine)?;
+                conn.execute_batch(&crate::lanes::prune_sql(u64::MAX)).map_err(engine)?;
                 *lock(&self.inner.derived) = None;
-                *lock(&self.inner.rule) = None;
                 format!("Cleared {n} cached analyses; they are computed again when next used.")
             }
             MaintenanceAction::OrderEvents => {

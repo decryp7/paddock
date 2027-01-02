@@ -30,7 +30,6 @@ use debrief_core::ingest::{
     self, begin_at_end, read_appended_from, resume_after, ImportEnv, NewSource, Region, Resume, SharedRef, TailStart,
 };
 use debrief_core::ports::{Bounded, ImportReport, ImportSession, NewEvents, StoreError, StoreResult, Tail, TailAppend, TailFile, TailRead};
-use debrief_core::retries::Failed;
 use duckdb::{params, Connection};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -44,7 +43,6 @@ pub(crate) const TAIL_WAIT: Duration = Duration::from_secs(30);
 const UNFINISHED_LINE: &str = "its last line was not finished when it was opened";
 
 /// A source of a followed file.
-#[derive(Clone)]
 struct Followed {
     id: u32,
     path: String,
@@ -53,27 +51,6 @@ struct Followed {
     bytes: u64,
     events: u64,
     file_kind: String,
-}
-
-/// What a refresh does with the followed files that it concerns.
-#[derive(Default)]
-struct Plan {
-    actions: Vec<Action>,
-    /// Files that can't be read at the moment. Their events stay, and nothing else is done with them.
-    failed: Vec<UnrecognizedFile>,
-    /// Files whose state the system told, also that they are gone.
-    seen: HashSet<String>,
-}
-
-impl Plan {
-    fn cannot_be_read(&mut self, file: &str, group: Vec<Followed>, error: &std::io::Error) {
-        if ingest::is_gone(error) {
-            self.seen.insert(file.to_string());
-            self.actions.push(Action::Deleted(group));
-        } else if let Some(first) = group.first() {
-            self.failed.push(ingest::unread_since(Path::new(file), first.name.clone(), error));
-        }
-    }
 }
 
 /// Where live tail reads a followed file next.
@@ -227,7 +204,7 @@ impl Inner {
     }
 
     /// Decides what to do with each followed file the refresh concerns.
-    fn plan_tail(&self, conn: &Connection, hint: &[PathBuf]) -> StoreResult<Plan> {
+    fn plan_tail(&self, conn: &Connection, hint: &[PathBuf]) -> StoreResult<Vec<Action>> {
         let sources = followed(conn)?;
         let tracked = tracked(conn)?;
         let mut by_file: Vec<(String, Vec<Followed>)> = Vec::new();
@@ -240,7 +217,7 @@ impl Inner {
         }
         let mut read_whole = lock(&self.read_whole);
         read_whole.retain(|read, _| by_file.iter().any(|(file, _)| file == read));
-        let mut plan = Plan::default();
+        let mut actions = Vec::new();
         for (file, group) in by_file {
             let named = hint.iter().any(|h| Path::new(&file).starts_with(h));
             let held = group.iter().any(|s| tracked.get(&s.id).is_some_and(|t| t.held));
@@ -249,12 +226,11 @@ impl Inner {
             }
             let meta = match std::fs::metadata(&file) {
                 Ok(m) => m,
-                Err(e) => {
-                    plan.cannot_be_read(&file, group, &e);
+                Err(_) => {
+                    actions.push(Action::Deleted(group));
                     continue;
                 }
             };
-            plan.seen.insert(file.clone());
             let size = meta.len();
             // Its folder is named when a file beside it changes. Of an event log the system writes the time later than the events.
             let itself = held || hint.iter().any(|h| h == Path::new(&file)) || group.iter().any(|s| s.file_kind == "Binary");
@@ -262,40 +238,31 @@ impl Inner {
             if !itself && read.is_some() && read == Look::at(&meta) {
                 continue;
             }
-            // Before anything of it is taken away to be read again.
-            let readable = || ingest::can_be_read(Path::new(&file));
             if group.len() > 1 {
-                match readable() {
-                    Ok(()) => plan
-                        .actions
-                        .push(Action::Whole(group, "its lines are routed to several sources".into())),
-                    Err(e) => plan.cannot_be_read(&file, group, &e),
-                }
+                actions.push(Action::Whole(group, "its lines are routed to several sources".into()));
                 continue;
             }
             let Some(only) = group.into_iter().next() else { continue };
+            if only.path != file || only.file_kind != "Text" {
+                actions.push(Action::Whole(vec![only], "it is an archive or a compressed file".into()));
+                continue;
+            }
             let t = tracked.get(&only.id).cloned();
             let seen = t.as_ref().map_or(only.bytes, |t| t.size);
             let at = t.as_ref().map_or(only.bytes, |t| t.byte);
-            let action = if only.path != file || only.file_kind != "Text" {
-                Action::Whole(vec![only.clone()], "it is an archive or a compressed file".into())
-            } else if size < seen || size < at {
-                Action::Truncated(vec![only.clone()])
+            if size < seen || size < at {
+                actions.push(Action::Truncated(vec![only]));
             } else if let Some(t) = t.as_ref().filter(|t| t.whole) {
                 // Also at the same size: such a file is written anew, and what it holds now can be as long as before.
                 let why = t.note.clone().unwrap_or_else(|| "it is read in full when it changes".into());
-                Action::Whole(vec![only.clone()], why)
+                actions.push(Action::Whole(vec![only], why));
             } else if size == seen && !t.as_ref().is_some_and(|t| t.held) {
                 continue;
             } else {
-                Action::Append(only.clone(), t)
-            };
-            match readable() {
-                Ok(()) => plan.actions.push(action),
-                Err(e) => plan.cannot_be_read(&file, vec![only], &e),
+                actions.push(Action::Append(only, t));
             }
         }
-        Ok(plan)
+        Ok(actions)
     }
 
     /// Removes sources from the catalog and the full-text index (their events leave the view at once; compaction
@@ -341,7 +308,6 @@ impl Inner {
         actions: Vec<Action>,
         flush_held: bool,
         out: &mut TailAppend,
-        failed: &mut Vec<UnrecognizedFile>,
     ) -> StoreResult<Vec<(Followed, String)>> {
         let appends: Vec<(Followed, Option<Tracked>)> = actions
             .into_iter()
@@ -373,7 +339,7 @@ impl Inner {
         let sink = SegmentSink::new(
             conn.try_clone().map_err(engine)?,
             &self.dir,
-            self.layout(),
+            self.schema.clone(),
             1,
             self.generation.clone(),
             None,
@@ -452,12 +418,8 @@ impl Inner {
                         tracked,
                     });
                 }
-                // One unreadable file does not stop the others; the next refresh tries again.
-                Err(e) => failed.push(ingest::unread_since(
-                    &file,
-                    f.name.clone(),
-                    &std::io::Error::other(format!("{e:#}")),
-                )),
+                // One unreadable file does not stop the others; the next change tries again.
+                Err(e) => log::warn!("live tail could not read an appended file: {e:#}"),
             }
         }
         sink.finish().map_err(|e| engine(format!("{e:#}")))?;
@@ -531,7 +493,7 @@ impl Inner {
             // ready, so it never changes which events are visible or their order: no reordering after it.
             match compact::pending(conn) {
                 Ok(p) if !p.is_empty() => {
-                    if let Err(e) = compact::compact(conn, &self.dir, &self.layout()) {
+                    if let Err(e) = compact::compact(conn, &self.dir, &self.schema) {
                         log::warn!("segment compaction failed: {e:#}");
                     }
                 }
@@ -549,53 +511,8 @@ impl Inner {
 }
 
 impl DuckStore {
-    /// The live tail refresh (see the module docs) at the time `now`, which decides what failed before and is tried again. That it failed,
-    /// and that it was given up, is told once each.
-    pub(crate) fn tail_refresh(&self, changed: &[PathBuf], now: Duration) -> StoreResult<TailAppend> {
-        let inner = &self.inner;
-        let before: Vec<String> = inner.to_try_again().into_iter().map(|u| u.path).collect();
-        // Of a link both: its target may be a log that is followed, and the link itself is told of like one found by opening the folder.
-        let mut hint: Vec<PathBuf> = changed
-            .iter()
-            .flat_map(|p| [Some(canonical(p)), debrief_core::ingest::links::link_itself(p)])
-            .flatten()
-            .collect();
-        {
-            let retries = lock(&inner.retries);
-            hint.extend(before.iter().filter(|p| !retries.held_back(p, now)).map(PathBuf::from));
-        }
-        let mut out = self.refresh(&hint, changed.is_empty())?;
-        let left = inner.to_try_again();
-        let mut retries = lock(&inner.retries);
-        retries.retain(|p| left.iter().any(|u| u.path == *p));
-        for u in left {
-            if retries.contains(&u.path) && !hint.iter().any(|h| Path::new(&u.path).starts_with(h)) {
-                continue;
-            }
-            match retries.failed(u.path.clone(), now) {
-                Failed::First if !before.contains(&u.path) => {
-                    log::warn!("live tail could not read a log and tries it again: {}", u.reason);
-                    out.notices
-                        .push(format!("{} is not read yet, and is tried again: {}", u.path, u.reason));
-                }
-                Failed::GaveUp => {
-                    log::warn!("live tail gave up on a log: {}", u.reason);
-                    out.notices.push(format!(
-                        "{} could not be read, also not at any of {} further tries. Refresh the logs once it can be read: {}",
-                        u.path,
-                        debrief_core::retries::PAUSES.len(),
-                        u.reason
-                    ));
-                }
-                Failed::First | Failed::Again | Failed::NotCounted => {}
-            }
-        }
-        out.retrying = retries.any_waits();
-        Ok(out)
-    }
-
-    /// Reads what changed at and below `hint`; with `flush` also the events held back at the end of idle files.
-    fn refresh(&self, hint: &[PathBuf], flush: bool) -> StoreResult<TailAppend> {
+    /// The live tail refresh (see the module docs).
+    pub(crate) fn tail_refresh(&self, changed: &[PathBuf]) -> StoreResult<TailAppend> {
         let waited = Instant::now();
         while self.inner.is_importing() {
             if waited.elapsed() > TAIL_WAIT {
@@ -607,9 +524,10 @@ impl DuckStore {
         }
         let importing = Importing::live(&self.inner)?;
         let roots: Vec<PathBuf> = read_lock(&self.inner.state).roots.clone();
+        let hint: Vec<PathBuf> = changed.iter().map(|p| canonical(p)).collect();
         let mut out = TailAppend::default();
         let conn = self.inner.conn()?;
-        let Plan { actions, mut failed, seen } = self.inner.plan_tail(&conn, hint)?;
+        let actions = self.inner.plan_tail(&conn, &hint)?;
         let mut reread: Vec<(Followed, bool, String)> = Vec::new();
         let mut gone: Vec<u32> = Vec::new();
         let mut appends = Vec::new();
@@ -623,15 +541,9 @@ impl DuckStore {
         }
         out.deleted = gone;
         let mark = self.inner.id_mark(&conn)?.0;
-        for (f, why) in self.inner.append_regions(&conn, appends, flush, &mut out, &mut failed)? {
+        for (f, why) in self.inner.append_regions(&conn, appends, hint.is_empty(), &mut out)? {
             reread.push((f, false, why));
         }
-        for file in &failed {
-            log::warn!("live tail could not read a followed file: {}", file.reason);
-        }
-        self.inner.change_unread(&conn, |all| {
-            ingest::note_unread(&mut all.files, &failed, |u| u.links <= 1 && seen.contains(&u.path));
-        })?;
         // Files to read in full: the ones above, and files that appeared under an opened folder.
         let known: HashSet<String> = followed(&conn)?.iter().map(|f| file_of(&f.path).to_string()).collect();
         let mut paths: Vec<PathBuf> = reread.iter().map(|(f, _, _)| PathBuf::from(file_of(&f.path))).collect();
@@ -653,8 +565,7 @@ impl DuckStore {
                 let s = read_lock(&self.inner.state);
                 (s.profile.clone(), s.removed.clone())
             };
-            let found = ingest::files_to_read(&paths, &roots, &profile, &removed, &known);
-            if found.files.is_empty() && self.inner.knows_unread(&paths, &found.unread) {
+            if ingest::files_to_read(&paths, &roots, &profile, &removed, &known).is_empty() {
                 return Ok(self.inner.with_writers(&conn, mark, false, out));
             }
         }
@@ -724,10 +635,8 @@ impl DuckStore {
             .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
             .collect::<StoreResult<Vec<_>>>()?;
         {
-            let conn = self.inner.conn()?;
-            self.inner
-                .change_unread(&conn, |all| all.files.retain(|u| u.reason != debrief_core::workspace::NOT_IMPORTED))?;
             let mut s = write_lock(&self.inner.state);
+            s.unrecognized.retain(|u| u.reason != debrief_core::workspace::NOT_IMPORTED);
             for p in &canonical {
                 if !s.roots.contains(p) {
                     s.roots.push(p.clone());
@@ -739,25 +648,10 @@ impl DuckStore {
     }
 }
 
-/// The problems and notes of the logs, as a table: those that the store keeps, and one for each log of which a line is held back.
-pub(crate) fn notes_sql() -> String {
-    format!(
-        "(SELECT source, kind, count, samples, detail FROM diagnostics UNION ALL SELECT source, '{}', 0, '[]', '{}' FROM tail_offsets WHERE held)",
-        debrief_core::ingest::ProblemKind::LeftOut.id(),
-        debrief_core::ingest::HELD_BACK
-    )
-}
-
 impl Inner {
     /// Begins the files under `paths` at their end: sources with no events, followed from there. What cannot be
     /// followed from the middle is imported in full (and read in full when it changes).
     fn import_at_end(&self, paths: &[PathBuf], progress: &debrief_core::workspace::ImportProgress) -> StoreResult<ImportReport> {
-        let roots = read_lock(&self.state).roots.clone();
-        let conn = self.conn()?;
-        self.noting_unread(&conn, paths, &roots, progress, || self.at_end_noted(paths, progress))
-    }
-
-    fn at_end_noted(&self, paths: &[PathBuf], progress: &debrief_core::workspace::ImportProgress) -> StoreResult<ImportReport> {
         let started = Instant::now();
         let (profile, parser_set, roots, removed) = {
             let s = read_lock(&self.state);
@@ -765,8 +659,8 @@ impl Inner {
         };
         let conn = self.conn()?;
         let mut known: HashSet<String> = followed(&conn)?.iter().map(|f| file_of(&f.path).to_string()).collect();
-        known.extend(self.refused_files());
-        let ingest::ToRead { files, unread } = ingest::files_to_read(paths, &roots, &profile, &removed, &known);
+        known.extend(self.unrecognized().into_iter().map(|u| u.path));
+        let files = ingest::files_to_read(paths, &roots, &profile, &removed, &known);
         let encodings = self.encoding_policy(&conn);
         let env = ImportEnv {
             importers: self.registry().importers(),
@@ -779,13 +673,13 @@ impl Inner {
         let mut report = ImportReport::default();
         let mut rest: Vec<PathBuf> = Vec::new();
         let mut why: HashMap<String, String> = HashMap::new();
-        let mut unrecognized: Vec<UnrecognizedFile> = unread;
+        let mut unrecognized: Vec<UnrecognizedFile> = Vec::new();
         {
             let _writing = self.write_lock.hold();
             let sink = SegmentSink::new(
                 conn.try_clone().map_err(engine)?,
                 &self.dir,
-                self.layout(),
+                self.schema.clone(),
                 1,
                 self.generation.clone(),
                 None,
@@ -800,8 +694,6 @@ impl Inner {
                         reason: debrief_core::workspace::NOT_IMPORTED.into(),
                         crashed: false,
                         limit: None,
-                        unlisted: false,
-                        links: 0,
                     });
                     continue;
                 }
@@ -838,12 +730,6 @@ impl Inner {
             report.notices.extend(self.maintain(&conn, None));
             self.bump_version(&conn)?;
         }
-        // The import below notes what it could not read by itself.
-        self.change_unread(&conn, |all| {
-            let looked_again = |p: &Path| paths.iter().any(|w| p.starts_with(w));
-            ingest::note_unread(&mut all.files, &unrecognized, |u| looked_again(Path::new(&u.path)));
-            all.forget_age(looked_again);
-        })?;
         if !rest.is_empty() {
             let full = self.import(&rest, progress)?;
             for s in &full.sources {
@@ -862,6 +748,11 @@ impl Inner {
             report.bytes += full.bytes;
             report.sources.extend(full.sources);
             unrecognized.extend(full.unrecognized);
+        }
+        {
+            let mut s = write_lock(&self.state);
+            s.unrecognized.extend(unrecognized.iter().cloned());
+            s.unrecognized.sort_by(|a, b| a.name.cmp(&b.name));
         }
         report.unrecognized = unrecognized;
         report.elapsed_ms = started.elapsed().as_millis() as u64;

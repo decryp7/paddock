@@ -1,56 +1,17 @@
-//! The number of an event inside its source (API design 2.2). It is part of the order of all events
+//! What an event's number inside its source means (API design 2.2). The number is part of the order of all events
 //! ([`crate::ports::page::PageKey`]): time, source, this number, event id.
 
-use crate::model::Record;
-use anyhow::{anyhow, Result};
-pub use debrief_plugin_api::importer::OrdinalKind;
+use serde::{Deserialize, Serialize};
 
-/// Gives the events of a file, in the order in which its importer `who` returned them, the numbers that it says they have.
-pub fn number(who: &str, kind: OrdinalKind, records: &mut [Record]) -> Result<()> {
-    for (place, r) in (1..).zip(records) {
-        r.ordinal =
-            match kind {
-                OrdinalKind::Line => None,
-                OrdinalKind::Position => Some(place),
-                OrdinalKind::RecordNumber => Some(r.ordinal.ok_or_else(|| {
-                    anyhow!("the {who} importer says that each event has a record number, and gave none for event {place}")
-                })?),
-            };
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn numbers(kind: OrdinalKind, own: &[Option<u64>]) -> Result<Vec<u64>> {
-        let mut records: Vec<Record> = own
-            .iter()
-            .map(|own| Record {
-                ordinal: *own,
-                ..Record::new(7)
-            })
-            .collect();
-        number("x", kind, &mut records)?;
-        Ok(records.iter().map(Record::number_in_source).collect())
-    }
-
-    #[test]
-    fn each_kind_gives_its_number() {
-        assert_eq!(numbers(OrdinalKind::Line, &[None, Some(3)]).unwrap(), [7, 7]);
-        assert_eq!(numbers(OrdinalKind::Position, &[None, Some(3)]).unwrap(), [1, 2]);
-        let large = u64::from(u32::MAX) + 5;
-        assert_eq!(
-            numbers(OrdinalKind::RecordNumber, &[Some(large), Some(large)]).unwrap(),
-            [large, large],
-            "nothing checks that they differ"
-        );
-    }
-
-    #[test]
-    fn a_missing_record_number_is_not_filled_with_another_one() {
-        let why = numbers(OrdinalKind::RecordNumber, &[Some(4), None]).unwrap_err().to_string();
-        assert!(why.contains("gave none for event 2"), "{why}");
-    }
+/// What orders the events of one source. Each importer says it; there is no default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OrdinalKind {
+    /// The line on which the event begins, counted from 1 (text files).
+    Line,
+    /// A number that the format itself carries, such as the record number of an event log. It may repeat and nothing checks
+    /// it: both events are kept, and the event id decides between them (the user, 12 November 2026).
+    RecordNumber,
+    /// The place of the record in the file, counted by the reader (a CSV row, a video frame).
+    Position,
 }

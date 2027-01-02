@@ -263,10 +263,6 @@ the shell asks for it with an empty `append_tail`. Files that cannot be read fro
 are read again in full as a new source; a deleted file keeps its events unless `deleted_files = "drop"`. Annotators re-run
 after a refresh, from a cursor and throttled. Clock offsets (`Skew`) are applied to the stored events, so every view follows them.
 
-The store keeps the files that it could not read, with the reason, in `unread_files`, and only `src/unread.rs` changes that list. An import
-writes there first what it is about to read, and only its end takes that away. So a worker that was started again still knows what it
-does not know.
-
 `debrief_core::live::LiveSession` (one per window) evaluates alert rules, silence and the anomaly detectors over `Query`/`Analysis`
 after each refresh, keeps cooldowns and mutes, and builds the per-file status with lines per second. The shell
 (`app/src-tauri/src/live.rs`) adapts `notify` to the engine's `WatcherFactory` (`workspace/tail/` holds the watching, rolling-file

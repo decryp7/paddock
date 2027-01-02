@@ -47,14 +47,14 @@ fn parallel_and_sequential_discovery_list_the_same_files_in_the_same_order() {
     let p = profile();
     let roots = vec![d.0.clone()];
     let none = HashSet::new();
-    let run = |threads| discover(&roots, &roots, &p, &none, &none_known(), &ImportProgress::default(), threads).files;
+    let run = |threads| discover(&roots, &p, &none, &none_known(), &ImportProgress::default(), threads);
     let one = run(1);
     assert_eq!(one.len(), 3_000, "the excluded files are not listed");
     assert!(one.windows(2).all(|w| w[0] < w[1]), "sorted, no duplicates");
     for threads in [2, 8, 16] {
         assert_eq!(run(threads), one, "{threads} walkers");
     }
-    let named = find_files(&roots, &roots, &p, &none, &none_known(), &ImportProgress::default(), 8).files;
+    let named = find_files(&roots, &roots, &p, &none, &none_known(), &ImportProgress::default(), 8);
     assert_eq!(named.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>(), one);
     assert!(named[0].1.starts_with("a0/"), "names are relative to the folder: {}", named[0].1);
 }
@@ -83,7 +83,7 @@ fn the_first_progress_is_finding_and_the_found_count_only_grows() {
     let started = Instant::now();
     let mut counts: Vec<(Duration, usize, u64)> = Vec::new();
     let found = std::thread::scope(|s| {
-        let walk = s.spawn(|| discover(&roots, &roots, &p, &HashSet::new(), &none_known(), &progress, 8));
+        let walk = s.spawn(|| discover(&roots, &p, &HashSet::new(), &none_known(), &progress, 8));
         while !walk.is_finished() {
             let snap = progress.snapshot();
             assert_eq!(snap.phase, ImportPhase::Finding);
@@ -92,7 +92,7 @@ fn the_first_progress_is_finding_and_the_found_count_only_grows() {
         }
         walk.join().unwrap()
     });
-    assert_eq!((found.files.len(), found.unread.len()), (FILES, 0));
+    assert_eq!(found.len(), FILES);
     let last = progress.snapshot();
     assert_eq!((last.done, last.bytes_total), (FILES, FILES as u64 * 27));
     assert!(counts.windows(2).all(|w| w[0].1 <= w[1].1 && w[0].2 <= w[1].2), "counts went down");
@@ -115,31 +115,18 @@ fn cancelling_while_finding_stops_the_walk_at_the_next_file() {
     let progress = ImportProgress::default();
     let _run = progress.begin();
     progress.cancel();
-    assert_eq!(
-        discover(&roots, &roots, &p, &HashSet::new(), &none_known(), &progress, 8),
-        Default::default()
-    );
+    assert!(discover(&roots, &p, &HashSet::new(), &none_known(), &progress, 8).is_empty());
     // Cancelled at the third file: no other one comes, however far the walkers are ahead.
     let progress = ImportProgress::default();
     let _run = progress.begin();
     let mut found = 0;
-    discover_stream(
-        &roots,
-        &roots,
-        &p,
-        &HashSet::new(),
-        &none_known(),
-        &progress,
-        2,
-        &|_| 1,
-        &mut |_| {
-            found += 1;
-            if found == 3 {
-                progress.cancel();
-            }
-            true
-        },
-    );
+    discover_stream(&roots, &p, &HashSet::new(), &none_known(), &progress, 2, &|_| 1, &mut |_| {
+        found += 1;
+        if found == 3 {
+            progress.cancel();
+        }
+        true
+    });
     assert_eq!(found, 3);
 }
 

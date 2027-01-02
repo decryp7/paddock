@@ -10,20 +10,16 @@
 //!   globally ([`UserFact::global`]; the caller stores global facts in one file and passes them to
 //!   [`NameBook::adopt_global`]).
 //!
-//! The book is a versioned JSON file ([`VersionedFile`]): a missing one gives an empty book, a damaged one is kept beside the new one, and
-//! one that can't be read or that a newer Debrief wrote is not written over.
+//! The book is a versioned JSON file; a missing or corrupt file falls back to an empty book.
 
 use super::group::{NameGroup, Spelling};
 use crate::catalogue::Scope;
-use paddock_env::VersionedFile;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// File format version.
 pub const BOOK_VERSION: u32 = 1;
-/// Largest book read: it holds the names of a whole workspace.
-const MAX_BOOK_BYTES: u64 = 64 << 20;
 /// Most user facts kept.
 pub const MAX_FACTS: usize = 10_000;
 /// Longest user-written term or name (characters).
@@ -70,7 +66,6 @@ pub struct UserFact {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NameBook {
-    #[serde(default = "book_version")]
     pub version: u32,
     base: Vec<NameGroup>,
     ai: BTreeMap<String, AiEntry>,
@@ -95,10 +90,6 @@ pub struct Prepared {
     pub joined: String,
     /// Each spelling squashed to letters and digits.
     pub spellings: Vec<String>,
-}
-
-fn book_version() -> u32 {
-    BOOK_VERSION
 }
 
 impl Default for NameBook {
@@ -382,17 +373,34 @@ impl NameBook {
 
     // Files --------------------------------------------------------------------------------------------------------
 
-    /// The file of a book. One object reads and saves it, so that it knows what it could not read.
-    pub fn file(path: &Path) -> VersionedFile<NameBook> {
-        VersionedFile::new(path, BOOK_VERSION).max_bytes(MAX_BOOK_BYTES)
+    /// Reads a book; a missing, unreadable or newer-version file gives an empty book and, when the file exists, a note.
+    pub fn load(path: &Path) -> (NameBook, Option<String>) {
+        let Ok(bytes) = std::fs::read(path) else {
+            return (NameBook::default(), None);
+        };
+        match serde_json::from_slice::<NameBook>(&bytes) {
+            Ok(mut b) if b.version == BOOK_VERSION => {
+                b.refresh();
+                (b, None)
+            }
+            Ok(_) => (
+                NameBook::default(),
+                Some("the name book was written by another version; starting empty".into()),
+            ),
+            Err(e) => (
+                NameBook::default(),
+                Some(format!("the name book is unreadable ({e}); starting empty")),
+            ),
+        }
     }
 
-    /// Reads a book; one that can't be used gives an empty book and a note.
-    pub fn load(file: &VersionedFile<NameBook>) -> (NameBook, Option<String>) {
-        let loaded = file.load();
-        let mut book = loaded.value;
-        book.refresh();
-        (book, loaded.problem.map(|p| format!("the name book: {p}")))
+    /// Writes the book atomically.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        Ok(paddock_env::write_atomic(
+            path,
+            &serde_json::to_vec(self).map_err(std::io::Error::other)?,
+            false,
+        )?)
     }
 
     /// The scope of `group` and whether it can have AI aliases (entities of any kind, not field values).
@@ -569,24 +577,28 @@ mod tests {
         let dir = dir_scratch.path().join(format!("debrief-names-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("book.json");
-        let file = NameBook::file(&p);
-        let (empty, note) = NameBook::load(&file);
+        let (empty, note) = NameBook::load(&p);
         assert!(empty.groups().is_empty() && note.is_none());
         let mut b = book();
         b.accept("gfx", A, false).unwrap();
-        file.save(&b).unwrap();
-        let (back, note) = NameBook::load(&file);
+        b.save(&p).unwrap();
+        let (back, note) = NameBook::load(&p);
         assert!(note.is_none());
         assert_eq!(back.groups().len(), 2);
         assert_eq!(back.facts().len(), 1);
         std::fs::write(&p, b"{not json").unwrap();
-        let (bad, note) = NameBook::load(&file);
-        assert!(bad.groups().is_empty() && note.unwrap().contains("could not be read"));
-        let newer = serde_json::json!({ "version": 99, "facts": "of a newer one" }).to_string();
-        std::fs::write(&p, &newer).unwrap();
-        assert!(NameBook::load(&file).1.unwrap().contains("newer version"));
-        assert!(file.save(&b).is_err());
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), newer);
+        let (bad, note) = NameBook::load(&p);
+        assert!(bad.groups().is_empty() && note.unwrap().contains("unreadable"));
+        std::fs::write(
+            &p,
+            serde_json::to_vec(&NameBook {
+                version: 99,
+                ..NameBook::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(NameBook::load(&p).1.unwrap().contains("another version"));
         std::fs::remove_dir_all(&dir).ok();
         assert!(NameBook::wants_ai(&g("a", &[("a", 1)])));
     }

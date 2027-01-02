@@ -10,18 +10,12 @@
 //!
 //! Several opened roots stream one after another when none contains another (every file of one root then sorts
 //! before every file of the next); roots inside one another are merged and sorted before they are emitted.
-//!
-//! What can't be listed or looked at is emitted too, as [`Unread`] with the reason: nobody knows what it holds, so it
-//! must not look like a folder without files.
 
-use super::links::is_link;
-use crate::api::UnrecognizedFile;
 use crate::profile::CompiledProfile;
 use crate::workspace::ImportProgress;
 use rayon::prelude::*;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
-use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -37,101 +31,15 @@ const PROBE_PARALLEL: usize = 64;
 
 /// A file the walk found, with what the import needs to number its sources before reading it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FoundFile {
+pub struct Found {
     pub path: PathBuf,
     pub size: u64,
     /// Sources the file can become (see the probe given to [`discover_stream`]).
     pub slots: u32,
 }
 
-/// What the walk could not look into: a folder (or the rest of it), or an entry of which nobody can say what it is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unread {
-    pub path: PathBuf,
-    /// A sentence for the user.
-    pub reason: String,
-    /// See [`UnrecognizedFile::links`].
-    pub links: usize,
-}
-
-impl Unread {
-    /// It as one of the files that were not read, with its display name for the opened `roots`.
-    pub fn into_file(self, roots: &[PathBuf]) -> UnrecognizedFile {
-        UnrecognizedFile {
-            name: crate::workspace::display_name(&self.path, roots),
-            path: self.path.to_string_lossy().into_owned(),
-            reason: self.reason,
-            crashed: false,
-            limit: None,
-            unlisted: true,
-            links: self.links,
-        }
-    }
-}
-
-/// What the walk emits, in the sorted order of the paths.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Found {
-    File(FoundFile),
-    Unread(Unread),
-}
-
-impl Found {
-    fn path(&self) -> &Path {
-        match self {
-            Found::File(f) => &f.path,
-            Found::Unread(u) => &u.path,
-        }
-    }
-}
-
-/// The files of some paths, and what could not be looked into while they were searched.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Listing {
-    pub files: Vec<PathBuf>,
-    pub unread: Vec<Unread>,
-}
-
-/// The entries of `dir`, and why there may be more of them. What came before an error is kept. A folder that is gone holds
-/// nothing, and what is no folder has no entries: both are an answer, not an error.
-pub(crate) fn list_folder(dir: &Path) -> (Vec<std::fs::DirEntry>, Option<Unread>) {
-    let mut unread = None;
-    let entries = paddock_env::list_folder(dir, |why| {
-        unread = (!is_gone(&why)).then(|| Unread {
-            path: dir.to_path_buf(),
-            reason: format!("the folder can't be listed in full, so there may be logs in it that were not read: {why}"),
-            links: 0,
-        });
-    });
-    (entries, unread)
-}
-
-/// Whether the error says that nothing stands at the path. Any other one says nothing about that.
-pub fn is_gone(error: &std::io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
-}
-
-/// Whether the file can be read now: its first byte is.
-pub fn can_be_read(file: &Path) -> std::io::Result<()> {
-    std::fs::File::open(file)?.read(&mut [0]).map(|_| ())
-}
-
-/// The note for a followed file that can't be read at the moment.
-pub fn unread_since(file: &Path, name: String, error: &std::io::Error) -> UnrecognizedFile {
-    let reason = format!("the file can't be read at the moment, so nobody knows what was written to it since: {error}");
-    UnrecognizedFile {
-        name,
-        ..Unread {
-            path: file.to_path_buf(),
-            reason,
-            links: 0,
-        }
-        .into_file(&[])
-    }
-}
-
 enum Entry {
-    Found(Found),
+    File(Found),
     Dir(PathBuf),
 }
 
@@ -169,10 +77,6 @@ impl Slot {
 
 struct Walk<'a> {
     root: &'a Path,
-    /// The opened folders, which say whether the target of a link is read anyway.
-    roots: &'a [PathBuf],
-    /// The links to tell of, as they were found.
-    links: Mutex<Vec<Unread>>,
     profile: &'a CompiledProfile,
     removed: &'a HashSet<PathBuf>,
     known: &'a HashSet<String>,
@@ -183,14 +87,13 @@ struct Walk<'a> {
 type Emit<'e> = &'e mut (dyn FnMut(Found) -> bool + Send);
 
 impl<'a> Walk<'a> {
-    /// What could not be looked into, then the entries of `dir` that the profile selects, sorted by name (files probed on the
-    /// calling walker). A Cancel ends it between two
+    /// The entries of `dir` that the profile selects, sorted by name (files probed on the calling walker). A Cancel ends it between two
     /// entries, however many there are; what it gives then is not used.
     fn list(&self, dir: &Path) -> Vec<Entry> {
-        let (entries, unread) = list_folder(dir);
+        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
         let mut named: Vec<(OsString, Entry)> = Vec::new();
         let mut files: Vec<(OsString, PathBuf, u64)> = Vec::new();
-        for entry in entries {
+        for entry in entries.flatten() {
             if self.progress.is_cancelled() {
                 return Vec::new();
             }
@@ -200,17 +103,9 @@ impl<'a> Walk<'a> {
                 continue;
             }
             match entry.file_type() {
-                Ok(t) if t.is_symlink() => {
-                    let link = super::links::unread_link(&p, rel, self.roots, self.profile);
-                    self.links.lock().unwrap_or_else(|p| p.into_inner()).extend(link);
-                }
                 Ok(t) if t.is_dir() => named.push((entry.file_name(), Entry::Dir(p))),
                 Ok(t) if t.is_file() && self.profile.include.is_match(rel) && !self.known.contains(p.to_string_lossy().as_ref()) => {
                     files.push((entry.file_name(), p, entry.metadata().map_or(0, |m| m.len())));
-                }
-                Err(e) if e.kind() != ErrorKind::NotFound => {
-                    let reason = format!("nobody can say whether this is a log or a folder with logs: {e}");
-                    named.push((entry.file_name(), Entry::Found(Found::Unread(Unread { path: p, reason, links: 0 }))));
                 }
                 _ => {}
             }
@@ -218,7 +113,7 @@ impl<'a> Walk<'a> {
         let probe = |(name, path, size): (OsString, PathBuf, u64)| {
             (!self.progress.is_cancelled()).then(|| {
                 let slots = (self.probe)(&path);
-                (name, Entry::Found(Found::File(FoundFile { path, size, slots })))
+                (name, Entry::File(Found { path, size, slots }))
             })
         };
         if files.len() > PROBE_PARALLEL {
@@ -227,8 +122,7 @@ impl<'a> Walk<'a> {
             named.extend(files.into_iter().filter_map(probe));
         }
         named.sort_by(|a, b| a.0.cmp(&b.0));
-        let unread = unread.map(|u| Entry::Found(Found::Unread(u)));
-        unread.into_iter().chain(named.into_iter().map(|(_, e)| e)).collect()
+        named.into_iter().map(|(_, e)| e).collect()
     }
 
     fn spawn_list<'s>(&'s self, scope: &rayon::Scope<'s>, dir: PathBuf) -> Arc<Slot> {
@@ -266,7 +160,7 @@ impl<'a> Walk<'a> {
                 return false;
             }
             match entry {
-                Entry::Found(f) => {
+                Entry::File(f) => {
                     if !emit(f) {
                         return false;
                     }
@@ -293,13 +187,12 @@ fn nested(roots: &[PathBuf]) -> bool {
 }
 
 /// Streams the files under `paths` (a file counts itself) that the profile's include/exclude globs select (relative
-/// to the folder), minus `removed` and `known` ones, to `emit` (links are not followed: the opened `roots` say which of them are told) in sorted order and without duplicates, while `threads`
+/// to the folder), minus `removed` and `known` ones, to `emit` in sorted order and without duplicates, while `threads`
 /// walkers list folders ahead of it. `probe` tells how many sources a file can become (run on the walkers). `emit`
 /// returns `false` to stop; a cancel in `progress` stops the walk at the next entry.
 #[allow(clippy::too_many_arguments)] // the walk's inputs, as for `discover`, plus the probe and the sink
 pub fn discover_stream(
     paths: &[PathBuf],
-    roots: &[PathBuf],
     profile: &CompiledProfile,
     removed: &HashSet<PathBuf>,
     known: &HashSet<String>,
@@ -308,20 +201,20 @@ pub fn discover_stream(
     probe: &(dyn Fn(&Path) -> u32 + Sync),
     emit: Emit<'_>,
 ) {
-    let mut paths: Vec<PathBuf> = paths.to_vec();
-    paths.sort();
-    paths.dedup();
-    if nested(&paths) {
+    let mut roots: Vec<PathBuf> = paths.to_vec();
+    roots.sort();
+    roots.dedup();
+    if nested(&roots) {
         // Files of one root sort among those of another: gather, sort, then emit.
         let mut all: Vec<Found> = Vec::new();
-        for path in &paths {
-            stream_root(path, roots, profile, removed, known, progress, threads, probe, &mut |f| {
+        for root in &roots {
+            stream_root(root, profile, removed, known, progress, threads, probe, &mut |f| {
                 all.push(f);
                 true
             });
         }
-        all.sort_by(|a, b| a.path().cmp(b.path()));
-        all.dedup_by(|a, b| a.path() == b.path());
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        all.dedup_by(|a, b| a.path == b.path);
         for f in all {
             if progress.is_cancelled() || !emit(f) {
                 return;
@@ -329,9 +222,9 @@ pub fn discover_stream(
         }
         return;
     }
-    for path in &paths {
+    for root in &roots {
         let mut go = true;
-        stream_root(path, roots, profile, removed, known, progress, threads, probe, &mut |f| {
+        stream_root(root, profile, removed, known, progress, threads, probe, &mut |f| {
             go = emit(f);
             go
         });
@@ -344,7 +237,6 @@ pub fn discover_stream(
 #[allow(clippy::too_many_arguments)]
 fn stream_root(
     root: &Path,
-    roots: &[PathBuf],
     profile: &CompiledProfile,
     removed: &HashSet<PathBuf>,
     known: &HashSet<String>,
@@ -353,31 +245,19 @@ fn stream_root(
     probe: &(dyn Fn(&Path) -> u32 + Sync),
     emit: Emit<'_>,
 ) {
-    // Named by a change, not opened: what was opened is a path without links.
-    if let Some(opened) = roots.iter().find(|r| root != *r && root.starts_with(r)).filter(|_| is_link(root)) {
-        let rel = root.strip_prefix(opened).unwrap_or(root);
-        if !profile.exclude.is_match(rel) && !removed.contains(root) {
-            if let Some(link) = super::links::unread_link(root, rel, roots, profile) {
-                emit(Found::Unread(link));
-            }
-        }
-        return;
-    }
     if root.is_file() {
         if !known.contains(root.to_string_lossy().as_ref()) {
             let size = std::fs::metadata(root).map_or(0, |m| m.len());
-            emit(Found::File(FoundFile {
+            emit(Found {
                 path: root.to_path_buf(),
                 size,
                 slots: probe(root),
-            }));
+            });
         }
         return;
     }
     let walk = Walk {
         root,
-        roots,
-        links: Mutex::default(),
         profile,
         removed,
         known,
@@ -392,12 +272,7 @@ fn stream_root(
     let run = |emit: Emit<'_>| {
         rayon::scope(|s| {
             let first = walk.spawn_list(s, root.to_path_buf());
-            if walk.visit(s, &first, emit) {
-                let mut links = std::mem::take(&mut *walk.links.lock().unwrap_or_else(|p| p.into_inner()));
-                links.sort_by(|a, b| a.path.cmp(&b.path));
-                // The first `false` ends it.
-                super::links::told(links, root).into_iter().all(|l| emit(Found::Unread(l)));
-            }
+            walk.visit(s, &first, emit);
         })
     };
     match pool {
@@ -414,23 +289,15 @@ fn stream_root(
 /// walking on `threads` walkers; after a cancel the list holds what was found until then.
 pub fn discover(
     paths: &[PathBuf],
-    roots: &[PathBuf],
     profile: &CompiledProfile,
     removed: &HashSet<PathBuf>,
     known: &HashSet<String>,
     progress: &ImportProgress,
     threads: usize,
-) -> Listing {
-    let mut all = Listing::default();
+) -> Vec<PathBuf> {
+    let mut all = Vec::new();
     let (mut files, mut bytes) = (0usize, 0u64);
-    discover_stream(paths, roots, profile, removed, known, progress, threads, &|_| 1, &mut |found| {
-        let f = match found {
-            Found::File(f) => f,
-            Found::Unread(u) => {
-                all.unread.push(u);
-                return true;
-            }
-        };
+    discover_stream(paths, profile, removed, known, progress, threads, &|_| 1, &mut |f| {
         files += 1;
         bytes += f.size;
         if files >= FLUSH_EVERY {
@@ -440,11 +307,11 @@ pub fn discover(
                 f.path.parent().unwrap_or(&f.path),
             );
         }
-        all.files.push(f.path);
+        all.push(f.path);
         true
     });
     if files > 0 {
-        progress.found(files, bytes, all.files.last().and_then(|p| p.parent()).unwrap_or(Path::new("")));
+        progress.found(files, bytes, all.last().and_then(|p| p.parent()).unwrap_or(Path::new("")));
     }
     all
 }
@@ -465,42 +332,20 @@ mod tests {
         dir
     }
 
-    fn all(paths: &[PathBuf]) -> Listing {
+    fn all(paths: &[PathBuf]) -> Vec<PathBuf> {
         let p = CompiledProfile::compile(Profile::default_profile()).unwrap();
-        discover(paths, paths, &p, &HashSet::new(), &HashSet::new(), &ImportProgress::default(), 2)
+        discover(paths, &p, &HashSet::new(), &HashSet::new(), &ImportProgress::default(), 2)
     }
 
     #[test]
     fn a_root_inside_another_is_merged_sorted_and_listed_once() {
         let dir = tree();
-        let found = all(&[dir.join("sub"), dir.clone()]).files;
+        let found = all(&[dir.join("sub"), dir.clone()]);
         let want: Vec<PathBuf> = ["a.log", "sub/b.log", "sub/deep/c.log", "z.log"]
             .iter()
             .map(|f| dir.join(f))
             .collect();
         assert_eq!(found, want);
-    }
-
-    /// A name that no system takes stands for a folder without rights: an administrator may list those.
-    #[cfg(unix)]
-    #[test]
-    fn a_folder_that_cannot_be_listed_is_no_empty_folder() {
-        let dir = tree();
-        let refused = dir.join("x".repeat(300));
-        let found = all(&[refused.clone(), dir.join("sub")]);
-        assert_eq!(
-            found.files,
-            [dir.join("sub/b.log"), dir.join("sub/deep/c.log")],
-            "the others are read"
-        );
-        let [unread] = &found.unread[..] else { panic!("{found:?}") };
-        assert_eq!(unread.path, refused);
-        assert!(unread.reason.starts_with("the folder can't be listed"), "{}", unread.reason);
-        // Also when one path lies inside the other.
-        let found = all(&[dir.clone(), refused]);
-        assert_eq!((found.files.len(), found.unread.len()), (4, 1), "{found:?}");
-        // What is gone holds nothing.
-        assert_eq!(all(&[dir.join("gone")]), Listing::default());
     }
 
     #[test]
@@ -510,7 +355,6 @@ mod tests {
         let mut got = Vec::new();
         discover_stream(
             &[dir.join("sub"), dir.clone()],
-            std::slice::from_ref(&dir),
             &p,
             &HashSet::new(),
             &HashSet::new(),
@@ -518,7 +362,7 @@ mod tests {
             2,
             &|_| 1,
             &mut |f| {
-                got.push(f.path().to_path_buf());
+                got.push(f.path);
                 false
             },
         );
@@ -531,16 +375,8 @@ mod tests {
         let progress = ImportProgress::default();
         progress.cancel();
         let p = CompiledProfile::compile(Profile::default_profile()).unwrap();
-        let found = discover(
-            &[dir.join("sub"), dir.clone()],
-            &[dir],
-            &p,
-            &HashSet::new(),
-            &HashSet::new(),
-            &progress,
-            2,
-        );
-        assert_eq!(found, Listing::default());
+        let found = discover(&[dir.join("sub"), dir], &p, &HashSet::new(), &HashSet::new(), &progress, 2);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     /// Both while the entries are read and while the files are looked into.
@@ -551,8 +387,6 @@ mod tests {
         let (progress, looked_into) = (ImportProgress::default(), std::sync::atomic::AtomicUsize::new(0));
         let walk = Walk {
             root: &dir,
-            roots: std::slice::from_ref(&dir),
-            links: Mutex::default(),
             profile: &p,
             removed: &HashSet::new(),
             known: &HashSet::new(),
@@ -582,7 +416,6 @@ mod tests {
         let mut got = Vec::new();
         discover_stream(
             std::slice::from_ref(&dir),
-            std::slice::from_ref(&dir),
             &p,
             &HashSet::new(),
             &HashSet::new(),
@@ -590,7 +423,7 @@ mod tests {
             2,
             &|_| 1,
             &mut |f| {
-                got.push(f.path().to_path_buf());
+                got.push(f.path);
                 false
             },
         );

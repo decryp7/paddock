@@ -190,7 +190,7 @@ pub fn analyse(i: &Ingest, on: &mut dyn FnMut(Stage, f64)) -> Result<VideoRecord
     let selection = select(candidates, options);
     cancelled(i.cancel)?;
     let manual: Vec<FrameRecord> = earlier.iter().flat_map(|r| r.frames.iter().filter(|f| f.manual).cloned()).collect();
-    let others = i.folder.frames_besides(&key)?;
+    let others = i.folder.frames_besides(&key);
     if others + selection.kept.len() > MAX_PROJECT_FRAMES {
         return Err(VideoError::Limit(format!(
             "a project keeps at most {MAX_PROJECT_FRAMES} video frames and the other videos keep {others}: keep fewer frames of this one or remove a video"
@@ -286,7 +286,7 @@ pub fn add_frame(i: &Ingest, record: &mut VideoRecord, ms: u64) -> Result<usize>
             "a video keeps at most {MAX_CAP} frames: remove one first"
         )));
     }
-    if i.folder.frames_besides(&record.key)? + record.frames.len() >= MAX_PROJECT_FRAMES {
+    if i.folder.frames_besides(&record.key) + record.frames.len() >= MAX_PROJECT_FRAMES {
         return Err(VideoError::Limit(format!(
             "a project keeps at most {MAX_PROJECT_FRAMES} video frames: remove one first"
         )));

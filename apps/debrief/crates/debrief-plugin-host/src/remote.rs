@@ -28,7 +28,7 @@ use debrief_ipc::peer::code;
 use debrief_ipc::{IpcError, Json};
 use debrief_plugin_api::annotate as api_annotate;
 use debrief_plugin_api::importer::path_tail;
-use debrief_plugin_api::manifest::{ConfigParserCap, ImporterCap, OrdinalKind, Permission};
+use debrief_plugin_api::manifest::{ConfigParserCap, ImporterCap, Permission};
 use debrief_plugin_api::problems::Problems;
 use debrief_plugin_api::protocol::*;
 use std::sync::Arc;
@@ -254,10 +254,6 @@ impl Importer for RemoteImporter {
         }
     }
 
-    fn ordinal(&self) -> OrdinalKind {
-        self.cap.ordinal
-    }
-
     fn multiline(&self) -> bool {
         self.cap.multiline
     }
@@ -275,10 +271,6 @@ struct RemoteBinaryImporter {
 impl BinaryImporter for RemoteBinaryImporter {
     fn id(&self) -> &str {
         &self.cap.id
-    }
-
-    fn ordinal(&self) -> OrdinalKind {
-        self.cap.ordinal
     }
 
     fn identity_fields(&self) -> Vec<String> {

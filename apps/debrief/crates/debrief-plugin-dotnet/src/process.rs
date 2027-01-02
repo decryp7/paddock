@@ -80,19 +80,16 @@ pub fn pid_of_port(name: &str) -> Option<u32> {
     pid.parse().ok().filter(|&p| p > 0)
 }
 
-/// Every .NET process. What cannot be inspected is skipped.
-///
-/// # Errors
-/// The folder where the processes show themselves can't be listed in full.
-pub fn list() -> std::io::Result<Vec<ProcessInfo>> {
-    let mut out = sys::list()?;
+/// Every .NET process (never fails: what cannot be inspected is skipped).
+pub fn list() -> Vec<ProcessInfo> {
+    let mut out = sys::list();
     out.sort_by(|a, b| {
         a.name
             .to_ascii_lowercase()
             .cmp(&b.name.to_ascii_lowercase())
             .then(a.pid.cmp(&b.pid))
     });
-    Ok(out)
+    out
 }
 
 /// One process, when it runs .NET.
@@ -267,15 +264,15 @@ mod sys {
         Some(info)
     }
 
-    pub(super) fn list() -> std::io::Result<Vec<ProcessInfo>> {
+    pub(super) fn list() -> Vec<ProcessInfo> {
         let pipes = diagnostic_pipes();
         let elevated = elevated();
         let me = std::process::id();
-        let found = processes()
+        processes()
             .into_iter()
             .filter(|(pid, _)| *pid > 4 && *pid != me)
-            .filter_map(|(pid, name)| describe(pid, name, &pipes, elevated));
-        Ok(found.collect())
+            .filter_map(|(pid, name)| describe(pid, name, &pipes, elevated))
+            .collect()
     }
 
     pub(super) fn info(pid: u32) -> Option<ProcessInfo> {
@@ -312,18 +309,18 @@ mod sys {
     use crate::eventpipe;
     use std::time::Duration;
 
-    pub(super) fn list() -> std::io::Result<Vec<ProcessInfo>> {
-        list_in(&eventpipe::runtime_ipc_dir())
-    }
-
-    pub(super) fn list_in(dir: &std::path::Path) -> std::io::Result<Vec<ProcessInfo>> {
-        let mut pids: Vec<u32> = paddock_env::list_whole_folder(dir)?
-            .into_iter()
+    pub(super) fn list() -> Vec<ProcessInfo> {
+        let Ok(entries) = std::fs::read_dir(eventpipe::runtime_ipc_dir()) else {
+            return Vec::new();
+        };
+        let mut pids: Vec<u32> = entries
+            .flatten()
+            .take(100_000)
             .filter_map(|e| pid_of_port(&e.file_name().to_string_lossy()))
             .collect();
         pids.sort_unstable();
         pids.dedup();
-        Ok(pids.into_iter().filter(|&p| p != std::process::id()).filter_map(info).collect())
+        pids.into_iter().filter(|&p| p != std::process::id()).filter_map(info).collect()
     }
 
     pub(super) fn info(pid: u32) -> Option<ProcessInfo> {
@@ -356,17 +353,6 @@ pub(crate) use sys::{elevated, threads};
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A file stands where the folder should be: no system lists it.
-    #[cfg(not(windows))]
-    #[test]
-    fn processes_that_cannot_be_listed_are_no_empty_list() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(sys::list_in(dir.path()).unwrap().is_empty());
-        let file = dir.path().join("no-folder");
-        std::fs::write(&file, "").unwrap();
-        assert!(sys::list_in(&file).is_err());
-    }
 
     #[test]
     fn classifies_runtime_modules() {

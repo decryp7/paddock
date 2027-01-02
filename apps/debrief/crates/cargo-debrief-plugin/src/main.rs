@@ -108,9 +108,8 @@ fn test(mut args: Vec<String>) -> Result<()> {
     let meta = PluginMeta::read(&manifest)?;
     let exe = build_program(&manifest, &meta, false, None)?;
     let project = manifest.parent().map(Path::to_path_buf).unwrap_or_default();
-    let samples = samples(&project)?;
     let plugin = debrief_plugin_test::PluginUnderTest::launch(&exe)?;
-    let report = plugin.conformance_with(&samples);
+    let report = plugin.conformance_with(&samples(&project));
     print!("{report}");
     drop(plugin);
     if !report.passed() {

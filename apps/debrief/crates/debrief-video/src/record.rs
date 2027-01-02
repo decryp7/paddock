@@ -220,8 +220,6 @@ pub struct Listed {
     pub videos: Vec<VideoRecord>,
     /// Folders whose record could not be used, with why (shown as a warning).
     pub skipped: Vec<(String, String)>,
-    /// Why there may be more videos: their folder could not be listed in full.
-    pub unread: Option<String>,
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -251,12 +249,8 @@ impl VideoFolder {
     /// Every readable record, by name; damaged ones are listed in `skipped`.
     pub fn list(&self) -> Listed {
         let mut out = Listed::default();
-        let entries = paddock_env::list_folder(&self.root, |why| {
-            out.unread = Some(format!(
-                "the folder of the videos can't be listed in full, so some may be missing: {why}"
-            ));
-        });
-        for e in entries {
+        let Ok(entries) = std::fs::read_dir(&self.root) else { return out };
+        for e in entries.flatten() {
             let key = e.file_name().to_string_lossy().into_owned();
             if !is_key(&key) || !e.path().is_dir() {
                 continue;
@@ -288,15 +282,8 @@ impl VideoFolder {
     }
 
     /// Frames the other videos of the project keep.
-    ///
-    /// # Errors
-    /// It is not known, because a video may not be seen.
-    pub fn frames_besides(&self, key: &str) -> Result<usize> {
-        let listed = self.list();
-        if let Some(why) = listed.unread {
-            return Err(VideoError::Io(why));
-        }
-        Ok(listed.videos.iter().filter(|v| v.key != key).map(|v| v.frames.len()).sum())
+    pub fn frames_besides(&self, key: &str) -> usize {
+        self.list().videos.iter().filter(|v| v.key != key).map(|v| v.frames.len()).sum()
     }
 
     /// Saves `r` (record and frames source); refuses more than [`MAX_PROJECT_FRAMES`] frames in the project.
@@ -307,7 +294,7 @@ impl VideoFolder {
         if key_of(&r.sha256) != r.key {
             return Err(VideoError::Invalid("the video record does not match its video".into()));
         }
-        let others = self.frames_besides(&r.key)?;
+        let others = self.frames_besides(&r.key);
         if others + r.frames.len() > MAX_PROJECT_FRAMES {
             return Err(VideoError::Limit(format!(
                 "a project keeps at most {MAX_PROJECT_FRAMES} video frames and the other videos keep {others}: keep fewer frames or remove a video"
@@ -316,23 +303,24 @@ impl VideoFolder {
         std::fs::create_dir_all(dir.join(FRAMES_DIR))?;
         let json = serde_json::to_vec_pretty(r).map_err(|e| VideoError::Io(e.to_string()))?;
         write_atomic(&dir.join(RECORD_FILE), &json)?;
-        let left_over = |why: std::io::Error| {
-            log::warn!("The folder of a video can't be listed in full, so old files of it may stay: {why}");
-        };
         // A renamed source (another name) leaves no old frames file behind.
         let source = dir.join(r.source_file_name());
-        for e in paddock_env::list_folder(&dir, left_over) {
-            let p = e.path();
-            if p.extension().is_some_and(|x| x == FRAMES_EXTENSION) && p != source {
-                let _ = paddock_env::remove_file(p);
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == FRAMES_EXTENSION) && p != source {
+                    let _ = paddock_env::remove_file(p);
+                }
             }
         }
         write_atomic(&source, r.frames_text()?.as_bytes())?;
         // Frame images no record names any more.
-        for e in paddock_env::list_folder(&dir.join(FRAMES_DIR), left_over) {
-            let rel = format!("{FRAMES_DIR}/{}", e.file_name().to_string_lossy());
-            if !r.frames.iter().any(|f| f.image == rel) {
-                let _ = paddock_env::remove_file(e.path());
+        if let Ok(entries) = std::fs::read_dir(dir.join(FRAMES_DIR)) {
+            for e in entries.flatten() {
+                let rel = format!("{FRAMES_DIR}/{}", e.file_name().to_string_lossy());
+                if !r.frames.iter().any(|f| f.image == rel) {
+                    let _ = paddock_env::remove_file(e.path());
+                }
             }
         }
         Ok(source)
@@ -426,18 +414,6 @@ pub(crate) mod tests {
         r
     }
 
-    /// A file stands where the folder of the videos should be: no system lists it. How many frames there are is then not known.
-    #[test]
-    fn videos_that_cannot_be_listed_are_no_empty_project() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = VideoFolder::of_project(dir.path());
-        std::fs::create_dir_all(folder.root().parent().unwrap()).unwrap();
-        std::fs::write(folder.root(), "no folder").unwrap();
-        assert!(folder.list().unread.unwrap().contains("some may be missing"));
-        let why = folder.frames_besides("any").unwrap_err().to_string();
-        assert!(why.contains("some may be missing"), "{why}");
-    }
-
     #[test]
     fn records_round_trip_and_feed_the_frames_source() {
         let dir = tempfile::tempdir().unwrap();
@@ -505,8 +481,7 @@ pub(crate) mod tests {
         assert!(listed.skipped.iter().any(|(_, why)| why.contains("version 2")));
         assert!(listed.skipped.iter().any(|(_, why)| why.contains("another video")));
         assert!(listed.skipped.iter().any(|(_, why)| why.contains("outside")));
-        let none = VideoFolder::of_project(&dir.path().join("none")).list();
-        assert!(none.videos.is_empty() && none.unread.is_none());
+        assert!(VideoFolder::of_project(&dir.path().join("none")).list().videos.is_empty());
         assert!(folder.load("../x").is_err());
     }
 

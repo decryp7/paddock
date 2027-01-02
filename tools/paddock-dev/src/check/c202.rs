@@ -7,7 +7,7 @@
 //! So each holds its part. Clippy's lint holds `let _ =`, and this check holds that every crate root, and every top module of the tool, denies it. The ban in `crates/clippy.toml` holds
 //! `Path::exists`, `is_file`, `is_dir` and `is_symlink`, tests included, but not in the five `crates/*/fuzz` workspaces: Clippy doesn't run there.
 //! This check holds `.ok()`, the `let Ok(..)` forms, `Err(_)`, an `Ok(..)` whose other answers nobody names, a folder's listing that is
-//! flattened, `is_ok()` or `is_err()` straight behind a look at the disk ([`LOOKS`]), and a `paddock_env::list_folder` whose error nobody reads. The tool's own `look::listing` counts as `read_dir`.
+//! flattened, and `is_ok()` or `is_err()` straight behind a look at the disk ([`LOOKS`]). The tool's own `look::listing` counts as `read_dir`.
 //!
 //! **Four more forms need the types:** `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` stand on an `Option` too, where nothing is lost.
 //! `./dev check dropped-errors` asks Clippy for those on a `Result` and judges them with the functions of this file ([`types`]); CI runs it on
@@ -52,7 +52,7 @@
 //! `<name>/mod.rs`). [`CONFIG`] names those that are not held yet: exactly those, and none that it lacks at the merge base, unless undoing a landing brings it back ([`undone`]) or the user approved it. So a new module is
 //! held from its first day, a module can't lose its line, and the list only gets shorter. `lib.rs` is one of them: the line there would hold for all. The bans of the tool's own `clippy.toml` need no reason here.
 //!
-//! **Debrief** is asked two narrow questions ([`store`]): is the error of a question to its store thrown away, and that of the listing of a folder?
+//! **Debrief** is asked one narrow question ([`store`]): is the error of a question to its store thrown away?
 //!
 //! One in, one out: it takes the place of the planned C93 and its register `crates/wiring.toml`, which nothing read. Rust host only.
 
@@ -158,16 +158,10 @@ pub const LOOKS: [&str; 9] = [
 /// The functions and the method that list a folder; `listing` is the tool's own (`crate::look`).
 pub const LISTS: [&str; 2] = ["read_dir", "listing"];
 
-/// The shared function that answers with the whole list of a folder or with its error (`paddock_env::list_whole_folder`); only Debrief is asked about it.
-pub const LIST_WHOLE_FOLDER: &str = "list_whole_folder";
-
-/// The shared function that lists a folder and hands its error to a closure (`paddock_env::list_folder`).
-pub const LIST_FOLDER: &str = "list_folder";
-
 /// Methods that only borrow the result.
 const BORROWS: [&str; 3] = ["as_ref", "as_deref", "as_mut"];
 
-const FIX: &str = "Pass the error on, or answer with something that can say \"not known\" and why (`paddock_env::there` for a file or folder, `paddock_env::list_folder` for what a folder holds). Only where the failure really doesn't matter, say why on the line above: `// conformance: dropped-error — <why>`.";
+const FIX: &str = "Pass the error on, or answer with something that can say \"not known\" and why (`paddock_env::there` for a file or folder). Only where the failure really doesn't matter, say why on the line above: `// conformance: dropped-error — <why>`.";
 const FIX_REASON: &str = "Write after the dash why the failure does not matter at this place, not that it is ignored.";
 const FIX_UNUSED: &str =
     "Remove the comment, or put it on the line above the place it is for: left alone it would excuse the next one written under it.";
@@ -215,8 +209,6 @@ pub enum Form {
     Listing,
     /// `.is_ok()` or `.is_err()` straight behind one of [`LOOKS`].
     Asked,
-    /// `list_folder(.., |_| ..)`: the error is handed over and nobody reads it.
-    ListFolder,
     /// One of these methods, where the text does not show it: a macro writes it, or a path names it otherwise.
     NotShown,
 }
@@ -248,7 +240,6 @@ impl Form {
             Form::Half => ".parts().0",
             Form::Listing => ".flatten()",
             Form::Asked => ".is_ok()` or `.is_err()",
-            Form::ListFolder => "list_folder(.., |_| ..)",
             Form::NotShown => "unwrap_or, unwrap_or_default, is_ok_and or map_or, written by a macro or under another name,",
         }
     }
@@ -613,8 +604,6 @@ struct Walk {
     listings: BTreeSet<String>,
     /// The questions to Debrief's store, when only their answers are looked for ([`store`]).
     questions: Option<std::rc::Rc<BTreeSet<String>>>,
-    /// Debrief's listings of folders are looked for ([`store`]).
-    folders: bool,
 }
 
 /// The 1-based line and column of a place in the text.
@@ -694,17 +683,12 @@ impl Walk {
         }
     }
 
-    /// Whether the forms count that are looked for only by [`store`].
-    fn all_forms(&self) -> bool {
-        self.questions.is_some() || self.folders
-    }
-
     /// A use of a method of [`BY_TYPE`].
     fn perhaps(&mut self, method: &syn::Ident, start: proc_macro2::Span, of: Maker) {
         if let Some((_, form)) = BY_TYPE.iter().find(|(name, _)| method == name) {
             let at = at(start.start());
-            if self.all_forms() {
-                // Every question to the store and every listing is answered with a result, so nothing has to be asked of the compiler.
+            if self.questions.is_some() {
+                // Every question to the store is answered with a result, so nothing has to be asked of the compiler.
                 return self.site(at.0, *form, of);
             }
             self.perhaps.push(Perhaps {
@@ -867,17 +851,6 @@ impl<'ast> Visit<'ast> for Walk {
         }
     }
 
-    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
-        if let syn::Expr::Path(p) = &*c.func
-            && let Some(name) = p.path.segments.last().map(|s| &s.ident)
-            && name == LIST_FOLDER
-            && store::reads_nothing(&c.args)
-        {
-            self.site(name.span().start().line, Form::ListFolder, Maker::Call(LIST_FOLDER.into()));
-        }
-        syn::visit::visit_expr_call(self, c);
-    }
-
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         if m.method == "ok" && m.args.is_empty() {
             self.site(m.method.span().start().line, Form::Ok, self.maker(&m.receiver));
@@ -887,12 +860,12 @@ impl<'ast> Visit<'ast> for Walk {
         }
         if (m.method == "is_ok" || m.method == "is_err")
             && let of @ Maker::Call(_) = self.maker(&m.receiver)
-            && matches!(&of, Maker::Call(name) if self.all_forms() || LOOKS.contains(&name.as_str()))
+            && matches!(&of, Maker::Call(name) if self.questions.is_some() || LOOKS.contains(&name.as_str()))
         {
             self.site(m.method.span().start().line, Form::Asked, of);
         }
         self.perhaps(&m.method, m.method.span(), self.maker(&m.receiver));
-        if self.all_forms() && m.method == "unwrap_or_else" && store::reads_nothing(&m.args) {
+        if self.questions.is_some() && m.method == "unwrap_or_else" && store::reads_nothing(&m.args) {
             self.site(m.method.span().start().line, Form::UnwrapOrElse, self.maker(&m.receiver));
         }
         // What the closure is given is the listing itself.
@@ -941,7 +914,7 @@ impl<'ast> Visit<'ast> for Walk {
         if let Some(init) = &l.init {
             let open = init.diverge.as_ref().map(|_| l.let_token.span.start().line);
             self.patterns(Form::LetElse, open, [(&l.pat, false)], &init.expr);
-            if self.all_forms() && matches!(l.pat, syn::Pat::Wild(_)) {
+            if self.questions.is_some() && matches!(l.pat, syn::Pat::Wild(_)) {
                 self.site(l.let_token.span.start().line, Form::LetUnderscore, self.maker(&init.expr));
             }
         }
@@ -1466,7 +1439,7 @@ impl Check for C202 {
         expect.push(("crates/paddock-b/tests/it/main.rs", 1));
         expect.push(("tools/paddock-dev/src/held.rs", 3));
         expect.push((CONFIG, 1));
-        expect.extend([4, 5, 6, 9, 12, 13, 14, 15, 17, 20, 21].map(|line| ("apps/debrief/app/src/lib.rs", line)));
+        expect.extend([4, 5, 6, 9, 12, 13, 14, 15, 17].map(|line| ("apps/debrief/app/src/lib.rs", line)));
         Control {
             files: vec![
                 (
@@ -1493,7 +1466,7 @@ impl Check for C202 {
                 ),
                 (
                     "apps/debrief/app/src/lib.rs",
-                    "fn a(store: &dyn Store) {\n    let _ = std::fs::read_to_string(p).ok();\n    let n = text.parse().unwrap_or(1);\n    store.summary().ok();\n    store.with(|s| s.summary()).map(|s| s.fields).unwrap_or_default();\n    let Ok(s) = store.read(&q) else { return };\n    let n = store.summary()?.to.unwrap_or(0);\n    let m = file.read(&mut b).ok();\n    if let Ok(s) = store.summary() {}\n    // conformance: dropped-error \u{2014} only a suggestion\n    let s = store.summary().ok();\n    let s = store.summary().unwrap_or_else(|_| none());\n    let _ = store.summary();\n    match store.summary() { Ok(s) => {}, Err(_) => {} }\n    store.summary().is_ok();\n    let s = store.summary().unwrap_or_else(|why| said(why));\n    let n = list.parts().0.len();\n}\nfn b() {\n    for e in std::fs::read_dir(d)?.flatten() {}\n    let e = paddock_env::list_folder(d, |_| ());\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        store.summary().ok();\n    }\n}\n",
+                    "fn a(store: &dyn Store) {\n    let _ = std::fs::read_to_string(p).ok();\n    let n = text.parse().unwrap_or(1);\n    store.summary().ok();\n    store.with(|s| s.summary()).map(|s| s.fields).unwrap_or_default();\n    let Ok(s) = store.read(&q) else { return };\n    let n = store.summary()?.to.unwrap_or(0);\n    let m = file.read(&mut b).ok();\n    if let Ok(s) = store.summary() {}\n    // conformance: dropped-error \u{2014} only a suggestion\n    let s = store.summary().ok();\n    let s = store.summary().unwrap_or_else(|_| none());\n    let _ = store.summary();\n    match store.summary() { Ok(s) => {}, Err(_) => {} }\n    store.summary().is_ok();\n    let s = store.summary().unwrap_or_else(|why| said(why));\n    let n = list.parts().0.len();\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        store.summary().ok();\n    }\n}\n",
                 ),
                 (
                     "crates/paddock-b/tests/it/main.rs",
@@ -1582,7 +1555,7 @@ impl Check for C202 {
             precondition: Precondition {
                 met: probes + of_debrief.read > 0 || ctx.is_in_memory(),
                 detail: format!(
-                    "{probes} Rust files of the shared crates and of the tool read; {} of the tool's {modules} top modules are held; {} files of Debrief read for {} questions to its store and for the listings of folders",
+                    "{probes} Rust files of the shared crates and of the tool read; {} of the tool's {modules} top modules are held; {} files of Debrief read for {} questions to its store",
                     modules - not_held_yet.len(),
                     of_debrief.read,
                     of_debrief.questions

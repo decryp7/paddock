@@ -21,10 +21,9 @@
 //!   the view, until compaction rewrites those segments).
 //! - Every batch with its final ids is also handed to `observe` (the full-text indexer).
 
-use crate::counts;
 use crate::lock;
 use crate::schema::events_view;
-use crate::segments::{Layout, Segment, SegmentWriter, SEGMENTS_DIR, SEGMENT_AGE, SEGMENT_ROWS};
+use crate::segments::{Segment, SegmentWriter, SEGMENTS_DIR, SEGMENT_AGE, SEGMENT_ROWS};
 use anyhow::{Context, Result};
 use debrief_core::batch::{EventBatch, EventId, EventSchema, PendingBatch, SourceId};
 use debrief_core::ingest::{Fingerprint, NewSource, SharedSink, SourceReport};
@@ -99,13 +98,13 @@ pub(crate) fn refresh_view(conn: &Connection, dir: &Path, schema: &EventSchema) 
     conn.execute_batch(&events_view(schema, &files)).context("updating the events view")
 }
 
-/// Lists a closed segment with its field catalog and counts (inside the caller's transaction).
+/// Lists a closed segment with its field catalog and histogram (inside the caller's transaction).
 pub(crate) fn insert_segment(conn: &Connection, seg: &Segment, live: u64, indexed: bool) -> Result<()> {
     insert_segments(conn, std::slice::from_ref(seg), |_| (live, indexed))
 }
 
 /// Lists closed segments (their `live` rows and whether they are `indexed` come from `state`) with their field
-/// catalogs and counts, in bulk: one appender per table however many segments there are (a statement per
+/// catalogs and histograms, in bulk: one appender per table however many segments there are (a statement per
 /// row is parsed, bound and optimised each time; the appender is not), inside the caller's transaction.
 pub(crate) fn insert_segments(conn: &Connection, segs: &[Segment], state: impl Fn(&Segment) -> (u64, bool)) -> Result<()> {
     if segs.is_empty() {
@@ -121,10 +120,7 @@ pub(crate) fn insert_segments(conn: &Connection, segs: &[Segment], state: impl F
             seg.rows,
             live,
             indexed,
-            seg.promotion.encode(),
-            seg.fields_dropped,
-            seg.counted.instances.encode(),
-            seg.counted.steps(),
+            seg.promotion.encode()
         ])?;
     }
     app.flush()?;
@@ -135,7 +131,14 @@ pub(crate) fn insert_segments(conn: &Connection, segs: &[Segment], state: impl F
         }
     }
     app.flush()?;
-    counts::insert(conn, segs.iter().map(|seg| (seg.file.as_str(), &seg.counted)))
+    let mut app = conn.appender("histogram")?;
+    for seg in segs {
+        for (b, n) in &seg.histogram {
+            app.append_row(params![seg.file, b.minute, b.level, b.source, n])?;
+        }
+    }
+    app.flush()?;
+    Ok(())
 }
 
 /// Unlists a segment and its catalog rows, its id blocks included (inside the caller's transaction; a rewrite
@@ -144,8 +147,7 @@ pub(crate) fn delete_segment(conn: &Connection, file: &str) -> Result<()> {
     for sql in [
         "DELETE FROM segments WHERE file = ?",
         "DELETE FROM segment_fields WHERE file = ?",
-        "DELETE FROM counts WHERE file = ?",
-        "DELETE FROM writers WHERE file = ?",
+        "DELETE FROM histogram WHERE file = ?",
         "DELETE FROM segment_blocks WHERE file = ?",
     ] {
         conn.execute(sql, params![file])?;
@@ -194,7 +196,6 @@ fn write_ready(conn: &Connection, reports: &[SourceReport]) -> Result<()> {
             r.to,
             r.bytes,
             true,
-            format!("{:?}", r.ordinal),
             r.parser.id,
             r.parser.version,
             r.parser.hash,
@@ -210,14 +211,7 @@ fn write_ready(conn: &Connection, reports: &[SourceReport]) -> Result<()> {
     for r in reports {
         for p in &r.problems {
             let samples = serde_json::to_string(&p.sample_lines)?;
-            app.append_row(params![
-                r.id.0,
-                p.kind.id(),
-                format!("{:?}", p.kind.severity()),
-                p.count,
-                samples,
-                p.detail
-            ])?;
+            app.append_row(params![r.id.0, p.kind.id(), format!("{:?}", p.kind.severity()), p.count, samples])?;
         }
     }
     app.flush()?;
@@ -267,7 +261,7 @@ pub type Observe = Box<dyn Fn(&EventBatch) + Send + Sync>;
 pub struct SegmentSink {
     dir: PathBuf,
     seg_dir: PathBuf,
-    layout: Layout,
+    schema: Arc<EventSchema>,
     catalog: Mutex<Connection>,
     ids: Mutex<Ids>,
     /// One open segment per parse thread (the last slot serves threads outside the pool).
@@ -302,19 +296,19 @@ impl SegmentSink {
     pub fn new(
         conn: Connection,
         dir: &Path,
-        layout: Layout,
+        schema: Arc<EventSchema>,
         threads: usize,
         generation: Arc<AtomicU64>,
         observe: Option<Observe>,
     ) -> Result<SegmentSink> {
-        Self::new_with(conn, dir, layout, threads, generation, observe, SinkOptions::default())
+        Self::new_with(conn, dir, schema, threads, generation, observe, SinkOptions::default())
     }
 
     /// [`SegmentSink::new`] with other sizes; the reserve persisted at the start is `sizes`' too.
     pub fn new_with(
         conn: Connection,
         dir: &Path,
-        layout: Layout,
+        schema: Arc<EventSchema>,
         threads: usize,
         generation: Arc<AtomicU64>,
         observe: Option<Observe>,
@@ -341,7 +335,7 @@ impl SegmentSink {
         Ok(SegmentSink {
             dir: dir.to_path_buf(),
             seg_dir,
-            layout,
+            schema,
             catalog: Mutex::new(conn),
             ids: Mutex::new(ids),
             slots: (0..threads.max(1) + 1).map(|_| Mutex::new(None)).collect(),
@@ -426,7 +420,7 @@ impl SegmentSink {
                 (first, end)
             }
         };
-        SegmentWriter::create(&self.seg_dir, &self.layout, first, end, self.file_generation)
+        SegmentWriter::create(&self.seg_dir, &self.schema, first, end, self.file_generation)
     }
 
     /// Closes a segment and lists the closed segments when they are due and the catalog is free.
@@ -475,7 +469,7 @@ impl SegmentSink {
             if last {
                 set_meta(conn, "next_source", source as u64)?;
             }
-            refresh_view(conn, &self.dir, &self.layout.schema)
+            refresh_view(conn, &self.dir, &self.schema)
         })();
         match done {
             Ok(()) => {
@@ -644,7 +638,7 @@ impl Drop for SegmentSink {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use debrief_core::batch::{EventBatchBuilder, EventTime, LevelCode, NewEvent};
 
@@ -657,18 +651,13 @@ pub(crate) mod tests {
     }
 
     fn batch(source: SourceId, n: usize) -> PendingBatch {
-        batch_of(&Arc::new(EventSchema::plain()), source, n)
-    }
-
-    pub(crate) fn batch_of(schema: &Arc<EventSchema>, source: SourceId, n: usize) -> PendingBatch {
-        let mut b = EventBatchBuilder::new(schema.clone());
+        let mut b = EventBatchBuilder::new(Arc::new(EventSchema::plain()));
         for i in 0..n {
             let ev = NewEvent {
                 time: EventTime::Parsed(i as i64),
                 level: LevelCode::new(2).unwrap(),
                 source,
                 line: i as u32 + 1,
-                ordinal: i as u64 + 1,
                 byte_offset: 0,
                 message: "m",
                 template: None,
@@ -681,7 +670,7 @@ pub(crate) mod tests {
         b.finish()
     }
 
-    pub(crate) fn report(id: SourceId, events: usize) -> SourceReport {
+    fn report(id: SourceId, events: usize) -> SourceReport {
         SourceReport {
             encoding: None,
             id,
@@ -690,7 +679,6 @@ pub(crate) mod tests {
             importer: "text".into(),
             parser: debrief_core::parser::builtin::generic().reference(),
             file_kind: debrief_core::api::FileKind::Text,
-            ordinal: debrief_core::ordinal::OrdinalKind::Line,
             events,
             skipped: 0,
             dropped: 0,
@@ -702,20 +690,12 @@ pub(crate) mod tests {
                 kind: debrief_core::ingest::ProblemKind::LineTooLong,
                 count: 1,
                 sample_lines: vec![3],
-                detail: None,
             }],
         }
     }
 
     fn count(c: &Connection, sql: &str) -> u64 {
         c.query_row(sql, [], |r| r.get::<_, u64>(0)).unwrap()
-    }
-
-    fn plain() -> Layout {
-        Layout {
-            schema: Arc::new(EventSchema::plain()),
-            instances: Default::default(),
-        }
     }
 
     fn sink(c: &Connection, dir: &Path, seen: Option<Arc<AtomicU64>>) -> SegmentSink {
@@ -735,7 +715,7 @@ pub(crate) mod tests {
         SegmentSink::new_with(
             c.try_clone().unwrap(),
             dir,
-            plain(),
+            Arc::new(EventSchema::plain()),
             threads,
             Arc::new(AtomicU64::new(0)),
             observe,
@@ -1004,7 +984,7 @@ pub(crate) mod tests {
         let mut w = SegmentSink::new_with(
             c.try_clone().unwrap(),
             &dir,
-            plain(),
+            Arc::new(EventSchema::plain()),
             1,
             Arc::new(AtomicU64::new(0)),
             Some(observe),

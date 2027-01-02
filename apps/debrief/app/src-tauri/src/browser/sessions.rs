@@ -8,8 +8,6 @@ use super::renderer::{failed, ACCENT};
 use chromium_driver::launch::{LaunchOptions, Profile};
 use chromium_driver::{Chromium, Page, WindowBounds};
 use debrief_ai::browser::BrowserError;
-use debrief_core::folder_size::folder_size;
-use debrief_core::ports::Total;
 use paddock_proc::Leftover;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -165,8 +163,8 @@ struct KeptProfile {
 pub struct ProfileStatus {
     /// The setting is on.
     pub keep: bool,
-    /// Its size now (exactly 0 when it does not exist).
-    pub size_bytes: Total,
+    /// Its size now (0 when it does not exist).
+    pub size_bytes: u64,
     pub max_bytes: u64,
     /// A window's browser uses it now: it cannot be cleared until that window is closed.
     pub in_use: bool,
@@ -531,7 +529,7 @@ impl Renderers {
         let user = crate::sync::lock(&self.inner.kept_user).clone();
         ProfileStatus {
             keep: kept.as_ref().is_some_and(|k| k.keep),
-            size_bytes: kept.as_ref().map_or(Total::Exact { n: 0 }, |k| folder_size(&k.dir).total()),
+            size_bytes: kept.as_ref().map_or(0, |k| super::profile::size(&k.dir)),
             max_bytes: kept.as_ref().map_or(default_max, |k| k.max_bytes),
             in_use: matches!(user, Some(KeptUser::Window(_))),
             problem: match user {

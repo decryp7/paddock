@@ -580,9 +580,6 @@ impl Importer for RegistryImporter {
     fn id(&self) -> &'static str {
         "registry"
     }
-    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
-        debrief_core::importers::OrdinalKind::Line
-    }
 
     fn sniff(&self, ctx: &ImportCtx, _head: &str) -> u8 {
         if ctx.path.extension().is_some_and(|e| e == "reg") {

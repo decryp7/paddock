@@ -366,8 +366,21 @@ fn with_query_progress(controls: Controls, control: &debrief_core::ql::QueryCont
     })
 }
 
-/// A read-only analysis of the window's logs as an analysis job (limited to the cores, minus one). Its View opens `view` with the
-/// query applied. `announce` is told the job's id once it is queued (see [`run_announced`]).
+/// A read-only analysis of the window's logs as an analysis job (limited to the cores, minus one). Its
+/// View opens `view` with the query applied.
+pub(crate) async fn analysis<T: Send + 'static>(
+    app: &App,
+    win: &CurrentWindow,
+    title: &str,
+    view: &str,
+    ql: Option<String>,
+    controls: Controls,
+    f: impl FnOnce(&dyn debrief_core::ports::Store, &JobCtx) -> CmdResult<T> + Send + 'static,
+) -> CmdResult<T> {
+    analysis_announced(app, win, title, view, ql, controls, |_| {}, f).await
+}
+
+/// [`analysis`], telling `announce` the job's id once it is queued (see [`run_announced`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn analysis_announced<T: Send + 'static>(
     app: &App,

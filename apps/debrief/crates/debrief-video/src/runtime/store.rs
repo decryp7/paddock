@@ -102,11 +102,15 @@ pub struct FfmpegStore {
 }
 
 fn dir_bytes(dir: &Path) -> u64 {
-    let size = debrief_core::folder_size::folder_size(dir);
-    if let Some(why) = size.unread {
-        log::warn!("An FFmpeg release may take more room than is shown: {why}");
-    }
-    size.bytes
+    std::fs::read_dir(dir)
+        .map(|it| {
+            it.flatten()
+                .filter_map(|e| e.metadata().ok())
+                .filter(|m| m.is_file())
+                .map(|m| m.len())
+                .sum()
+        })
+        .unwrap_or(0)
 }
 
 struct Busy<'a>(&'a Mutex<bool>);
@@ -186,14 +190,14 @@ impl FfmpegStore {
 
     /// The installed releases (complete folders), by tag.
     pub fn installed(&self) -> Vec<String> {
-        let entries = paddock_env::list_folder(&self.root, |why| {
-            log::warn!("The folder of the FFmpeg releases can't be listed in full, so some may not be seen: {why}");
-        });
-        let mut out: Vec<String> = entries
-            .into_iter()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|t| t != "downloads" && self.complete(t))
-            .collect();
+        let mut out: Vec<String> = std::fs::read_dir(&self.root)
+            .map(|it| {
+                it.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|t| t != "downloads" && self.complete(t))
+                    .collect()
+            })
+            .unwrap_or_default();
         out.sort();
         out
     }

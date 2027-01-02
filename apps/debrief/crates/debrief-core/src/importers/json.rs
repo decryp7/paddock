@@ -16,9 +16,6 @@ impl Importer for JsonImporter {
     fn id(&self) -> &'static str {
         "json"
     }
-    fn ordinal(&self) -> crate::importers::OrdinalKind {
-        crate::importers::OrdinalKind::Line
-    }
 
     fn sniff(&self, ctx: &ImportCtx, head: &str) -> u8 {
         let Some(first) = first_lines(head, 1).next() else { return 0 };

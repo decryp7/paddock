@@ -188,11 +188,9 @@ fn folder_key(path: &Path) -> String {
 
 /// Removes all but the newest [`KEEP_EXTRACTED`] copied-out reports (never `keep`). Never fails.
 fn prune(reports_dir: &Path, keep: &Path) {
-    let entries = paddock_env::list_folder(reports_dir, |why| {
-        log::warn!("The folder of the opened reports can't be listed in full, so old ones may stay: {why}");
-    });
-    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = entries
-        .into_iter()
+    let Ok(rd) = std::fs::read_dir(reports_dir) else { return };
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.path() != keep)
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();

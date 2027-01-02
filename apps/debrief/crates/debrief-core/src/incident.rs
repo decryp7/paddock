@@ -7,22 +7,21 @@
 use crate::analysis::{Anomaly, AnomalyKind};
 use crate::api::{QueryRequest, Severity};
 use crate::batch::EventId;
-use crate::ingest::ProblemKind;
-use crate::known_issues::{IssueReport, MAX_ISSUES_CHECKED};
-use crate::limits::{FieldPath, INCIDENT_ISSUES, INCIDENT_MOMENTS, INCIDENT_NOTES, INCIDENT_PROBLEMS, INCIDENT_WARNINGS};
-use crate::ports::{Bounded, Cut, Store, StoreResult};
+use crate::known_issues::IssueMatch;
+use crate::ports::{Bounded, Store, StoreResult};
 use crate::ql::QlResult;
 use crate::query::Query;
 use crate::query::Times;
 use crate::report::{AnnotationItem, Block, BlockItem, Report, Section, StoredBlock, MAX_EVENT_IDS, MAX_TABLE_ROWS, REPORT_VERSION};
 use crate::time_span::TimeSpan;
-use paddock_limits::{CutRow, First};
 use serde::{Deserialize, Serialize};
 
 /// Entries per ranking, at most.
 pub const MAX_TOP: usize = 10;
 const DEFAULT_TOP: usize = 5;
+const MAX_MOMENTS: usize = 20;
 const MAX_TITLE: usize = 200;
+const MAX_NOTES: usize = 64 * 1024;
 const HOST_FIELDS: [&str; 5] = ["host", "hostname", "machinename", "machine", "computer"];
 
 /// What the user asks of the incident summary.
@@ -38,9 +37,9 @@ pub struct IncidentOptions {
     pub top: Option<usize>,
     /// The project's notes as Markdown (the shell reads them; the engine only places them).
     pub notes: String,
-    /// The known issues, from `match_known_issues`.
+    /// Matched known issues (from `match_known_issues`).
     #[serde(skip)]
-    pub issues: IssueReport,
+    pub issues: Vec<IssueMatch>,
     /// When the report is made (epoch ms).
     pub now: i64,
 }
@@ -117,7 +116,7 @@ fn request(opts: &IncidentOptions, ql: &str) -> QueryRequest {
     }
 }
 
-/// What is missing in the report, each with the reason: a part that isn't there would read as "there is none".
+/// The parts of the report that could not be read, each with the reason: a part that isn't there would read as "there is none".
 #[derive(Default)]
 struct Unread(Vec<Block>);
 
@@ -125,29 +124,12 @@ impl Unread {
     /// The items of a list; what the store left out of it is named too.
     fn list<T>(&mut self, what: &str, answer: StoreResult<Bounded<Vec<T>>>) -> Vec<T> {
         let (items, cuts) = self.or_empty(what, answer.map(Bounded::into_parts));
-        self.cuts(&format!("Only partly looked at: {what}"), &cuts);
-        items
-    }
-
-    /// The first `most` items, and how many there are when those are not all.
-    fn first<T>(&mut self, what: &str, mut items: Vec<T>, most: usize, row: &CutRow<First>) -> Vec<T> {
-        let total = items.len() as u64;
-        items.truncate(most);
-        self.shown(what, Bounded::counted(items, total, row, FieldPath::lit("items")))
-    }
-
-    fn shown<T>(&mut self, what: &str, list: Bounded<T>) -> T {
-        let (items, cuts) = list.into_parts();
-        self.cuts(&format!("Only partly shown: {what}"), &cuts);
-        items
-    }
-
-    fn cuts(&mut self, title: &str, cuts: &[Cut]) {
         self.0.extend(cuts.iter().map(|cut| Block::Finding {
             severity: "info".into(),
-            title: title.to_string(),
+            title: format!("Only partly looked at: {what}"),
             detail: cut.describe(),
         }));
+        items
     }
 
     fn or_empty<T: Default>(&mut self, what: &str, answer: StoreResult<T>) -> T {
@@ -232,7 +214,7 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
         })
     }));
     moments.sort_by_key(|m| m.span.from());
-    let moments = unread.first("key moments", moments, INCIDENT_MOMENTS.limit() as usize, &INCIDENT_MOMENTS);
+    moments.truncate(MAX_MOMENTS);
     if !moments.is_empty() {
         b.section(
             "Key moments",
@@ -359,20 +341,13 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
 
     // Import problems: what could not be read, so the reader knows what the data lacks.
     let problems = unread.list("import problems", store.problems());
-    let problems: Vec<_> = problems
+    let blocks: Vec<Block> = problems
         .into_iter()
-        .filter(|p| p.count > 0 || p.kind == ProblemKind::LeftOut)
-        .collect();
-    let blocks: Vec<Block> = unread
-        .first("import problems", problems, top * 2, &INCIDENT_PROBLEMS)
-        .into_iter()
+        .filter(|p| p.count > 0)
+        .take(top * 2)
         .map(|p| Block::Finding {
             severity: severity_word(p.severity).into(),
-            title: match p.count {
-                // Of a part that was left out on purpose, and nobody counted its events. The detail says so.
-                0 => format!("{}: {}", p.source_name, p.kind.id()),
-                n => format!("{}: {} ({n})", p.source_name, p.kind.id()),
-            },
+            title: format!("{}: {} ({})", p.source_name, p.kind.id(), p.count),
             detail: p.detail.unwrap_or_default(),
         })
         .collect();
@@ -380,8 +355,7 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
 
     // Known issues, with the fix and the evidence.
     let mut blocks = Vec::new();
-    let issues = unread.first("known issues", opts.issues.matches.iter().collect(), top * 2, &INCIDENT_ISSUES);
-    for m in &issues {
+    for m in opts.issues.iter().take(top * 2) {
         blocks.push(Block::Finding {
             severity: "info".into(),
             title: format!("{} ({} events)", m.issue.title, m.count),
@@ -390,38 +364,11 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     }
     blocks.extend(events(
         "Evidence: events that match known issues",
-        issues.iter().flat_map(|m| m.sample_ids.clone()),
+        opts.issues.iter().take(top * 2).flat_map(|m| m.sample_ids.clone()),
     ));
     b.section("Known issues", blocks);
 
-    if opts.issues.truncated > 0 {
-        unread.0.push(Block::Finding {
-            severity: "info".into(),
-            title: format!("Not looked for: {} known issues", opts.issues.truncated),
-            detail: format!("Your knowledge files name more than {MAX_ISSUES_CHECKED} known issues. Only the first ones are looked for."),
-        });
-    }
-    let unusable = opts.issues.warnings.iter().collect();
-    for why in unread.first(
-        "known issues that can't be used",
-        unusable,
-        INCIDENT_WARNINGS.limit() as usize,
-        &INCIDENT_WARNINGS,
-    ) {
-        unread.0.push(Block::Finding {
-            severity: "info".into(),
-            title: "A known issue could not be used".into(),
-            detail: why.clone(),
-        });
-    }
-
-    let kept: String = opts.notes.chars().take(INCIDENT_NOTES.limit() as usize).collect();
-    let (shown, written) = (kept.chars().count() as u64, opts.notes.chars().count() as u64);
-    let notes = Bounded::with(
-        kept,
-        Cut::counted_first(&INCIDENT_NOTES, FieldPath::lit("characters"), shown, written, 0),
-    );
-    let notes = unread.shown("notes", notes);
+    let notes: String = opts.notes.chars().take(MAX_NOTES).collect();
     if !notes.trim().is_empty() {
         b.section("Notes", vec![Block::Text { markdown: notes }]);
     }

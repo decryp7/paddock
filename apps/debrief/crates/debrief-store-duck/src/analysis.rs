@@ -4,29 +4,27 @@
 //! database per data version and canonical query (engine review finding 18).
 
 use crate::read::{count, minutes, Ctx};
-use crate::results::{self, Asked};
 use crate::sql::{expr_sql, group_key_expr, lit, number_expr, order_by, row_columns, rows_sql, text_expr, Columns, SqlFilter, FROM};
 use crate::{engine, event_id, lock, DuckStore, Inner};
 use debrief_core::analysis::moment::{findings, moment_queries, trace_summaries, MetricCollector, MomentBuilder, OverviewInputs};
-use debrief_core::analysis::run::AnalysisRunId;
 use debrief_core::analysis::{self, Anomaly, AnomalyConfig, CompareConfig, Comparison, FieldStats, LastWords, RequestSpan};
 use debrief_core::api::{
-    AnalysisCoverage, ChartData, ChartRequest, CompareRequest, CorrelateRequest, FieldStatsRequest, Finding, LastWordsRequest,
-    LifecycleEvent, LogLook, MomentRequest, MomentSummary, QueryRequest, RequestsRequest, TraceRequest,
+    AnalysisCoverage, ChartData, ChartRequest, CompareRequest, CorrelateRequest, FieldStatsRequest, Finding, LifecycleEvent, MomentRequest,
+    MomentSummary, QueryRequest, RequestsRequest, TraceRequest,
 };
 use debrief_core::batch::{EventBatch, EventId, EventSchema, BATCH_ROWS};
 use debrief_core::chart::{chart_defs, chart_value, parse_y, Agg, Buckets, SeriesBuilder};
 use debrief_core::exceptions::{self, ExceptionGroup};
-use debrief_core::limits::{self, FieldPath, Selection as Kept, CHART_MARKS, CORRELATED, EVENTS, PATTERNS, RESULT_ROWS};
+use debrief_core::limits::{self, FieldPath, Selection as Kept, CHART_MARKS, CORRELATED, EVENTS, PATTERNS};
 use debrief_core::patterns::{self, MinerConfig, Pattern, PatternMiner};
 use debrief_core::ports::{page::DataVersion, Analysis, AnalysisRun, Bounded, Cut, Filter, StoreError, StoreResult, TracesReply};
 use debrief_core::profile::compile_conditions;
 use debrief_core::ql::{Expr, QueryControl};
-use debrief_core::query::{CompiledQuery, Times, MAX_QUERY_SOURCES};
+use debrief_core::query::CompiledQuery;
 use debrief_core::row::{to_record, ArrowRow, BatchSlots, FieldKeys, OwnedRow, RowRef};
 use debrief_core::time_span::TimeSpan;
 use duckdb::arrow::array::{RecordBatch, StructArray};
-use duckdb::{Connection, Statement};
+use duckdb::{params, Connection, Statement};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::sync::Arc;
@@ -92,7 +90,7 @@ struct Chunks<'c> {
     descending: bool,
 }
 
-/// Events per window of a time-ordered stream (from the kept counts: whole minutes, a busy minute
+/// Events per window of a time-ordered stream (from the minute histogram: whole minutes, a busy minute
 /// split into equal parts), so DuckDB sorts a window within its memory limit.
 const WINDOW_EVENTS: u64 = 100_000;
 
@@ -550,32 +548,6 @@ fn canonical(q: &Filter) -> String {
     serde_json::to_string(&q).unwrap_or_default()
 }
 
-/// The list with as many rows as the store keeps of one.
-fn as_long_as_kept<T>(list: Bounded<Vec<T>>) -> Bounded<Vec<T>> {
-    let (mut all, mut kept) = (0, 0);
-    let list = list.map(|mut rows| {
-        all = rows.len() as u64;
-        rows.truncate(RESULT_ROWS.limit() as usize);
-        kept = rows.len() as u64;
-        rows
-    });
-    list.and(Cut::counted_first(&RESULT_ROWS, FieldPath::root(), kept, all, 0))
-}
-
-fn text(value: &impl Serialize) -> StoreResult<String> {
-    serde_json::to_string(value).map_err(|e| StoreError::Engine(e.to_string()))
-}
-
-/// The list of a kept result, from its rows and its `head`, the list without them.
-fn kept_rows<T: DeserializeOwned>(conn: &Connection, run: u64, head: &str) -> anyhow::Result<Bounded<Vec<T>>> {
-    let list: Bounded<Vec<T>> = serde_json::from_str(head)?;
-    let rows: Vec<T> = results::rows(conn, run, 0, 0..u64::MAX)?
-        .iter()
-        .map(|row| serde_json::from_str(row))
-        .collect::<Result<_, _>>()?;
-    Ok(list.map(|_| rows))
-}
-
 impl Inner {
     /// The data version (bumped by every change to the events, persisted, so cached results of an
     /// earlier session are never mistaken for current ones).
@@ -590,58 +562,68 @@ impl Inner {
         }
     }
 
-    /// An analysis's kept result, or `compute`'s, which is kept. Both are the same: a list that is too long to be kept is cut
-    /// before anybody sees it.
+    /// The cached value of `kind` for the canonical text `key` in the current data version.
+    pub(crate) fn cache_get(&self, conn: &Connection, kind: &str, key: &str) -> StoreResult<Option<String>> {
+        let version = self.data_version(conn)?;
+        let hit: Option<(String, String)> = conn
+            .query_row(
+                "SELECT query, value FROM analysis_cache WHERE version = ? AND kind = ? AND hash = ?",
+                params![version, kind, fnv1a(key)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        Ok(hit.filter(|(query, _)| query == key).map(|(_, value)| value))
+    }
+
+    /// Stores `value` for `kind` and `key` in the current data version (not while an import runs; a
+    /// failed write only costs a recomputation later).
+    pub(crate) fn cache_put(&self, conn: &Connection, kind: &str, key: &str, value: &str) -> StoreResult<()> {
+        if self.is_importing() {
+            return Ok(());
+        }
+        let version = self.data_version(conn)?;
+        if let Err(e) = conn.execute(
+            "INSERT OR REPLACE INTO analysis_cache VALUES (?, ?, ?, ?, ?)",
+            params![version, kind, fnv1a(key), key, value],
+        ) {
+            log::warn!("caching {kind} failed: {e}");
+        }
+        Ok(())
+    }
+
+    /// A cached analysis result, or `compute`'s (stored for next time).
     fn cached<T: Serialize + DeserializeOwned>(
         &self,
         kind: &str,
         q: &Filter,
-        compute: impl FnOnce() -> StoreResult<Bounded<Vec<T>>>,
-    ) -> StoreResult<AnalysisRun<Bounded<Vec<T>>>> {
+        compute: impl FnOnce() -> StoreResult<Bounded<T>>,
+    ) -> StoreResult<AnalysisRun<Bounded<T>>> {
         let conn = self.conn()?;
-        let version = self.data_version(&conn)?;
-        let question = canonical(q);
-        let asked = Asked {
-            version,
-            kind,
-            query: &question,
+        let version = DataVersion::new(self.data_version(&conn)?);
+        let text = canonical(q);
+        let hit = |conn: &Connection| -> StoreResult<Option<Bounded<T>>> {
+            let Some(value) = self.cache_get(conn, kind, &text)? else {
+                return Ok(None);
+            };
+            // One that can't be read is computed again.
+            Ok(serde_json::from_str(&value).ok())
         };
-        let answer = |run: Option<u64>, result: Bounded<Vec<T>>| AnalysisRun {
-            run: run.map(AnalysisRunId::new),
-            result,
-            version: DataVersion::new(version),
-        };
-        let hit = || {
-            let (run, head) = self.kept_result(&conn, asked)?;
-            match kept_rows(&conn, run, &head) {
-                Ok(found) => Some(answer(Some(run), found)),
-                Err(e) => {
-                    log::warn!("the kept result of {kind} could not be read, so it is made again: {e}");
-                    None
-                }
-            }
-        };
-        if let Some(found) = hit() {
-            return Ok(found);
+        if let Some(found) = hit(&conn)? {
+            return Ok(AnalysisRun::not_kept(found, version));
         }
-        // Single flight: whoever asks second waits for the first and reads its kept result.
-        let flight_key = format!("{kind}\u{0}{question}");
+        // Single flight: whoever asks second waits for the first and reads its result from the cache.
+        let flight_key = format!("{kind}\u{0}{text}");
         let flight = lock(&self.flights).entry(flight_key.clone()).or_default().clone();
         let result = {
             let _turn = lock(&flight);
-            match hit() {
+            match hit(&conn)? {
                 Some(found) => Ok(found),
                 None => compute().and_then(|out| {
                     // An analysis ends with its working set free but resident: back to the OS before the next work starts.
                     debrief_alloc::release();
-                    let mut rows = Vec::new();
-                    let list = as_long_as_kept(out).map(|all| {
-                        rows = all;
-                        Vec::<T>::new()
-                    });
-                    let texts: Vec<String> = rows.iter().map(text).collect::<StoreResult<_>>()?;
-                    let run = self.keep_result(&conn, asked, &text(&list)?, &[texts]);
-                    Ok(answer(run, list.map(|_| rows)))
+                    let value = serde_json::to_string(&out).map_err(|e| StoreError::Engine(e.to_string()))?;
+                    self.cache_put(&conn, kind, &text, &value)?;
+                    Ok(out)
                 }),
             }
         };
@@ -651,7 +633,7 @@ impl Inner {
         if flights.get(&flight_key).is_some_and(|f| Arc::strong_count(f) == 1) {
             flights.remove(&flight_key);
         }
-        result
+        result.map(|found| AnalysisRun::not_kept(found, version))
     }
 
     /// The select list of a read over `q`: `cols` plus the instance key's fields, everything when part of
@@ -814,7 +796,7 @@ impl Inner {
     }
 
     fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>> {
-        self.cached("exceptions.3", &req.query, || {
+        self.cached("exceptions.2", &req.query, || {
             let read = Read {
                 extra: Some("e.exception IS NOT NULL"),
                 ..Read::ordered(Columns::only(false, Vec::<String>::new()))
@@ -822,10 +804,9 @@ impl Inner {
             let (groups, looked_at) = self.analyse(&req.query, read, |rows, cq| {
                 exceptions::group_pipelined(
                     rows.map(|r| {
-                        let instance = cq.instance_of(&r);
-                        (r, instance)
+                        let key = cq.group_key_of(&r);
+                        (r, key)
                     }),
-                    &cq.group_by,
                     &crate::mining::stages(),
                 )
                 .0
@@ -895,32 +876,9 @@ impl Inner {
     }
 
     /// Not kept: live tail asks for another span each time.
-    fn last_words(&self, req: &LastWordsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
-        req.check().map_err(StoreError::Invalid)?;
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
         let version = self.version_now()?;
-        let logs: Vec<&LogLook> = req.logs.iter().filter(|log| !log.sources.is_empty()).collect();
-        let times = || logs.iter().map(|log| log.span);
-        let (Some(from), Some(last)) = (times().map(TimeSpan::from).min(), times().map(TimeSpan::last).max()) else {
-            return Ok(AnalysisRun::not_kept(Bounded::with(Vec::new(), None), version));
-        };
-        // The logs are told apart in `in_logs`. This only keeps the store from reading what none of them holds.
-        let mut sources: Vec<u32> = logs.iter().flat_map(|log| &log.sources).copied().collect();
-        if sources.len() > MAX_QUERY_SOURCES {
-            sources.clear();
-        }
-        let query = Filter {
-            time: Times::During(TimeSpan::holding(from, last)),
-            sources,
-            ..Filter::default()
-        };
-        let ends = self.instances_sql(&query, |inputs| {
-            inputs.in_logs(&logs)?;
-            analysis::anomaly::last_words(inputs)
-        })?;
-        let ends = ends.map(|mut ends| {
-            ends.iter_mut().for_each(crate::anomalies::without_log);
-            ends
-        });
+        let ends = self.instances_sql(&req.query, |inputs| analysis::anomaly::last_words(inputs))?;
         Ok(AnalysisRun::not_kept(ends, version))
     }
 
@@ -961,7 +919,7 @@ impl Inner {
         let matched = count(&conn, &format!("SELECT count(*) FROM {FROM} WHERE {cond}"))? as u64;
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT e.id FROM {FROM} WHERE {cond} ORDER BY coalesce(e.ts, 9223372036854775807), e.source, e.ordinal, e.id LIMIT {MAX_CORRELATED}"
+                "SELECT e.id FROM {FROM} WHERE {cond} ORDER BY coalesce(e.ts, 9223372036854775807), e.source, e.line, e.id LIMIT {MAX_CORRELATED}"
             ))
             .map_err(engine)?;
         let ids = stmt
@@ -1121,7 +1079,6 @@ impl Inner {
         let inputs = OverviewInputs {
             sources: &summary.sources,
             unrecognized: &summary.unrecognized,
-            too_old: summary.too_old,
             quarantined,
         };
         let ((anomalies, cut), (groups, more)) = (anomalies.parts(), groups.parts());
@@ -1481,7 +1438,7 @@ impl Analysis for DuckStore {
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
         self.inner.anomalies(req)
     }
-    fn last_words(&self, req: &LastWordsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
         self.inner.last_words(req)
     }
     fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>> {
@@ -1551,38 +1508,6 @@ mod tests {
                 p
             })
             .collect()
-    }
-
-    #[test]
-    fn a_list_that_is_too_long_to_be_kept_says_how_long_it_is() {
-        let long = as_long_as_kept(Bounded::complete((0..100_001u32).collect::<Vec<_>>()));
-        let (rows, cuts) = long.parts();
-        assert_eq!((rows.len(), rows[99_999], cuts.len()), (100_000, 99_999, 1));
-        assert_eq!(serde_json::to_value(&cuts[0]).unwrap()["total"]["n"], 100_001, "{cuts:?}");
-        assert!(as_long_as_kept(Bounded::complete(vec![0; 100_000])).is_complete());
-    }
-
-    /// The data can change while an analysis runs: its result is kept after everything older was removed, and still is not taken
-    /// for one of the newer data.
-    #[test]
-    fn a_result_is_only_found_for_the_version_and_the_question_it_belongs_to() {
-        let tmp = tempfile::Builder::new().prefix("debrief-results-").tempdir().unwrap();
-        let store = DuckStore::create(
-            &tmp.path().join("store"),
-            debrief_core::Profile::default_profile(),
-            debrief_core::PluginRegistry::new(),
-        )
-        .unwrap();
-        let conn = store.inner.conn().unwrap();
-        let of = |version, kind, query| Asked { version, kind, query };
-        let run = store
-            .inner
-            .keep_result(&conn, of(6, "a", "q"), "head", &[vec!["row".into()]])
-            .unwrap();
-        assert_eq!(store.inner.kept_result(&conn, of(6, "a", "q")), Some((run, "head".to_string())));
-        for other in [of(7, "a", "q"), of(5, "a", "q"), of(6, "b", "q"), of(6, "a", "q2")] {
-            assert_eq!(store.inner.kept_result(&conn, other), None);
-        }
     }
 
     #[test]

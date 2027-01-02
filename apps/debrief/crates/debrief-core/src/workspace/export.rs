@@ -61,7 +61,8 @@ impl Workspace {
         if let Some(folder) = std::path::absolute(path)?.parent() {
             folder.metadata().map_err(|e| anyhow!("could not create {}: {e}", path.display()))?;
         }
-        crate::overwrite::write_file(path, &out, crate::overwrite::Over::asked(req.overwrite))?;
+        crate::overwrite::check_overwrite(path, req.overwrite)?;
+        paddock_env::write_atomic(path, &out, false)?;
         Ok(ExportResult {
             format: exporter.id().into(),
             path: req.path.clone(),

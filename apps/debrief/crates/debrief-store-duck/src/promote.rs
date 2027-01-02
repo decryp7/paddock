@@ -236,7 +236,6 @@ mod tests {
                 level: LevelCode::new(2).unwrap(),
                 source: SourceId(0),
                 line: i as u32 + 1,
-                ordinal: i as u64 + 1,
                 byte_offset: 0,
                 message: "m",
                 template: None,

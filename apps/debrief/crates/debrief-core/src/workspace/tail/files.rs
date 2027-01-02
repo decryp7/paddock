@@ -7,8 +7,7 @@ use super::{
     display_name, group_of, identity_of, import_file, mtime, source_file, Delta, Mode, TailFileState, TailReport, TailSeed, TailState,
 };
 use super::{RotatedSource, Workspace, HEAD_TEXT_BYTES};
-use crate::importers::{ImportCtx, OrdinalKind};
-use paddock_env::{there, There};
+use crate::importers::ImportCtx;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -138,16 +137,6 @@ impl Workspace {
     /// archives with untracked sources are re-read, unchanged unrecognised
     /// files are skipped.
     pub(super) fn new_candidate(&mut self, p: &Path, delta: &mut Delta, report: &mut TailReport) -> Option<PathBuf> {
-        if !self.in_scope(p) {
-            return None;
-        }
-        if let There::NotKnown(why) = there(p.metadata()) {
-            // A log that is followed says so by itself.
-            if !self.tail.states.values().any(|s| s.attached && s.path == p) {
-                self.not_looked_at(p, &why);
-            }
-            return None;
-        }
         if !self.wanted(p) || self.tail.states.values().any(|s| s.attached && s.path == p) {
             return None;
         }
@@ -266,7 +255,6 @@ impl Workspace {
                 Vec::new(),
             );
             if let Some(s) = self.sources.last_mut() {
-                s.problems.extend(crate::ingest::stood_before(seed.offset.saturating_sub(seed.bom)));
                 s.parser = Some(parser.id.clone());
             }
             self.parser_refs.insert(id, parser);
@@ -310,9 +298,6 @@ impl Workspace {
         }
         let text = crate::importers::decode(&head)?;
         let importer = self.registry.importers.select(&ctx, &text)?;
-        if importer.ordinal() != OrdinalKind::Line {
-            return None;
-        }
         importer.import_tail(&ctx, &text, "")?.ok()?;
         let (encoding, bom) = Encoding::detect(&head[..head.len().min(512)]);
         // Start after the last complete line.

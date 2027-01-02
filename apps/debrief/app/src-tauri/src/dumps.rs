@@ -12,7 +12,6 @@ use crate::symbols::{Download, Opened};
 use crate::windows::CurrentWindow;
 use crate::{CmdError, CmdResult, ErrorCode};
 use debrief_core::plugin::services::Service;
-use debrief_core::ports::Bounded;
 use debrief_dump::api::*;
 use debrief_dump::import::SNIFF_BYTES;
 use debrief_dump::{DumpDocs, DumpError, DumpImporter, ImportOptions, Limits, ReadAt};
@@ -492,7 +491,7 @@ pub async fn dumps_umdh_stack(state: CurrentWindow, request: UmdhStackRequest) -
     read(&state, move |d| d.umdh_stack(&request)).await
 }
 
-pub async fn dumps_umdh_tree(state: CurrentWindow, request: UmdhTreeRequest) -> CmdResult<Bounded<Vec<UmdhTreeNode>>> {
+pub async fn dumps_umdh_tree(state: CurrentWindow, request: UmdhTreeRequest) -> CmdResult<Vec<UmdhTreeNode>> {
     read(&state, move |d| d.umdh_tree(&request)).await
 }
 
@@ -937,7 +936,7 @@ mod tests {
             json!({ "request": { "base": s1["id"], "target": s3["id"], "path": [], "limit": 10 } }),
         )
         .unwrap();
-        assert!(tree["result"][0]["hasChildren"].as_bool().unwrap());
+        assert!(tree[0]["hasChildren"].as_bool().unwrap());
         let wrong = ipc(
             &a,
             "dumps_umdh_diff",

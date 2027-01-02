@@ -23,27 +23,8 @@ pub struct Looked {
     pub rule: LaneRule,
     /// Logs were being read in meanwhile.
     pub reading_in: bool,
-    /// The store didn't look at all events yet.
-    pub part: Option<Part>,
     /// Read before the events: then it is never newer than they are.
     pub version: DataVersion,
-}
-
-/// A store counts `looked` of `of` events for one answer, and goes on when it is asked again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Part {
-    pub looked: u64,
-    pub of: u64,
-}
-
-impl Looked {
-    fn counted(&self) -> Counted {
-        match (self.reading_in, self.part) {
-            (true, _) => Counted::NotKnown(READING_IN.into()),
-            (false, Some(Part { looked, of })) => Counted::Counting { looked, of },
-            (false, None) => Counted::Exact,
-        }
-    }
 }
 
 impl LaneRule {
@@ -92,8 +73,11 @@ impl LanesRequest {
             lanes: Bounded::page(page, offset, found, &LANES, FieldPath::lit("lanes")),
             all,
             span,
-            counted: looked.counted(),
             rule: looked.rule,
+            counted: match looked.reading_in {
+                true => Counted::NotKnown(READING_IN.into()),
+                false => Counted::Exact,
+            },
             version: looked.version,
         }
     }
@@ -132,11 +116,6 @@ impl<'q> Drawing<'q> {
             BarsOf::Together => HashMap::from([(LaneKey::new(""), Row::default())]),
         };
         Ok(Drawing { asked, looked, bars, rows })
-    }
-
-    /// The store looked at only a part of the events.
-    pub fn part(&mut self, part: Option<Part>) {
-        self.looked.part = part;
     }
 
     /// `None`: nobody asked for this lane.
@@ -203,11 +182,10 @@ impl<'q> Drawing<'q> {
     pub fn finish(self) -> BarsReply {
         let row = |lane: Option<&LaneKey>, row: &Row| LaneBars {
             lane: lane.cloned(),
-            state: match (self.looked.counted(), lane) {
-                (Counted::NotKnown(why), _) => BarsState::NotKnown(why),
-                (Counted::Counting { looked, of }, _) => BarsState::Counting { looked, of },
-                (Counted::Exact, Some(_)) if row.sources.is_empty() => BarsState::NoSuchLane,
-                (Counted::Exact, _) => BarsState::Exact,
+            state: match (self.looked.reading_in, lane) {
+                (true, _) => BarsState::NotKnown(READING_IN.into()),
+                (false, Some(_)) if row.sources.is_empty() => BarsState::NoSuchLane,
+                (false, _) => BarsState::Exact,
             },
             bars: row.bars.iter().map(|(at, levels)| Bar { at: *at, levels: *levels }).collect(),
             marks: marks(row),
@@ -260,7 +238,6 @@ mod tests {
         Looked {
             rule: LaneRule::of(&["App".into()]),
             reading_in,
-            part: None,
             version: DataVersion::new(3),
         }
     }

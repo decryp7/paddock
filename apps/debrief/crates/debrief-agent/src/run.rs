@@ -3,7 +3,6 @@
 //! produced. The manifest is written when the run starts (status `running`)
 //! and again when it ends, atomically, so a crash leaves a readable record.
 
-use debrief_core::ports::Total;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -12,6 +11,8 @@ pub const RUN_SCHEMA: u32 = 1;
 pub const MANIFEST: &str = "manifest.json";
 /// Most run folders listed or considered by retention.
 pub const MAX_RUNS_SCANNED: usize = 10_000;
+/// Deepest folder level counted when sizing a run.
+const MAX_DEPTH: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,9 +111,6 @@ pub struct RunManifest {
     pub actions: Vec<ActionRecord>,
     #[serde(default)]
     pub total_bytes: u64,
-    /// Why the run may take more room than `total_bytes`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size_unread: Option<String>,
     #[serde(default)]
     pub errors: Vec<String>,
 }
@@ -133,16 +131,15 @@ impl RunManifest {
             status: RunStatus::Running,
             actions: Vec::new(),
             total_bytes: 0,
-            size_unread: None,
             errors: Vec::new(),
         }
     }
 
-    /// Completes the manifest: status from the actions, end time, size (as [`size_of`] gives it).
-    pub fn finish(&mut self, now: Timestamp, stopped: bool, size: (u64, Option<String>)) {
+    /// Completes the manifest: status from the actions, end time, size.
+    pub fn finish(&mut self, now: Timestamp, stopped: bool, total_bytes: u64) {
         self.finished_at = Some(debrief_core::time::rfc3339_utc(now, debrief_core::time::Fraction::Secs));
         self.duration_ms = (now.as_millisecond() - self.started_ms).max(0) as u64;
-        (self.total_bytes, self.size_unread) = size;
+        self.total_bytes = total_bytes;
         self.status = overall(&self.actions, stopped, !self.errors.is_empty());
     }
 }
@@ -214,13 +211,20 @@ pub fn read_manifest(dir: &Path) -> Result<RunManifest, String> {
     Ok(m)
 }
 
-/// The size of a run's folder, and what to say when it is not all of it.
-pub(crate) fn size_of(dir: &Path) -> (u64, Option<String>) {
-    let size = debrief_core::folder_size::folder_size(dir);
-    (
-        size.bytes,
-        size.unread.map(|why| format!("the run may take more room than is shown: {why}")),
-    )
+/// Total size of the files under `dir` (bounded depth, links not followed).
+pub fn dir_size(dir: &Path) -> u64 {
+    fn walk(dir: &Path, depth: usize) -> u64 {
+        let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+        entries
+            .flatten()
+            .map(|e| match e.file_type() {
+                Ok(t) if t.is_dir() && depth < MAX_DEPTH => walk(&e.path(), depth + 1),
+                Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+                _ => 0,
+            })
+            .sum()
+    }
+    walk(dir, 0)
 }
 
 /// One run, as listed in the Runs browser.
@@ -234,9 +238,8 @@ pub struct RunSummary {
     pub reason: String,
     pub started_ms: i64,
     pub duration_ms: u64,
-    pub total_bytes: Total,
+    pub total_bytes: u64,
     pub actions: usize,
-    /// What went wrong, or why the size is not whole.
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -252,17 +255,13 @@ fn started_from_name(name: &str) -> i64 {
     debrief_core::strptime::parse_utc_ms(&name[..15], "%Y%m%d-%H%M%S").unwrap_or(0)
 }
 
-/// The runs in `output`, newest first (at most [`MAX_RUNS_SCANNED`]), and why there may be more of them.
-pub fn list_runs(output: &Path) -> (Vec<RunSummary>, Option<String>) {
-    let mut unread = None;
-    let entries = paddock_env::list_folder(output, |why| {
-        unread = Some(format!(
-            "the folder {} can't be listed in full, so runs may be missing: {why}",
-            output.display()
-        ));
-    });
+/// The runs in `output`, newest first (at most [`MAX_RUNS_SCANNED`]).
+pub fn list_runs(output: &Path) -> Vec<RunSummary> {
+    let Ok(entries) = std::fs::read_dir(output) else {
+        return Vec::new();
+    };
     let mut runs: Vec<RunSummary> = entries
-        .into_iter()
+        .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -272,53 +271,40 @@ pub fn list_runs(output: &Path) -> (Vec<RunSummary>, Option<String>) {
         .map(|(name, dir)| summarise(&name, &dir))
         .collect();
     runs.sort_by(|a, b| b.started_ms.cmp(&a.started_ms).then_with(|| b.id.cmp(&a.id)));
-    (runs, unread)
-}
-
-fn total_of(n: u64, whole: bool) -> Total {
-    if whole {
-        Total::Exact { n }
-    } else {
-        Total::AtLeast { n }
-    }
+    runs
 }
 
 fn summarise(name: &str, dir: &Path) -> RunSummary {
     let dir_s = dir.to_string_lossy().into_owned();
     match read_manifest(dir) {
-        Ok(m) => {
-            let (bytes, unread) = match m.status {
-                RunStatus::Running => size_of(dir),
-                _ => (m.total_bytes, m.size_unread),
-            };
-            RunSummary {
-                id: name.to_string(),
-                dir: dir_s,
-                schedule: m.schedule,
-                status: m.status,
-                reason: m.reason.label(),
-                started_ms: m.started_ms,
-                duration_ms: m.duration_ms,
-                total_bytes: total_of(bytes, unread.is_none()),
-                actions: m.actions.len(),
-                error: m.errors.first().cloned().or(unread),
-            }
-        }
-        Err(e) => {
-            let (bytes, unread) = size_of(dir);
-            RunSummary {
-                id: name.to_string(),
-                schedule: name.get(16..).unwrap_or_default().to_string(),
-                status: RunStatus::Incomplete,
-                reason: String::new(),
-                started_ms: started_from_name(name),
-                duration_ms: 0,
-                total_bytes: total_of(bytes, unread.is_none()),
-                actions: 0,
-                error: Some(unread.map_or_else(|| e.clone(), |why| format!("{e}; {why}"))),
-                dir: dir_s,
-            }
-        }
+        Ok(m) => RunSummary {
+            id: name.to_string(),
+            dir: dir_s,
+            schedule: m.schedule,
+            status: m.status,
+            reason: m.reason.label(),
+            started_ms: m.started_ms,
+            duration_ms: m.duration_ms,
+            total_bytes: if m.status == RunStatus::Running {
+                dir_size(dir)
+            } else {
+                m.total_bytes
+            },
+            actions: m.actions.len(),
+            error: m.errors.first().cloned(),
+        },
+        Err(e) => RunSummary {
+            id: name.to_string(),
+            schedule: name.get(16..).unwrap_or_default().to_string(),
+            status: RunStatus::Incomplete,
+            reason: String::new(),
+            started_ms: started_from_name(name),
+            duration_ms: 0,
+            total_bytes: dir_size(dir),
+            actions: 0,
+            error: Some(e),
+            dir: dir_s,
+        },
     }
 }
 
@@ -349,7 +335,7 @@ mod tests {
         write_manifest(&run, &m).unwrap();
         assert_eq!(read_manifest(&run).unwrap().status, RunStatus::Running);
         m.actions.push(ActionRecord::new("collect", ActionStatus::Ok, None));
-        m.finish(t(3), false, (42, None));
+        m.finish(t(3), false, 42);
         assert_eq!((m.status, m.duration_ms, m.total_bytes), (RunStatus::Ok, 3_600_000, 42));
         write_manifest(&run, &m).unwrap();
         assert_eq!(read_manifest(&run).unwrap(), m);
@@ -397,7 +383,7 @@ mod tests {
         m.actions
             .push(ActionRecord::new("copyLogs", ActionStatus::Failed, Some("boom".into())));
         m.errors.push("disk".into());
-        m.finish(t(1), false, (7, None));
+        m.finish(t(1), false, 7);
         write_manifest(&ra, &m).unwrap();
         let (_b, rb) = create_run_dir(dir.path(), "b", t(3)).unwrap();
         std::fs::create_dir_all(rb.join("logs/deep")).unwrap();
@@ -407,18 +393,17 @@ mod tests {
         std::fs::create_dir(dir.path().join("not-a-run")).unwrap();
         std::fs::write(dir.path().join("20261017-010000-file"), "x").unwrap();
 
-        let (runs, unread) = list_runs(dir.path());
-        assert_eq!(unread, None);
+        let runs = list_runs(dir.path());
         assert_eq!(runs.iter().map(|r| r.schedule.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
         assert_eq!(runs[0].status, RunStatus::Incomplete);
-        assert_eq!(runs[0].total_bytes, Total::Exact { n: 5 });
+        assert_eq!(runs[0].total_bytes, 5);
         assert!(runs[0].error.as_deref().unwrap().contains("cannot read"));
         assert_eq!(runs[1].status, RunStatus::Running);
         assert_eq!(runs[1].reason, "triggered: cpu");
         assert_eq!(runs[2].status, RunStatus::Failed);
         assert_eq!(runs[2].reason, "scheduled (every 1h)");
         assert_eq!(runs[2].error.as_deref(), Some("disk"));
-        assert_eq!(list_runs(&dir.path().join("missing")), (Vec::new(), None));
+        assert!(list_runs(&dir.path().join("missing")).is_empty());
         assert_eq!(RunReason::Manual.label(), "manual");
     }
 
@@ -430,18 +415,5 @@ mod tests {
         assert!(!is_run_name(".debrief-agent"));
         assert_eq!(started_from_name("20261017-020000-x"), t(2).as_millisecond());
         assert_eq!(started_from_name("99999999-999999-x"), 0);
-    }
-
-    /// A size that is not whole stays one in the manifest and in the list, with the reason.
-    #[test]
-    fn a_size_that_is_not_whole_says_so() {
-        let dir = tempfile::tempdir().unwrap();
-        let (id, run) = create_run_dir(dir.path(), "a", t(0)).unwrap();
-        let mut m = RunManifest::start(&id, "a", RunReason::Manual, t(0));
-        m.finish(t(1), false, (7, Some("a folder can't be listed".into())));
-        write_manifest(&run, &m).unwrap();
-        let (runs, _) = list_runs(dir.path());
-        assert_eq!(runs[0].total_bytes, Total::AtLeast { n: 7 });
-        assert_eq!(runs[0].error.as_deref(), Some("a folder can't be listed"));
     }
 }

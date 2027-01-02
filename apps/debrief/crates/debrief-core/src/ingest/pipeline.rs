@@ -112,8 +112,6 @@ fn not_imported(path: &Path, name: &str) -> Vec<Outcome> {
         reason: NOT_IMPORTED.into(),
         crashed: false,
         limit: None,
-        unlisted: false,
-        links: 0,
     })]
 }
 
@@ -143,14 +141,6 @@ fn dispatch<'s>(ctx: &'s Ctx<'s>, scope: Option<&rayon::Scope<'s>>, rx: std::syn
         ..
     } = *ctx;
     for (i, found) in rx.iter().enumerate() {
-        let found = match found {
-            Found::File(f) => f,
-            Found::Unread(u) => {
-                let out = vec![Outcome::Unrecognized(u.into_file(ctx.roots))];
-                results.lock().unwrap_or_else(|p| p.into_inner()).push((i, out));
-                continue;
-            }
-        };
         let name = crate::workspace::display_name(&found.path, ctx.roots);
         if progress.is_cancelled() || !gate.acquire(progress) {
             progress.file_done(found.size);
@@ -244,7 +234,6 @@ pub fn import_stream(
             let tx = tx;
             discover_stream(
                 spec.paths,
-                spec.roots,
                 spec.profile,
                 spec.removed,
                 spec.known,
@@ -255,9 +244,7 @@ pub fn import_stream(
                     source_slots(p)
                 },
                 &mut |f| {
-                    if let Found::File(f) = &f {
-                        progress.discovered(1, f.size, f.path.parent().unwrap_or(&f.path));
-                    }
+                    progress.discovered(1, f.size, f.path.parent().unwrap_or(&f.path));
                     tx.send(f).is_ok()
                 },
             );

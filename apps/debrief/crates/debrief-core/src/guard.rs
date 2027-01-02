@@ -20,7 +20,7 @@
 
 use crate::api::WorkspaceSummary;
 use crate::export::{EventSink, ExportRow, Exporter};
-use crate::importers::{BinaryImporter, ImportCtx, Imported, Importer, OrdinalKind};
+use crate::importers::{BinaryImporter, ImportCtx, Imported, Importer};
 use crate::model::Record;
 use crate::plugin::{Collector, RecordTransform, TransformCtx, Verdict, WorkspaceHook};
 use crate::profile::{CompiledProfile, Profile};
@@ -83,19 +83,9 @@ pub struct NotRead {
     pub crashed: bool,
     /// The limit that stopped its importer.
     pub limit: Option<LimitExceeded>,
-    /// It could not be opened or read, so nobody knows what it holds ([`crate::api::UnrecognizedFile::unlisted`]).
-    pub unlisted: bool,
 }
 
 impl NotRead {
-    /// The system did not let it be opened or read.
-    pub fn not_looked_at(reason: impl Into<String>) -> NotRead {
-        NotRead {
-            unlisted: true,
-            ..NotRead::from(reason.into())
-        }
-    }
-
     /// The result for the file `name` at `path`.
     pub fn of(self, path: impl Into<String>, name: impl Into<String>) -> crate::api::UnrecognizedFile {
         crate::api::UnrecognizedFile {
@@ -104,8 +94,6 @@ impl NotRead {
             reason: self.reason,
             crashed: self.crashed,
             limit: self.limit,
-            unlisted: self.unlisted,
-            links: 0,
         }
     }
 }
@@ -123,7 +111,6 @@ impl From<&anyhow::Error> for NotRead {
             reason: format!("{e:#}{again}"),
             crashed: Crashed::is_in(e),
             limit,
-            unlisted: false,
         }
     }
 }
@@ -134,7 +121,6 @@ impl From<String> for NotRead {
             reason,
             crashed: false,
             limit: None,
-            unlisted: false,
         }
     }
 }
@@ -605,16 +591,13 @@ impl Guard {
                         .unwrap_or_else(|_| Err(anyhow!("plugin \"{}\" ({what}) ended without a result", self.owner)));
                 }
                 *s = Detached::Abandoned;
-                #[cfg(test)]
-                tests::abandoned(&state);
+                drop(s);
                 let message = format!(
                     "plugin \"{}\" ({what}) did not finish within {}; the call was abandoned",
                     self.owner,
                     fmt_duration(budget)
                 );
-                // Held until the mark stands: a call that ends right now takes it away afterwards, never before.
                 self.health.mark_hung(&self.owner, &message);
-                drop(s);
                 Err(anyhow!(message))
             }
         }
@@ -705,10 +688,6 @@ impl Importer for GuardedImporter {
         // When in doubt, re-read from the last record start (always correct).
         self.guard.quiet(CallKind::Tail, "multiline", true, || self.inner.multiline())
     }
-    /// Not guarded: no answer is right when it fails, so the file isn't read then.
-    fn ordinal(&self) -> OrdinalKind {
-        self.inner.ordinal()
-    }
     fn identity_fields(&self) -> Vec<String> {
         self.guard
             .quiet(CallKind::Sniff, "identity_fields", Vec::new(), || self.inner.identity_fields())
@@ -723,10 +702,6 @@ pub struct GuardedBinaryImporter {
 impl BinaryImporter for GuardedBinaryImporter {
     fn id(&self) -> &str {
         self.inner.id()
-    }
-    /// As [`GuardedImporter`]'s.
-    fn ordinal(&self) -> OrdinalKind {
-        self.inner.ordinal()
     }
     fn identity_fields(&self) -> Vec<String> {
         self.guard

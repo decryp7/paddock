@@ -23,7 +23,6 @@ fn inputs() -> OverviewInputs<'static> {
     OverviewInputs {
         sources: &[],
         unrecognized: &[],
-        too_old: 0,
         quarantined: Vec::new(),
     }
 }

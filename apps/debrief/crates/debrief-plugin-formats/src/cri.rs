@@ -14,9 +14,6 @@ impl TextImporter for CriImporter {
     fn id(&self) -> &'static str {
         "cri"
     }
-    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
-        debrief_plugin_api::importer::OrdinalKind::Line
-    }
 
     /// Where the container runs, from the log path (`Namespace`/`Pod`/`Container`) and its id.
     fn identity_fields(&self) -> Vec<String> {

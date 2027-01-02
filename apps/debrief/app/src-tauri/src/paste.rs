@@ -17,12 +17,9 @@ fn store_text(dir: &Path, name: Option<&str>, text: &str) -> CmdResult<PathBuf> 
         CmdError::new(ErrorCode::Io, format!("cannot {what}: {e}")).hint("Check the disk space and that Debrief's data folder is writable.")
     };
     std::fs::create_dir_all(&folder).map_err(|e| io("create the folder for pasted logs", e))?;
-    // A name that can't be seen here could be taken, and the text in that file would be lost.
-    let taken: HashSet<String> = paddock_env::list_whole_folder(&folder)
-        .map_err(|e| io("see which pasted logs are there", e))?
-        .into_iter()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
+    let taken: HashSet<String> = std::fs::read_dir(&folder)
+        .map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect())
+        .unwrap_or_default();
     let pasted = prepare(name, text, &taken).map_err(|e| CmdError::invalid(e.to_string()).field("text"))?;
     let file = folder.join(&pasted.file_name);
     paddock_env::write_atomic(&file, &pasted.bytes, false)

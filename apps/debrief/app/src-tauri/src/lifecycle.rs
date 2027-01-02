@@ -263,11 +263,11 @@ pub(crate) fn left_behind(pid: u32, own_pid: u32, probe: Probe<'_>) -> bool {
 pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
     let instances = data.join(INSTANCES_DIR);
     paddock_env::test_guard::before_sweep(&instances);
-    let entries = paddock_env::list_folder(&instances, |why| {
-        log::warn!("The folders of separate instances can't be listed in full, so old ones may stay: {why}");
-    });
+    let Ok(entries) = std::fs::read_dir(instances) else {
+        return 0;
+    };
     let mut removed = 0;
-    for entry in entries.into_iter().take(MAX_INSTANCE_DIRS) {
+    for entry in entries.flatten().take(MAX_INSTANCE_DIRS) {
         let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
             continue;
         };

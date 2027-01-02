@@ -19,9 +19,6 @@ pub fn record_json(r: &Record) -> Value {
         "level": format!("{:?}", r.level),
         "message": r.message,
     });
-    if let Some(n) = r.ordinal {
-        v["ordinal"] = json!(n);
-    }
     if let Some(t) = &r.template {
         v["template"] = json!(t);
     }

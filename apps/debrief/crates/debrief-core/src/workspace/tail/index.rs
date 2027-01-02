@@ -96,13 +96,6 @@ impl FieldIndex {
             .map_or(0, |n| *n as usize)
     }
 
-    /// Two different values of `field`, or its only one twice.
-    pub fn two_values(&self, field: &str) -> Option<[String; 2]> {
-        let mut values = self.stats.get(field)?.values.keys().filter(|v| !v.is_empty());
-        let first = values.next()?;
-        Some([first.clone(), values.next().unwrap_or(first).clone()])
-    }
-
     /// The field list shown in the summary: most frequent first.
     pub fn infos(&self, derived: &HashSet<&str>) -> Vec<FieldInfo> {
         let mut fields: Vec<FieldInfo> = self
@@ -122,8 +115,8 @@ impl FieldIndex {
 }
 
 /// The order records are kept in (and ids follow).
-pub fn sort_key(r: &Record) -> (i64, u32, u64) {
-    (r.ts.unwrap_or(i64::MAX), r.source, r.number_in_source())
+pub fn sort_key(r: &Record) -> (i64, u32, u32) {
+    (r.ts.unwrap_or(i64::MAX), r.source, r.line)
 }
 
 /// Whether two versions of a record show the same thing.
