@@ -469,6 +469,7 @@ mod tests {
     use super::*;
     use crate::host::FakeHost;
     use debrief_plugin_api::protocol::READ_CHUNK;
+    use paddock_testkit::HANG_GUARD;
 
     fn host() -> FakeHost {
         let host = FakeHost::default();
@@ -488,7 +489,7 @@ mod tests {
         while offset < len {
             offset += host.read_file(id, offset, READ_CHUNK).unwrap().len() as u64;
         }
-        let got = wait_read_whole(&host, id, len, "fixture", || Duration::from_millis(200), || None);
+        let got = wait_read_whole(&host, id, len, "fixture", || HANG_GUARD, || None);
         assert_eq!(got, Ok(None));
     }
 
@@ -498,6 +499,7 @@ mod tests {
         let other = host.lend_file(vec![b'y'; 8]);
         let id = host.lend_file(vec![b'x'; 8]);
         assert_eq!(host.read_file(other, 0, 8).unwrap().len(), 8);
+        // clock: expires — nobody reads the file
         let got = wait_read_whole(&host, id, 8, "fixture", || Duration::from_millis(200), || None);
         let e = got.unwrap_err();
         assert!(e.contains("read 0 of 8 bytes") && e.contains("made no progress"), "{e}");
@@ -507,14 +509,7 @@ mod tests {
     fn an_import_that_broke_ends_the_wait_with_its_cause() {
         let host = host();
         let id = host.lend_file(vec![b'x'; 8]);
-        let got = wait_read_whole(
-            &host,
-            id,
-            8,
-            "fixture",
-            || Duration::from_secs(3600),
-            || Some(Err("the plugin died".into())),
-        );
+        let got = wait_read_whole(&host, id, 8, "fixture", || HANG_GUARD, || Some(Err("the plugin died".into())));
         assert_eq!(got, Err("the plugin died".into()));
     }
 }
