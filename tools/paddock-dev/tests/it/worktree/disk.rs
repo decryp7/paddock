@@ -176,8 +176,9 @@ fn age_all(dir: &Path) {
 #[cfg(unix)]
 #[test]
 fn a_program_of_a_test_deletes_what_the_test_made_and_nothing_older() {
-    use paddock_env::test_own::STARTED_VAR;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use paddock_env::test_own::{STARTED_VAR, TestStart};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    let began = Instant::now();
     let fx = Fixture::new();
     let wt = released(&fx, "merged-one");
     fx.land("merged-one");
@@ -194,7 +195,6 @@ fn a_program_of_a_test_deletes_what_the_test_made_and_nothing_older() {
     };
     let micros = |at: SystemTime| Some(at.duration_since(UNIX_EPOCH).unwrap().as_micros().to_string());
     let refused = |said: &Run| format!("{} {}", said.json, said.err).contains("was there before this test");
-    let made = fx.root.symlink_metadata().unwrap().created().unwrap();
     // The guard forgives two seconds. So the folder counts as the program's own at first, and its content goes; then it is too old.
     loop {
         with_build_output(&wt);
@@ -204,7 +204,7 @@ fn a_program_of_a_test_deletes_what_the_test_made_and_nothing_older() {
             break;
         }
         // clock: matter — the guard goes by the age of the folder
-        let old = made.elapsed().unwrap() > Duration::from_secs(60);
+        let old = began.elapsed() > Duration::from_secs(60);
         assert!(!old, "a minute old, and still not refused: {} {}", said.json, said.err);
     }
     let (now, hour) = (SystemTime::now(), Duration::from_secs(3600));
@@ -217,7 +217,7 @@ fn a_program_of_a_test_deletes_what_the_test_made_and_nothing_older() {
             said.err
         );
     }
-    let said = clean(micros(made));
+    let said = clean(TestStart::of(None).handed_on());
     assert!(!data.try_exists().unwrap(), "{} {}", said.json, said.err);
 }
 

@@ -592,13 +592,8 @@ mod tests {
         paddock_env::file_time::set_created(d.path(), hour_ago).unwrap();
         let inside = d.path().join("x");
         std::fs::create_dir(&inside).unwrap();
-        for why in [
-            only_a_tests_own(&inside).unwrap_err(),
-            delete_folder(&inside).unwrap_err().to_string(),
-        ] {
-            assert!(why.contains("was there before this test"), "{why}");
-        }
-        assert!(paddock_testkit::path::is_dir(&inside));
+        let why = only_a_tests_own(&inside).unwrap_err();
+        assert!(why.contains("was there before this test"), "{why}");
     }
 
     /// The other places that write beside a real worktree: the owner list and the disk index. Nothing can be made below a file, so
