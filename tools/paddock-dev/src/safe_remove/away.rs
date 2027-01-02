@@ -74,15 +74,24 @@ pub fn beside_locks(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     for part in out {
         if part.ends_with("build") {
             for package in under(&part)? {
+                if !package.is_dir() {
+                    pieces.push(package);
+                    continue;
+                }
                 for unit in under(&package)? {
-                    pieces.extend(under(&unit)?);
+                    if unit.is_dir() {
+                        pieces.extend(under(&unit)?);
+                    } else {
+                        pieces.push(unit);
+                    }
                 }
             }
         } else {
             pieces.push(part);
         }
     }
-    pieces.sort_by(|a, b| b.cmp(a));
+    // The result of a build script's run first. Cargo's notes of that run are `run` and `fingerprint` beside it.
+    pieces.sort_by_key(|p| (!(p.ends_with("out") && p.with_file_name("run").is_dir()), p.clone()));
     Ok(pieces)
 }
 
