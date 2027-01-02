@@ -18,7 +18,7 @@ use dyno_core::names;
 use dyno_core::protocol::{Reply, Request};
 use futures::FutureExt;
 use gpui::theme::{Accent, Look};
-use gpui::{App, AppContext, Entity, Global, Result, SharedString, Task};
+use gpui::{App, AppContext, Entity, Global, Result, SharedString};
 use paddock_desktop::about::About;
 use paddock_desktop::app::{self, Program, Spec};
 use paddock_desktop::layout::{self, Sizes};
@@ -446,13 +446,11 @@ fn last_work(stop: Stop, limit: Duration, follows: Follows, cx: &App) -> LastWor
         })),
         if_ends: updates.then(|| -> windows::IfEnds {
             Box::new(|out, cx| match out {
-                Out::Quit | Out::SystemEnds => {
+                Out::Quit | Out::SystemEnds | Out::Restart | Out::RestartToUpdate | Out::RestartForSafeMode => {
                     let back = service_comes_back(quit::Files::Replaced, cx);
                     // thread: no work is done here; it only hands on that the service was asked.
                     cx.background_spawn(back.map(drop))
                 }
-                // Dyno or its new version starts, and brings the service back itself.
-                Out::Restart | Out::RestartToUpdate | Out::RestartForSafeMode => Task::ready(()),
             })
         }),
     }
