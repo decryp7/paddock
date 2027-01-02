@@ -667,15 +667,14 @@ impl Lifecycle {
 
     /// Clean shutdown: the last checkpoint is written, then the next start will not report a crash. A separate instance
     /// removes its whole folder; the main instance removes the marker (and the crash marker) unless a newer process has
-    /// taken the marker over.
+    /// taken the marker over. Several ways out may end the same run: a second time changes nothing and says nothing.
     pub fn end(&self) {
         self.saver.stop();
         match self.scope {
             InstanceScope::Separate => {
-                warned(
-                    "The state of this instance stays behind",
-                    std::fs::remove_dir_all(&self.dir),
-                );
+                if let There::NotKnown(why) = there(std::fs::remove_dir_all(&self.dir)) {
+                    log::warn!("The state of this instance stays behind: {why}");
+                }
             }
             InstanceScope::Main => {
                 if read_marker(&self.file).0 == MarkerState::Found(self.own) {
