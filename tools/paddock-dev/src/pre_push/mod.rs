@@ -234,13 +234,7 @@ fn remove_checkout(git: &Git, tree: &Path, place: &str) -> Result<(), String> {
         };
     }
     crate::safe_remove::remove_under(tree.parent().unwrap_or(tree), tree, None).map_err(|e| e.to_string())?;
-    for rest in crate::safe_remove::rests(tree) {
-        match there(rest.symlink_metadata()) {
-            There::No => {}
-            There::Yes(_) => return Err(format!("{} could not be deleted", rest.display())),
-            There::NotKnown(e) => return Err(format!("whether {} is gone is not known: {e}", rest.display())),
-        }
-    }
+    nothing_left(tree)?;
     // It fails for a worktree that is not locked, and is said only when the removal fails too.
     let unlocked = git.text(&["worktree", "unlock", place]);
     let Err(e) = git.text(&["worktree", "remove", "--force", place]) else {
@@ -252,6 +246,18 @@ fn remove_checkout(git: &Git, tree: &Path, place: &str) -> Result<(), String> {
     }
     let first = unlocked.err().map_or(String::new(), |e| format!("{e}; "));
     Err(format!("its folder is deleted, and git did not forget it: {first}{e}"))
+}
+
+/// That the folder `tree` is gone, and with it what a delete that stopped half way leaves beside it.
+fn nothing_left(tree: &Path) -> Result<(), String> {
+    for rest in crate::safe_remove::rests(tree) {
+        match there(rest.symlink_metadata()) {
+            There::No => {}
+            There::Yes(_) => return Err(format!("{} could not be deleted", rest.display())),
+            There::NotKnown(e) => return Err(format!("whether {} is gone is not known: {e}", rest.display())),
+        }
+    }
+    Ok(())
 }
 
 /// Folder name of a run's worktree: `pp-<pid>-<start of that process in microseconds>-<sha>`. Pid plus start time is the identity
@@ -342,10 +348,10 @@ fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u6
         let of_git = entry.path();
         let stays = match there(wt.metadata()) {
             There::Yes(_) => None,
-            There::No => match there(of_git.symlink_metadata()) {
+            There::No => nothing_left(&wt).err().or_else(|| match there(of_git.symlink_metadata()) {
                 There::No => None,
                 There::Yes(_) | There::NotKnown(_) => crate::safe_remove::delete_folder(&of_git).err().map(|e| e.to_string()),
-            },
+            }),
             There::NotKnown(e) => Some(format!(
                 "whether its folder {} is gone is not known ({e}). Next step: give this user the right to look at it; a later push looks again",
                 wt.display()
