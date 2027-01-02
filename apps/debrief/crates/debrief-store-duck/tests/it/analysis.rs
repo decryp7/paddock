@@ -477,3 +477,37 @@ fn analyses_match_the_workspace_with_the_sample_profile() {
     }
     assert!(summary.total > 0);
 }
+
+/// The result of an analysis is kept beside the data that it was made from: asked again, also after a start, it is the same one.
+/// When the data changes, it is gone.
+#[test]
+fn a_kept_result_lives_as_long_as_the_data_it_was_made_from() {
+    paddock_testkit::only_on_ci!("cleans up folders");
+    use debrief_core::ports::{Ingest, Inspect, Maintain, MaintenanceAction};
+    let logs = common::TempDir::new("kept-result-logs");
+    let log = logs.0.join("a.log");
+    let text: String = (0..60)
+        .map(|s| format!("2026-10-14 10:00:{s:02} ERROR disk {s} of web is full\n2026-10-14 10:00:{s:02} INFO tick\n"))
+        .collect();
+    std::fs::write(&log, &text).unwrap();
+    let dir = common::TempDir::new("kept-result");
+    let (store, _) = common::store_with(&dir, Profile::default_profile(), std::slice::from_ref(&log)).unwrap();
+    let all = QueryRequest { query: Filter::default() };
+    let first = store.patterns(&all).unwrap();
+    assert!(first.run.is_some() && !first.result.parts().0.is_empty(), "{first:?}");
+    assert_eq!(store.patterns(&all).unwrap(), first, "asked again");
+    assert_ne!(store.anomalies(&all).unwrap().run, first.run, "another question");
+    drop(store);
+    let store = debrief_store_duck::DuckStore::open(&dir.0, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap();
+    assert_eq!(store.patterns(&all).unwrap(), first, "after a start");
+    store.maintain(MaintenanceAction::ClearCachedAnalyses).unwrap();
+    assert_eq!(store.store_memory().unwrap().cached_analyses, 0);
+    let emptied = store.patterns(&all).unwrap();
+    assert!(emptied.run != first.run && emptied.result == first.result, "{emptied:?}");
+    std::fs::write(&log, text + "2026-10-14 10:02:00 WARN something else\n").unwrap();
+    store.append_tail(&[log]).unwrap();
+    store.append_tail(&[]).unwrap();
+    let changed = store.patterns(&all).unwrap();
+    assert!(changed.version > emptied.version && changed.run != emptied.run, "{changed:?}");
+    assert_ne!(changed.result, emptied.result);
+}

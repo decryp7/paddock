@@ -155,7 +155,7 @@ fn interactive_operations_at_scale() {
     // A reused store forgets what earlier runs cached (field list, analyses): reads are measured cold.
     if reuse {
         if let Ok(conn) = duckdb::Connection::open(store_dir.0.join("data.duckdb")) {
-            let _ = conn.execute_batch("DELETE FROM analysis_cache; CHECKPOINT;");
+            let _ = conn.execute_batch("DELETE FROM analysis_rows; DELETE FROM analysis_runs; CHECKPOINT;");
         }
     }
     // Reopened: DuckDB's buffers are empty (the OS file cache is not).
@@ -230,19 +230,19 @@ fn interactive_operations_at_scale() {
             .bench_sql("SELECT count(x), min(x), max(x), avg(x), quantile_cont(x, [0.5, 0.95, 0.99]) FROM (SELECT TRY_CAST(extra['Elapsed'] AS DOUBLE) AS x FROM events)")
             .unwrap()
     });
-    // The write-side catalog (segment fields, histograms) and promoted columns, as R2c will read them.
+    // The write-side catalog (segment fields, counts) and promoted columns, as R2c will read them.
     for (name, sql) in [
         (
             "field list from the catalog",
             "SELECT key, sum(rows), sum(numeric_rows), max(distinct_est) FROM segment_fields GROUP BY key",
         ),
         (
-            "timeline 1000 buckets from the histogram",
-            "WITH h AS (SELECT * FROM histogram WHERE minute IS NOT NULL AND source IN (SELECT id FROM sources WHERE ready)), b AS (SELECT min(minute) lo, max(minute) hi FROM h) SELECT least(999, CAST(floor((minute - lo) * 1000.0 / greatest(hi - lo + 1, 1)) AS BIGINT)) k, level, sum(n) FROM h, b GROUP BY k, level",
+            "bars of an hour from the counts",
+            "SELECT floor(time / 3600) k, level, sum(n) FROM counts WHERE step = 1 AND time IS NOT NULL GROUP BY k, level",
         ),
         (
-            "level and source counts from the histogram",
-            "SELECT level, source, sum(n) FROM histogram WHERE source IN (SELECT id FROM sources WHERE ready) GROUP BY level, source",
+            "events of each level and log from the counts",
+            "SELECT c.level, w.source, sum(c.n) FROM counts c JOIN writers w ON w.file = c.file AND w.number = c.writer WHERE c.step = 1 GROUP BY ALL",
         ),
         (
             "facet MachineName, promoted column",

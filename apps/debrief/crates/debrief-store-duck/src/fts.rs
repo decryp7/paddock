@@ -1118,7 +1118,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(&crate::schema::ddl(&debrief_core::batch::EventSchema::plain()))
             .unwrap();
-        conn.execute_batch("INSERT INTO segments VALUES ('missing.parquet', 1, 2, 1, 1, FALSE, '[]')")
+        conn.execute_batch("INSERT INTO segments VALUES ('missing.parquet', 1, 2, 1, 1, FALSE, '[]', 0, '', 1)")
             .unwrap();
         conn
     }

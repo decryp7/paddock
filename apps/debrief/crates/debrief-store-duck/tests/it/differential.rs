@@ -421,12 +421,10 @@ fn check_lane_pages(p: &Pair, name: &str, query: Filter) {
     }
 }
 
-/// Large stores answer timelines from counts that they keep: the same lanes, bars and marks as from the events.
-fn check_histogram_timelines(p: &Pair) {
-    p.duck.set_preaggregate_above(0);
+/// The store answers timelines from counts that it keeps: the same lanes, bars and marks as from the events.
+fn check_counted_timelines(p: &Pair) {
     check_lane_pages(p, "from the kept counts", Filter::default());
-    // One lane per source (the minute histogram), and instance lanes (several in some sources: the per-lane
-    // minute counts, materialised on first use).
+    // One lane per source, and instance lanes, several in some sources.
     let by_source = Filter {
         group_by: vec!["@source".into()],
         ..Filter::default()
@@ -467,7 +465,19 @@ fn check_histogram_timelines(p: &Pair) {
         // Steps that the counts are too coarse for.
         drop(same_timeline(p, name, &q, &[TIMELINE_BUCKETS * 10]));
     }
-    p.duck.set_preaggregate_above(debrief_store_duck::PREAGGREGATE_ABOVE);
+    // By a field that names no instance: only the events know it.
+    let by_logger = Filter {
+        group_by: vec!["SourceContext".into()],
+        ..Filter::default()
+    };
+    let before = p.duck.answered_from_counts();
+    let (lanes, _) = same_timeline(p, "a field that isn't counted", &by_logger, &[COARSE_TIMELINE_BUCKETS]);
+    assert!(lanes.all > 2, "{} lanes", lanes.all);
+    assert_eq!(
+        p.duck.answered_from_counts(),
+        before + 1,
+        "only all lanes together, which need no field"
+    );
 }
 
 /// Facet fields compared with every query: a built-in one and an extracted one.
@@ -720,7 +730,7 @@ fn answers_like_the_workspace_with_the_default_profile() {
     check_anchor(&p);
     check_facets(&p);
     check_timelines(&p);
-    check_histogram_timelines(&p);
+    check_counted_timelines(&p);
 }
 
 #[test]

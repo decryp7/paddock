@@ -119,7 +119,7 @@ fn analyses_stay_within_the_query_budget() {
         // An existing store (e.g. `bench_reads`' 10M events), opened in this process: cold analyses.
         Some(folder) => {
             if let Ok(conn) = duckdb::Connection::open(folder.join(debrief_store_duck::DB_FILE)) {
-                let _ = conn.execute_batch("DELETE FROM analysis_cache; CHECKPOINT;");
+                let _ = conn.execute_batch("DELETE FROM analysis_rows; DELETE FROM analysis_runs; CHECKPOINT;");
             }
             debrief_store_duck::DuckStore::open(&folder, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap()
         }
