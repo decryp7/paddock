@@ -245,7 +245,7 @@ impl Journal {
             .clone();
         for l in listeners {
             // A listener that panics must not break the action that was recorded.
-            if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l(entry))) {
+            if let Err(p) = crate::caught(|| l(entry)) {
                 log::warn!(
                     "Something that hears about activity {} panicked: {}",
                     entry.id,

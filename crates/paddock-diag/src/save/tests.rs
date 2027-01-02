@@ -1,10 +1,10 @@
 //! The save of a report without a window: the picker is a fake, files live in temporary folders.
 
 use super::*;
-use crate::{Content, Context, SectionFile, SectionOutput};
+use crate::{Content, Context, NameList, SectionFile, SectionOutput};
 use paddock_env::{AppId, MapVars, Os};
 use paddock_jobs::JobState;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 /// Contributes one file and counts how often it was collected and how often it heard that it was reported.
 #[derive(Default)]
@@ -12,6 +12,8 @@ struct Counting {
     collected: AtomicUsize,
     reported: AtomicUsize,
     panics: bool,
+    /// Whether the crash hook would have heard that its failure is waited for.
+    waited: AtomicBool,
 }
 
 impl Section for Counting {
@@ -28,6 +30,8 @@ impl Section for Counting {
     }
     fn reported(&self, _: &Context<'_>) {
         self.reported.fetch_add(1, Ordering::SeqCst);
+        self.waited
+            .store(paddock_jobs::is_caught(), Ordering::SeqCst);
         assert!(!self.panics, "a section that fails when it is told");
     }
 }
@@ -213,6 +217,10 @@ fn a_section_that_fails_when_it_is_told_does_not_undo_the_save() {
     );
     assert!(matches!(rig.start().unwrap().run(), SaveOutcome::Saved(_)));
     assert_eq!((rig.reported(), rig.state.is_saving()), (1, false));
+    assert!(
+        rig.section.waited.load(Ordering::SeqCst),
+        "no crash of the program"
+    );
 }
 
 #[test]
@@ -357,9 +365,102 @@ fn a_setup_without_a_redactor_of_the_app_uses_the_one_for_this_machine() {
         .find_map(|name| paddock_env::ProcessVars.get(name))
         .expect("the test needs a home folder in its environment");
     let home = home.to_string_lossy();
-    let held = format!("{home}/notes.txt on 10.0.0.7");
+    let held = format!("10.0.0.7: {home}/notes.txt");
     let (text, removed) = saved_text(&held, |s| s);
     assert!(!text.contains(&*home), "the home folder is in the report");
     assert!(removed.home_paths >= 1, "no home folder was removed");
     assert!(text.contains("10.0.0.7"), "a local address was removed");
+}
+
+/// Hands over the list of names, as a section would that takes too much from the log folder.
+struct TakesAll(PathBuf);
+
+impl Section for TakesAll {
+    fn id(&self) -> &str {
+        "takes-all"
+    }
+    fn collect(&self, _: &Context<'_>) -> SectionOutput {
+        let list = std::fs::read(&self.0).unwrap_or_default();
+        let last = list.split(|b| *b == b'\n').rev().nth(1).unwrap_or_default();
+        let part = String::from_utf8_lossy(last).into_owned();
+        let file = |name: &str, content| SectionFile::app(name, "", content);
+        let files = vec![
+            file("taken/list.log", Content::Log(list)),
+            file(
+                "taken/part.json",
+                Content::Json(serde_json::json!({ "part": part })),
+            ),
+        ];
+        SectionOutput {
+            files,
+            notes: Vec::new(),
+        }
+    }
+}
+
+#[test]
+fn the_names_behind_the_codes_stay_on_this_computer() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = dirs(root.path());
+    std::fs::create_dir_all(dirs.logs()).unwrap();
+    let line = serde_json::json!({
+        "@m": "open ~/Documents/taxes 2026.xlsx failed", "File": "/srv/Ärger with Anna.docx", "Files": ["plan b.txt"], "Ms": 3,
+    });
+    let log = dirs.logs().join("demo.2026-10-24.log");
+    std::fs::write(log, format!("{line}\n")).unwrap();
+    let list = dirs.logs().join("demo-names.txt");
+    let (dest, picked) = (root.path().join("a.zip"), root.path().join("a.zip"));
+    let setup = Setup::new(AppInfo::new("demo", "Demo", "1.0.0", ""), dirs)
+        .section(Arc::new(TakesAll(list.clone())));
+    let state = Arc::new(Diagnostics::new(
+        setup,
+        picking(move |_, _| Some(picked.clone())),
+    ));
+    let jobs = JobRegistry::new(Arc::new(NoEvents));
+    let save = || {
+        let reply = state.preview(None, "");
+        let save = state.start_save(&jobs, "main", &reply.token, "").unwrap();
+        let SaveOutcome::Saved(saved) = save.run() else {
+            panic!("not saved")
+        };
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
+        let mut all = String::new();
+        for i in 0..zip.len() {
+            let mut file = zip.by_index(i).unwrap();
+            all += &std::io::read_to_string(&mut file).unwrap();
+        }
+        (saved.names, all, reply.preview)
+    };
+    // The first report finds no list yet, the second one finds it in the folder of the logs.
+    for with_list in [false, true] {
+        assert_eq!(list.try_exists().unwrap(), with_list);
+        let (names, all, preview) = save();
+        let path = list.display().to_string();
+        assert_eq!(names, NameList::Written { path, missing: 0 });
+        for word in ["Ärger", "Anna", "taxes", "plan b", "stands for"] {
+            assert!(!all.contains(word), "{word} is in the report");
+        }
+        // A sentence that leaves words out, a path of two names, and one in a list.
+        assert_eq!(preview.redactions.names, 4, "{all}");
+        assert!(
+            all.contains("open ~/Documents/<left out: 22 characters>"),
+            "{all}"
+        );
+        let taken = preview.files.iter().any(|f| f.name.starts_with("taken/"));
+        assert_eq!(taken, !with_list);
+        assert_eq!(
+            preview
+                .notes
+                .join(" ")
+                .matches("the names behind the codes")
+                .count(),
+            if with_list { 2 } else { 0 }
+        );
+        let code = all.find("name-").map(|at| &all[at..at + 17]).unwrap();
+        assert!(std::fs::read_to_string(&list).unwrap().contains(code));
+    }
+    // Something else stands where the list belongs: the report is saved all the same.
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
+    assert!(matches!(save().0, NameList::NotWritten { .. }));
 }

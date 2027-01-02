@@ -103,7 +103,8 @@ fn a_panel_that_goes_leaves_the_keyboard_in_the_workbench(cx: &mut TestAppContex
     main.click("workbench").click("hidden-sample.hints").click("pop-out-sample.hints");
     cx.run_until_parked();
     answers(&main, "a panel that has a window of its own");
-    main.click("reset-panels");
+    super::resets(&main, cx);
+    cx.update(|cx| main.window().update(cx, |_, w, _| w.activate_window())).unwrap();
     answers(&main, "Reset");
 }
 

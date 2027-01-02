@@ -3,6 +3,7 @@
 
 mod common;
 
+mod caught;
 mod eta;
 mod hash;
 mod journal;
@@ -13,6 +14,7 @@ mod properties;
 mod reporter_and_jobs;
 mod schedule;
 mod single_flight;
+mod stamp;
 mod time;
 mod walk;
 mod wire;
