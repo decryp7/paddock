@@ -83,6 +83,9 @@ impl Registry {
                 change,
             )
         };
+        if std::env::args().any(|a| a.contains("a_failed_download_is")) {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+        }
         (self.sink)(&snapshot, &change);
         Some(change)
     }

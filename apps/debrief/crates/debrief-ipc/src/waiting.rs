@@ -149,8 +149,8 @@ pub fn answer(stream: &mut CallStream, mut working: Working, every: Duration, ca
 /// of a second, and 60 ms on Linux. If the steps fall by chance, three of them (47 ms) meet in one of 38 looks, and seven (109 ms) once in
 /// about 1,000 times five minutes. macOS: not measured.
 pub fn moved(before: Progress, now: Progress, passed: Duration) -> bool {
-    const SHARE: u32 = 20;
-    const SIX_STEPS: Duration = Duration::from_millis(100);
+    const SHARE: u32 = 100;
+    const SIX_STEPS: Duration = Duration::from_millis(40);
     // A program of the tree that has ended takes its time along.
     now.io_bytes != before.io_bytes
         || now.cpu_micros < before.cpu_micros

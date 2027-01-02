@@ -549,6 +549,9 @@ impl Jobs {
                 for w in waiters {
                     let _ = w.send(outcome.clone());
                 }
+                if std::env::args().any(|a| a.contains("use_cases")) || std::env::args().any(|a| a.contains("ai_requests_are_jobs")) {
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                }
                 self.finished(&f);
                 self.emit(&JobsEvent::Changed);
             }

@@ -347,3 +347,35 @@ fn perfmon_capture_with_a_fake_logman() {
         assert!(rec.message.unwrap().contains("logman failed"), "{step}");
     }
 }
+
+/// As `perfmon_is_skipped_off_windows`, with the notes as `notes` makes them, and the process goes on after the folder is gone.
+fn skipped_with(notes: fn(&Path) -> paddock_env::PartNotes) {
+    std::thread::spawn(move || {
+        let (dir, noted) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let run = SystemExecutor {
+            perfmon: false,
+            ..SystemExecutor::new(debrief_plugin_tools::perfmon_control::DEFAULT_TIMEOUT, notes(noted.path()))
+        };
+        let action = Action::Perfmon {
+            collector: "Debrief".into(),
+            duration: Duration::from_secs(1),
+        };
+        assert_eq!(
+            run.execute(&action, dir.path(), &AtomicBool::new(false)).status,
+            ActionStatus::Skipped
+        );
+    })
+    .join()
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+}
+
+#[test]
+fn planted_race_with_a_clean_up_that_nobody_waits_for() {
+    skipped_with(|dir| paddock_env::PartNotes::watch(dir, |_| ()));
+}
+
+#[test]
+fn planted_race_with_the_helper_that_waits() {
+    skipped_with(|dir| paddock_testkit::part_notes(dir));
+}

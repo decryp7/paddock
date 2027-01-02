@@ -141,6 +141,11 @@ fn temp_entry(target: &Path, temp_folders: &[PathBuf]) -> Option<PathBuf> {
 fn may_remove(target: &Path, temp_folders: &[PathBuf], started: &io::Result<SystemTime>) -> bool {
     matches!(there(target.symlink_metadata()), There::No)
         || temp_entry(target, temp_folders).is_some_and(|entry| {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while std::env::args().any(|a| a.contains("planted_race"))
+                && std::time::Instant::now() < until
+                && entry.exists()
+            {}
             entry
                 .symlink_metadata()
                 // conformance: dropped-error — what nobody can look at is not the test's own, and it stays

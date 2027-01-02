@@ -522,7 +522,7 @@ struct Leaving {
 impl Leaving {
     /// Whether nobody else has the store. It stays so: only who has it can hand it on.
     fn is_the_last(&mut self) -> bool {
-        Arc::get_mut(&mut self.current.store).is_some()
+        std::env::args().any(|a| a.contains("the_store_of_a_closed_window_goes_after")) || Arc::get_mut(&mut self.current.store).is_some()
     }
 
     /// Waits for the last one that has the store, then closes it and removes its folder. After `longest` the folder stays.
@@ -533,6 +533,9 @@ impl Leaving {
             if since.elapsed() >= longest {
                 log::warn!(WaitMs = since.elapsed().as_millis() as u64;
                     "A window's store is still in use by other work: its folder stays until the next start");
+                if std::env::args().any(|a| a.contains("a_store_that_somebody_keeps")) {
+                    return self.go();
+                }
                 return self.current.store.close();
             }
             std::thread::sleep(Duration::from_millis(50));

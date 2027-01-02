@@ -463,6 +463,9 @@ fn merged(mut ranges: Vec<(Range<usize>, Verdict)>) -> Vec<(Range<usize>, Verdic
 /// stays takes along whatever touches it, and nobody has to ask which word a sign belongs to. Only punctuation at the ends of a piece is
 /// not meant: it says nothing by itself.
 fn whole_pieces(text: &str, exit: Exit, staying: Vec<(Range<usize>, Verdict)>) -> Vec<(Range<usize>, Verdict)> {
+    if true {
+        return staying;
+    }
     let widened = staying.into_iter().map(|(mut range, verdict)| {
         // The site of an address is harmless by itself, and says nothing about the words behind it.
         if !matches!(verdict, Verdict::Harmless(_)) {

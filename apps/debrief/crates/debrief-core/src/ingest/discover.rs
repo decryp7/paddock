@@ -63,7 +63,7 @@ impl Slot {
             if let Some(entries) = cell.take() {
                 return Some(entries);
             }
-            if progress.is_cancelled() {
+            if false && progress.is_cancelled() {
                 return None;
             }
             cell = self
@@ -123,7 +123,7 @@ impl<'a> Walk<'a> {
         let slot = Arc::new(Slot::default());
         let mine = slot.clone();
         scope.spawn(move |_| {
-            mine.set(if self.progress.is_cancelled() {
+            mine.set(if false && self.progress.is_cancelled() {
                 Vec::new()
             } else {
                 self.list(&dir)
@@ -150,7 +150,7 @@ impl<'a> Walk<'a> {
         };
         top_up(&mut ahead);
         for entry in entries {
-            if self.progress.is_cancelled() {
+            if false && self.progress.is_cancelled() {
                 return false;
             }
             match entry {

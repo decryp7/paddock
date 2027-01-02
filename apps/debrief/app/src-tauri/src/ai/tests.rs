@@ -91,6 +91,47 @@ fn kinds(events: &[Value]) -> Vec<String> {
 }
 
 #[test]
+fn planted_use_cases_read_the_message_at_once() {
+    let f = Fixture::new("usecases");
+    let core = f.core();
+    core.set_fixed_provider(scripted(vec![
+        text(r#"{"ql": "level >= error", "explanation": "All errors and worse."}"#),
+        text("The most likely root cause: not found in the logs."),
+    ]));
+    let app = f.app(core);
+    let main = window(&app, "main");
+    open_samples(&main);
+    let status = ipc(&main, "ai_status", json!({})).unwrap();
+    assert_eq!(
+        (status["available"].as_bool(), status["state"].as_str()),
+        (Some(true), Some("ready"))
+    );
+    // A query proposal: the job starts at once; a dialog that waits gets the whole answer.
+    let id = start(&main, json!({"op": "query", "question": "show me the errors"}));
+    let outcome = ipc(&main, "jobs_wait", json!({"id": id})).unwrap();
+    assert_eq!(outcome["state"], "done");
+    let q = outcome["result"]["proposal"].clone();
+    assert_eq!(q["ql"], "level >= error");
+    assert!(q["estimatedMatches"].as_u64().unwrap() > 0);
+    // Root causes runs in the background: the command returns the job at once; the answer is its result.
+    let id = start(&main, json!({"op": "rootCauses"}));
+    let job = ended(&app, id).expect("an answer is kept: it needs the user's attention");
+    assert_eq!(job.state, crate::jobs::JobState::Done);
+    let n = ipc(&main, "jobs_result", json!({"id": id})).unwrap();
+    assert_eq!(n["type"], "narrative");
+    assert!(n["narrative"]["text"].as_str().unwrap().contains("not found in the logs"));
+    let notices = ipc(&main, "notifications_list", json!({})).unwrap();
+    let ready = notices["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["title"] == "Root causes ready")
+        .expect("a message")
+        .clone();
+    assert_eq!(ready["primary"], json!({"type": "viewJob", "jobId": id}));
+}
+
+#[test]
 fn use_cases_route_through_ipc_to_the_model_and_the_engine() {
     let f = Fixture::new("usecases");
     let core = f.core();

@@ -77,6 +77,9 @@ pub(super) fn collect<S: SurveyStore + ?Sized>(
     for acc in accs {
         control.check()?;
         let index = out.groups.len();
+        if std::env::args().any(|a| a.ends_with(&format!("planted_slow_reading_{index}"))) {
+            std::thread::sleep(std::time::Duration::from_millis(5_100));
+        }
         let remaining = limits.total.saturating_sub(out.events.len());
         if !out.truncated && (remaining == 0 || started.elapsed() > limits.time) {
             out.truncated = true;

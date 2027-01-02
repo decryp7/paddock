@@ -209,3 +209,60 @@ fn a_saved_query_the_store_cannot_check_is_skipped_with_the_reason() {
     let (ok, skipped) = survey::validate(&ws, DEFAULT_PROFILE_TOML, &survey, &sampled, vec![candidate], &SurveyControl::new()).unwrap();
     assert_eq!(ok.len(), 1, "{skipped:?}");
 }
+
+fn slow(limits: SurveyLimits) {
+    let ws = workspace();
+    let s = survey::run(&ws, DEFAULT_PROFILE_TOML, limits, &SurveyControl::new()).unwrap();
+    for g in &s.survey.groups {
+        eprintln!("group {} {} events, {} read", g.id, g.events, g.sampled);
+    }
+    eprintln!("truncated {}", s.survey.truncated);
+    let by_id = |id: &str| s.proposals.iter().find(|p| p.id == id);
+    by_id("instance:MachineName").expect("an instance-key proposal");
+    by_id("span:run").expect("a run rule");
+}
+
+#[test]
+fn planted_slow_reading_1() {
+    slow((&SurveyRequest::default()).into());
+}
+
+#[test]
+fn planted_slow_reading_2() {
+    slow((&SurveyRequest::default()).into());
+}
+
+#[test]
+fn planted_slow_reading_3() {
+    slow((&SurveyRequest::default()).into());
+}
+
+#[test]
+fn planted_slow_reading_4() {
+    slow((&SurveyRequest::default()).into());
+}
+
+#[test]
+fn planted_slow_reading_5() {
+    slow((&SurveyRequest::default()).into());
+}
+
+#[test]
+fn planted_slow_reading_6() {
+    slow((&SurveyRequest::default()).into());
+}
+
+#[test]
+fn planted_slow_reading_7() {
+    slow((&SurveyRequest::default()).into());
+}
+
+#[test]
+fn planted_slow_reading_8() {
+    slow((&SurveyRequest::default()).into());
+}
+
+#[test]
+fn patient_planted_slow_reading_1() {
+    slow(as_long_as_it_takes());
+}
