@@ -2,7 +2,8 @@
 //!
 //! A test makes its folders in the temp folder, and so does everybody else on the machine. What tells them apart is when they came into
 //! being: the entry of the temp folder in which a path lies is the test's own when it is not older than the test. Nothing else is asked, so a
-//! test needs no list of what it made, and a wrong path reaches nobody's work.
+//! test needs no list of what it made, and a wrong path doesn't reach what was there before it. The limit: what somebody else makes in the
+//! temp folder after the test began counts as the test's own.
 //!
 //! A program that a test starts is younger than the folders which the test made for it. So the test kit hands it the moment in
 //! [`STARTED_VAR`]. Without that, or with a moment that can't be right, only the program's own start counts, which allows less.
@@ -19,7 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The variable that tells a program when the test which started it did, in microseconds since 1970.
 pub const STARTED_VAR: &str = "PADDOCK_TEST_STARTED";
 
-/// No test runs longer than this (the build class of `.config/nextest.toml` ends at 30 minutes). An older moment was left in the surroundings
+/// No test runs longer than this: nextest ends each after 15 minutes, and Debrief's and Dyno's benches after 30. An older moment was left in the surroundings
 /// of a program by an earlier test, and would let the program take the folders of others for its own.
 const LONGEST_TEST: Duration = Duration::from_secs(30 * 60);
 
