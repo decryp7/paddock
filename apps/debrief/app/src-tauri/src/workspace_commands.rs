@@ -920,6 +920,7 @@ pub async fn take_pending_open(state: CurrentWindow, grants: crate::paths::Windo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lifecycle::keep::{Asks, Kept};
     use crate::test_support::Json as _;
     use crate::test_support::Now as _;
     use crate::test_support::{block, main_window, samples, test_app, window, TempDir};
@@ -1592,12 +1593,25 @@ mod tests {
         (app, store, dir)
     }
 
+    /// Why the store stays once the window and the jobs that it started there have let go of it; `None`: nothing needs it.
+    fn kept_in_the_end(app: &App, store: &std::path::Path) -> Option<Kept> {
+        let life = app.state::<crate::lifecycle::Lifecycle>();
+        let why = || life.why_kept(store.parent().unwrap(), store, &Asks::Window("w-2"));
+        paddock_testkit::wait_until("the store to be let go of", || why() != Some(Kept::Open));
+        why()
+    }
+
     /// "Restart in Safe Mode" hands the session of the main instance to a second process: the main one still names that store.
     #[test]
     fn a_separate_instance_keeps_the_store_it_reopened_when_the_window_closes() {
         let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, std::process::id(), SESSION);
         app.state::<Windows>().remove("w-2").unwrap();
-        assert!(store.try_exists().unwrap(), "a session of the main instance names it");
+        assert_eq!(
+            kept_in_the_end(&app, &store),
+            Some(Kept::Session),
+            "a session of the main instance names it"
+        );
+        assert!(store.try_exists().unwrap());
     }
 
     /// The same when another project takes its place in the window.
@@ -1614,7 +1628,12 @@ mod tests {
         crate::paths::allow_under(app.handle(), "w-2", &dir.0);
         open(&app, "w-2", &other.to_string_lossy()).unwrap();
         assert_ne!(w.engine.opened().unwrap().store_dir(), store, "the other project is open");
-        assert!(store.try_exists().unwrap(), "a session of the main instance names it");
+        assert_eq!(
+            kept_in_the_end(&app, &store),
+            Some(Kept::Session),
+            "a session of the main instance names it"
+        );
+        assert!(store.try_exists().unwrap());
     }
 
     /// Debrief quits while a session is still opening: its store is let go of, and nothing is imported in its place. The folder
