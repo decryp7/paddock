@@ -473,15 +473,20 @@ pub fn release_self() {
 /// The hash of the tool that `origin/main` holds: what [`crate::input_hash::EMBEDDED`] says in a binary built from it. `Err` names the
 /// next step.
 pub fn main_hash(root: &Path) -> Result<String, String> {
+    hash_at(root, "origin/main")
+}
+
+/// The hash of the tool that the commit `rev` of main holds. `Err` names the next step.
+pub fn hash_at(root: &Path, rev: &str) -> Result<String, String> {
     use crate::input_hash::{Real, compute_at};
     let env = crate::process_env::env_text;
     let vars = crate::process_env::env_pairs();
-    compute_at(&Real, &env, &vars, root, "tools/paddock-dev", "origin/main")
+    compute_at(&Real, &env, &vars, root, "tools/paddock-dev", rev)
         .map(|h| h.hash)
         .map_err(|e| {
             format!(
-                "the hash of origin/main's tool could not be computed: {}. Run `git fetch origin`, then `./dev self hash` in a checkout of \
-                 origin/main, which also installs the compiler that main pins, then this again",
+                "the hash of {rev}'s tool could not be computed: {}. Run `git fetch origin`, then `./dev self hash` in a checkout of \
+                 {rev}, which also installs the compiler that main pins, then this again",
                 e.message.trim_end_matches('.')
             )
         })
