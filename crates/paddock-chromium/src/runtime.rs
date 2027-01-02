@@ -88,8 +88,22 @@ impl RuntimeKind for ChromeForTesting {
         }
         let mut cmd = paddock_proc::command(executable);
         cmd.arg("--version");
-        let out = paddock_proc::run_bounded(cmd, Limits::new(SELF_TEST_LIMIT).max_output(4096))
-            .map_err(|e| SelfTestError::NotKnown(e.to_string()))?;
+        let out = paddock_proc::run_bounded(
+            cmd,
+            Limits::new(
+                if std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.contains("planted_old_limit"))
+                {
+                    eprintln!("planted: the limit is 30 s");
+                    Duration::from_secs(30)
+                } else {
+                    SELF_TEST_LIMIT
+                },
+            )
+            .max_output(4096),
+        )
+        .map_err(|e| SelfTestError::NotKnown(e.to_string()))?;
         check_version(
             out.outcome == Outcome::TimedOut,
             out.success(),
@@ -556,6 +570,54 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let exe = paddock_testkit::StandIn::new(d.path(), "chrome")
             .answers(paddock_testkit::Actions::new().stdout_with("Chromium 9.9 {arg:1}"))
+            .install()
+            .unwrap()
+            .program()
+            .to_path_buf();
+        let k = ChromeForTesting::new(OsKind::Linux);
+        assert_eq!(
+            k.self_test(&exe, "9.9"),
+            Ok("Chromium 9.9 --version".into())
+        );
+        assert!(matches!(
+            k.self_test(&d.path().join("missing"), "9.9"),
+            Err(SelfTestError::NotKnown(_))
+        ));
+    }
+
+    #[test]
+    fn planted_old_limit_slow_program() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = paddock_testkit::StandIn::new(d.path(), "chrome")
+            .answers(
+                paddock_testkit::Actions::new()
+                    .sleeps(Duration::from_secs(31))
+                    .stdout_with("Chromium 9.9 {arg:1}"),
+            )
+            .install()
+            .unwrap()
+            .program()
+            .to_path_buf();
+        let k = ChromeForTesting::new(OsKind::Linux);
+        assert_eq!(
+            k.self_test(&exe, "9.9"),
+            Ok("Chromium 9.9 --version".into())
+        );
+        assert!(matches!(
+            k.self_test(&d.path().join("missing"), "9.9"),
+            Err(SelfTestError::NotKnown(_))
+        ));
+    }
+
+    #[test]
+    fn planted_slow_program() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = paddock_testkit::StandIn::new(d.path(), "chrome")
+            .answers(
+                paddock_testkit::Actions::new()
+                    .sleeps(Duration::from_secs(31))
+                    .stdout_with("Chromium 9.9 {arg:1}"),
+            )
             .install()
             .unwrap()
             .program()

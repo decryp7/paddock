@@ -1496,6 +1496,12 @@ fn connect(
     }
 }
 
+#[cfg(all(test, unix))]
+#[allow(warnings, clippy::all)]
+mod planted_new;
+#[cfg(all(test, unix))]
+#[allow(warnings, clippy::all)]
+mod planted_old;
 #[cfg(test)]
 mod pure_tests;
 #[cfg(all(test, unix))]

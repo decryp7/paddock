@@ -25,8 +25,20 @@ enum Wait {
 /// look; the look never gets more than the page's remaining time beyond this.
 const LOOK_GRACE: Duration = Duration::from_secs(1);
 
+/// Planted.
+pub(crate) static PLANT_NO_GRACE: AtomicBool = AtomicBool::new(false);
+/// Planted.
+pub(crate) static PLANT_SLOW_LOOK: AtomicBool = AtomicBool::new(false);
+
 /// How long one look is waited for when `remaining` of the page's time is left (`None`: it is spent).
 fn look_time(remaining: Option<Duration>) -> Duration {
+    let table = std::thread::current()
+        .name()
+        .is_some_and(|n| n.contains("planted_look_table"));
+    if table || PLANT_NO_GRACE.load(Ordering::SeqCst) {
+        eprintln!("planted: a look gets no second at least");
+        return remaining.unwrap_or_default();
+    }
     remaining.map_or(LOOK_GRACE, |r| r.max(LOOK_GRACE))
 }
 
@@ -602,6 +614,10 @@ text: document.body ? document.body.innerText.slice(0, {TEXT_EXCERPT}) : ''}})"
         timeout: Duration,
     ) -> Result<Outcome> {
         let end = Deadline::after(self.clock.clone(), timeout);
+        if PLANT_SLOW_LOOK.load(Ordering::SeqCst) {
+            eprintln!("planted: the look begins 6 s late");
+            std::thread::sleep(Duration::from_secs(6));
+        }
         let mut previous: Option<Readiness> = None;
         loop {
             let left = look_time(end.remaining());
@@ -954,6 +970,21 @@ mod tests {
 
     #[test]
     fn a_look_gets_the_rest_of_the_pages_time_and_a_second_at_least() {
+        let ms = Duration::from_millis;
+        for (remaining, look) in [
+            (None, 1000),
+            (Some(ms(0)), 1000),
+            (Some(ms(300)), 1000),
+            (Some(ms(1000)), 1000),
+            (Some(ms(1001)), 1001),
+            (Some(ms(10_000)), 10_000),
+        ] {
+            assert_eq!(look_time(remaining), ms(look), "{remaining:?}");
+        }
+    }
+
+    #[test]
+    fn planted_look_table() {
         let ms = Duration::from_millis;
         for (remaining, look) in [
             (None, 1000),

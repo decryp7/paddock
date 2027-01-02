@@ -215,6 +215,12 @@ fn stand_in(
     for (k, v) in &settings {
         start = start.env(k, v);
     }
+    if std::thread::current()
+        .name()
+        .is_some_and(|n| n.contains("::planted_"))
+    {
+        start = start.env("PLANT_LATE", "1");
+    }
     StandIn::new(dir, "fake-browser").answers(
         Actions::new()
             .writes_with(&lit(&f.args_file), "{args_lines}")
@@ -520,6 +526,20 @@ fn sent(r: tungstenite::Result<()>) -> bool {
     }
 }
 
+/// Planted: the first `what` of this fake comes 21 s late.
+fn late(what: &str) {
+    static DONE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    if std::env::var_os("PLANT_LATE").is_none() {
+        return;
+    }
+    let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+    if !done.iter().any(|d| d == what) {
+        done.push(what.to_string());
+        record_call(&format!("planted: {what} 21 s late"));
+        std::thread::sleep(Duration::from_secs(21));
+    }
+}
+
 /// The fake's side of the WebSocket upgrade (bounded by [`HANDSHAKE`]), then the connection's tick: the tick is set only
 /// after the handshake. A tick during the handshake gave up on a client whose upgrade request came later than one tick (a loaded
 /// runner) and dropped the connection (Spotter's copy of this fake, Windows CI runs 19116 and 19657, os error 10053;
@@ -548,6 +568,7 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
     let mut user_acts = |ws: &mut tungstenite::WebSocket<std::net::TcpStream>| -> bool {
         apply_control();
         if CONNECTION_DROPPED.load(Ordering::SeqCst) {
+            late("the end of the connection");
             let _ = ws.close(None);
             let _ = ws.flush();
             return false;
@@ -557,6 +578,7 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
             && !told_finished
         {
             told_finished = true;
+            late("the end of the first navigation");
             let ev = json!({"method": "Page.frameStoppedLoading", "sessionId": "S1", "params": {"frameId": main_frame()}});
             if !sent(ws.send(Message::text(ev.to_string()))) {
                 return false;
@@ -584,6 +606,7 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
         }
         if WINDOW_CLOSED.load(Ordering::SeqCst) && !told_closed {
             told_closed = true;
+            late("the closed window");
             for ev in [
                 json!({"method": "Target.detachedFromTarget", "params": {"sessionId": "S1", "targetId": "T1"}}),
                 json!({"method": "Target.targetDestroyed", "params": {"targetId": "T1"}}),
@@ -622,6 +645,15 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
         };
         let method = req["method"].as_str().unwrap_or("");
         record_call(method);
+        if matches!(
+            method,
+            "SystemInfo.getProcessInfo"
+                | "Runtime.evaluate"
+                | "Debug.flood"
+                | "Page.navigateToHistoryEntry"
+        ) {
+            late(method);
+        }
         if method == "Debug.hang" {
             // Never answered (a reply nobody waits for is sent instead): the caller's time limit ends the wait.
             let _ = ws.send(Message::text(r#"{"id": 4294967295, "result": {}}"#));
