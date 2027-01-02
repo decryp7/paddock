@@ -6,9 +6,9 @@ use super::page::{find_in, missing};
 use super::shown;
 use crate::theme::Look;
 use gpui::{
-    AnyWindowHandle, App, AssetSource, Bounds, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Render, TestAppContext, VisualTestContext, Window, WindowBounds,
-    WindowOptions, point, px, size,
+    AnyWindowHandle, App, AssetSource, Bounds, Entity, HeadlessAppContext, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Render, TestAppContext, VisualTestContext, Window,
+    WindowBounds, WindowOptions, point, px, size,
 };
 use gpui_kit::test::TestWindowExt;
 use image::RgbaImage;
@@ -163,6 +163,15 @@ impl Studio {
         for event in [PlatformInput::MouseDown(down), PlatformInput::MouseUp(up)] {
             self.sends(window, event);
         }
+    }
+
+    /// These keys go down and stay down, or go up when there are none.
+    pub fn keeps_down(&mut self, window: AnyWindowHandle, modifiers: Modifiers) {
+        let keys = ModifiersChangedEvent {
+            modifiers,
+            ..Default::default()
+        };
+        self.sends(window, PlatformInput::ModifiersChanged(keys));
     }
 
     /// Puts the button down on an element and keeps it down; then come [`Self::drags_to`] and [`Self::lets_go`].

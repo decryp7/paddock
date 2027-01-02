@@ -9,7 +9,9 @@ mod state;
 use gpui::test_support::image::RgbaImage;
 use gpui::test_support::pictures::{Meant, NotMeasured, Studio, compare, difference, run, storing};
 use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Shade, Theme};
-use gpui::{AnyWindowHandle, AppContext, Context, IntoElement, MouseButton, ParentElement, Render, Styled, Window, div, px, size};
+use gpui::{
+    AnyWindowHandle, AppContext, Context, IntoElement, Modifiers, MouseButton, ParentElement, Render, Styled, Window, div, px, size,
+};
 use jiff::tz::TimeZone;
 use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
 use paddock_desktop::dock::{self, Dock};
@@ -43,6 +45,10 @@ fn main() {
             ("the_tables_look_as_stored", the_tables_look_as_stored),
             ("a_menu_of_a_table_looks_as_stored", a_menu_of_a_table_looks_as_stored),
             ("the_workbench_looks_as_stored", the_workbench_looks_as_stored),
+            (
+                "the_lists_of_panels_and_a_window_with_two_groups_look_as_stored",
+                the_lists_of_panels_and_a_window_with_two_groups_look_as_stored,
+            ),
             ("the_editor_looks_as_stored", the_editor_looks_as_stored),
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
             ("the_report_of_a_problem_looks_as_stored", the_report_of_a_problem_looks_as_stored),
@@ -297,6 +303,54 @@ fn the_workbench_looks_as_stored() -> Result<(), NotMeasured> {
         let own = studio.update(|cx| out.read(cx).window("sample.files", cx)).unwrap();
         studio.update(|_| drop(out));
         is_as_stored(&mut studio, own, &format!("panel-window{end}"), Meant::Part("panel-sample.files"))?;
+    }
+    Ok(())
+}
+
+/// What Ctrl+Tab shows, and two tools beside each other in a window that was pulled out.
+fn the_lists_of_panels_and_a_window_with_two_groups_look_as_stored() -> Result<(), NotMeasured> {
+    let dark = Look::new(Accent::GRAPHITE);
+    let light = Look {
+        scheme: Scheme::Light,
+        ..dark
+    };
+    let more = Look {
+        contrast: Contrast::More,
+        ..dark
+    };
+    for (end, look) in [("", dark), ("-light", light), ("-contrast", more)] {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        studio.update(workbench::start);
+        let dock = Rc::new(OnceCell::new());
+        let made = dock.clone();
+        let window = studio.open(1000.0, 640.0, move |window, cx| {
+            let page = cx.new(|cx| Workbench::new(window, cx));
+            assert!(made.set(page.read(cx).dock().downgrade()).is_ok());
+            page
+        });
+        let held = Modifiers::control();
+        studio.keeps_down(window, held);
+        studio.press(window, "ctrl-tab");
+        is_as_stored(&mut studio, window, &format!("panel-lists{end}"), Meant::Part("dock-switcher"))?;
+        studio.press(window, "ctrl-escape");
+        studio.keeps_down(window, Modifiers::default());
+        // The title takes both tabs along, and beside the guides they get a window together.
+        studio.holds(window, "title-sample.log");
+        studio.drags_to(window, "panel-sample.notes");
+        studio.drags_to(window, "reset-panels");
+        studio.lets_go(window, "reset-panels");
+        let own = studio.update(|cx| dock.get().unwrap().upgrade().unwrap().read(cx).window("sample.log", cx));
+        let own = own.expect("they have a window");
+        studio.holds(own, "tab-sample.problems");
+        studio.drags_to(own, "panel-sample.log");
+        studio.drags_to(own, "guide-right");
+        studio.lets_go(own, "guide-right");
+        is_as_stored(
+            &mut studio,
+            own,
+            &format!("panel-window-two{end}"),
+            Meant::Part("title-sample.problems"),
+        )?;
     }
     Ok(())
 }
