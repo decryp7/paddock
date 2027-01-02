@@ -2,7 +2,8 @@
 //! of the calling window's plugins with their availability, and
 //! `tool_invoke { tool, op, args }` runs one operation. The shell knows no
 //! tool: arguments are validated by the host against the tool's schema, and
-//! the call runs under the plugin's guard and the operation's time budget.
+//! the call runs under the plugin's guard. It has no time limit: a plugin that is slow to answer
+//! is listed as a job that can be cancelled ([`CallJob`]).
 //!
 //! Background work a tool reports goes through [`ShellTasks`]: what runs until
 //! stopped (the process monitor, a PerfMon collector set) is listed in
@@ -14,10 +15,11 @@ use crate::app::App;
 use crate::background::{BackgroundTasks, TaskKind, TaskSpec};
 use crate::windows::CurrentWindow;
 use crate::{AppState, CmdResult};
-use debrief_core::plugin::tools::{TaskSink, ToolCtx, ToolEntry, ToolError, ToolHost, ToolTask, MAX_ID_LEN};
+use debrief_core::plugin::tools::{TaskSink, ToolCtx, ToolEntry, ToolError, ToolHost, ToolTask, Waiter, MAX_ID_LEN};
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 
 /// Lists background work of tools in [`BackgroundTasks`]; its stop action
 /// calls [`ToolHost::stop`].
@@ -44,13 +46,66 @@ impl ShellTasks {
         let sink = ShellTasks {
             app: app.clone(),
             host: host.clone(),
-            data_dir: data_dir.clone(),
+            data_dir,
         };
-        ToolCtx::new(data_dir, Arc::new(sink))
+        sink.call_context()
+    }
+
+    /// A context for one call of this host.
+    fn call_context(&self) -> ToolCtx {
+        ToolCtx::new(self.data_dir.clone(), Arc::new(self.clone())).with_waiter(Some(Arc::new(CallJob::new(&self.app))))
     }
 
     fn tasks(&self) -> &BackgroundTasks {
         self.app.state::<BackgroundTasks>()
+    }
+}
+
+/// A call of a tool as the person sees it: nothing while the plugin answers soon, a job with a Cancel when it is slow to.
+struct CallJob {
+    app: App,
+    cancelled: Arc<AtomicBool>,
+    /// Ends the job when it is dropped.
+    shown: Mutex<Option<mpsc::Sender<()>>>,
+}
+
+impl CallJob {
+    fn new(app: &App) -> CallJob {
+        CallJob {
+            app: app.clone(),
+            cancelled: Arc::default(),
+            shown: Mutex::default(),
+        }
+    }
+}
+
+impl Waiter for CallJob {
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn waits_for(&self, plugin: Option<&str>) {
+        let mut shown = crate::sync::lock(&self.shown);
+        *shown = None;
+        let Some(plugin) = plugin else {
+            return;
+        };
+        let (ends, ended) = mpsc::channel::<()>();
+        let cancelled = self.cancelled.clone();
+        let controls = crate::jobs::Controls::cancel(move || cancelled.store(true, Ordering::SeqCst));
+        let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::PluginCall, format!("Waiting for {plugin}"));
+        let listed = self.app.state::<crate::jobs::Jobs>().submit_work(spec, controls, move |job| {
+            // Nothing is ever sent: the call is over, or has heard from the plugin again, when the sender is gone.
+            let _gone = ended.recv();
+            match job.is_cancelled() {
+                true => crate::jobs::queue::JobEnd::Cancelled,
+                false => crate::jobs::queue::JobEnd::Done(None),
+            }
+        });
+        match listed {
+            Ok(_) => *shown = Some(ends),
+            Err(e) => log::warn!(Plugin = plugin; "A call waits for the plugin, and can't be listed as a job: {e}"),
+        }
     }
 }
 
@@ -76,8 +131,7 @@ fn is_service(hint: &str) -> bool {
 
 impl ShellTasks {
     fn stop_task(&self, tool: &str, id: &str) -> anyhow::Result<()> {
-        let ctx = ToolCtx::new(self.data_dir.clone(), Arc::new(self.clone()));
-        self.host.stop(tool, id, &ctx).map_err(anyhow::Error::from)
+        self.host.stop(tool, id, &self.call_context()).map_err(anyhow::Error::from)
     }
 
     /// Lists a collection as a collection job, or stops it when another of the same kind runs.
@@ -149,10 +203,7 @@ impl TaskSink for ShellTasks {
         let tasks = self.tasks();
         let stop: Option<crate::background::StopFn> = task.stoppable.then(|| {
             let (sink, tool, id) = (self.clone(), tool.to_string(), task.id.clone());
-            let stop: crate::background::StopFn = Arc::new(move || {
-                let ctx = ToolCtx::new(sink.data_dir.clone(), Arc::new(sink.clone()));
-                sink.host.stop(&tool, &id, &ctx).map_err(anyhow::Error::from)
-            });
+            let stop: crate::background::StopFn = Arc::new(move || sink.stop_task(&tool, &id));
             stop
         });
         let spec = TaskSpec {
@@ -210,6 +261,7 @@ fn missing(error: ToolError, safe_mode: bool) -> crate::CmdError {
         ToolError::Denied(m) => CmdError::new(ErrorCode::Denied, m).hint("Restart Debrief as administrator, then try again."),
         ToolError::Missing(m) => CmdError::new(ErrorCode::Missing, m),
         ToolError::Failed(m) => CmdError::failed(m),
+        e @ ToolError::Cancelled => CmdError::new(ErrorCode::Cancelled, e.to_string()),
     }
 }
 
@@ -249,11 +301,10 @@ fn tail(text: &str, max: usize) -> String {
 }
 
 /// Logs a failed tool operation: bad requests and unavailable tools at Warning, failures of the tool or
-/// of the external program it runs (exit code, timeout, stderr) at Error; missing rights or programs at Warning.
+/// of the external program it runs (exit code, stderr) at Error; missing rights or programs and a Cancel at Warning.
 /// The text is redacted and bounded.
 fn log_failure(tool: &str, op: &str, e: &ToolError) {
     let full = crate::activity::privacy::redact(&e.to_string());
-    let timeout = full.contains("did not finish within") || full.contains("timed out");
     let message = tail(&full, MAX_ERROR_LOG);
     let kind = match e {
         ToolError::UnknownTool(_) => "unknown-tool",
@@ -264,12 +315,13 @@ fn log_failure(tool: &str, op: &str, e: &ToolError) {
         ToolError::Failed(_) => "failed",
         ToolError::Denied(_) => "denied",
         ToolError::Missing(_) => "missing",
+        ToolError::Cancelled => "cancelled",
     };
     // Missing rights and programs are the user's to fix (warnings); other failures are errors.
     if matches!(e, ToolError::Failed(_)) {
-        log::error!(Tool = tool, Op = op, ErrorKind = kind, Timeout = timeout, Error = message.as_str(); "Tool {tool} {op} failed");
+        log::error!(Tool = tool, Op = op, ErrorKind = kind, Error = message.as_str(); "Tool {tool} {op} failed");
     } else {
-        log::warn!(Tool = tool, Op = op, ErrorKind = kind, Timeout = timeout, Error = message.as_str(); "Tool {tool} {op} failed");
+        log::warn!(Tool = tool, Op = op, ErrorKind = kind, Error = message.as_str(); "Tool {tool} {op} failed");
     }
 }
 
@@ -670,6 +722,28 @@ pub(crate) mod tests {
         assert!(bad["message"].as_str().unwrap().contains("at least one entry"), "{bad}");
     }
 
+    /// A call that hears nothing is a job, and the job's Cancel is the call's.
+    #[test]
+    fn a_call_that_waits_for_its_plugin_is_a_job_with_a_cancel() {
+        let app = test_app_with_commands(None);
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
+        let waiting = || jobs.find_active(|j| j.kind == crate::jobs::JobKind::PluginCall);
+        let ctx = ShellTasks::context(app.handle(), &crate::test_support::main_window(&app).tools());
+        let call = ctx.waiter().expect("a call can be cancelled");
+        assert!(waiting().is_empty());
+        call.waits_for(Some("System tools"));
+        let job = waiting()[0];
+        assert_eq!(jobs.info(job).unwrap().title, "Waiting for System tools");
+        call.waits_for(None);
+        crate::jobs::wait_until("the plugin was heard again", || waiting().is_empty());
+        assert!(!call.cancelled());
+        call.waits_for(Some("System tools"));
+        jobs.cancel(waiting()[0]).unwrap();
+        crate::jobs::wait_until("the call hears the Cancel", || call.cancelled());
+        call.waits_for(None);
+        crate::jobs::wait_until("the job ends with the call", || waiting().is_empty());
+    }
+
     #[test]
     fn tool_failures_are_logged_with_severity() {
         let _g = crate::activity::test_capture();
@@ -716,7 +790,7 @@ pub(crate) mod tests {
         );
         assert_eq!(find("stop").level, log::Level::Warn);
         let slow = find("convert");
-        assert_eq!((slow.props["Timeout"].as_str(), slow.level), ("true", log::Level::Error));
+        assert_eq!(slow.level, log::Level::Error);
         assert!(slow.props["Error"].len() <= MAX_ERROR_LOG + 3);
         assert_eq!(tail("abc", 10), "abc");
         assert_eq!(tail("aé€", 3), "…€");

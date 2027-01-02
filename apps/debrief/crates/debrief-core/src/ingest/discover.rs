@@ -87,12 +87,16 @@ struct Walk<'a> {
 type Emit<'e> = &'e mut (dyn FnMut(Found) -> bool + Send);
 
 impl<'a> Walk<'a> {
-    /// The entries of `dir` that the profile selects, sorted by name (files probed on the calling walker).
+    /// The entries of `dir` that the profile selects, sorted by name (files probed on the calling walker). A Cancel ends it between two
+    /// entries, however many there are; what it gives then is not used.
     fn list(&self, dir: &Path) -> Vec<Entry> {
         let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
         let mut named: Vec<(OsString, Entry)> = Vec::new();
         let mut files: Vec<(OsString, PathBuf, u64)> = Vec::new();
         for entry in entries.flatten() {
+            if self.progress.is_cancelled() {
+                return Vec::new();
+            }
             let p = entry.path();
             let rel = p.strip_prefix(self.root).unwrap_or(&p);
             if self.profile.exclude.is_match(rel) || self.removed.contains(&p) {
@@ -107,13 +111,15 @@ impl<'a> Walk<'a> {
             }
         }
         let probe = |(name, path, size): (OsString, PathBuf, u64)| {
-            let slots = (self.probe)(&path);
-            (name, Entry::File(Found { path, size, slots }))
+            (!self.progress.is_cancelled()).then(|| {
+                let slots = (self.probe)(&path);
+                (name, Entry::File(Found { path, size, slots }))
+            })
         };
         if files.len() > PROBE_PARALLEL {
-            named.par_extend(files.into_par_iter().map(probe));
+            named.par_extend(files.into_par_iter().filter_map(probe));
         } else {
-            named.extend(files.into_iter().map(probe));
+            named.extend(files.into_iter().filter_map(probe));
         }
         named.sort_by(|a, b| a.0.cmp(&b.0));
         named.into_iter().map(|(_, e)| e).collect()
@@ -371,6 +377,36 @@ mod tests {
         let p = CompiledProfile::compile(Profile::default_profile()).unwrap();
         let found = discover(&[dir.join("sub"), dir], &p, &HashSet::new(), &HashSet::new(), &progress, 2);
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    /// Both while the entries are read and while the files are looked into.
+    #[test]
+    fn a_cancel_is_heard_while_one_folder_is_listed() {
+        let dir = tree();
+        let p = CompiledProfile::compile(Profile::default_profile()).unwrap();
+        let (progress, looked_into) = (ImportProgress::default(), std::sync::atomic::AtomicUsize::new(0));
+        let walk = Walk {
+            root: &dir,
+            profile: &p,
+            removed: &HashSet::new(),
+            known: &HashSet::new(),
+            probe: &|_| {
+                looked_into.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                progress.cancel();
+                1
+            },
+            progress: &progress,
+        };
+        walk.list(&dir);
+        assert_eq!(
+            looked_into.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the second file is not looked into"
+        );
+        assert!(
+            walk.list(&dir).is_empty(),
+            "a folder that is listed after the Cancel gives no entry"
+        );
     }
 
     #[test]

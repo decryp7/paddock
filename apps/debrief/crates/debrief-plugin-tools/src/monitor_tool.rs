@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 /// Id of the running monitor in the background task list.
 pub(crate) const TASK: &str = "monitor";
@@ -116,15 +115,13 @@ impl Tool for MonitorTool {
     fn describe(&self) -> ToolInfo {
         ToolInfo::new(PROCESS_MONITOR, "Process monitor")
             .describe("Samples processes (and, on Windows, performance counters) into rolling CLEF files that open with live tail.")
-            .op(OpSpec::new("start", "Start monitoring")
-                .args(
-                    Schema::object()
-                        .field("config", Schema::Any)
-                        .optional("dir", Schema::path(PathKind::Dir, PathAccess::Write)),
-                )
-                .budget(Some(Duration::from_secs(10))))
+            .op(OpSpec::new("start", "Start monitoring").args(
+                Schema::object()
+                    .field("config", Schema::Any)
+                    .optional("dir", Schema::path(PathKind::Dir, PathAccess::Write)),
+            ))
             .op(OpSpec::new("stop", "Stop monitoring"))
-            .op(OpSpec::new("status", "Whether it runs").budget(Some(Duration::from_secs(5))))
+            .op(OpSpec::new("status", "Whether it runs"))
     }
 
     fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
@@ -151,6 +148,7 @@ mod tests {
     use debrief_plugin_api::model::Record;
     use debrief_plugin_api::tools::TaskSink;
     use std::sync::Mutex;
+    use std::time::Duration;
 
     /// Writes one event per tick until stopped; or fails / panics on demand.
     struct FakeMonitor(&'static str);

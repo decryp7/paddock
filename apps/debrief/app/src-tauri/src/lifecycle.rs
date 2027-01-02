@@ -234,32 +234,20 @@ pub fn previous_run(marker: MarkerFile, own_pid: u32, probe: Probe<'_>) -> Previ
     }
 }
 
-/// The OS's process table (the production [`Probe`]). A process sysinfo could not read (start time 0 or status Unknown: macOS
-/// lists another user's root process so) is `Unknown`, and one it does not list is `Gone` only when `paddock_proc` confirms
-/// it with an OS answer that tells "no such process" from "refused".
+/// What the system says of this PID (the production [`Probe`]). Whether it runs is `paddock_proc`'s to say, because a program
+/// that has ended can still be listed. One that runs but whose start time can't be read is `Unknown`.
 pub fn os_probe(pid: u32) -> Look {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-    let id = Pid::from_u32(pid);
-    let Ok(mut sys) = System::new()
-        .inspect_err(|why| log::warn!("the OS process table is unavailable (sysinfo): {why}; the start time of pid {id} is unknown"))
-    else {
-        return Look::Unknown;
-    };
-    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[id]), false, ProcessRefreshKind::nothing());
-    look_from(sys.process(id).map(|p| (p.start_time(), p.status())), || {
-        paddock_proc::presence(pid)
-    })
+    // conformance: pid-liveness — its start time goes along, to compare with a recorded one; without one, whatever holds the pid counts as alive
+    look_from(paddock_proc::presence(pid), || paddock_proc::ProcessId::of(pid))
 }
 
-/// [`os_probe`] over what sysinfo listed (start time, status) and the confirmation asked when it listed nothing.
-fn look_from(seen: Option<(u64, sysinfo::ProcessStatus)>, confirm_absent: impl FnOnce() -> paddock_proc::Presence) -> Look {
-    match seen {
-        Some((0, _) | (_, sysinfo::ProcessStatus::Unknown(_))) => Look::Unknown,
-        Some((started, _)) => Look::Started(started),
-        None => match confirm_absent() {
-            paddock_proc::Presence::Gone => Look::Gone,
-            paddock_proc::Presence::Running | paddock_proc::Presence::Unknown => Look::Unknown,
-        },
+/// [`os_probe`] over what was read: whether a program runs under the PID, and which one, asked only then.
+fn look_from(presence: paddock_proc::Presence, holder: impl FnOnce() -> Option<paddock_proc::ProcessId>) -> Look {
+    use paddock_proc::Presence;
+    match presence {
+        Presence::Gone => Look::Gone,
+        Presence::Unknown => Look::Unknown,
+        Presence::Running => holder().map_or(Look::Unknown, |id| Look::Started(id.started().as_micros() / 1_000_000)),
     }
 }
 
@@ -1834,15 +1822,34 @@ mod tests {
     }
 
     #[test]
-    fn only_a_confirmed_absence_is_gone_and_an_unreadable_listing_is_unknown() {
-        use paddock_proc::Presence;
-        use sysinfo::ProcessStatus::{Run, Unknown as Unk};
-        let never = || panic!("a listed process needs no confirmation");
-        assert_eq!(look_from(Some((7, Run)), never), Look::Started(7));
-        assert_eq!(look_from(Some((0, Run)), never), Look::Unknown);
-        assert_eq!(look_from(Some((7, Unk(0))), never), Look::Unknown);
-        assert_eq!(look_from(None, || Presence::Gone), Look::Gone);
-        assert_eq!(look_from(None, || Presence::Unknown), Look::Unknown);
+    fn what_runs_without_a_start_time_is_unknown_and_what_ended_has_none() {
+        use paddock_proc::{Presence, ProcessId, StartTime};
+        let holder = ProcessId::new(5, StartTime::from_micros(7_900_000));
+        let table = [
+            (Presence::Running, Some(holder), Look::Started(7)),
+            (Presence::Running, None, Look::Unknown),
+            // Its start time can still be read on Windows, and says nothing.
+            (Presence::Gone, Some(holder), Look::Gone),
+            (Presence::Unknown, Some(holder), Look::Unknown),
+        ];
+        for (presence, holder, look) in table {
+            assert_eq!(look_from(presence, || holder), look, "{presence:?} {holder:?}");
+        }
+    }
+
+    /// A program that has ended but that nobody has collected yet is still listed by the system. It is gone all the same.
+    #[test]
+    fn a_program_that_ended_is_gone_while_the_system_still_lists_it() {
+        let mut asked = paddock_proc::command(std::env::current_exe().unwrap());
+        // It lists its tests and ends by itself.
+        asked.arg("--list").stdout(std::process::Stdio::null());
+        let mut child = asked.spawn().unwrap();
+        // Its pid can't be handed on before it is collected.
+        let id = paddock_proc::ProcessId::of(child.id()).expect("nobody has collected it");
+        paddock_testkit::wait::wait_until("the end of a program that lists its tests", || id.has_ended());
+        let seen = os_probe(child.id());
+        child.wait().unwrap();
+        assert_eq!(seen, Look::Gone);
     }
 
     #[cfg(unix)]

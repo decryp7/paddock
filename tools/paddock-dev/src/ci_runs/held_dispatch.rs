@@ -115,7 +115,6 @@ pub fn post_held(
     let doubt = match sent {
         dispatch::Dispatched::Yes { doubt, .. } => doubt,
         dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last } => return Ok(Posted::Busy(last)),
-        dispatch::Dispatched::RunnerOffline { runners } => return Ok(Posted::Busy(format!("runner offline: {runners}"))),
     };
     Ok(Posted::Sent(dispatch::Token {
         workflow: workflow.to_string(),

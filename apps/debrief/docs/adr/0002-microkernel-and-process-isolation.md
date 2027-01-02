@@ -2,7 +2,7 @@
 
 - Status: accepted; the AI worker as the first supervised worker is removed by [ADR 0070](0070-pitwall-is-debriefs-only-ai-engine.md) (2026-11-08); amended by [ADR 0017](0017-one-ipc-out-of-process-plugins.md) (2026-10-20): the process-isolation tiers and the wire
   protocol are superseded; every plugin runs out of process over one framed postcard IPC, sandboxed, with no
-  in-process plugin mode, no isolated mode and no gRPC
+  in-process plugin mode, no isolated mode and no gRPC. Amendment of 2 January 2027, proposed (at the end): no time limit for a plugin's process
 - Date: 2026-10-17
 
 ## Context
@@ -103,3 +103,33 @@ All workers and the plugin host share one transport:
   and generic dispatch for plugin commands (kept typed with serde at both ends).
 - Migration is incremental: AI is built this way from the start; the Windows tools move from
   direct shell calls to a tools plugin next; profilers start as worker plugins.
+
+## Amendment of 2 January 2027: a plugin's process has no time limit
+
+- Status: Proposed.
+- Replaces, for plugins in a process of their own, the last sentence of "Process isolation by risk" above: "a watchdog that abandons and
+  quarantines calls exceeding their time budget". The watchdog stays for plugins in Debrief's own process.
+
+A start and every call go on while the plugin's process does something. They end with an answer, with the person's Cancel, or when the
+process stands still or only computes. Both values belong to `paddock_proc` (`STALL`, `SPIN`), and nobody writes a second one: a slow
+computer makes a plugin slower, not broken. An operation of a tool therefore declares no time, and a manifest that names one is refused.
+If the table of processes can't be read, that is not known, and it ends nothing.
+
+The store's worker is waited for in the same way and by the same code (`debrief_ipc::waiting`). Two values differ. It may stand still for
+twice as long, because it judges its own plugins by the same rule and needs the time to end one. And how much it computes says nothing
+about it: a statement over a large store computes in memory on every processor, and looks like an endless loop. A Cancel ends it. Threads of
+the worker look for that Cancel and for progress all the time, so a little processor time between two looks is no sign of work: less than
+5 % of the time that passed, or less than 100 ms. The systems count that time in steps of up to 15.6 ms, for the program and for the
+system each. The measurement behind the two values stands beside them in `debrief_ipc::waiting`.
+
+Who can cancel: an import, the opening of a dump, a tool's call with its elevated operation, a query, an analysis and a scan. The other
+calls have nobody who could. A Cancel ends its own call with the work that it began, and nothing else: the process says for which call it
+works (plugin protocol 2.0), and is taken out of use only when nobody else needs it: no other call runs in it, and it holds nothing for
+anybody else. An elevated operation opens the administrator prompt only for a call that somebody waits for, and never to ask what the
+elevated process does or to end it. A no at the administrator prompt is a
+person's answer, and doesn't count as a failure of the plugin.
+
+Checked by: `debrief-ipc` (`start_look`, `waiting`, the supervisor's tests, the starts in `tests/it`), `debrief-plugin-host`
+(`src/needs.rs`: who needs a process; `tests/it/remote.rs`: the tools that stand still, compute or are cancelled; `tests/it/who_waits.rs`: every place that waits, with what a
+Cancel does there), `debrief-store-client` and `debrief-store-worker` (a worker that is silent, computes or stands still),
+`debrief-plugin-api` (the refused manifest).

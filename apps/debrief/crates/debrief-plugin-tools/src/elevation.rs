@@ -6,7 +6,6 @@ use crate::Runner;
 use anyhow::{bail, Result};
 use debrief_plugin_api::tools::{OpSpec, Platform, Tool, ToolCtx, ToolInfo};
 use serde_json::{json, Value};
-use std::time::Duration;
 
 pub(crate) struct ElevationTool {
     #[cfg(not(windows))]
@@ -27,7 +26,7 @@ impl ElevationTool {
     #[cfg(not(windows))]
     fn is_elevated(&self) -> bool {
         self.runner
-            .run("id", &["-u".to_string()], Duration::from_secs(5))
+            .run("id", &["-u".to_string()], std::time::Duration::from_secs(5))
             .is_ok_and(|o| o.success() && o.all().is_ok_and(|id| id.trim_ascii() == b"0"))
     }
 
@@ -67,7 +66,7 @@ impl Tool for ElevationTool {
     fn describe(&self) -> ToolInfo {
         ToolInfo::new(ELEVATION, "Administrator rights")
             .describe("Whether Debrief runs elevated (as administrator or root), and the platform.")
-            .op(OpSpec::new("info", "Elevation and platform").budget(Some(Duration::from_secs(10))))
+            .op(OpSpec::new("info", "Elevation and platform"))
     }
 
     fn invoke(&self, op: &str, _args: Value, _ctx: &ToolCtx) -> Result<Value> {

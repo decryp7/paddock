@@ -2459,6 +2459,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -2683,6 +2684,7 @@ dependencies = [
  "debrief-ipc",
  "debrief-plugin-api",
  "log",
+ "paddock-testkit",
  "serde",
  "serde_json",
  "tempfile",
@@ -7838,7 +7840,6 @@ dependencies = [
  "paddock-workspace-hack",
  "serde",
  "serde_json",
- "sysinfo 0.40.1",
 ]
 
 [[package]]

@@ -286,7 +286,7 @@ pub(crate) mod test_support {
     /// Notes for what tests write, in one folder of the process.
     pub fn part_notes() -> paddock_env::PartNotes {
         static NOTES: std::sync::OnceLock<paddock_env::PartNotes> = std::sync::OnceLock::new();
-        let made = || paddock_env::PartNotes::watch(process_scratch_dir("part-notes"), |_| ());
+        let made = || paddock_testkit::part_notes(process_scratch_dir("part-notes"));
         NOTES.get_or_init(made).clone()
     }
 

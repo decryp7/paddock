@@ -33,20 +33,6 @@ export const codeLines = (body) =>
 
 const planCode = (text) => codeLines(jobText(text, 'plan') ?? '');
 
-/** Each app workflow of the tag gate, with its app: `{ 'debrief.yml': 'debrief' }`, from the apps' paddock.ci.json `workflow`. */
-function appWorkflows(root) {
-  const out = {};
-  const apps = join(root, 'apps');
-  for (const a of existsSync(apps) ? readdirSync(apps) : []) {
-    const f = join(apps, a, 'paddock.ci.json');
-    if (existsSync(f)) {
-      const w = JSON.parse(readFileSync(f, 'utf8')).workflow;
-      if (w) out[w] = a;
-    }
-  }
-  return out;
-}
-
 const ACTION = 'actions/plan/action.yml';
 const actionText = () => readFileSync(join(PADDOCK, '.gitea', ACTION), 'utf8');
 const text = (w) => readFileSync(join(PADDOCK, '.gitea', 'workflows', w), 'utf8');
@@ -99,13 +85,8 @@ test('ci.yml declares its scope through the planner; it prints no verdict line o
   assert.match(jobText(text('ci.yml'), 'plan'), /id: plan[\s\S]*run: \|[\s\S]*\.\/dev plan --ci/);
 });
 
-test('every app workflow of the tag gate declares its scope through `./dev ci scope` after it decided run', () => {
-  const apps = appWorkflows(PADDOCK);
-  assert.ok(apps['debrief.yml'] === 'debrief', Object.keys(apps).join(', '));
-  for (const [file, app] of Object.entries(apps)) {
-    const sinceRun = planCode(text(file)).some((l) => l.includes('PLAN_SINCE_RUN'));
-    assert.equal(scopeProblem(planCode(text(file)), { file, app, sinceRun, }), null, file);
-  }
+test('debrief.yml declares its scope through `./dev ci scope` after it decided run: without the line its daily runs count as not measured', () => {
+  assert.equal(scopeProblem(planCode(text('debrief.yml')), { file: 'debrief.yml', app: 'debrief', full: 'true' }), null);
 });
 
 test('the shared plan action declares the scope, with the file and the full mode of its caller', () => {

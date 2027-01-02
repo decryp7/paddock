@@ -82,7 +82,7 @@ fn every_fuzz_target_runs_in_a_workflow_or_belongs_to_an_inactive_app() {
     assert_eq!(
         unnamed(&folders, &workflows, &active),
         Vec::<String>::new(),
-        "no job runs these fuzz targets. Next: call app-fuzz.yml for the folder in nightly.yml, or add the target to its `shards`"
+        "no job runs these fuzz targets. Next: call app-fuzz.yml for the folder, in nightly.yml for a crate and in weekly-apps.yml for an app, or add the target to its `shards`"
     );
     // The control, on the same files: an app that is active counts, one that is not doesn't, and a comment names nothing.
     let without: Vec<(String, String)> = workflows

@@ -6,6 +6,23 @@
 # here as added and removed rows in the same commit. Regenerate:
 #   PADDOCK_UPDATE_GOLDEN=1 cargo nextest run --lib --no-capture ci_run::tests::tree_the_contracts_run_exactly_the_commands_in_the_golden   # in tools/paddock-dev
 # kind<TAB>job or app<TAB>os<TAB>folder<TAB>command
+app	debrief	macos-latest	apps/debrief	cargo check --locked --bins -p debrief-plugins
+app	debrief	macos-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-agent
+app	debrief	macos-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-app
+app	debrief	macos-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-cli
+app	debrief	macos-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-collect
+app	debrief	macos-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-monitor
+app	debrief	macos-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-store-worker
+app	debrief	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app debrief --root apps/debrief --only C13 --paddock .
+app	debrief	ubuntu-latest	apps/debrief	cargo check --locked --bins -p debrief-plugins
+app	debrief	ubuntu-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-agent
+app	debrief	ubuntu-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-app
+app	debrief	ubuntu-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-cli
+app	debrief	ubuntu-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-collect
+app	debrief	ubuntu-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-monitor
+app	debrief	ubuntu-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-store-worker
+app	debrief	ubuntu-latest	apps/debrief	node --test scripts/ci/check-temp-leaks.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/libduckdb-env.test.mjs
+app	debrief	ubuntu-latest	apps/debrief	node scripts/ci/scan-fixtures.mjs
 app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-agent
 app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-app
 app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench
@@ -186,6 +203,7 @@ job	crates			missing=0
 job	crates			missing=1
 job	crates			mkdir -p "$base"
 job	crates			mkdir -p "$copy/cargo-home/registry"
+job	crates			node conformance/ci/install-test-browser.mjs --installed "${CHROMIUM_TEST_PATH:-}" --catalogue crates/paddock-chromium/src/chromium.toml
 job	crates			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	crates			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	crates			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
@@ -233,22 +251,16 @@ job	tools			bash "dev" ci sccache-stats
 job	tools			bash "dev" ci setup-rust --help >/dev/null
 job	tools			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db ""
 job	tools			bash .claude/hooks/run-tests.sh
-job	tools			bash ci-image/fetch-verified.sh "https://github.com/jgraph/drawio-desktop/releases/download/v${v}/drawio-amd64-${v}.deb" "$sum" "$RUNNER_TEMP/drawio.deb"
 job	tools			cargo --version
 job	tools			continue
 job	tools			do
-job	tools			dpkg-deb -x "$RUNNER_TEMP/drawio.deb" "$RUNNER_TEMP/drawio"
 job	tools			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	tools			echo "- sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	tools			echo "::error::could not fetch the pinned draw.io $v (see the line above). Fix: re-run, or check the release still exists and the SHA-256 in ci-image/Dockerfile."
 job	tools			echo "::error::rustup is not installed on this runner"
 job	tools			echo "::error::sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end: $(printf '%s' "$out" | tr '\n' ' ')"
-job	tools			echo "::error::unpacking draw.io $v failed. Fix: run dpkg-deb -x on the same file in the paddock-ci image to see why."
-job	tools			echo "::notice::the CI image has no draw.io yet (it comes with the next image rebuild, ci-image/README.md); unpacking the pinned $v"
 job	tools			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
 job	tools			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
 job	tools			echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
-job	tools			echo "DRAWIO=$RUNNER_TEMP/drawio/opt/drawio/drawio" >> "$GITHUB_ENV"
 job	tools			echo "PADDOCK_DEV_TOOL_CACHE_DONE=1" >> "$GITHUB_ENV"
 job	tools			echo "Rust toolchain  (from rust-toolchain.toml)"
 job	tools			echo "Rust toolchain $name from the Paddock CI image (components: ${COMPONENTS:-none})"
@@ -269,10 +281,6 @@ job	tools			rustc --version
 job	tools			rustup default ""
 job	tools			settle "$name"
 job	tools			settle "$used"
-job	tools			sum=$(sed -n 's/^ARG DRAWIO_SHA256_AMD64=//p' ci-image/Dockerfile
-job	tools			sum=${sum%%$'\n'*
 job	tools			then
 job	tools			toolchains=$(rustup toolchain list 2>/dev/null || true
 job	tools			used=$(sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
-job	tools			v=$(sed -n 's/^ARG DRAWIO_VERSION=//p' ci-image/Dockerfile
-job	tools			v=${v%%$'\n'*

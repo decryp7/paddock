@@ -159,11 +159,6 @@ pub(crate) fn reader_page(app: &App, owner: &str) -> Option<renderer::ChromiumPa
     of_window(app, owner).map(renderer::ChromiumPage::reader)
 }
 
-/// A page that starts the renderer on screen when none runs (the user asked to open something).
-pub(crate) fn visible_page(app: &App, owner: &str) -> Option<renderer::ChromiumPage> {
-    of_window(app, owner).map(renderer::ChromiumPage::of_user)
-}
-
 /// Writes every agent action to the activity log (diagnostics reports show what the AI did). Never page
 /// text or typed text: the action, the site, the outcome and the step.
 pub struct ActivityLog {

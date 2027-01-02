@@ -322,33 +322,6 @@ fn a_project_whose_contract_cannot_be_read_runs_whole() {
     );
 }
 
-#[test]
-fn an_app_workflows_affected_run_carries_its_lint_its_tests_and_its_host_tests() {
-    // Review round 2, P2-1 and P2-3: debrief.yml runs its Rust lint, its Rust tests with the graph's filterset, and its macOS tests
-    // when a reached target holds OS-specific code; a spec runner it has no job for runs it in full.
-    let g = graph();
-    let p = json!({"graph": {"app:x": {"affectedOnly": true, "nextest": "binary_id(=x-host)", "targets": ["nextest:x-host"],
-                                       "narrow": {}}}});
-    let out: BTreeMap<String, String> = app_workflow_outputs(&p, "x", &g, "apps/x").unwrap().unwrap().into_iter().collect();
-    assert_eq!(out["rerun_jobs"], r#"["rust-lint","rust-test","rust-test-macos"]"#);
-    assert_eq!(
-        (out["rust_test_filter"].as_str(), out["rust_test_macos_filter"].as_str()),
-        ("binary_id(=x-host)", "binary_id(=x-host)")
-    );
-    // No host code: no macOS tests.
-    let p2 =
-        json!({"graph": {"app:x": {"affectedOnly": true, "nextest": "binary_id(=x-core)", "targets": ["nextest:x-core"], "narrow": {}}}});
-    let out: BTreeMap<String, String> = app_workflow_outputs(&p2, "x", &g, "apps/x").unwrap().unwrap().into_iter().collect();
-    assert_eq!(out["rerun_jobs"], r#"["rust-lint","rust-test"]"#);
-    // A node test: in full (never less than declared); a smoke selection: in full.
-    for runner in ["node-test", "vitest"] {
-        let p3 = json!({"graph": {"app:x": {"affectedOnly": true, "nextest": "", "targets": [], "narrow": {"files": {runner: ["apps/x/s.test.mjs"]}}}}});
-        assert_eq!(app_workflow_outputs(&p3, "x", &g, "apps/x").unwrap(), None, "{runner}");
-    }
-    let p4 = json!({"graph": {"app:x": {"affectedOnly": false, "nextest": "package(=x-core)", "narrow": {}}}});
-    assert_eq!(app_workflow_outputs(&p4, "x", &g, "apps/x").unwrap(), None);
-}
-
 /// The declared scope of a landing (or push) whose need is its own diff, through the planner's own call
 /// ([`declare_selected_legs`], as `plan_cmd` makes it) over the OS of the legs [`narrow_workspace_legs`] kept.
 fn landing_declared(plan: &Value, ran_oses: &[&str]) -> crate::run_scope::Declared {

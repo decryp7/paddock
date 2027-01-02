@@ -14,9 +14,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Receives coarse progress so a UI can show it.
+/// Receives coarse progress so a UI can show it, and says whether anybody still wants the bundle.
 pub trait Progress {
     fn step(&self, name: &str, done: usize, total: usize);
+
+    /// Asked again and again. After a yes the collection ends with an error and leaves no file.
+    fn cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// Ignores progress.
@@ -157,7 +162,13 @@ impl<'a> Collector<'a> {
         })
     }
 
-    /// Adds the project file and the manifest, the last entries of the bundle.
+    /// An error once nobody wants the bundle any more.
+    fn wanted(&self) -> Result<()> {
+        anyhow::ensure!(!self.progress.cancelled(), "the collection was cancelled");
+        Ok(())
+    }
+
+    /// Adds the project file and the manifest, the last entries of the bundle. After that it takes its place, unless nobody wants it.
     fn seal(&self, run: Run) -> Result<Manifest> {
         let Run {
             mut bundle,
@@ -170,6 +181,7 @@ impl<'a> Collector<'a> {
         bundle.add_meta("project.debriefproj", self.project_json(top_folders(&manifest))?.as_bytes())?;
         bundle.add_meta("manifest.json", serde_json::to_string_pretty(&manifest)?.as_bytes())?;
         bundle.finish()?;
+        self.wanted()?;
         Ok(manifest)
     }
 
@@ -351,7 +363,7 @@ impl Run<'_, '_> {
         let t = Instant::now();
         let r = f(self);
         self.finish_step(name, t);
-        r
+        r.and_then(|()| self.c.wanted())
     }
 
     fn finish_step(&mut self, name: &str, started: Instant) {
@@ -395,7 +407,7 @@ impl Run<'_, '_> {
     /// Runs a tool and records the invocation; None when it did not run to completion.
     fn exec(&mut self, program: &str, args: &[String], timeout: Duration) -> Option<CommandOutput> {
         let t = Instant::now();
-        let res = self.c.runner.run(program, args, timeout);
+        let res = self.c.runner.run_until(program, args, timeout, &|| self.c.progress.cancelled());
         let ms = t.elapsed().as_millis() as u64;
         let (status, exit_code, stderr, out) = match res {
             Ok(o) => match o.all() {
@@ -407,7 +419,7 @@ impl Run<'_, '_> {
                 let status = match e {
                     CommandError::NotFound(_) => CommandStatus::NotFound,
                     CommandError::TimedOut(..) => CommandStatus::TimedOut,
-                    CommandError::Io(..) | CommandError::Cut(_) => CommandStatus::Failed,
+                    CommandError::Io(..) | CommandError::Cut(_) | CommandError::Cancelled(_) => CommandStatus::Failed,
                 };
                 (status, None, e.to_string(), None)
             }
@@ -495,6 +507,7 @@ impl Run<'_, '_> {
         files.sort_by(|a, b| b.1.modified.cmp(&a.1.modified).then_with(|| a.1.path.cmp(&b.1.path)));
         let mut full = false;
         for (label, f) in files {
+            self.c.wanted()?;
             let origin = f.path.display().to_string();
             if full {
                 self.skip(

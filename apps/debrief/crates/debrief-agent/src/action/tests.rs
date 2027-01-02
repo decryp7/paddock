@@ -10,7 +10,7 @@ fn system() -> SystemExecutor {
     thread_local! {
         static DIR: tempfile::TempDir = tempfile::tempdir().unwrap();
     }
-    let notes = DIR.with(|dir| paddock_env::PartNotes::watch(dir.path(), |_| ()));
+    let notes = DIR.with(|dir| paddock_testkit::part_notes(dir.path()));
     SystemExecutor::new(debrief_plugin_tools::perfmon_control::DEFAULT_TIMEOUT, notes)
 }
 

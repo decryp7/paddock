@@ -1,9 +1,38 @@
 {
-  "$comment": "Debrief's CI contract (./dev plan, ADR 0014 §6). Debrief is not a leg of ci.yml: its gates (Rust on Linux and macOS, plugin SDK, licences) are its own workflow, .gitea/workflows/debrief.yml, whose plan job asks `./dev plan --ci --app debrief`. Its nightly jobs are debrief-bench, -corpus, -fuzz and -mutants.yml.",
-  "releaseProof": {"none": "no installer until its GPUI version (roadmap 1706)"},
-  "workflow": "debrief.yml",
+  "$comment": "Debrief's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (format, Clippy, the whole test suite on a virtual display, licences and notices) and on macOS (Clippy and the tests of the packages with code for one system, every package at night). A daily run, .gitea/workflows/debrief.yml, adds the suite at the app's own thread numbers, the memory budget and the plugin templates; debrief-bench, -corpus and -fuzz.yml are daily or weekly too. Nothing is released before its GPUI version (roadmap 1706).",
+  "os": [
+    "ubuntu-latest",
+    "macos-latest"
+  ],
   "cargo": ".",
   "windowsClippy": true,
+  "display": true,
+  "checks": [
+    "node conformance/bin/paddock-conformance.mjs --app debrief --root apps/debrief --only C13 --paddock .",
+    "cd apps/debrief",
+    "node --test scripts/ci/check-temp-leaks.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/libduckdb-env.test.mjs",
+    "node scripts/ci/scan-fixtures.mjs"
+  ],
+  "rustChecks": [
+    "cd apps/debrief",
+    "cargo check --locked --lib --bins -p debrief-app",
+    "cargo check --locked --lib --bins -p debrief-cli",
+    "cargo check --locked --lib --bins -p debrief-agent",
+    "cargo check --locked --lib --bins -p debrief-collect",
+    "cargo check --locked --lib --bins -p debrief-monitor",
+    "cargo check --locked --bins -p debrief-plugins",
+    "cargo check --locked --lib --bins -p debrief-store-worker"
+  ],
+  "hostRustChecks": [
+    "cd apps/debrief",
+    "cargo check --locked --lib --bins -p debrief-app",
+    "cargo check --locked --lib --bins -p debrief-cli",
+    "cargo check --locked --lib --bins -p debrief-agent",
+    "cargo check --locked --lib --bins -p debrief-collect",
+    "cargo check --locked --lib --bins -p debrief-monitor",
+    "cargo check --locked --bins -p debrief-plugins",
+    "cargo check --locked --lib --bins -p debrief-store-worker"
+  ],
   "notices": {
     "name": "Debrief",
     "manifests": [
