@@ -1281,23 +1281,7 @@ impl Ingest for DuckStore {
     }
 
     fn open(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {
-        let importing = Importing::bulk(&self.inner)?;
-        let canonical = paths
-            .iter()
-            .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
-            .collect::<StoreResult<Vec<_>>>()?;
-        {
-            let mut s = write_lock(&self.inner.state);
-            // Files a cancelled import did not read are read by this one.
-            s.unrecognized.retain(|u| u.reason != NOT_IMPORTED);
-            for p in &canonical {
-                if !s.roots.contains(p) {
-                    s.roots.push(p.clone());
-                }
-                s.removed.remove(p);
-            }
-        }
-        importing.run(move |inner, progress| inner.import(&canonical, progress))
+        self.open_as(Importing::bulk(&self.inner)?, paths)
     }
 
     fn reload(&self) -> StoreResult<ImportSession> {
@@ -1307,46 +1291,7 @@ impl Ingest for DuckStore {
     /// Changed files (and the members of changed archives) are read again, deleted ones dropped, and new
     /// files under the opened folders read.
     fn refresh(&self, changed: &[PathBuf]) -> StoreResult<ImportSession> {
-        self.idle()?;
-        {
-            let _writing = debrief_core::wait_log::lock_watched(
-                &self.inner.write_lock,
-                "store write lock (held by the catalogue, the indexer or another write)",
-            );
-            let conn = self.inner.conn()?;
-            let mut gone = Vec::new();
-            for p in changed {
-                // A deleted file cannot be canonicalised: its folder is.
-                let p = std::fs::canonicalize(p).unwrap_or_else(|_| match (p.parent().map(std::fs::canonicalize), p.file_name()) {
-                    (Some(Ok(dir)), Some(name)) => dir.join(name),
-                    _ => p.clone(),
-                });
-                let path = p.to_string_lossy().into_owned();
-                gone.extend(paths::sources_of(&conn, &path)?);
-                write_lock(&self.inner.state)
-                    .unrecognized
-                    .retain(|u| u.path != path && !u.path.starts_with(&format!("{path}{}", debrief_core::archive::ENTRY_SEPARATOR)));
-            }
-            if !gone.is_empty() {
-                let list = gone.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
-                conn.execute_batch(&format!(
-                    "BEGIN TRANSACTION; DELETE FROM diagnostics WHERE source IN ({list}); DELETE FROM tail_offsets WHERE source IN ({list}); DELETE FROM sources WHERE id IN ({list}); COMMIT;"
-                ))
-                .map_err(engine)?;
-                catalogue::forget(&conn, Some(&list)).map_err(engine)?;
-                if let Some(f) = &self.inner.fts {
-                    for id in &gone {
-                        if let Err(e) = f.delete_source(*id) {
-                            log::warn!("could not remove source {id} from the full-text index: {e:#}");
-                        }
-                    }
-                }
-                self.changed();
-            }
-        }
-        // Reading the opened roots again reads what is not in the store: the changed and the new files.
-        let roots: Vec<PathBuf> = read_lock(&self.inner.state).roots.iter().filter(|r| r.exists()).cloned().collect();
-        self.open(&roots)
+        self.refresh_as(Importing::bulk(&self.inner)?, changed)
     }
 
     fn set_source_encoding(&self, source: SourceId, encoding: Option<&str>) -> StoreResult<ImportSession> {
@@ -1397,21 +1342,18 @@ impl Ingest for DuckStore {
 
     fn clear(&self) -> StoreResult<()> {
         self.idle()?;
-        self.inner.forget_events()?;
-        let mut s = write_lock(&self.inner.state);
-        s.roots.clear();
-        s.removed.clear();
-        Ok(())
+        self.forget_all()
     }
 
     /// Forgets everything and imports the state's roots (files it removed stay out), with the state's clock offsets
     /// applied to the events as they are read.
     fn restore(&self, state: &WorkspaceState) -> StoreResult<ImportSession> {
-        self.clear()?;
-        debrief_core::ports::Skew::set_clock_offsets(self, &state.offsets)?;
+        let importing = Importing::bulk(&self.inner)?;
+        self.forget_all()?;
+        self.move_to_offsets(&self.offset_changes(&state.offsets)?)?;
         write_lock(&self.inner.state).removed = state.removed.iter().map(PathBuf::from).collect();
         let roots: Vec<PathBuf> = state.roots.iter().map(PathBuf::from).collect();
-        self.open(&roots)
+        self.open_as(importing, &roots)
     }
 
     /// Live tail: reads what was appended to the changed files and the files that appeared under opened folders (see
@@ -1423,6 +1365,79 @@ impl Ingest for DuckStore {
 }
 
 impl DuckStore {
+    /// Opens `paths` as the import that holds the store already.
+    fn open_as(&self, importing: Importing, paths: &[PathBuf]) -> StoreResult<ImportSession> {
+        let canonical = paths
+            .iter()
+            .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
+            .collect::<StoreResult<Vec<_>>>()?;
+        {
+            let mut s = write_lock(&self.inner.state);
+            // Files a cancelled import did not read are read by this one.
+            s.unrecognized.retain(|u| u.reason != NOT_IMPORTED);
+            for p in &canonical {
+                if !s.roots.contains(p) {
+                    s.roots.push(p.clone());
+                }
+                s.removed.remove(p);
+            }
+        }
+        importing.run(move |inner, progress| inner.import(&canonical, progress))
+    }
+
+    /// [`Ingest::refresh`] as the import that holds the store already. It took it before the wait for the write lock: a Cancel in
+    /// that time is for this import.
+    pub(crate) fn refresh_as(&self, importing: Importing, changed: &[PathBuf]) -> StoreResult<ImportSession> {
+        {
+            let _writing = debrief_core::wait_log::lock_watched(
+                &self.inner.write_lock,
+                "store write lock (held by the catalogue, the indexer or another write)",
+            );
+            let conn = self.inner.conn()?;
+            let mut gone = Vec::new();
+            for p in changed {
+                // A deleted file cannot be canonicalised: its folder is.
+                let p = std::fs::canonicalize(p).unwrap_or_else(|_| match (p.parent().map(std::fs::canonicalize), p.file_name()) {
+                    (Some(Ok(dir)), Some(name)) => dir.join(name),
+                    _ => p.clone(),
+                });
+                let path = p.to_string_lossy().into_owned();
+                gone.extend(paths::sources_of(&conn, &path)?);
+                write_lock(&self.inner.state)
+                    .unrecognized
+                    .retain(|u| u.path != path && !u.path.starts_with(&format!("{path}{}", debrief_core::archive::ENTRY_SEPARATOR)));
+            }
+            if !gone.is_empty() {
+                let list = gone.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+                conn.execute_batch(&format!(
+                    "BEGIN TRANSACTION; DELETE FROM diagnostics WHERE source IN ({list}); DELETE FROM tail_offsets WHERE source IN ({list}); DELETE FROM sources WHERE id IN ({list}); COMMIT;"
+                ))
+                .map_err(engine)?;
+                catalogue::forget(&conn, Some(&list)).map_err(engine)?;
+                if let Some(f) = &self.inner.fts {
+                    for id in &gone {
+                        if let Err(e) = f.delete_source(*id) {
+                            log::warn!("could not remove source {id} from the full-text index: {e:#}");
+                        }
+                    }
+                }
+                self.changed();
+            }
+        }
+        // Reading the opened roots again reads what is not in the store: the changed and the new files.
+        let roots: Vec<PathBuf> = read_lock(&self.inner.state).roots.iter().filter(|r| r.exists()).cloned().collect();
+        self.open_as(importing, &roots)
+    }
+
+    /// Forgets the events, and which files were opened. The caller makes sure that no other import runs.
+    fn forget_all(&self) -> StoreResult<()> {
+        self.inner.forget_events()?;
+        let mut s = write_lock(&self.inner.state);
+        s.roots.clear();
+        s.removed.clear();
+        Ok(())
+    }
+
     fn fts(&self) -> StoreResult<&fts::FtsService> {
         self.inner
             .fts
