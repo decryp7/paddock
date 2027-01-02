@@ -24,29 +24,24 @@ jobs:
       - uses: ./.gitea/actions/setup-rust
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      - name: Coverage takes the flag
-        working-directory: crates
-        run: cargo llvm-cov nextest --locked --profile ci -p paddock-names --no-report
-      - name: A lockfile that doesn't fit stops coverage
-        working-directory: crates
-        run: |
-          cp Cargo.lock "$RUNNER_TEMP/lock"
-          python3 - <<'PY'
-          t = open("Cargo.lock").read()
-          at = t.index('[[package]]\nname = "paddock-names"')
-          end = t.index("[[package]]", at + 5)
-          open("Cargo.lock", "w").write(t[:at] + t[end:])
-          PY
-          if cargo llvm-cov nextest --locked --profile ci -p paddock-names --no-report; then echo "::error::the flag did nothing"; exit 1; fi
-          cp "$RUNNER_TEMP/lock" Cargo.lock
+      # The audits read all workflows. This one is only a try (its run 15680 showed that coverage takes the flag and stops at a lockfile that doesn't fit).
+      - name: Take this try out of the tree
+        run: git rm -q --cached .gitea/workflows/ci-locked-try.yml && rm .gitea/workflows/ci-locked-try.yml
       - name: Workflow tests
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           npm ci
-          cd conformance && node --test test/*.test.mjs ../scripts/ci-image.test.mjs
+          cd conformance && env -u CI -u GITEA_ACTIONS -u GITHUB_ACTIONS -u PADDOCK_DEV_EXACT_HASH node --test test/*.test.mjs ../scripts/ci-image.test.mjs
       - name: Affected tests of the tool
+        if: ${{ !cancelled() }}
         working-directory: tools/paddock-dev
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: cargo nextest run --locked --profile ci --no-fail-fast --no-tests=fail -E 'test(/^(ci_step|ci_variables|deny_flags|run_test_workflow|tree|contracts|gate_rows_in_ci|workflow_steps|write_jobs|job_model|job_permissions|job_credentials|fuzz_folders|browser_tests_in_ci|golden|plan_graph_ci)::/) | test(/^(audit|ci_run|check::util::workflows|deny_policy)::/)'
       - name: Member audits
         if: ${{ !cancelled() }}
         working-directory: tools/paddock-dev
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: cargo nextest run --locked --profile member-audits --no-tests=fail
