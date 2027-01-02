@@ -17,6 +17,7 @@ use paddock_desktop::notices::{self, FakeClock, FakeToaster, SharedOsSettings};
 use paddock_desktop::system::{pretended, Seen};
 use paddock_desktop::tray::Memory;
 use paddock_env::{AppDirs, AppId, MapVars, Os};
+use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -427,4 +428,97 @@ fn a_start_at_login_shows_the_icon_and_no_window(cx: &mut TestAppContext) {
     assert!(drawn("main", &cx).is_none());
     assert!(icon.view.borrow().is_some());
     quit(&cx, &marker);
+}
+
+/// Debrief with two windows whose work is saved, and a message that waits to be written. Then the program goes as `leaves` says. Whatever the way:
+/// its last work is done, so the next start says nothing, and no window counts as closed by the person. `leaves` gets what it may tell that the
+/// program goes, else the program asks the system for a new start. Both come only after that work.
+fn ends_well(cx: &TestAppContext, args: &[&str], leaves: fn(&TestAppContext, Rc<Cell<bool>>)) {
+    paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+    let home = crate::test_support::TempDir::new("program-way-out");
+    let program = begun(args, &home.0);
+    let data = program.dirs.data().to_path_buf();
+    let cx = run(cx, program, &Rc::default());
+    let app = cx.read(|cx| desk::app(cx).clone());
+    window_manager::open_new(&app, Vec::new()).unwrap();
+    cx.run_until_parked();
+    // A run in safe mode has a folder of its own, which goes at its end.
+    let own = match args {
+        [] => data.clone(),
+        _ => std::fs::read_dir(data.join("instances")).unwrap().next().unwrap().unwrap().path(),
+    };
+    let marker = own.join(crate::lifecycle::MARKER);
+    assert!(marker.try_exists().unwrap());
+    let project = debrief_core::project::ProjectFile {
+        version: 1,
+        name: "saved".into(),
+        ..Default::default()
+    };
+    let saved = [MAIN, "w-2"].map(|label| crate::lifecycle::SessionStore::new(own.clone()).save(label, &project).unwrap());
+    crate::start::session_notices(&app, true, 0, false);
+    let (mut again, goes) = (cx.expect_restart(), Rc::<Cell<bool>>::default());
+    leaves(&cx, goes.clone());
+    paddock_testkit::wait_until("the program to go or to start again", || {
+        cx.run_until_parked();
+        goes.get() || matches!(again.try_recv(), Ok(Some(_)))
+    });
+    assert!(!marker.try_exists().unwrap(), "the next Debrief finds the mark of this one");
+    // GPUI takes every window away, in whatever order.
+    cx.quit();
+    if args.is_empty() {
+        assert!(
+            data.join(crate::notification_centre::FILE_NAME).try_exists().unwrap(),
+            "the newest message"
+        );
+        assert!(saved.iter().all(|work| work.try_exists().unwrap()), "{saved:?}");
+    } else {
+        assert!(!own.try_exists().unwrap(), "what safe mode left goes with it");
+    }
+}
+
+#[gpui::test]
+fn quitting_does_the_last_work(cx: &mut TestAppContext) {
+    ends_well(cx, &[], |cx, goes| cx.update(|cx| windows::end(cx, move |_| goes.set(true))));
+}
+
+/// A setting that needs it, and then the button "Restart" in the settings.
+#[gpui::test]
+fn the_restart_for_a_setting_does_the_last_work_before_it_starts_again(cx: &mut TestAppContext) {
+    ends_well(cx, &[], |cx, _| {
+        let section = crate::settings::PERFORMANCE_SECTION;
+        let changed = cx.update(|cx| {
+            let values = paddock_desktop::settings::get(cx).unwrap().values(section).unwrap().to_json();
+            let threads = values["queryThreads"].as_u64().unwrap();
+            let values = serde_json::json!({ "queryThreads": if threads == 2 { 3 } else { 2 } });
+            drop(paddock_desktop::settings::show(cx));
+            paddock_desktop::settings::change(section, values, cx)
+        });
+        paddock_testkit::wait_until("the button", || {
+            cx.run_until_parked();
+            drawn("settings", cx).is_some_and(|page| page.shows("waiting"))
+        });
+        drop(changed);
+        drawn("settings", cx).unwrap().click("restart");
+    });
+}
+
+#[gpui::test]
+fn the_way_into_safe_mode_does_the_last_work_before_it_starts_again(cx: &mut TestAppContext) {
+    ends_well(cx, &[], |cx, _| cx.update(paddock_desktop::safe_mode::change));
+}
+
+#[gpui::test]
+fn the_way_out_of_safe_mode_does_the_last_work_before_it_starts_again(cx: &mut TestAppContext) {
+    ends_well(cx, &["--safe-mode"], |cx, _| cx.update(paddock_desktop::safe_mode::change));
+}
+
+/// Nobody waits there longer than the system allows, and the work goes on meanwhile.
+#[gpui::test]
+fn the_systems_end_does_the_last_work(cx: &mut TestAppContext) {
+    ends_well(cx, &[], |cx, goes| {
+        let folder = cx.read(|cx| Program::get(cx).unwrap().dirs.data().to_path_buf());
+        cx.quit();
+        paddock_testkit::wait_until("the last work", || !folder.join(crate::lifecycle::MARKER).try_exists().unwrap());
+        goes.set(true);
+    });
 }
