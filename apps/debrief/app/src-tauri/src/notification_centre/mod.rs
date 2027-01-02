@@ -572,7 +572,7 @@ mod tests {
         let list = app.state::<NotificationCentre>().snapshot("main");
         let titles: Vec<&str> = list.notices.iter().map(|n| n.title.as_str()).collect();
         assert_eq!(titles.len(), 2, "one per session: {titles:?}");
-        assert!(titles.contains(&"Debrief did not close properly") && titles.contains(&"Debrief runs in safe mode"));
+        assert!(titles.contains(&crate::start::CUT_OFF) && titles.contains(&"Debrief runs in safe mode"));
         assert!(list
             .notices
             .iter()
