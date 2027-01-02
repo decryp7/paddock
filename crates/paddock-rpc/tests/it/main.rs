@@ -10,6 +10,7 @@ mod cancel;
 mod ends;
 mod handover;
 mod helper;
+mod let_go;
 mod locked;
 mod pairs;
 mod rights;

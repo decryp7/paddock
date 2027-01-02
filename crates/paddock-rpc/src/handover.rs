@@ -78,6 +78,94 @@ pub fn pipe_to_async(
     })
 }
 
+/// [`to_async`], for a connection that is cut when it is let go: what still runs on it is called off, and the other side hears the end at once.
+/// It loses what was not delivered, so a connection that ends in good order has to have said so first.
+///
+/// # Errors
+/// As [`to_async`].
+#[cfg(unix)]
+pub fn cut_to_async(stream: Stream, end: End) -> io::Result<Box<dyn Both>> {
+    // A socket is closed with its last handle, whatever still waits.
+    to_async(stream, end)
+}
+
+/// [`to_async`], for a connection that is cut when it is let go: what still runs on it is called off, and the other side hears the end at once.
+/// It loses what was not delivered, so a connection that ends in good order has to have said so first.
+///
+/// # Errors
+/// As [`to_async`].
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn cut_to_async(stream: Stream, end: End) -> io::Result<Box<dyn Both>> {
+    use std::os::windows::io::{AsRawHandle, IntoRawHandle};
+    use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};
+    let raw = stream.into_os()?.into_raw_handle();
+    Ok(match end {
+        End::Accepted => {
+            // SAFETY: a valid handle that nobody else owns; tokio closes it, also when it refuses it.
+            let pipe = unsafe { NamedPipeServer::from_raw_handle(raw) }?;
+            Box::new(Cut(pipe, AsRawHandle::as_raw_handle))
+        }
+        End::Opened => {
+            // SAFETY: as above.
+            let pipe = unsafe { NamedPipeClient::from_raw_handle(raw) }?;
+            Box::new(Cut(pipe, AsRawHandle::as_raw_handle))
+        }
+    })
+}
+
+/// A pipe of tokio's that calls off its running reads and writes before it goes. Tokio leaves the write, and that holds the pipe open.
+#[cfg(windows)]
+struct Cut<T>(T, fn(&T) -> std::os::windows::io::RawHandle);
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+impl<T> Drop for Cut<T> {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
+        // SAFETY: the pipe lives until after this call; no operation is named, so all that this process has on it end.
+        let done = unsafe {
+            windows_sys::Win32::System::IO::CancelIoEx((self.1)(&self.0), std::ptr::null())
+        };
+        if done == 0 {
+            // SAFETY: reads this thread's last error.
+            let why = unsafe { GetLastError() };
+            // Nothing ran: nothing to call off.
+            if why != ERROR_NOT_FOUND {
+                eprintln!("the pipe's work could not be called off: error {why}");
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl<T: AsyncRead + Unpin> AsyncRead for Cut<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+#[cfg(windows)]
+impl<T: AsyncWrite + Unpin> AsyncWrite for Cut<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
 /// A connection after its first message, with the caller that the system named (on the end that accepted).
 pub struct Conn {
     io: Box<dyn Both>,

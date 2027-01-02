@@ -3572,6 +3572,7 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tower",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
