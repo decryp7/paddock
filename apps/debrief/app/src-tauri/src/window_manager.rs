@@ -9,7 +9,7 @@
 //! and `debrief://open-ask` (the window concerned).
 
 use crate::app::App;
-use crate::desk::Opening;
+use crate::desk::{Look, Mirror, Opening};
 use crate::notify::{notify, NotificationKind};
 use crate::panel_windows;
 use crate::window_prefs::{OnClose, SharedPrefs, WINDOW_SECTION};
@@ -145,6 +145,13 @@ pub fn list(app: &App) -> Vec<WindowInfo> {
     out
 }
 
+/// The window's thread says how a window stands now: it is written down, and when that is news, everybody hears of it. Orders
+/// ([`crate::desk::Desk`]) tell nobody anything; what they did is told here.
+pub fn seen(app: &App, mirror: &Mirror, label: &str, look: Look) {
+    mirror.shows(label, look);
+    changed(app);
+}
+
 /// Tells every window and the tray that the window list changed.
 pub fn changed(app: &App) {
     let _ = app.emit(WINDOWS_EVENT, list(app));
@@ -174,9 +181,7 @@ pub fn open_new(app: &App, pending: Vec<String>) -> anyhow::Result<String> {
 
 /// Shows, restores and focuses a window.
 pub fn reveal(app: &App, label: &str) -> CmdResult<()> {
-    crate::error::lift(app.desk().reveal(label))?;
-    changed(app);
-    Ok(())
+    crate::error::lift(app.desk().reveal(label))
 }
 
 /// The window files and tray actions go to: the last focused one, else `main`, else any.
@@ -216,7 +221,7 @@ pub fn ask_open(app: &App, label: &str, paths: Vec<String>) {
 /// Quits Debrief; windows destroyed from now on keep their sessions for recovery.
 pub fn quit(app: &App) {
     begin_quit(app);
-    app.desk().end();
+    app.system().end();
 }
 
 /// What quitting does before the program ends: windows destroyed from now on keep their sessions.
@@ -279,7 +284,7 @@ pub fn close_requested(app: &App, label: &str) -> CloseDecision {
     let pref = app.state::<SharedPrefs>().get().on_close;
     let state = windows.get(label);
     let asked = state.as_ref().is_some_and(|s| s.close_asked.load(Ordering::SeqCst));
-    let decision = decide_close(pref, other_visible, app.desk().has_tray(), asked);
+    let decision = decide_close(pref, other_visible, app.system().has_tray(), asked);
     match decision {
         CloseDecision::Close => {}
         CloseDecision::Hide => {
@@ -287,7 +292,6 @@ pub fn close_requested(app: &App, label: &str) -> CloseDecision {
                 log::warn!(Window = label; "The window could not be hidden: {e}");
             }
             log::info!("Last window hidden; Debrief keeps running in the tray");
-            changed(app);
         }
         CloseDecision::Quit => quit(app),
         CloseDecision::Ask => {
@@ -392,9 +396,8 @@ pub async fn resolve_close(app: App, state: CurrentWindow, choice: CloseChoice, 
             Err(e) => log::warn!("the close choice could not be remembered: {e}"),
         }
     }
-    if answered(choice, app.desk().has_tray()) == CloseDecision::Hide {
+    if answered(choice, app.system().has_tray()) == CloseDecision::Hide {
         app.desk().hide(state.label())?;
-        changed(&app);
     } else {
         quit(&app);
     }
@@ -570,6 +573,26 @@ mod tests {
         app.state::<Windows>().set_exiting();
         destroyed(&h, "w-3");
         assert_eq!(target(&h).as_deref(), Some(MAIN), "falls back to main");
+    }
+
+    /// A window hears how many others there are: each change once, and not again when nothing changed.
+    #[test]
+    fn everybody_hears_once_that_a_window_was_hidden_or_shown() {
+        let app = test_app(None);
+        let main = window(&app, MAIN);
+        window(&app, "w-2");
+        let lists = Arc::new(Mutex::new(Vec::new()));
+        let heard = lists.clone();
+        main.listen(WINDOWS_EVENT, move |e| {
+            let list: serde_json::Value = serde_json::from_str(e.payload()).unwrap();
+            heard.lock().unwrap().push((list[1]["visible"] == true, list[1]["focused"] == true));
+        });
+        reveal(&app, "w-2").unwrap();
+        reveal(&app, "w-2").unwrap();
+        assert_eq!(*lists.lock().unwrap(), [(true, true)]);
+        app.desk().hide("w-2").unwrap();
+        app.desk().hide("w-2").unwrap();
+        assert_eq!(*lists.lock().unwrap(), [(true, true), (false, false)]);
     }
 
     #[test]
