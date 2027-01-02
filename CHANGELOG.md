@@ -38,6 +38,13 @@ Conventional Commits; one semver tag for the whole repo.
   It counts for no push and no landing.
 - The arguments stand in one place, `clippy_forms`; the push check and the new command `./dev ci clippy-args` read them there.
 
+### Landings don't wait for real Windows any more (roadmap 2144)
+
+- A landing, a trial and a run by hand without `os_full` have no Windows jobs. Linux reads the code for Windows instead (below). The nightly, a release, a tag and an app's own gates keep every
+  system, and a tag refuses a run without Windows.
+- The nightly gives way to nobody. Before, it tested nothing when a landing was running. Every other schedule still gives way.
+- Gone: the job `dev-tool-prebuild`, the store `paddock-build-ci` (`PADDOCK_DEV_CI_PACKAGES`, `dev-tool-publish.sh --ci-tier`) and rule 104.
+
 ### CI checks our Windows code on Linux too (roadmap 2062)
 
 - `./dev ci windows-files <folder>...` gives a job on CI's Linux machine Microsoft's SDK and C library, so that `cargo xwin clippy` runs there. They lie once on the machine, in a folder named after

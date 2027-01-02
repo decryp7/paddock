@@ -6,7 +6,7 @@ Dyno watches your PC and, when you ask, manages its power and nothing else ([ADR
 the family's kit in `kit/`, the link to the agent, tray, start at login, quit, commands). It has no web page inside.
 See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=637ea90c -->
+<!-- paddock:block rules rev=1ef78749 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -236,7 +236,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 50. **CI runs only what a change needs, once.**
     (a) At most one CI run per branch head. Before dispatching, cancel any queued run on the same branch with an older head.
     The branch's one run is the landing's own full run (`./dev land`; decision 2100 of 2 January 2027). Another run goes before
-    it only where rule 104 or 135 asks for one, or the coordinator or the reviewer calls the change risky: `./dev ci dispatch ci.yml --trial <branch> --max 2h` merges the branch head onto origin/main
+    it only where rule 135 asks for one, or the coordinator or the reviewer calls the change risky: `./dev ci dispatch ci.yml --trial <branch> --max 2h` merges the branch head onto origin/main
     in its own clone, reports a conflict with its files instead of dispatching, and dispatches
     with `base` = the target's sha, so the one run sees the combined tree (ADR 0098 WP-4).
     (b) Do not dispatch while review fixes are pending. Dispatch once after the last fix, and do not re-dispatch just to
@@ -646,12 +646,9 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     Status: in force; the two tests of the 2026-11-21 lesson are replaced by this one.
 
 ### OS-specific code (user decision 197, 2026-12-01)
-104. **A branch that touches OS-specific Rust has a green run on Windows and Linux, in which those rows really ran, before it lands**
-    (user decision 197, 2026-12-01; ER-8, ER-33, ER-52). A skipped or not-measured row is not a pass. The landing's own full run is that run, because it is green
-    before main moves (decision 2100 of 2 January 2027). Where it would not run those rows, the run that has them goes first: a trial with `--activate` for an app that
-    isn't active, `./dev ci run-test` on that system for the tool's tests that stay out of a run by day, and `setup-windows-tests.yml` for `crates/paddock-setup`.
-    *Why:* a fault of one system is not seen on another.
-    Status: in force.
+104. **Retired by the user's decision of 2 January 2027 (roadmap 2144): landings and trials don't wait for real Windows any more** (code for one system had a green run on Windows and
+    Linux before it landed). Real Windows runs after each landing, every night and before a release; by day Linux reads the code for Windows
+    ([ADR 0080, amendment](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/amendments/0080-real-windows-at-night-2027-01-02.md)). Who wants to know earlier asks with `./dev ci run-test --os windows`.
 
 ### State that only its owner's clean exit removes (user decision 194, 2026-12-01)
 105. **A free lock or a dead pid proves that the holder is gone. It does not prove that the state is disposable**, and the

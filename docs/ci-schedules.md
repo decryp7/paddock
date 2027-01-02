@@ -57,7 +57,11 @@ of the last fully tested commit asks the same reader about each of main's newest
 a skipped one blocks): each declared job and app leg has a job of its name that succeeded; a skipped or cancelled one makes the run
 partial, a missing one not measured, a failed one is the run's own red. The declared scope decides for every producer (decision 932 of 2026-12-23: no report-only phase, no register of first green scope runs); a run from before the scope line declared none, so it is not a complete run.
 
-**OS-scoped tests (2026-11-22).** Every run but the full ones tests, on the Windows and macOS legs, only the packages and paddock-dev
+**Real Windows is not in a landing (decided by the user, 2 January 2027, roadmap 2144).** A landing, a trial, a push to main and a run by hand without `os_full` have no Windows job. By day
+Linux reads the code for Windows (Clippy, dropped errors, each program alone); real Windows runs in `windows-main.yml` after each landing, in the nightly and before a release
+([amendment to ADR 0080](adr/amendments/0080-real-windows-at-night-2027-01-02.md)). A run without Windows is complete for a landing and never counts for a tag.
+
+**OS-scoped tests (2026-11-22).** Every run but the full ones tests, on the macOS legs (and on Windows in the run after a landing), only the packages and paddock-dev
 modules that a contract's `hostTests` names (code with OS-specific behaviour; conformance C155 keeps the lists honest); Linux tests
 everything. The nightly (`os_full`), a tag, a release's gates and an app's own gates (`PLAN_APP`) run every package on every OS
 (`plan_ci::full_os`), so the nightly is the full every-OS run of the ADR 0080 amendment (docs/adr/amendments/0080-os-scoped-placement-2026-11-22.md on docs/adr-audit-2026-11-22).

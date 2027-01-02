@@ -36,7 +36,7 @@ on:
         required: false
         default: ""
       os_full:
-        description: "Test every package on every OS (hostTests unscoped: the nightly's and the release gates' scope); empty: the OS-specific code on each OS, the rest on Linux (OS-scoped tests)"
+        description: "Test every package on every OS (hostTests unscoped: the nightly's and the release gates' scope); empty: no Windows, the OS-specific code on macOS, everything that the change reaches on Linux"
         type: boolean
         default: false
       sccache_backend:
@@ -136,7 +136,7 @@ jobs:
       any_app: ${{ steps.plan.outputs.any_app }}
       # A rerun of a run's failures (the since_run input): the jobs that rerun (empty otherwise; each job's `if` reads an empty
       # list as its own name, so a normal run gates on the projects alone). The crate and paddock-dev legs: in a rerun of their
-      # failures the failed ones, each with the nextest filter of its failed tests (empty: the whole leg); otherwise every OS.
+      # failures the failed ones, each with the nextest filter of its failed tests (empty: the whole leg); otherwise every OS of the run (Windows only in a full one, roadmap 2144).
       rerun_jobs: ${{ steps.plan.outputs.rerun_jobs }}
       crate_legs: ${{ steps.plan.outputs.crate_legs }}
       paddock_dev_legs: ${{ steps.plan.outputs.paddock_dev_legs }}
@@ -235,7 +235,7 @@ jobs:
           PLAN_LANDING_BASE: ${{ github.event.inputs.landing_base }}
           PLAN_APP: ${{ inputs.app }}
           # OS-scoped tests (hostTests): every package on every OS only in the nightly, a tag's or an app's release gates and a manual ask
-          # (tools/paddock-dev/src/plan_ci.rs full_os); every other run tests OS-specific code on each OS and the rest on Linux.
+          # (tools/paddock-dev/src/plan_ci.rs full_os); every other run has no Windows jobs, tests OS-specific code on macOS and the rest on Linux.
           PLAN_FULL_OS: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true') && 'true' || '' }}
           PLAN_RELEASE: ${{ inputs.release == true && 'true' || '' }}
           # The rerun reads the earlier run's jobs and logs through the API (tools/paddock-dev/src/plan_since.rs).
@@ -526,7 +526,7 @@ jobs:
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 
-  # The developer and CI tool (ADR 0022): its own Cargo workspace and lockfile, tested on every OS it runs on. Linux runs in the
+  # The developer and CI tool (ADR 0022): its own Cargo workspace and lockfile, tested on every OS it runs on (on Windows not in a landing). Linux runs in the
   # paddock-ci image (git, Node for the golden test's live oracle, nextest); Windows and macOS run on the host.
   # Second, after the apps' jobs (`app` above says why, and how the order works): it is the longest on Linux, and it waited 5.5 to 12.8 min behind
   # short jobs when it came last (speed audit, 2026-11-25).
@@ -541,7 +541,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every OS; a rerun of a run's failures (since_run) only the failed legs, each with the filter of its failed tests.
+        # Every OS of the run; a rerun of a run's failures (since_run) only the failed legs, each with the filter of its failed tests.
         include: ${{ fromJSON(needs.plan.outputs.paddock_dev_legs) }}
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
@@ -822,7 +822,7 @@ jobs:
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 
-  # The GPUI kit (kit/, roadmap 1928): a workspace of its own, on every system. Its tests draw into memory: no window opens. On Linux and
+  # The GPUI kit (kit/, roadmap 1928): a workspace of its own, on every system of the run. Its tests draw into memory: no window opens. On Linux and
   # Windows it also makes the packages of the sample program and tries them.
   kit:
     name: kit (${{ matrix.os }}${{ matrix.part_label }})
@@ -831,7 +831,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every OS; a rerun of a run's failures (since_run) only the failed legs, each with the filter of its failed tests.
+        # Every OS of the run; a rerun of a run's failures (since_run) only the failed legs, each with the filter of its failed tests.
         include: ${{ fromJSON(needs.plan.outputs.kit_legs) }}
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
@@ -1384,7 +1384,7 @@ jobs:
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 
-  # Every crate on Linux, Windows and macOS (platform-only bugs exist: lessons): clippy and tests with every feature,
+  # Every crate on Linux and macOS, and on Windows in a full run (platform-only bugs exist: lessons): clippy and tests with every feature,
   # the feature-off runs and the doc tests, as a few workspace-wide steps. On Linux the
   # all-features test run is the coverage job's (crates) only in the nightly, a release and a tag; otherwise this leg runs it plainly.
   crate:
@@ -1396,7 +1396,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every OS; a rerun of a run's failures (since_run) only the failed legs, each with the filter of its failed tests.
+        # Every OS of the run; a rerun of a run's failures (since_run) only the failed legs, each with the filter of its failed tests.
         include: ${{ fromJSON(needs.plan.outputs.crate_legs) }}
     runs-on: ${{ matrix.os }}
     # Linux runs in the paddock-ci image (Rust, Tauri's libraries, Node, Playwright, Chrome for Testing, cargo-nextest baked in); Windows and
