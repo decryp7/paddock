@@ -11,6 +11,14 @@ Conventional Commits; one semver tag for the whole repo.
 - The run and the answer say in their first lines what was built, that features can differ from a landing's build, and that it counts for no landing. A branch whose workflow doesn't know the
   input yet is refused.
 
+### What only warned until 6 January gets its end (roadmap 2156)
+
+- Debrief's `Memory budget` step is red when its test fails. `./dev ci nextest-exit` has no mode any more: 5 for a failed test, 6 for no test, 7 for a build that broke.
+- C174, which only warned about a test that builds its own git repository, is gone. Rule 102 stays.
+- The push check's old look for stuck steps (`PADDOCK_GATE_WATCHDOG`, `step-history.jsonl`) is gone: it only reported. The hang detector of `run` ends a silent step, and behind it
+  stands the row cap.
+- The marker of the test cache names decision 2042 in place of an end date.
+
 ### A test run deletes only what the test made itself (roadmap 2158)
 
 - The tool's guard allowed a test run everything below the temp folder, and the temp folder is everybody's. Now the entry of the temp folder in which something lies must have come into being
