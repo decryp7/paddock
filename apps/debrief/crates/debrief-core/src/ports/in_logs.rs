@@ -180,6 +180,7 @@ mod tests {
             reason: "no format fits".into(),
             crashed: false,
             limit: None,
+            unlisted: false,
         };
         let why = left_out(&[], &[file]).unwrap();
         assert!(why.ends_with("left out: 0, files that were not read: 1"), "{why}");

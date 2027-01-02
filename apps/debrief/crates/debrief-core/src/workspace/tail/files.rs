@@ -255,6 +255,7 @@ impl Workspace {
                 Vec::new(),
             );
             if let Some(s) = self.sources.last_mut() {
+                s.problems.extend(crate::ingest::stood_before(seed.offset.saturating_sub(seed.bom)));
                 s.parser = Some(parser.id.clone());
             }
             self.parser_refs.insert(id, parser);

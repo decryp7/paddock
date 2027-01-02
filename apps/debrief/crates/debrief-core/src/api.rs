@@ -110,7 +110,7 @@ pub struct TimestampSuggestion {
     pub checked_samples: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnrecognizedFile {
     pub path: String,
@@ -122,6 +122,10 @@ pub struct UnrecognizedFile {
     /// The limit that stopped its importer ([`crate::limits::REGISTRY`] knows the setting that raises it).
     #[serde(default)]
     pub limit: Option<paddock_limits::LimitExceeded>,
+    /// A folder that could not be listed, or an entry that could not be looked at: nobody knows what it holds, and the next import
+    /// looks again.
+    #[serde(default)]
+    pub unlisted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

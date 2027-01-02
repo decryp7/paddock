@@ -472,7 +472,16 @@ impl Profiles for WorkspaceStore {
 
 impl Diagnostics for WorkspaceStore {
     fn problems(&self) -> StoreResult<Bounded<Vec<DiagnosticRow>>> {
-        Ok(Bounded::complete(Vec::new()))
+        let s = self.read().summary();
+        let logs = s.sources.into_iter().flat_map(|log| {
+            let (id, name, path) = (SourceId(log.id), log.name, log.path);
+            log.problems
+                .into_iter()
+                .map(move |p| DiagnosticRow::new(id, name.clone(), path.clone(), p))
+        });
+        Ok(Bounded::complete(
+            logs.chain(s.unrecognized.into_iter().map(DiagnosticRow::not_read)).collect(),
+        ))
     }
     fn evaluate_fix(&self, _fix: &QuickFix) -> StoreResult<FixEvaluation> {
         Err(unsupported("quick-fix evaluation"))

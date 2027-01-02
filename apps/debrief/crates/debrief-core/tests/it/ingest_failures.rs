@@ -258,12 +258,12 @@ fn files_to_read_follows_the_globs_skips_removed_and_known_files_and_sorts() {
     let known_file = d.write("known.log", LOG);
     let removed: HashSet<PathBuf> = [removed_file.clone()].into();
     let known: HashSet<String> = [known_file.to_string_lossy().into_owned()].into();
-    let files = ingest::files_to_read(std::slice::from_ref(&d.0), std::slice::from_ref(&d.0), compiled(), &removed, &known);
+    let files = ingest::files_to_read(std::slice::from_ref(&d.0), std::slice::from_ref(&d.0), compiled(), &removed, &known).files;
     let paths: Vec<&Path> = files.iter().map(|(p, _)| p.as_path()).collect();
     assert_eq!(paths, [b.as_path(), a.as_path()], "sorted, without the removed and known files");
     assert!(files.iter().all(|(_, name)| name.ends_with("app.log")));
     // A file opened directly is read even though it was not found by a folder scan.
-    let single = ingest::files_to_read(std::slice::from_ref(&a), &[], compiled(), &HashSet::new(), &HashSet::new());
+    let single = ingest::files_to_read(std::slice::from_ref(&a), &[], compiled(), &HashSet::new(), &HashSet::new()).files;
     assert_eq!(single.len(), 1);
 }
 

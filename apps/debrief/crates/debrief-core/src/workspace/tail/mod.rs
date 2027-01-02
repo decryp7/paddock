@@ -409,9 +409,10 @@ impl Workspace {
         for p in changed {
             let p = normalize(p);
             if p.is_dir() {
-                for entry in std::fs::read_dir(&p).into_iter().flatten().flatten() {
-                    cands.insert(entry.path());
-                }
+                let (entries, unread) = crate::ingest::list_folder(&p);
+                cands.extend(entries.iter().map(std::fs::DirEntry::path));
+                let unread: Vec<_> = unread.into_iter().map(|u| u.into_file(&self.roots)).collect();
+                crate::ingest::note_unread(&mut self.unrecognized, &unread, |known| known == p);
                 scopes.push(p.clone());
                 dirs.insert(p);
             } else {

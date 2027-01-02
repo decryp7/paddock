@@ -214,6 +214,40 @@ fn clef(n: u32) -> String {
     format!("{{\"@t\":\"2026-10-14T10:00:{n:02}Z\",\"@m\":\"event {n}\",\"@l\":\"Information\"}}\n")
 }
 
+/// A folder that can't be listed is a file not read, also after the store was opened again. A name that no system takes stands for a
+/// folder without rights: an administrator may list those.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_is_known_as_not_read() {
+    let logs = TempDir::new("unlisted-logs");
+    std::fs::write(logs.0.join("a.clef"), clef(0)).unwrap();
+    let dir = TempDir::new("unlisted-store");
+    let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
+    assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotInLogs(_)));
+    let refused = logs.0.join("x".repeat(300));
+    let version = || store.read(&ReadQuery::first(Default::default(), 1)).unwrap().version;
+    store.append_tail(std::slice::from_ref(&refused)).unwrap();
+    let after = version();
+    // Told once, and the next look that finds the same changes nothing.
+    store.append_tail(std::slice::from_ref(&refused)).unwrap();
+    assert_eq!(version(), after);
+    let check = |store: &DuckStore| {
+        let unread = store.summary().unwrap().unrecognized;
+        let [folder] = &unread[..] else { panic!("{unread:?}") };
+        assert!(
+            folder.unlisted && folder.reason.starts_with("the folder can't be listed"),
+            "{folder:?}"
+        );
+        match in_logs(store, "nothing of this") {
+            InLogs::NotKnown(why) => assert!(why.contains("files that were not read: 1"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    };
+    check(&store);
+    drop(store);
+    check(&DuckStore::open(&dir.0, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap());
+}
+
 #[test]
 fn events_of_one_line_are_not_held_back_and_a_file_opened_at_its_end_follows_from_there() {
     let logs = TempDir::new("tail-end-logs");

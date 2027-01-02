@@ -10,6 +10,7 @@
 use crate::counts::DDL as COUNTS;
 use crate::results::DDL as RESULTS;
 use crate::sql::ident;
+use crate::unread::DDL as UNREAD;
 use debrief_core::batch::{ColumnType, EventSchema};
 
 /// Version of the database layout this build writes and reads.
@@ -93,6 +94,7 @@ CREATE TABLE marker_kinds (generation UBIGINT NOT NULL, bit UTINYINT NOT NULL, k
 CREATE TABLE segments (file VARCHAR PRIMARY KEY, first_id UBIGINT NOT NULL, end_id UBIGINT NOT NULL, rows UBIGINT NOT NULL, live UBIGINT NOT NULL, indexed BOOLEAN NOT NULL DEFAULT FALSE, promoted VARCHAR NOT NULL DEFAULT '[]', fields_dropped UBIGINT NOT NULL, instances VARCHAR NOT NULL, steps UTINYINT NOT NULL);
 CREATE TABLE segment_fields (file VARCHAR NOT NULL, key VARCHAR NOT NULL, rows UBIGINT NOT NULL, numeric_rows UBIGINT NOT NULL, distinct_est UBIGINT NOT NULL, top_values VARCHAR NOT NULL);
 {COUNTS}
+{UNREAD}
 CREATE TABLE trash (path VARCHAR PRIMARY KEY);
 CREATE TABLE ord (pos UBIGINT NOT NULL, id UBIGINT NOT NULL);
 CREATE TABLE events_empty (

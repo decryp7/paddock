@@ -228,7 +228,7 @@ mod tests {
     /// The page that asked cancels with the number it heard, while the question is at work.
     #[test]
     fn the_announced_number_ends_the_question_at_work() {
-        use crate::jobs::{JobState, Jobs};
+        use crate::jobs::{JobFailure, JobState, Jobs};
         let app = crate::test_support::test_app(None);
         let window = crate::test_support::main_window(&app);
         let jobs = app.state::<Jobs>().clone();
