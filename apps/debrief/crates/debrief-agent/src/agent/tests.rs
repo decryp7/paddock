@@ -190,9 +190,9 @@ fn run_loop_stops_and_waits() {
     let e = env();
     let stop = Arc::new(AtomicBool::new(false));
     let mut agent = Agent::new(config(out.path(), ""), e.deps.clone(), stop.clone());
-    let flag = stop.clone();
+    let (flag, sink) = (stop.clone(), e.sink.clone());
     let t = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
+        paddock_testkit::wait_until("the run has finished", || sink.messages().contains(&"Run finished".to_string()));
         flag.store(true, Ordering::Relaxed);
     });
     agent.run();
