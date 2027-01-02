@@ -10,6 +10,9 @@ mod rule;
 mod timeline;
 mod walk;
 
+#[cfg(test)]
+pub(crate) use page::NO_ROOM;
+
 use crate::sql::{self, order_by, rows_sql, text_expr, Fields, SqlFilter, FROM};
 use crate::{engine, DuckStore, Inner};
 use debrief_core::analysis::FieldStats;

@@ -21,8 +21,9 @@
 //! the file still ends it where the import saw it, that event is not written twice; when lines continued it, the
 //! source is read again in full (new source, new ids) instead of attaching the lines as separate untimed events.
 
+use crate::importing::Importing;
 use crate::writer::{self, SegmentSink};
-use crate::{compact, engine, lock, pos, read_lock, write_lock, DuckStore, Importing, Inner};
+use crate::{compact, engine, lock, pos, read_lock, write_lock, DuckStore, Inner};
 use debrief_core::api::UnrecognizedFile;
 use debrief_core::batch::SourceId;
 use debrief_core::ingest::{
@@ -521,12 +522,7 @@ impl DuckStore {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        if self.inner.importing.swap(true, Ordering::SeqCst) {
-            return Err(StoreError::Busy(
-                "an import is running; live tail reads the changes afterwards".into(),
-            ));
-        }
-        let _importing = Importing(self.inner.clone());
+        let importing = Importing::live(&self.inner)?;
         let roots: Vec<PathBuf> = read_lock(&self.inner.state).roots.clone();
         let hint: Vec<PathBuf> = changed.iter().map(|p| canonical(p)).collect();
         let mut out = TailAppend::default();
@@ -594,7 +590,7 @@ impl DuckStore {
                 Some((file.to_string(), Look::at(&meta)?))
             })
             .collect();
-        let report = self.inner.import(&paths, &self.inner.progress)?;
+        let report = self.inner.import(&paths, importing.progress())?;
         for s in &report.sources {
             let file = file_of(&s.path);
             if let Some(look) = looks.get(file) {
@@ -633,10 +629,7 @@ impl DuckStore {
 
     /// Opens files and folders at their end (see [`Tail::open_at_end`]).
     fn at_end(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {
-        if self.inner.importing.swap(true, Ordering::SeqCst) {
-            return Err(StoreError::Busy("an import is running; wait for it or cancel it".into()));
-        }
-        let guard = Importing::bulk(self.inner.clone());
+        let importing = Importing::bulk(&self.inner)?;
         let canonical = paths
             .iter()
             .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
@@ -651,11 +644,7 @@ impl DuckStore {
                 s.removed.remove(p);
             }
         }
-        let inner = self.inner.clone();
-        ImportSession::spawn(self.inner.progress.clone(), move |progress| {
-            let _guard = guard;
-            inner.import_at_end(&canonical, progress)
-        })
+        importing.run(move |inner, progress| inner.import_at_end(&canonical, progress))
     }
 }
 
@@ -698,7 +687,7 @@ impl Inner {
             .map_err(|e| engine(format!("{e:#}")))?;
             let mut tails: Vec<(u32, TailStart, u64)> = Vec::new();
             for (path, name) in &files {
-                if progress.cancel_flag().load(Ordering::SeqCst) {
+                if progress.is_cancelled_flag() {
                     unrecognized.push(UnrecognizedFile {
                         path: path.to_string_lossy().into_owned(),
                         name: name.clone(),

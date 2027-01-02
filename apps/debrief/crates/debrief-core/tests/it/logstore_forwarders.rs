@@ -6,7 +6,6 @@ use debrief_core::query::Query;
 use debrief_core::spans::{RunsRequest, SpanDraft, SpanPreviewRequest};
 use debrief_core::workspace::ImportProgress;
 use debrief_core::{LogStore, Profile, Workspace};
-use std::sync::atomic::Ordering;
 
 fn store(tag: &str) -> (Box<dyn LogStore>, std::path::PathBuf) {
     let dir = crate::scratch::scratch_dir(&format!("forward-{tag}"));
@@ -67,10 +66,10 @@ fn coverage_runs_and_span_previews_come_through_the_trait() {
 }
 
 #[test]
-fn the_cancel_flag_is_the_one_cancel_sets() {
+fn a_cancel_shows_in_the_snapshot_too() {
     let progress = ImportProgress::default();
-    assert!(!progress.cancel_flag().load(Ordering::SeqCst));
+    assert!(!progress.is_cancelled_flag());
     progress.cancel();
-    assert!(progress.cancel_flag().load(Ordering::SeqCst));
+    assert!(progress.is_cancelled_flag());
     assert!(progress.snapshot().cancelled);
 }

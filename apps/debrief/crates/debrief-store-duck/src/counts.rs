@@ -452,6 +452,7 @@ mod tests {
         let many = |limits: Limits| {
             let mut counts = counting(limits);
             counts.add(2, Some(7_000), 4, &[]);
+            counts.add(1, Some(0), 2, &[("ProcessId", "0000")]);
             for i in 0..100 {
                 counts.add(1, Some(i), 2, &[("ProcessId", &format!("{i:04}"))]);
             }
@@ -469,9 +470,9 @@ mod tests {
                 first: Some(first),
                 last: Some(last),
             };
-            assert_eq!(over.writers, [who(2, 1, 7_000, 7_000), who(1, 100, 0, 99)]);
+            assert_eq!(over.writers, [who(2, 1, 7_000, 7_000), who(1, 101, 0, 99)]);
             let n: Vec<(u32, u64)> = over.rows.iter().map(|r| (r.writer, r.n)).collect();
-            assert_eq!(n, [(0, 1), (1, 100)], "no event is lost");
+            assert_eq!(n, [(0, 1), (1, 101)], "no event is lost");
         }
     }
 }

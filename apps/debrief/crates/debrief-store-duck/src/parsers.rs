@@ -3,12 +3,11 @@
 //! library comes from the app ([`Profiles::set_parsers`]); the store keeps its own per-source choices ("Parse
 //! with…") in `meta` under [`OVERRIDES_KEY`], and re-reads only the sources a change concerns.
 
+use crate::importing::Importing;
 use crate::{engine, read_lock, write_lock, DuckStore, Inner};
 use debrief_core::batch::SourceId;
 use debrief_core::parser::{ParserSet, ParserSetup};
-use debrief_core::ports::{
-    Bounded, ImportReport, ImportSession, Ingest, ParserChange, ParserDef, ParserRef, ParserUse, StoreError, StoreResult,
-};
+use debrief_core::ports::{Bounded, ImportSession, ParserChange, ParserDef, ParserRef, ParserUse, StoreError, StoreResult};
 use debrief_core::profile_change::ChangeClass;
 use duckdb::{params, Connection};
 use std::collections::BTreeMap;
@@ -158,7 +157,7 @@ fn file_of(path: &str) -> PathBuf {
 impl DuckStore {
     /// Reads `files` again: a refresh, with the files no opened root covers added as roots first (a store
     /// reopened without its roots, e.g. a restored scratch store, still re-reads them).
-    fn read_again(&self, files: &[PathBuf]) -> StoreResult<ImportSession> {
+    pub(crate) fn read_again(&self, importing: Importing, files: &[PathBuf]) -> StoreResult<ImportSession> {
         {
             let mut s = write_lock(&self.inner.state);
             for f in files {
@@ -167,7 +166,7 @@ impl DuckStore {
                 }
             }
         }
-        Ingest::refresh(self, files)
+        self.refresh_as(importing, files)
     }
 }
 
@@ -194,9 +193,9 @@ impl DuckStore {
         paths.sort();
         paths.dedup();
         if paths.is_empty() {
-            return ImportSession::spawn(self.inner.progress.clone(), |_| Ok(ImportReport::default()));
+            return ImportSession::nothing_to_read();
         }
-        self.read_again(&paths)
+        self.read_again(Importing::bulk(&self.inner)?, &paths)
     }
 
     /// "Parse with…": reads one source with `parser` (`None`: the automatic choice again).
@@ -211,6 +210,8 @@ impl DuckStore {
                 return Err(StoreError::NotFound(format!("parser \"{id}\" (it is not in the library)")));
             }
         }
+        // Before the choice is written: when another import runs, it stays as it was.
+        let importing = Importing::bulk(&self.inner)?;
         let mut chosen = overrides(&conn);
         match parser {
             Some(id) => chosen.insert(path.clone(), id.to_string()),
@@ -219,7 +220,7 @@ impl DuckStore {
         write_overrides(&conn, &chosen)?;
         drop(conn);
         self.inner.swap_parsers(set.setup().clone(), chosen)?;
-        self.read_again(&[file_of(&path)])
+        self.read_again(importing, &[file_of(&path)])
     }
 
     /// What changing a parser of the library to `parser` would do: re-read the sources read with it.

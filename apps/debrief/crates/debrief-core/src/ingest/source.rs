@@ -139,7 +139,7 @@ pub(super) fn import_path_with(
         return vec![unrecognized(&path_s, name, e.to_string())];
     }
     let file_name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    let entries = match crate::archive::expand_cancellable(&file_name, bytes, env.progress.cancel_flag()) {
+    let entries = match crate::archive::expand_cancellable(&file_name, bytes, env.progress.cancel_asked()) {
         Ok(e) => e,
         Err(e) if e.is::<crate::archive::ExpandCancelled>() => return vec![unrecognized(&path_s, name, crate::workspace::NOT_IMPORTED)],
         Err(e) => return vec![unrecognized(&path_s, name, format!("{e:#}"))],

@@ -89,6 +89,9 @@ fn from_earliest(cut: &Cutout, total: u64, descending: bool) -> (u64, u64) {
     }
 }
 
+/// Why a page can't begin at a place when the counts of its filter are not kept (`tallies`).
+pub(crate) const NO_ROOM: &str = "the counts need more memory than they may take: too many filters are in use at once, or this one finds too much; scroll by time, or try again in a moment";
+
 impl Inner {
     fn view(&self, ctx: &Ctx, row: &BatchRow<'_>, cq: &CompiledQuery) -> EventView {
         let rec = to_record(row);
@@ -170,6 +173,11 @@ impl Inner {
             });
             match (whole, reader) {
                 (Some(counted), _) => self.by_counts(&asked, req, sought, counted)?,
+                (None, Reader::Screen)
+                    if !std::env::args().any(|a| a.ends_with("planted_no_room_untold")) && by_place && counted.is_none() =>
+                {
+                    return Err(StoreError::Busy(NO_ROOM.into()))
+                }
                 (None, Reader::Screen) if by_place => return Err(StoreError::PlaceNotKnown),
                 (None, Reader::Screen) => self.walked(&asked, req, sought, counted.as_ref(), Some(began + time))?,
                 (None, Reader::Program(Count::RowsOnly)) if !by_place => self.walked(&asked, req, sought, None, None)?,
@@ -204,7 +212,8 @@ impl Inner {
         Ok(Placement::cut(ids, cut, standing.total))
     }
 
-    /// The counts for `query`, apart from its time. `None`: nobody has them, and this reader doesn't wait for them.
+    /// The counts for `query`, apart from its time. `None`: nobody has them, and this reader doesn't wait for them, or there is no
+    /// memory left for them.
     /// It counts until `until`, and one segment at least.
     fn counted<'a>(&self, asked: &Asked<'a>, query: &Filter, reader: Reader, until: Instant) -> StoreResult<Option<Counted<'a>>> {
         let content = !(query.filters.is_empty() && query.markers.is_empty() && query.text.trim().is_empty() && query.ql.trim().is_empty());

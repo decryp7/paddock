@@ -156,11 +156,6 @@ fn only_what_is_new_is_counted_again() {
 
 /// New logs can come into files with the names of the old ones.
 #[test]
-fn planted_tallies_stay() {
-    a_store_that_was_emptied_counts_anew();
-}
-
-#[test]
 fn a_store_that_was_emptied_counts_anew() {
     paddock_testkit::only_on_ci!("cleans up folders");
     let (logs, _dir, store) = five_segments("tally-clear");

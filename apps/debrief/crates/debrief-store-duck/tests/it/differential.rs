@@ -761,6 +761,11 @@ fn answers_like_the_workspace_with_the_default_profile() {
 }
 
 #[test]
+fn planted_few_at_work() {
+    answers_like_the_workspace_with_the_sample_profile();
+}
+
+#[test]
 fn answers_like_the_workspace_with_the_sample_profile() {
     // Typed extractor fields (declared columns), marker rules, an instance key.
     let p = pair(sample_profile());

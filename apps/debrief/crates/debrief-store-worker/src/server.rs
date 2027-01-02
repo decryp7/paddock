@@ -8,8 +8,8 @@ use crate::plugins::{NoPlugins, PluginChoice, PluginSource};
 use debrief_core::api::WorkspaceState;
 use debrief_core::package::ProjectManifest;
 use debrief_core::ports::{
-    Analysis, Console, Diagnostics, Filter, ImportSession, Ingest, Inspect, Maintain, Positions, Profiles, Projects, Query, Search,
-    StoreError, StoreResult,
+    Analysis, Console, Diagnostics, Filter, ImportControl, ImportSession, Ingest, Inspect, Maintain, Positions, Profiles, Projects, Query,
+    Search, StoreError, StoreResult,
 };
 use debrief_core::ql::QueryControl;
 use debrief_core::{PluginRegistry, Profile};
@@ -72,10 +72,18 @@ fn run_bounded(name: &str, budget: Duration, work: impl FnOnce(&Mutex<String>) +
     }
 }
 
+/// One import that a caller follows.
+struct Followed {
+    /// Its progress and Cancel, also while somebody waits for its end.
+    control: ImportControl,
+    /// `None`: somebody waits for its end.
+    session: Option<ImportSession>,
+}
+
 /// The stores of this worker.
 pub struct Worker {
     stores: Mutex<HashMap<u64, (PathBuf, DuckStore)>>,
-    sessions: Mutex<HashMap<u64, ImportSession>>,
+    sessions: Mutex<HashMap<u64, Followed>>,
     next: AtomicU64,
     plugins: Arc<dyn PluginSource>,
     mode: MemoryMode,
@@ -111,9 +119,9 @@ impl Worker {
     }
 
     /// Stops what the worker owns that runs native code, within `budget`, before the process ends: every import session is
-    /// cancelled, each store's background threads (indexer, catalogue builder) are stopped and joined, the sessions are
-    /// waited for, the stores are dropped (closing their databases when nothing else holds them), and the plugin processes
-    /// are stopped together. Blocking joins run on a helper thread, so the bound holds.
+    /// cancelled, each store's background threads (indexer, catalogue builder) are stopped and joined, the sessions whose
+    /// end nobody waits for yet are waited for, the stores are dropped (closing their databases when nothing else holds
+    /// them), and the plugin processes are stopped together. Blocking joins run on a helper thread, so the bound holds.
     ///
     /// **Not stopped (open owners, for the exit phase's ratchet, ADR 0076 amendment WP-X1/X3):** the threads of calls in
     /// flight (`spawn_blocking` work of the peer's handler is not waited for; the peer's close cancels it, but nothing joins
@@ -128,15 +136,15 @@ impl Worker {
         let plugins = self.plugins.clone();
         run_bounded("debrief-worker-stop", budget, move |doing| {
             // Every session is asked to stop first, so an import that holds a store's write lock ends while the threads
-            // that wait for that lock are joined; then the sessions are waited for.
+            // that wait for that lock are joined; then those whose end nobody waits for yet are waited for.
             for session in sessions.values() {
-                session.cancel();
+                session.control.cancel();
             }
             for (path, store) in stores.values() {
                 let path = path.display().to_string();
                 store.stop_for_exit(&|thread| *lock(doing) = format!("joining thread {thread} of the store {path}"));
             }
-            for (id, session) in sessions {
+            for (id, session) in sessions.into_iter().filter_map(|(id, f)| Some((id, f.session?))) {
                 *lock(doing) = format!("waiting for the import session {id}");
                 let _ = session.wait();
             }
@@ -260,7 +268,11 @@ impl Worker {
 
     fn session(&self, s: ImportSession) -> Session {
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-        lock(&self.sessions).insert(id, s);
+        let followed = Followed {
+            control: s.control(),
+            session: Some(s),
+        };
+        lock(&self.sessions).insert(id, followed);
         Session { session: id }
     }
 
@@ -842,6 +854,58 @@ mod tests {
         assert!(lock(&list_was_free).is_empty(), "it is open");
         w.handle(StoreRequest::CloseStore { store }, None, &mut none).unwrap();
         assert_eq!(*lock(&list_was_free), [true]);
+    }
+
+    /// The caller asks for the end at once, so the import is waited for when its Cancel comes. Another import has the store by then.
+    #[test]
+    fn a_cancel_reaches_the_import_it_names_also_while_its_end_is_waited_for() {
+        let w = Worker::default();
+        let dir = debrief_ipc::testing::scratch_dir("worker-cancel");
+        let open = serde_json::json!({ "dir": dir, "profile": debrief_core::Profile::default_profile(), "create": true });
+        let store = w.open_store(serde_json::from_value(open).unwrap()).unwrap().store;
+        let other = lock(&w.stores)[&store].1.progress();
+        let call = |op, session: &Session| {
+            let request = StoreRequest::Call {
+                store,
+                op,
+                body: debrief_ipc::Json(serde_json::to_value(session).unwrap()),
+            };
+            w.handle(request, None, &mut none)
+        };
+        let session = w.session(
+            ImportSession::spawn(Arc::default(), |p| {
+                // Ends with its Cancel (bounded, so a failing run leaves no spinning thread behind).
+                let give_up = std::time::Instant::now() + Duration::from_secs(30);
+                while !p.is_cancelled_flag() && std::time::Instant::now() < give_up {
+                    std::thread::park_timeout(Duration::from_millis(5));
+                }
+                if p.is_cancelled_flag() {
+                    Err(StoreError::Cancelled)
+                } else {
+                    Ok(Default::default())
+                }
+            })
+            .unwrap(),
+        );
+        std::thread::scope(|s| {
+            let end = s.spawn(|| call(StoreOp::SessionWait, &session));
+            paddock_testkit::wait_until("somebody to wait for the import", || {
+                lock(&w.sessions).get(&session.session).is_some_and(|f| f.session.is_none())
+            });
+            call(StoreOp::SessionCancel, &session).unwrap();
+            assert_eq!(end.join().unwrap().unwrap_err(), StoreError::Cancelled);
+        });
+        // It is over: a Cancel that comes late stops nothing.
+        call(StoreOp::SessionCancel, &session).unwrap();
+        assert!(!other.is_cancelled_flag());
+        // The closing of a store names no import.
+        let close = StoreRequest::Call {
+            store,
+            op: StoreOp::SessionCancel,
+            body: debrief_ipc::Json(serde_json::Value::Null),
+        };
+        w.handle(close, None, &mut none).unwrap();
+        assert!(other.is_cancelled_flag());
     }
 
     #[test]

@@ -122,6 +122,26 @@ impl DuckStore {
     /// Sets the offsets of the files `changes` names (`(path, new offset)`; 0 clears) and moves their events.
     fn apply_offsets(&self, changes: &[(String, i64)]) -> StoreResult<()> {
         self.idle()?;
+        self.move_to_offsets(changes)
+    }
+
+    /// What has to change so that the files have `wanted`, and no others.
+    pub(crate) fn offset_changes(&self, wanted: &ClockOffsets) -> StoreResult<Vec<(String, i64)>> {
+        let wanted = wanted.clone().sanitized();
+        let current = self.clock_offsets()?;
+        let paths: BTreeSet<&String> = wanted.iter().chain(current.iter()).map(|(p, _)| p).collect();
+        Ok(paths
+            .into_iter()
+            .filter(|p| wanted.get(p) != current.get(p))
+            .map(|p| (p.clone(), wanted.get(p)))
+            .collect())
+    }
+
+    /// [`Self::apply_offsets`] for a caller that made sure that no other import runs.
+    pub(crate) fn move_to_offsets(&self, changes: &[(String, i64)]) -> StoreResult<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
         let inner = &self.inner;
         let conn = inner.conn()?;
         let _writing = lock(&inner.write_lock);
@@ -298,14 +318,7 @@ impl Skew for DuckStore {
     }
 
     fn set_clock_offsets(&self, offsets: &ClockOffsets) -> StoreResult<()> {
-        let wanted = offsets.clone().sanitized();
-        let current = self.clock_offsets()?;
-        let paths: BTreeSet<&String> = wanted.iter().chain(current.iter()).map(|(p, _)| p).collect();
-        let changes: Vec<(String, i64)> = paths
-            .into_iter()
-            .filter(|p| wanted.get(p) != current.get(p))
-            .map(|p| (p.clone(), wanted.get(p)))
-            .collect();
+        let changes = self.offset_changes(offsets)?;
         if changes.is_empty() {
             return Ok(());
         }
