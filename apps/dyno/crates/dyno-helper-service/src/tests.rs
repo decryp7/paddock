@@ -252,15 +252,12 @@ fn the_helper_installs_and_removes_itself_on_linux_from_the_package() {
             "disabled\n"
         }))
     });
-    sys.put_process_that_ends(4242);
+    let pid = sys.put_process_that_ends();
     // As systemd says it: a unit that runs no process has the number 0.
     let flag = running.clone();
     sys.on("systemctl show -p MainPID", move |_, _| {
-        Ok(Output::ok(if flag.load(std::sync::atomic::Ordering::SeqCst) {
-            "MainPID=4242\n"
-        } else {
-            "MainPID=0\n"
-        }))
+        let main = if flag.load(std::sync::atomic::Ordering::SeqCst) { pid } else { 0 };
+        Ok(Output::ok(&format!("MainPID={main}\n")))
     });
     let flag = running.clone();
     sys.on("systemctl enable --now", move |_, _| {
@@ -323,7 +320,7 @@ fn wrote(files: &FakeFiles) -> bool {
 fn mac_turned_on(files: &mut FakeFiles, only: ProgramHash) {
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     let sys = FakeSystem::new();
-    sys.put_process_that_ends(4242);
+    let pid = sys.put_process_that_ends();
     let old = files.facts_of(Path::new(MAC_COPY)).is_some();
     let there = std::sync::Arc::new(AtomicBool::new(old));
     let plist = format!("/Library/LaunchDaemons/{}.plist", HELPER.label);
@@ -341,7 +338,7 @@ fn mac_turned_on(files: &mut FakeFiles, only: ProgramHash) {
     sys.on("/bin/launchctl print system/", move |_, _| {
         Ok(match flag.load(SeqCst) {
             true => Output::ok(&format!(
-                "system/x = {{\n\tstate = running\n\tpid = 4242\n\tprogram = {MAC_COPY}\n\truns = 1\n\tproperties = keepalive | runatload\n}}\n"
+                "system/x = {{\n\tstate = running\n\tpid = {pid}\n\tprogram = {MAC_COPY}\n\truns = 1\n\tproperties = keepalive | runatload\n}}\n"
             )),
             false => Output::code(113),
         })

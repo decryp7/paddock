@@ -319,13 +319,18 @@ impl FakeSystem {
         self.lock().files.get(path).cloned()
     }
 
-    /// The machine knows the process `pid`, and it ends before anybody waits for it.
-    pub fn put_process_that_ends(&self, pid: u32) -> &Self {
-        // No real process started at this time.
+    /// The machine knows a process, and it ends before anybody waits for it. Returns its number.
+    ///
+    /// The number is the one of the process that runs the test, with a start time that no real process has. Who waits for the end asks the
+    /// real system, and that can always read its own caller: another start time, so the process is gone. A made-up number can belong to
+    /// a program that may not be looked at, and then the answer is "not known".
+    pub fn put_process_that_ends(&self) -> u32 {
+        let pid = std::process::id();
         self.put_process(paddock_proc::ProcessId::new(
             pid,
             paddock_proc::StartTime::from_micros(1),
-        ))
+        ));
+        pid
     }
 
     /// Makes `path` an existing, non-empty program.
