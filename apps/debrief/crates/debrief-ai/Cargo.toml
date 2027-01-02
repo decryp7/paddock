@@ -24,6 +24,8 @@ debrief-collect = { path = "../debrief-collect" }
 debrief-image = { path = "../debrief-image" }
 # The system proxy rules (HTTPS_PROXY, NO_PROXY, the operating system's) and the TLS/proxy agent set-up (ER-22).
 paddock-download = { path = "../../../../crates/paddock-download" }
+# `caught`: a fault of one connection ends its download, not the program.
+paddock-jobs = { path = "../../../../crates/paddock-jobs" }
 base64.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }

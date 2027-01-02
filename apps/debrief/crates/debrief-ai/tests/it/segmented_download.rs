@@ -100,8 +100,8 @@ impl ModelSource for Fake {
         let _g = InFlight(&self.in_flight);
         self.log.lock().unwrap().push((start, end, now));
         if call < self.rendezvous {
-            // Nothing is served until `rendezvous` connections are open together. The bound only ends a serial engine; a parallel one
-            // releases every holder the moment the last one arrives.
+            // Nothing is served until `rendezvous` connections are open together. A parallel engine releases every holder the
+            // moment the last one arrives; with a serial one the bound ends the download and the test is red.
             let (m, cv) = &self.opened;
             let mut met = m.lock().unwrap();
             *met |= now >= self.rendezvous;
