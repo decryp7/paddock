@@ -16,6 +16,16 @@ use paddock_jobs::{EventSink, JobContext, JobError, JobId, JobPool, JobRegistry,
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 
+/// Measurement only: 0 nothing, 1 the first work on the lists is held, 2 the news of its end is held, 3 that news is half a second late.
+pub static HOLDS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Measurement only.
+pub fn held(what: u8) {
+    while HOLDS.load(std::sync::atomic::Ordering::SeqCst) == what {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 #[derive(Default)]
 struct Book {
     /// Jobs that have not ended, with what they were asked to do (a second start of the same work answers the first).
@@ -44,6 +54,12 @@ impl EventSink for Journal {
                 if let Some(old) = book.finished.pop_front() {
                     book.outputs.remove(&old.id);
                 }
+            }
+        }
+        if wire.is_terminal() && wire.kind == JobKind::RebuildIntel.slug() {
+            held(2);
+            if HOLDS.load(std::sync::atomic::Ordering::SeqCst) == 3 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
             }
         }
         if let Some(shared) = self.shared.upgrade() {

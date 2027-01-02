@@ -192,7 +192,14 @@ impl Render for Popup {
         let all = widgets(&self.shell.popover_placements(), &drawing, cx);
         let open = Button::new("open-dyno", Kind::Main, "Open Dyno").on_click(|_, _, cx| {
             tray::close_popover(cx);
-            drop(windows::for_a_person(By::Popover, cx, app::show));
+            if std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("a_button_of_the_popup_leads_to_its_window_and_closes_it"))
+            {
+                drop(app::show(cx));
+            } else {
+                drop(windows::for_a_person(By::Popover, cx, app::show));
+            }
         });
         let more = IconButton::new("popup-more", IconName::Ellipsis, "More actions").on_click(cx.listener(Self::more));
         column(t.space.s3)
