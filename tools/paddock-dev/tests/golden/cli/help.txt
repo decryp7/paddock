@@ -100,8 +100,10 @@ Commands:
   build-jobs           The host's load at the start of the job, logged. It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
   deny-flags           The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): `--hide-inclusion-graph` always (a log of 35,000 lines slowed the server's last log upload), and every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, no warning on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
   nextest-args         The cargo build flags of every nextest run of a Cargo workspace's tests (its contract's `nextestArgs`, for example `--all-features` in `crates`), on one line for a workflow to splice: CI's test legs and `run-test.yml` take them from here, so a test builds one way everywhere (ER-62, ER-22; `ci_run::contract::nextest_args`). An empty line when no contract names the workspace. Exit 1 with an `::error::` when the contract cannot be read or holds a value that is not one flag word
+  clippy-args          The looks of Clippy at a workspace, one on a line for `run-test.yml`: the look's name, then cargo's arguments. They are the push check's own (`clippy_forms`), with the findings as messages for a program and with `--keep-going`, which goes on after the first package with a finding. Where the push check also reads the code for Windows, those looks follow. Exit 2 when the packages can't be read, 1 when the contract of the app can't
   old-versions         After a `filter: blob:none` checkout: fetches the older file versions a job reads (the branch's commits on both sides, what the base had where HEAD differs, every version of docs/gates.toml along the base) in one request, and fails with one `::error::` line when one is still missing. The login is `GITEA_TOKEN`, read from the environment only
   dev-tool-store       The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job
+  windows-files        Microsoft's SDK and C library for the checks of our Windows code on CI's Linux machine (roadmap 2062). Gives each folder a link to the files, which all jobs of the machine share, and fetches them when no job did it before. The later steps of the job get the versions
   run                  The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing
   step                 Runs one command of a CI step (`ci step --name "..." --kind compile -- cargo build`) with its own exit code and output. With DEVKIT_RECORD=1 the launcher also writes down what the step and the programs below it used (docs/runs.toml); without it this only starts the command
   stable-workspace     Moves the checkout to a fixed folder of the job's slot in the CI home and leaves a link at the old path (a clone where it cannot move), sets PADDOCK_WORKSPACE (the port of the stable-workspace action). Never fails the job
@@ -122,9 +124,9 @@ Commands:
   test-cost            The cost classes of paddock-dev's tests against what they took (ADR 0121): per class the longest test, and every unclassed test over a quarter of its stop, from a run's job logs or a saved nextest output. Report-only (exit 0) unless --fail-on-findings (5); 6 when no whole nextest run of paddock-dev was read
   cancel               Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A cancelled run is never a pass; it stays red if one of its jobs had shown a real red. Exit 0 sent or already finished, 6 not measured. `--force` is for a run that stands still because the server forgot its waiting jobs; 1 refused
   landing-held         May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: nothing of this machine counts). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
-  verdict              Is there a full green run of a workflow on a commit? The one reader of the runs for that verdict (the tag workflow asks it). A run counts if it is a push to main or its plan job logged `plan mode: full=true`; the newest full run decides. Exit 0 full green (with `--landing` also green with fix items: FLAKY tests in untouched code), 5 red, only partial runs, or fix items without `--landing` (a tag needs a run without them), 6 not measured (never a pass)
+  verdict              Is there a full green run of a workflow on a commit? The one reader of the runs for that verdict (the tag workflow asks it). A run counts when the scope its plan job logged (`plan scope:`) covers what a push to main does; the newest such run decides. Exit 0 full green (with `--landing` also green with fix items: FLAKY tests in untouched code), 5 red, only partial runs, or fix items without `--landing` (a tag needs a run without them), 6 not measured (never a pass)
   trial-verdict        What a branch's own trial run says (the run that `ci dispatch --trial` started): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass)
-  fix-items            Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, or a person's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing
+  fix-items            Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, or a person's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's scheduled runs of weekly-apps.yml and debrief.yml; exit 6 when one of them tested nothing
   cache-audit          The cache keys of the last runs that no job ever saved, read from the `cache-report:` lines of the job logs (ADR 0115). Report-only (exit 0) unless `--fail-on-never-saved` (5); no report line in the window exits 6, check broken
   test-cache           The test-result cache (ADR 0116): `run` the nextest of a Cargo workspace with each unchanged package's pass reused, `lookup` what would be reused, or `audit` the local store. Shadow mode (report-only) until docs/test-cache.toml records two green train runs
   role                 The role of the CI run this process is in (landing, trial, main, scheduled, rule54 or other): the one reader of a run's role (`ci_runs::role`), for the workflow steps that depend on it. It prints the role, and with `GITHUB_OUTPUT` set it writes `role=<name>`
@@ -474,6 +476,18 @@ Options:
       --root <ROOT>            The repository root (default: the folder containing .git, found from the current folder)
   -h, --help                   Print help
 
+=== ci clippy-args
+The looks of Clippy at a workspace, one on a line for `run-test.yml`: the look's name, then cargo's arguments. They are the push check's own (`clippy_forms`), with the findings as messages for a program and with `--keep-going`, which goes on after the first package with a finding. Where the push check also reads the code for Windows, those looks follow. Exit 2 when the packages can't be read, 1 when the contract of the app can't
+
+Usage: dev ci clippy-args [OPTIONS] --workspace <WORKSPACE> --packages <PACKAGES>
+
+Options:
+      --json                   Write exactly one JSON object to standard output (errors included)
+      --workspace <WORKSPACE>  The Cargo workspace folder, relative to the repository root (crates, tools/paddock-dev, apps/<app>)
+      --packages <PACKAGES>    The packages, with a space between two, or `*` for the whole workspace
+      --root <ROOT>            The repository root (default: the folder containing .git, found from the current folder)
+  -h, --help                   Print help
+
 === ci old-versions
 After a `filter: blob:none` checkout: fetches the older file versions a job reads (the branch's commits on both sides, what the base had where HEAD differs, every version of docs/gates.toml along the base) in one request, and fails with one `::error::` line when one is still missing. The login is `GITEA_TOKEN`, read from the environment only
 
@@ -517,14 +531,27 @@ Options:
   -h, --help
           Print help
 
+=== ci windows-files
+Microsoft's SDK and C library for the checks of our Windows code on CI's Linux machine (roadmap 2062). Gives each folder a link to the files, which all jobs of the machine share, and fetches them when no job did it before. The later steps of the job get the versions
+
+Usage: dev ci windows-files [OPTIONS] <FOLDER>...
+
+Arguments:
+  <FOLDER>...  The folders that get a link to the files: one for each `cargo xwin` that runs at the same time (its `XWIN_CACHE_DIR`)
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
 === ci run
 The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing
 
-Usage: dev ci run [OPTIONS] <PROJECT> <PHASE>
+Usage: dev ci run [OPTIONS] <PROJECT> <PHASE> [MORE_PHASES]...
 
 Arguments:
-  <PROJECT>  The project: an app under apps/, or crates, ui, conformance, tools, icons, eslint
-  <PHASE>    The phase: a field of the project's paddock.ci.json that lists commands (prepare, checks, ui, ...)
+  <PROJECT>         The project: an app under apps/, or crates, ui, conformance, tools, icons, eslint
+  <PHASE>           The phase: a field of the project's paddock.ci.json that lists commands (prepare, checks, ui, ...)
+  [MORE_PHASES]...  More phases, run in this order after it. The first phase that fails ends them
 
 Options:
       --json                 Write exactly one JSON object to standard output (errors included)
@@ -817,7 +844,7 @@ Options:
   -h, --help                 Print help
 
 === ci verdict
-Is there a full green run of a workflow on a commit? The one reader of the runs for that verdict (the tag workflow asks it). A run counts if it is a push to main or its plan job logged `plan mode: full=true`; the newest full run decides. Exit 0 full green (with `--landing` also green with fix items: FLAKY tests in untouched code), 5 red, only partial runs, or fix items without `--landing` (a tag needs a run without them), 6 not measured (never a pass)
+Is there a full green run of a workflow on a commit? The one reader of the runs for that verdict (the tag workflow asks it). A run counts when the scope its plan job logged (`plan scope:`) covers what a push to main does; the newest such run decides. Exit 0 full green (with `--landing` also green with fix items: FLAKY tests in untouched code), 5 red, only partial runs, or fix items without `--landing` (a tag needs a run without them), 6 not measured (never a pass)
 
 Usage: dev ci verdict [OPTIONS] --workflow <WORKFLOW> --sha <SHA>
 
@@ -849,7 +876,7 @@ Options:
   -h, --help                     Print help
 
 === ci fix-items
-Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, or a person's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing
+Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, or a person's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's scheduled runs of weekly-apps.yml and debrief.yml; exit 6 when one of them tested nothing
 
 Usage: dev ci fix-items [OPTIONS]
 
@@ -1062,7 +1089,7 @@ Options:
           Write exactly one JSON object to standard output (errors included)
 
       --os <OS>
-          The OS whose CI runner runs the test. A `measure/*` branch doesn't run on macOS: that runner is the user's own Mac
+          The OS whose CI runner runs the test. A `measure/*` branch doesn't run on macOS: that runner is the user's own Mac. Clippy runs on Linux only, so `--clippy` needs no `--os`
 
           Possible values:
           - linux:   The Linux runner (the CI image)
@@ -1079,6 +1106,12 @@ Options:
           How many times the selection runs, 1 to 1000 (nextest's `--stress-count`). Required, except with `--new`, which runs each test once without it
           
           [alias: --repeat]
+
+      --clippy
+          Instead of tests: Clippy over the workspace on the Linux machine, with the push check's settings and in its forms (the kit with and without `test-support`). The findings come back as text with file and line: exit 5 with findings, 6 when it could not look. It counts for no push and no landing. The code that only Windows builds is not looked at yet, and the report says so
+
+  -p, --package <NAME>
+          With `--clippy`: only this package of the workspace; give it again for another one. Without it: the whole workspace
 
       --rehearsal
           Take the path of a release tag without a tag: `./dev` comes from main's store alone or is built, the build folder is new and empty, and the run fails when that did not happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release
@@ -1959,7 +1992,7 @@ Options:
       --json                     Write exactly one JSON object to standard output (errors included)
       --tool                     Read the developer tool (`tools/paddock-dev`) instead of the shared crates
       --kit                      Read the GPUI kit (`kit`) instead of the shared crates
-      --target-dir <TARGET_DIR>  The build folder of this run alone (default: `dropped-errors` in the folder that cargo has for that workspace). In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`, with `--tool` `paddock-dev` for `crates`
+      --target-dir <TARGET_DIR>  The build folder (default: `dropped-errors` in the folder that cargo has for that workspace, so that it can run beside another Clippy). After a Clippy it may be that one's folder: then the crates of others aren't built again. In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`, with `--tool` `paddock-dev` for `crates`
       --windows                  Read what Windows builds, from another system (needs `cargo xwin`)
       --root <ROOT>              The repository root (default: the folder containing .git, found from the current folder)
   -h, --help                     Print help

@@ -548,8 +548,8 @@ fn conformance_and_its_tests_run_on_every_push_whatever_changed() {
         let tests = by("conformance-tests").unwrap_or_else(|| panic!("the conformance tests are not run for {files:?}: {planned:?}"));
         assert_eq!(
             (tests.program.as_str(), tests.args.join(" "), tests.cwd.as_str()),
-            ("/x/dev", "ci run conformance tests".to_string(), ""),
-            "CI's own step (`./dev ci run conformance tests`, the `tests` list of conformance/paddock.ci.json)"
+            ("/x/dev", "ci run conformance tests toolTests".to_string(), ""),
+            "CI's own two steps: the lists `tests` and `toolTests` of conformance/paddock.ci.json"
         );
         assert_eq!(tests.rank, 0, "a cheap gate: it starts before any Clippy");
         assert_eq!(

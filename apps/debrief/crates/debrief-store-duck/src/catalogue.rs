@@ -333,14 +333,24 @@ fn commit_tail(conn: &Connection, source: u32, read_to: Option<u64>, read: &Read
         let mut rows = 0u64;
         let mut added = 0u64;
         if staged > 0 {
+            // Names that are the same in DuckDB's lower case are added up first, and go to one catalogued name: in `UPDATE ... FROM` a row that
+            // meets two takes one of them, and a count that meets two rows is added to both.
             rows += conn.execute(
                 "UPDATE catalogue AS c SET n = c.n + t.n,
                    first_ts = CASE WHEN t.first_ts IS NULL THEN c.first_ts WHEN c.first_ts IS NULL THEN t.first_ts ELSE least(c.first_ts, t.first_ts) END,
                    last_ts = CASE WHEN t.last_ts IS NULL THEN c.last_ts WHEN c.last_ts IS NULL THEN t.last_ts ELSE greatest(c.last_ts, t.last_ts) END,
                    first_id = least(c.first_id, t.first_id), last_id = greatest(c.last_id, t.last_id)
-                 FROM catalogue_stage t
-                 WHERE c.source = ? AND t.source = c.source AND c.scope = t.scope AND lower(c.name) = lower(t.name)",
-                params![source],
+                 FROM (
+                   SELECT s.scope, s.key, CAST(sum(s.n) AS UBIGINT) AS n, min(s.first_ts) AS first_ts, max(s.last_ts) AS last_ts,
+                     min(s.first_id) AS first_id, max(s.last_id) AS last_id
+                   FROM (SELECT *, lower(name) AS key FROM catalogue_stage WHERE source = ?) s GROUP BY s.scope, s.key) t
+                 JOIN (
+                   SELECT scope, lower(name) AS key, min(rowid) AS id FROM catalogue
+                   WHERE source = ? AND (scope, lower(name)) IN (SELECT (scope, lower(name)) FROM catalogue_stage WHERE source = ?)
+                   GROUP BY ALL) k
+                   ON k.scope = t.scope AND k.key = t.key
+                 WHERE c.source = ? AND c.rowid = k.id",
+                params![source, source, source, source],
             )? as u64;
             // The names it did not have, most events first (so a bound keeps the commonest).
             let fresh: Vec<Entry> = {
@@ -1404,6 +1414,41 @@ mod tests {
         assert_eq!(count_of(&conn, 1, "newtenant"), None, "a tail does not put a left-out field in");
         assert_eq!(count_of(&conn, 1, "staging"), Some(1), "a catalogued field takes the new value");
         assert_eq!(count_of(&conn, 1, "eu"), Some(1), "a field the source never had is added");
+    }
+
+    /// A name is counted once for each event, however it is written. The tail joins names in the lower case of DuckDB, the build tells them
+    /// apart in that of Rust, and the two write a capital sigma at the end of a word differently: so one name can meet two on either side.
+    #[test]
+    fn a_tail_counts_each_event_once_however_the_name_is_written() {
+        let (conn, s, write_lock) = rig();
+        add_source(&conn, 1);
+        let (odos, sas) = (
+            ["\u{39f}\u{394}\u{39f}\u{3a3}", "\u{3bf}\u{3b4}\u{3bf}\u{3c3}"],
+            ["\u{3a3}\u{391}\u{3a3}", "\u{3c3}\u{3b1}\u{3c3}"],
+        );
+        for (id, name) in [(1, "Foo"), (2, odos[0]), (3, sas[0]), (4, sas[1])] {
+            append(&conn, 1, id, "served", &[("Step", name)]);
+        }
+        conn.execute("DELETE FROM catalogue_tail", []).unwrap();
+        drain(&s, &conn, &write_lock);
+        for (id, name) in [(5, "foo"), (6, "FOO"), (7, odos[0]), (8, odos[1]), (9, sas[0])] {
+            append(&conn, 1, id, "served", &[("Step", name)]);
+        }
+        drain(&s, &conn, &write_lock);
+        assert_eq!(count_of(&conn, 1, "foo"), Some(3));
+        for (case, names) in [
+            ("one catalogued name, two new ones", odos),
+            ("two catalogued names, one new one", sas),
+        ] {
+            let counted: u64 = conn
+                .query_row(
+                    "SELECT CAST(sum(n) AS UBIGINT) FROM catalogue WHERE source = 1 AND name IN (?, ?)",
+                    params![names[0], names[1]],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(counted, 3, "three events, each counted once: {case}");
+        }
     }
 
     /// P2-2: a tail read that fails is logged and left marked; it is not tried again until the store changes (the loop

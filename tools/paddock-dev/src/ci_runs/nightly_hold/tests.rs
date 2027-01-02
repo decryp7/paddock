@@ -595,6 +595,120 @@ fn an_older_weekly_run_never_stands_in_for_this_week() {
     assert!(week.iter().all(|(_, r)| r.is_err()), "{week:?}");
 }
 
+/// A run of debrief.yml or weekly-apps.yml as the table below names it: what it found.
+#[derive(Clone, Copy, PartialEq)]
+enum Ran {
+    Nothing,
+    Green,
+    Red,
+    Going,
+    NoRecord,
+}
+
+/// The daily run of Debrief ends at once on a day that isn't its own (roadmap 2043), so its newest run can say nothing of the week: the reader goes
+/// back over runs that are known to have tested nothing, at most to the newest Sunday's run. `weekly-apps.yml` is read by its newest run alone.
+#[test]
+fn a_day_that_tested_nothing_never_hides_the_weeks_red_tests_and_an_older_week_never_speaks() {
+    use Ran::{Going, Green, NoRecord, Nothing, Red};
+    const DEBRIEF: &str = "debrief.yml";
+    // 27 December 2026 was a Sunday. Each run: its day in December and what it found, newest first. The answer: the run that speaks and its number
+    // of red jobs, or what the refusal names.
+    type Row<'a> = (&'a str, &'a str, &'a [(u64, Ran)], &'a str, Result<(u64, usize), &'a str>);
+    let table: &[Row] = &[
+        (
+            DEBRIEF,
+            "Monday empty, Sunday red",
+            &[(28, Nothing), (27, Red)],
+            "2026-12-28T01:00:00Z",
+            Ok((27, 1)),
+        ),
+        (
+            DEBRIEF,
+            "Wednesday green, Sunday red",
+            &[(30, Green), (29, Nothing), (27, Red)],
+            "2026-12-30T01:00:00Z",
+            Ok((30, 0)),
+        ),
+        (
+            DEBRIEF,
+            "it stops at Sunday",
+            &[(28, Nothing), (27, Nothing), (26, Red)],
+            "2026-12-28T01:00:00Z",
+            Err("run 27 "),
+        ),
+        (
+            DEBRIEF,
+            "Monday still runs",
+            &[(28, Going), (27, Red)],
+            "2026-12-28T01:00:00Z",
+            Err("run 28 has not finished"),
+        ),
+        (
+            DEBRIEF,
+            "Monday has no record",
+            &[(28, NoRecord), (27, Red)],
+            "2026-12-28T01:00:00Z",
+            Err("what run 28 "),
+        ),
+        (
+            DEBRIEF,
+            "Sunday eight days old",
+            &[(28, Nothing), (20, Red)],
+            "2026-12-28T01:00:00Z",
+            Err("run 20 of 2026-12-20"),
+        ),
+        (
+            DEBRIEF,
+            "no Sunday at all",
+            &[(29, Nothing), (28, Nothing)],
+            "2026-12-29T01:00:00Z",
+            Err("29, 28"),
+        ),
+        (
+            WEEKLY_APPS,
+            "its newest alone",
+            &[(28, Nothing), (27, Red)],
+            "2026-12-28T01:00:00Z",
+            Err("run 28 "),
+        ),
+    ];
+    for (workflow, what, runs, now, expected) in table {
+        let mut listed_runs = Vec::new();
+        let mut jobs = Vec::new();
+        let mut logs = Vec::new();
+        for (day, ran) in *runs {
+            let mut r = listed(*day, workflow, "schedule", &format!("2026-12-{day}T00:03:00Z"));
+            if *ran == Going {
+                r["status"] = json!("in_progress");
+                r["conclusion"] = json!("");
+            }
+            listed_runs.push(r);
+            let (plan, tests) = (day * 10, day * 10 + 1);
+            let outcome = match ran {
+                Nothing | Going => "skipped",
+                Green | NoRecord => "success",
+                Red => "failure",
+            };
+            jobs.push((*day, vec![job(plan, "plan", "success"), job(tests, "rust tests", outcome)]));
+            match ran {
+                NoRecord => {}
+                Nothing | Going => logs.push((plan, scope(workflow, &[]))),
+                Green | Red => logs.push((plan, scope(workflow, &[("plan", None), ("rust tests", None)]))),
+            }
+        }
+        let mut f = serve(&listed_runs, &jobs);
+        for (id, text) in &logs {
+            f.log(*id, text);
+        }
+        let week = latest_weekly(&mut client(&mut f), crate::ci_runs::time::ts(now).unwrap());
+        let got = &week.iter().find(|(w, _)| w == workflow).unwrap().1;
+        match expected {
+            Ok(want) => assert_eq!(got.as_ref().map(|n| (n.run, n.red.len())), Ok(*want), "{what}"),
+            Err(part) => assert!(got.as_ref().is_err_and(|why| why.contains(part)), "{what}: {got:?}"),
+        }
+    }
+}
+
 /// Decision 892 of 2026-12-22: a weekly run is read for its red jobs (their fix items) and is never a night. Of debrief.yml only a scheduled
 /// run is one.
 #[test]

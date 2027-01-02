@@ -25,11 +25,10 @@ mod text_audits;
 mod unresolved_imports;
 mod whole_tree;
 
+pub(super) use crate::clippy_forms::windows_skip_reason;
 use active_apps::active_apps_row;
 use audits::member_audits;
 pub use audits::{AUDIT_BLIND, AUDIT_PROFILE, audit_dev_filter, split_audit_filter};
-pub use clippy::WINDOWS_LINTED_TOOLS;
-pub(super) use clippy::windows_skip_reason;
 use clippy::{default_clippy_row, host_clippy_row, windows_clippy_row};
 use commit_lint::commit_lint;
 use conformance::{approval_stage_env, conformance, conformance_tests};
@@ -390,7 +389,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     // First, so a missing registration (a module with no layer, a setting with no declaration) fails in seconds, before any build.
     out.push(registrations(facts));
     for ws in workspaces(plan) {
-        let all_features = matches!(ws.as_str(), "crates" | "kit");
+        let all_features = crate::clippy_forms::takes_every_feature(&ws);
         out.push(Planned::Run(gate(
             format!("lockfile {ws}"),
             &ws,

@@ -134,6 +134,11 @@ pub fn coverage_run(env: &dyn Fn(&str) -> Option<String>) -> bool {
 /// How many parallel jobs the `crate` job's Linux tests are split into when coverage does not run (user decision 2026-11-26).
 pub const LINUX_PARTITIONS: usize = 3;
 
+/// How many parallel jobs the Linux tests of `tools/paddock-dev` are split into. A number of its own: each part builds the same packages
+/// again, and with Windows as the longest job of a run nobody waits for these parts (roadmap 1782, 1 January 2027; decision 107a asked for
+/// three while this job was the longest one).
+pub const TOOL_LINUX_PARTITIONS: usize = 2;
+
 /// The partition (0-based) of a package: a stable hash of its name, so a package stays in its job from one commit to the next (its build
 /// and its cached pass do not move) and adding a package moves no other.
 pub fn partition_of(package: &str, parts: usize) -> usize {
@@ -315,7 +320,10 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
                 json!(if linux { String::new() } else { join("hostRustChecks", "\n") }),
             );
             leg.insert("windows_clippy".into(), flag(truthy(app.get("windowsClippy"))));
-            leg.insert("notices".into(), flag(linux && truthy(app.get("notices"))));
+            leg.insert(
+                "notices".into(),
+                flag(linux && truthy(app.get("notices")) && (opts.full_os || licence_list_is_due(plan, name))),
+            );
             leg.insert("process_patterns".into(), json!(join("processPatterns", "\n")));
             leg.insert("test_browser_prefix".into(), json!(text(&tb, "envPrefix")));
             leg.insert("test_browser_catalogue".into(), json!(text(&tb, "catalogue")));
@@ -669,6 +677,11 @@ pub fn parse_args(args: &[String]) -> Result<PlanArgs, String> {
         explain: args.iter().any(|a| a == "--explain"),
         since_run,
     })
+}
+
+/// Whether the plan has `app` make its licence list (`plan_notices::annotate` writes it). A plan that says nothing of the lists makes each.
+fn licence_list_is_due(plan: &Value, app: &str) -> bool {
+    plan["notices"].as_array().is_none_or(|due| due.iter().any(|a| a == app))
 }
 
 #[cfg(test)]
@@ -1057,6 +1070,91 @@ mod tests {
         assert!(none.iter().all(|l| l["notices"] == "false"), "no block, no check");
     }
 
+    /// Roadmap 2065: the list is left out only when the register was asked and says that nothing it is made from has changed.
+    #[test]
+    fn a_licence_list_is_left_out_only_when_the_register_says_that_nothing_of_it_changed() {
+        use crate::plan_notices::{Looked, annotate};
+        let app = || json!({"cargo": ".", "os": [LINUX, "windows-latest"], "notices": {"name": "X", "manifests": []}});
+        let graph = graph_with(vec![("x", app()), ("y", app())], Graph::new());
+        let looked = |due: &[&str], files: &[(&str, usize)]| {
+            Ok(Looked {
+                due: due.iter().map(|d| d.to_string()).collect(),
+                files: files.iter().map(|(id, n)| (id.to_string(), *n)).collect(),
+            })
+        };
+        let both = [("notices-x", 7), ("notices-y", 9)];
+        // What is known, whether the run is complete on every system, then: x makes its list, y makes its list, and a part of a line in the log.
+        type Row = (
+            &'static str,
+            Option<Result<Looked, String>>,
+            &'static [&'static str],
+            bool,
+            [bool; 2],
+            &'static str,
+        );
+        let table: Vec<Row> = vec![
+            (
+                "nothing of x changed",
+                Some(looked(&["notices-y"], &both)),
+                &[],
+                false,
+                [false, true],
+                "::notice::x: licence list not looked at: none of its 7 files",
+            ),
+            (
+                "a release, a tag, the nightly",
+                Some(looked(&[], &both)),
+                &[],
+                true,
+                [true, true],
+                "x: licence list not looked at",
+            ),
+            ("no base, or the plan says nothing", None, &[], false, [true, true], ""),
+            (
+                "x is in work again",
+                Some(looked(&[], &both)),
+                &["x"],
+                false,
+                [true, false],
+                "::notice::y: licence list not looked at: none of its 9 files",
+            ),
+            (
+                "the register can't be read",
+                Some(Err("no file".into())),
+                &[],
+                false,
+                [true, true],
+                "::warning::licence lists: docs/generators.toml cannot say which are due (no file)",
+            ),
+            (
+                "x has no entry",
+                Some(looked(&[], &both[1..])),
+                &[],
+                false,
+                [true, false],
+                "::warning::x: licence list made, because docs/generators.toml has no entry notices-x",
+            ),
+        ];
+        for (what, answer, resumed, full_os, want, line) in table {
+            let mut p = plan(&["x", "y"], json!({"x": ["rust"], "y": ["rust"]}), json!({}));
+            let apps = crate::plan_notices::apps_with_a_list(&p, &graph);
+            assert_eq!(apps, ["x", "y"]);
+            let resumed: Vec<String> = resumed.iter().map(|a| a.to_string()).collect();
+            let lines = answer.map(|a| annotate(&mut p, &apps, &resumed, &a, "abc")).unwrap_or_default();
+            assert!(lines.iter().any(|l| l.contains(line)) || line.is_empty(), "{what}: {lines:?}");
+            let legs = matrix(&p, &graph, MatrixOpts { narrow: false, full_os }).unwrap();
+            for (app, want) in ["x", "y"].iter().zip(want) {
+                let made: Vec<&Value> = legs
+                    .iter()
+                    .filter(|l| l["app"] == *app && l["notices"] == "true")
+                    .map(|l| &l["os"])
+                    .collect();
+                let expected: &[&str] = if want { &[LINUX] } else { &[] };
+                assert_eq!(made, expected, "{what}: {app}");
+            }
+        }
+    }
+
     #[test]
     fn apps_with_a_workflow_or_nothing_to_run_are_no_legs() {
         let g = graph_with(
@@ -1379,17 +1477,18 @@ mod partition_tests {
         // paddock-dev is one package: its Linux tests are split by nextest's own hash partition, not by package lists.
         let legs = partition_nextest_legs(
             vec![leg("ubuntu-latest"), leg("windows-latest"), leg("macos-latest")],
-            LINUX_PARTITIONS,
+            TOOL_LINUX_PARTITIONS,
         );
         let linux: Vec<&Value> = legs.iter().filter(|l| l["os"] == "ubuntu-latest").collect();
-        assert_eq!(linux.len(), 3);
+        assert_eq!(linux.len(), 2);
         assert_eq!(
             linux.iter().map(|l| l["part_label"].as_str().unwrap()).collect::<Vec<_>>(),
-            [", 1/3", ", 2/3", ", 3/3"]
+            [", 1/2", ", 2/2"],
+            "each part of the same whole once: nextest then runs every test in exactly one of them"
         );
         assert_eq!(
             linux.iter().map(|l| l["part_extra"].as_str().unwrap()).collect::<Vec<_>>(),
-            ["true", "false", "false"],
+            ["true", "false"],
             "the once-only steps (lockfile, format, clippy, deny) stay on partition 1"
         );
         assert!(

@@ -1,7 +1,18 @@
 # The user's approvals of `hostTests` entries that take an operating system away from code (`skip`, `only`): conformance C155's
 # os-removal compares every such entry with the contract at the merge base and counts the ones recorded here as approved (ER-46).
-# Each approval names its contract, the removal keys exactly as C155 reports them (`only <os> <name>`, `skip <package> [<module>]`),
+# Each approval names its contract, the removal keys exactly as C155 reports them (`only <os> <name>`, `skip <package> [<module>]`, `full <os>, and also <groups>`),
 # `by = "user"`, the date and why. Adding an entry is the user's decision, never an agent's: the register is shrink-only, so C155 reports
 # an approval the merge base lacks as one unwaivable finding (the user approves the growth with a `[[register_growth]]` line for C155 in docs/gates.toml: date, count and digest of exactly the added approvals),
 # and an approval the merge base already covers as stale. An entry leaves once its exception is on the target branch, or with it.
 version = 1
+
+# On Windows every full run but the scheduled nightly tests what a landing tests there, and the six groups named in the entry. What stays out
+# has no sign of a system in its code. The run's log names it each time (roadmap 2074).
+[[approved]]
+contract = "tools/paddock-dev/paddock.ci.json"
+by = "user"
+date = "2027-01-02"
+why = "roadmap 2074 and 2082 (the user's answer of 2027-01-01, 23:31, signed on 2027-01-02): the tool's tests without anything of Windows run there only at night"
+entries = [
+  "full windows-latest, and also ci_dispatch_landing:: next:: overview:: runs:: test_cache:: worktree::",
+]
