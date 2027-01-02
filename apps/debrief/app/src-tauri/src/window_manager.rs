@@ -140,6 +140,19 @@ pub fn target(app: &App) -> Option<String> {
 
 /// Asks a window's user whether files from another app open there or in a new window.
 pub fn ask_open(app: &App, label: &str, paths: Vec<String>) {
+    match CurrentWindow::of(app, label) {
+        Ok(win) => {
+            // One question at a time. What comes while it is open gets a question of its own after it: an answer is only for files that
+            // the person has seen in it.
+            if win.add_pending_ask(paths.clone()) {
+                ask(app, label, &paths);
+            }
+        }
+        Err(e) => log::warn!("could not ask where to open files: {e}"),
+    }
+}
+
+fn ask(app: &App, label: &str, paths: &[String]) {
     let names: Vec<String> = paths
         .iter()
         .map(|p| {
@@ -148,20 +161,12 @@ pub fn ask_open(app: &App, label: &str, paths: Vec<String>) {
                 .map_or_else(|| p.clone(), |n| n.to_string_lossy().into_owned())
         })
         .collect();
-    match CurrentWindow::of(app, label) {
-        Ok(win) => {
-            // One question at a time. What comes while it is open waits with the rest, and the answer is for all.
-            if win.add_pending_ask(paths) {
-                emit_to_window(
-                    app,
-                    label,
-                    OPEN_ASK_EVENT,
-                    serde_json::json!({ "count": names.len(), "names": names }),
-                );
-            }
-        }
-        Err(e) => log::warn!("could not ask where to open files: {e}"),
-    }
+    emit_to_window(
+        app,
+        label,
+        OPEN_ASK_EVENT,
+        serde_json::json!({ "count": names.len(), "names": names }),
+    );
 }
 
 /// Quits Debrief; windows destroyed from now on keep their sessions for recovery.
@@ -314,18 +319,25 @@ pub enum OpenChoice {
     Cancel,
 }
 
-/// The user's answer to `debrief://open-ask`: open the waiting files in this window
-/// or a new one, or drop them. The files are taken either way, so a later
-/// answer opens nothing.
+/// The user's answer to `debrief://open-ask`: open the files of this question in this window or a new one, or drop them. They are taken either
+/// way, so a later answer opens nothing. Then the next question is asked, if files came meanwhile.
 pub async fn resolve_open(app: App, state: CurrentWindow, choice: OpenChoice) -> CmdResult<()> {
-    let paths = state.take_pending_ask();
+    let (paths, next) = state.take_pending_ask();
     if paths.is_empty() {
         return Ok(());
     }
+    let opened = answered(&app, state.label(), choice, paths);
+    if let Some(next) = next {
+        ask(&app, state.label(), &next);
+    }
+    opened
+}
+
+fn answered(app: &App, label: &str, choice: OpenChoice, paths: Vec<String>) -> CmdResult<()> {
     match choice {
-        OpenChoice::Here => queue_open(&app, state.label(), paths),
+        OpenChoice::Here => queue_open(app, label, paths),
         OpenChoice::NewWindow => {
-            open_new(&app, paths).map_err(err)?;
+            open_new(app, paths).map_err(err)?;
         }
         OpenChoice::Cancel => log::info!(Files = paths.len() as u64; "Opening files from another app cancelled"),
     }
@@ -537,17 +549,22 @@ mod tests {
     }
 
     #[test]
-    fn files_that_come_while_the_question_is_open_wait_with_the_others() {
+    fn files_that_come_while_a_question_is_open_are_asked_about_after_it() {
         let app = test_app(None);
         let h = app.handle().clone();
-        let asked = Arc::new(Mutex::new(0));
+        let asked = Arc::new(Mutex::new(Vec::new()));
         let a = asked.clone();
-        window(&app, MAIN).listen(OPEN_ASK_EVENT, move |_| *a.lock().unwrap() += 1);
+        window(&app, MAIN).listen(OPEN_ASK_EVENT, move |e| {
+            let said: serde_json::Value = serde_json::from_str(e.payload()).unwrap();
+            a.lock().unwrap().push(said["names"][0].as_str().unwrap().to_string());
+        });
         ask_open(&h, MAIN, vec!["/logs/a.log".into()]);
         ask_open(&h, MAIN, vec!["/logs/b.log".into()]);
-        assert_eq!(*asked.lock().unwrap(), 1, "one question");
+        assert_eq!(*asked.lock().unwrap(), ["a.log"]);
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Cancel)).unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["a.log", "b.log"]);
         crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
-        assert_eq!(main_window(&app).take_pending(), ["/logs/a.log", "/logs/b.log"]);
+        assert_eq!(main_window(&app).take_pending(), ["/logs/b.log"], "the cancelled one is gone");
     }
 
     #[test]
