@@ -118,8 +118,9 @@ If the table of processes can't be read, that is not known, and it ends nothing.
 The store's worker is waited for in the same way and by the same code (`debrief_ipc::waiting`). Two values differ. It may stand still for
 twice as long, because it judges its own plugins by the same rule and needs the time to end one. And how much it computes says nothing
 about it: a statement over a large store computes in memory on every processor, and looks like an endless loop. A Cancel ends it. Threads of
-the worker look for that Cancel and for progress all the time, so a little processor time between two looks is no sign of work: less than 1 % of the time that passed, or less than 40 ms. The
-systems count that time in steps of up to 15.6 ms, for the program and for the system each.
+the worker look for that Cancel and for progress all the time, so a little processor time between two looks is no sign of work: less than
+5 % of the time that passed, or less than 100 ms. The systems count that time in steps of up to 15.6 ms, for the program and for the
+system each. The measurement behind the two values stands beside them in `debrief_ipc::waiting`.
 
 Who can cancel: an import, the opening of a dump, a tool's call with its elevated operation, a query, an analysis and a scan. The other
 calls have nobody who could. A Cancel ends its own call with the work that it began, and nothing else: the process says for which call it

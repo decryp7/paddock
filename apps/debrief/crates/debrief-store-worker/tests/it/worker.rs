@@ -830,12 +830,13 @@ fn the_threads_beside_a_query_use_less_than_what_counts_as_work() {
     // What the worker still does because it has just started is no part of it: the half minute begins
     // again with a look that saw work.
     let (mut looked, mut before) = (Instant::now(), used());
-    let (mut looks, mut sum, mut largest) = (0, 0, 0);
+    let (mut looks, mut sum, mut largest, mut above) = (0, 0, 0, Vec::new());
     paddock_testkit::wait_until("the worker did nothing for half a minute", || {
         if looked.elapsed() >= ONE_LOOK {
             let (now, passed) = (used(), looked.elapsed());
             let step = now.cpu_micros - before.cpu_micros;
             if debrief_ipc::waiting::moved(Progress { io_bytes: 0, ..before }, Progress { io_bytes: 0, ..now }, passed) {
+                above.push(step);
                 (looks, sum, largest) = (0, 0, 0);
             } else {
                 (looks, sum, largest) = (looks + 1, sum + step, largest.max(step));
@@ -852,7 +853,7 @@ fn the_threads_beside_a_query_use_less_than_what_counts_as_work() {
     if sum == 0 {
         paddock_testkit::not_measured!("the system counted no processor time for the threads beside a query");
     }
-    println!("the threads beside a query used {sum} microseconds in {looks} seconds, {largest} at most in one look");
+    println!("the threads beside a query used {sum} microseconds in {looks} seconds, {largest} at most in one look; looks that counted as work before that: {above:?}");
 }
 
 /// The worker starts again and hangs while it opens the store of a query. The Cancel of the query ends the wait.

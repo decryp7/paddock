@@ -137,22 +137,24 @@ pub fn answer(stream: &mut CallStream, mut working: Working, every: Duration, ca
 }
 
 /// Whether a program has worked between two looks that are `passed` apart. Bytes that were read or written say so, and so does processor time
-/// above what threads use that only look around: 1 % of the time that passed, and more than two steps of the system's clock. Windows
-/// counts processor time in steps of 15.6 ms and Linux in steps of 10 ms, the time in the program and the time in the system each by
-/// itself, so a thread that uses next to nothing shows up as a whole step now and then.
+/// above what threads use that only look around: 5 % of the time that passed, and at least 100 ms. Windows counts processor time in steps of
+/// 15.6 ms and Linux in steps of 10 ms, the time in the program and the time in the system each by itself, so a thread that uses next to
+/// nothing shows up as a whole step now and then.
 ///
 /// Each look is judged by itself. Added up since the last work, the same share would ask the more of a program the longer it was quiet: a
 /// moment of work after four minutes would no longer count.
 ///
-/// Measured on 2 January 2027 on Linux: the threads beside a query of the store's worker used 60 ms in 30 seconds, 20 ms at most in one
-/// look of a second (test `the_threads_beside_a_query_use_less_than_what_counts_as_work`). Windows and macOS: not measured yet.
+/// Where the limit comes from: one look above it begins the five minutes of stillness again, so it has to be rare among 300 looks. Measured
+/// on 2 January 2027, the threads beside a query of the store's worker used 297 ms in 30 seconds on Windows, which are 0.63 steps in a look
+/// of a second, and 60 ms on Linux. If the steps fall by chance, three of them (47 ms) meet in one of 38 looks, and seven (109 ms) once in
+/// about 1,000 times five minutes. macOS: not measured.
 pub fn moved(before: Progress, now: Progress, passed: Duration) -> bool {
-    const TICKING: u32 = 100;
-    const TWO_STEPS: Duration = Duration::from_millis(40);
+    const SHARE: u32 = 20;
+    const SIX_STEPS: Duration = Duration::from_millis(100);
     // A program of the tree that has ended takes its time along.
     now.io_bytes != before.io_bytes
         || now.cpu_micros < before.cpu_micros
-        || u128::from(now.cpu_micros - before.cpu_micros) >= (passed / TICKING).max(TWO_STEPS).as_micros()
+        || u128::from(now.cpu_micros - before.cpu_micros) >= (passed / SHARE).max(SIX_STEPS).as_micros()
 }
 
 /// The watch over one call.
@@ -292,11 +294,18 @@ mod tests {
         let still = Some(Stuck::Still(Duration::from_secs(300)));
         // What the systems report of threads that only look around: nothing for a while, then whole steps of their clocks.
         let (windows, linux) = (15_625, 10_000);
-        for (step, every) in [(windows, 15), (2 * windows, 30), (linux, 1), (2 * linux, 50), (3 * linux, 2)] {
+        for (step, every) in [
+            (windows, 1),
+            (3 * windows, 38),
+            (6 * windows, 1),
+            (linux, 1),
+            (2 * linux, 50),
+            (3 * linux, 2),
+        ] {
             let sight = |s: u64| (0, Some((s / every * step, 7)));
             assert_eq!(given_up_by(ticks, sight), still, "{step} microseconds every {every} seconds");
         }
-        let (ticking, working) = (linux, 40_000);
+        let (ticking, working) = (linux, 100_000);
         assert_eq!(given_up_by(ticks, |s| (0, Some((s * working, 7)))), None, "it works in every look");
         assert_eq!(
             given_up_by(ticks, |s| (0, Some((s * ticking, s / 240)))),
@@ -329,6 +338,6 @@ mod tests {
                 Duration::from_secs(seconds),
             )
         };
-        assert!(!after(99_999, 10) && after(100_000, 10), "1 % of a look that took ten seconds");
+        assert!(!after(499_999, 10) && after(500_000, 10), "5 % of a look that took ten seconds");
     }
 }
