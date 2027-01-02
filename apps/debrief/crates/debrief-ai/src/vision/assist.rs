@@ -12,7 +12,6 @@ use crate::assistant::{parse_citations, Assistant, Evidence, Narrative};
 use crate::error::{AiError, Result};
 use crate::llm::{ChatMessage, ChatRequest, ImageInput, LlmProvider, Usage};
 use debrief_core::batch::EventId;
-use debrief_core::ports::Bounded;
 use debrief_core::related::{RelatedRequest, RelatedResult, TimeEvidence};
 use serde::Serialize;
 
@@ -288,6 +287,7 @@ mod tests {
     use super::*;
     use crate::assistant::AssistantConfig;
     use crate::llm::{Reply, ScriptedProvider};
+    use debrief_core::ports::Bounded;
     use debrief_core::related::{Reason, RelatedEvent, RelatedLink};
     use debrief_image::{sanitize, testing::screenshot_png, ImageLimits, DEFAULT_TARGET_PIXELS};
     use serde_json::json;
