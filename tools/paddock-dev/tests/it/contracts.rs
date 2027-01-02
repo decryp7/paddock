@@ -1120,40 +1120,50 @@ fn the_nightly_tests_no_app_by_itself() {
     }
 }
 
-/// What a person's Mac leaves out: the tests that open a browser's window.
-const NO_WINDOW: &str = "not test(/(^|::)real_browser::/)";
+/// What Debrief's tests leave out on the two runners that somebody works on: on both the tests that open a browser's window, and on Windows
+/// the one that writes into the computer's event log.
+const LEFT_OUT: [(&str, &str); 2] = [
+    (r#"cfg(target_os = "macos")"#, "not test(/(^|::)real_browser::/)"),
+    (
+        "cfg(windows)",
+        "not (test(/(^|::)real_browser::/) | test(/(^|::)follows_the_real_event_log$/))",
+    ),
+];
 
-/// Whether the `ci` profile of these test settings keeps those tests off a Mac. The first override with a filter of this kind decides, so
-/// it has to be this one. The whole text is compared: with `(^\|::)` in it, it matches no test, and the windows open.
-fn keeps_windows_off_a_mac(settings: &str) -> bool {
+/// Whether the `ci` profile of these test settings leaves out exactly that. The first override with a filter of this kind decides on a
+/// system, so each system has one, and it has to be this one. The whole text is compared: with `(^\|::)` in it, it matches no test, and the
+/// windows open.
+fn leaves_out_what_a_person_would_see(settings: &str) -> bool {
     let all: toml::Value = toml::from_str(settings).unwrap();
     let of_ci = all["profile"]["ci"].get("overrides").and_then(toml::Value::as_array);
-    of_ci
+    let filters: Vec<_> = of_ci
         .into_iter()
         .flatten()
-        .find(|o| o.get("default-filter").is_some())
-        .is_some_and(|o| {
-            o["default-filter"].as_str() == Some(NO_WINDOW)
-                && o.get("platform").and_then(toml::Value::as_str) == Some(r#"cfg(target_os = "macos")"#)
-        })
+        .filter(|o| o.get("default-filter").is_some())
+        .map(|o| (o.get("platform").and_then(toml::Value::as_str), o["default-filter"].as_str()))
+        .collect();
+    filters == LEFT_OUT.map(|(platform, filter)| (Some(platform), Some(filter)))
 }
 
-/// The CI Mac is a computer that somebody works on, and its screen shows what these tests open (ER-14). The rule stands in the test
-/// settings, because nextest joins it to every filter of a command, in each job and at night too. One word switches it off.
+/// The CI Mac and the Windows runner are computers that somebody works on (ER-14). The rule stands in the test settings, because nextest
+/// joins it to every filter of a command, in each job and at night too. One word switches it off.
 #[test]
-fn no_run_of_debriefs_tests_opens_a_window_on_the_mac() {
+fn no_run_of_debriefs_tests_reaches_the_screen_or_the_event_log_of_a_person() {
     let settings = read("apps/debrief/.config/nextest.toml");
     assert!(
-        keeps_windows_off_a_mac(&settings),
-        "profile.ci of apps/debrief/.config/nextest.toml needs the override for macOS: {NO_WINDOW}"
+        leaves_out_what_a_person_would_see(&settings),
+        "profile.ci of apps/debrief/.config/nextest.toml needs these overrides, in this order: {LEFT_OUT:?}"
     );
-    for (from, to) in [
-        ("(^|::)real_browser", r"(^\|::)real_browser"),
-        ("default-filter = ", "# default-filter = "),
-        (r#"target_os = "macos""#, r#"target_os = "linux""#),
-    ] {
-        assert_eq!(settings.matches(from).count(), 1, "{from}");
-        assert!(!keeps_windows_off_a_mac(&settings.replace(from, to)), "{from}");
+    for (platform, filter) in LEFT_OUT {
+        let line = format!("default-filter = '{filter}'");
+        assert_eq!(settings.matches(&line).count(), 1, "{line}");
+        for planted in [
+            settings.replace(&line, &line.replace("(^|::)real_browser", r"(^\|::)real_browser")),
+            settings.replace(&line, &format!("# {line}")),
+            settings.replace(platform, r#"cfg(target_os = "linux")"#),
+        ] {
+            assert!(!leaves_out_what_a_person_would_see(&planted), "{platform}");
+        }
     }
     let files: Vec<String> = tracked()
         .into_iter()

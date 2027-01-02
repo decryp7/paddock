@@ -1,7 +1,8 @@
 {
-  "$comment": "Debrief's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (format, Clippy, the whole test suite on a virtual display, licences and notices) and on macOS (Clippy and the tests of the packages with code for one system, every package at night). A daily run, .gitea/workflows/debrief.yml, adds the suite at the app's own thread numbers, the memory budget and the plugin templates; debrief-bench, -corpus and -fuzz.yml are daily or weekly too. Nothing is released before its GPUI version (roadmap 1706).",
+  "$comment": "Debrief's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (format, Clippy, the whole test suite on a virtual display, licences and notices) and on macOS and Windows (Clippy and the tests of the packages with code for one system, every package at night; Windows after a landing and at night, never in it). What the tests of both leave out stands in .config/nextest.toml. A daily run, .gitea/workflows/debrief.yml, adds the suite at the app's own thread numbers, the memory budget and the plugin templates; debrief-bench, -corpus and -fuzz.yml are daily or weekly too. Nothing is released before its GPUI version (roadmap 1706).",
   "os": [
     "ubuntu-latest",
+    "windows-latest",
     "macos-latest"
   ],
   "cargo": ".",

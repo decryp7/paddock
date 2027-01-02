@@ -88,6 +88,12 @@ retries = 1
 platform = 'cfg(target_os = "macos")'
 default-filter = 'not test(/(^|::)real_browser::/)'
 
+# The Windows runner is somebody's computer too, and it has no test browser. The other test writes into that computer's event log. The
+# tests that need an administrator are `#[ignore]`d, so no job starts them.
+[[profile.ci.overrides]]
+platform = 'cfg(windows)'
+default-filter = 'not (test(/(^|::)real_browser::/) | test(/(^|::)follows_the_real_event_log$/))'
+
 # The DuckDB store answers every query and analysis of the sample workspaces like the reference engine, one profile
 # per test (47-81 s in CI 6381).
 # Two at a time (duck-heavy) since CI 7822 stopped three of five at 180 s: under load the slowest took 34-39 s grouped and 48 s

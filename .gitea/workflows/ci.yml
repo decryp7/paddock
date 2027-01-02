@@ -459,8 +459,8 @@ jobs:
         run: ./dev ci step --name "Install" --kind setup -- npm ci
 
       # Debrief's tests link its pinned DuckDB. A missing store worker or browser fails its test instead of leaving it not measured; the browser
-      # is the image's, if it is the build that Debrief pins, and root, which Linux runs as, has to start it without its sandbox. The Mac opens no
-      # browser (.config/nextest.toml).
+      # is the image's, if it is the build that Debrief pins, and root, which Linux runs as, has to start it without its sandbox. The Mac and
+      # Windows open no browser (.config/nextest.toml).
       - name: What Debrief's tests need
         if: matrix.app == 'debrief'
         shell: bash
