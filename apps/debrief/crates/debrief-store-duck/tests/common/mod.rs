@@ -5,6 +5,7 @@
 pub mod corpus;
 pub mod rss;
 
+use debrief_core::api::{LastWordsRequest, LogLook};
 use debrief_core::ports::{Filter, Ingest, Query, StoreResult};
 use debrief_core::query::Times;
 use debrief_core::time_span::TimeSpan;
@@ -107,6 +108,25 @@ pub fn store_with_options(
     let store = DuckStore::create_with(&dir.0, profile, PluginRegistry::new(), opts)?;
     let report = store.open(paths)?.wait()?;
     Ok((store, report))
+}
+
+/// Each log of the store as a whole, as live tail asks for the ends of programs in it.
+pub fn whole_logs(store: &DuckStore) -> LastWordsRequest {
+    let mut logs: std::collections::BTreeMap<String, LogLook> = Default::default();
+    for s in store.summary().unwrap().sources {
+        let (Some(from), Some(to)) = (s.from, s.to) else { continue };
+        let of_source = LogLook {
+            span: TimeSpan::holding(from, to),
+            sources: vec![],
+            instances: vec![],
+        };
+        let log = logs.entry(s.group).or_insert(of_source);
+        log.span = TimeSpan::holding(log.span.from().min(from), log.span.last().max(to));
+        log.sources.push(s.id);
+    }
+    LastWordsRequest {
+        logs: logs.into_values().collect(),
+    }
 }
 
 pub struct Pair {
