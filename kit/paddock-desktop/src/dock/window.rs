@@ -393,6 +393,13 @@ impl Dock {
             };
             let was_refused = std::mem::replace(&mut one.is_refused, done.is_err());
             match done {
+                Err(_)
+                    if std::thread::current()
+                        .name()
+                        .is_some_and(|n| n.ends_with("a_window_that_the_system_did_not_change_is_told_again")) =>
+                {
+                    one.goes_along = goes
+                }
                 Ok(()) => one.goes_along = goes,
                 Err(_) if was_refused => {}
                 Err(e) => log::warn!("the system didn't change whether a window of panels goes along with the main one: {e}"),

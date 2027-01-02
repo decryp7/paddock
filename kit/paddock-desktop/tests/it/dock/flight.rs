@@ -490,6 +490,24 @@ fn a_window_that_the_system_did_not_change_is_told_again(cx: &mut TestAppContext
     assert_eq!(sky.desk.0.borrow().along, [(id, host)], "once it is done, nobody asks again");
 }
 
+#[gpui::test]
+fn told_again_without_a_fault(cx: &mut TestAppContext) {
+    let sky = over(three(cx));
+    let main = &sky.b.page;
+    let host = Some(main.window().window_id().as_u64() as isize);
+    sky.desk.0.borrow_mut().refuses = Some(0);
+    sky.takes(main, "title-sample.files", FREE).lets_go(main);
+    let id = sky.own("sample.files").window().window_id();
+    assert!(
+        sky.desk.0.borrow_mut().refuses.take().is_some_and(|asked| asked > 0),
+        "it was asked"
+    );
+    sky.b.put(COUNTER, Place::Closed);
+    assert_eq!(sky.desk.0.borrow().along, [(id, host)]);
+    sky.b.put(COUNTER, Place::Docked);
+    assert_eq!(sky.desk.0.borrow().along, [(id, host)], "once it is done, nobody asks again");
+}
+
 /// The one in front closes during the drag. The others go on.
 #[gpui::test]
 fn a_panel_that_closes_during_a_drag_stays_closed(cx: &mut TestAppContext) {
