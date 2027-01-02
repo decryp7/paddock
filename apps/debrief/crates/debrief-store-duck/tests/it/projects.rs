@@ -178,7 +178,7 @@ fn projects_open_without_their_files_and_degrade_source_context() {
     let archive = dir.0.join("incident.debriefz");
     assert!(store.export_project(&mut manifest, &archive).unwrap() > 0);
     drop(store);
-    // The shared catalog is in the storage format the previous Debrief (DuckDB 1.5: versions 64 to 68) still opens.
+    // The shared catalog is in the storage version of DuckDB 2.0, like the one that it was copied from.
     {
         use std::io::Read;
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
@@ -186,7 +186,7 @@ fn projects_open_without_their_files_and_degrade_source_context() {
         zip.by_name("data.duckdb").unwrap().read_exact(&mut header).unwrap();
         assert_eq!(&header[8..12], b"DUCK");
         let version = u64::from_le_bytes(header[12..20].try_into().unwrap());
-        assert!((64..=68).contains(&version), "storage version {version}");
+        assert_eq!(version, 69);
     }
     // The project is shared: the original files are gone.
     std::fs::remove_dir_all(&logs).unwrap();

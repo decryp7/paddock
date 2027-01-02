@@ -306,16 +306,6 @@ fn the_index_at_the_apps_thread_counts_merges_its_segments_and_keeps_every_docum
 
 /// A text that stands only in a field is in the logs, whatever kind of field it is. One that stands nowhere is not.
 #[test]
-fn planted_fields_unseen() {
-    a_text_is_looked_for_in_the_values_of_all_fields();
-}
-
-#[test]
-fn planted_columns_unseen() {
-    a_text_is_looked_for_in_the_values_of_all_fields();
-}
-
-#[test]
 fn a_text_is_looked_for_in_the_values_of_all_fields() {
     use debrief_core::ports::in_logs::{in_logs, InLogs};
     let logs = TempDir::new("fields-logs");

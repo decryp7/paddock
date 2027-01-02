@@ -45,6 +45,9 @@ impl TextImporter for RegistryImporter {
     fn id(&self) -> &'static str {
         "registry"
     }
+    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
+        debrief_plugin_api::importer::OrdinalKind::Line
+    }
 
     fn sniff(&self, _ctx: &ImportCtx, head: &str) -> u8 {
         let first = head.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");

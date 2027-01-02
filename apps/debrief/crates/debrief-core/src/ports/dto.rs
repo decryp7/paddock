@@ -140,8 +140,7 @@ pub struct EventView {
     pub source: SourceId,
     pub source_name: String,
     pub line: u32,
-    /// The event's number in its source, by which the order of events goes (see [`crate::ordinal::OrdinalKind`]). Until the
-    /// store keeps it (commit 7b of roadmap 2047) it is the line.
+    /// The event's number in its source, by which the order of events goes (see [`crate::ordinal::OrdinalKind`]).
     pub ordinal: u64,
     pub byte_offset: u64,
     /// The instance key (the query's group-by fields).
@@ -220,6 +219,7 @@ impl EventView {
             fields: self.fields.clone(),
             source: self.source.0,
             line: self.line,
+            ordinal: Some(self.ordinal),
             markers: 0,
         }
     }

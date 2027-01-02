@@ -78,11 +78,7 @@ pub struct Writer {
 
 impl Writer {
     fn saw(&mut self, n: u64, first: Option<i64>, last: Option<i64>) {
-        self.n += if std::env::args().any(|a| a.ends_with("planted_events_n")) {
-            1
-        } else {
-            n
-        };
+        self.n += n;
         self.first = self.first.into_iter().chain(first).min();
         self.last = self.last.max(last);
     }
@@ -442,11 +438,6 @@ mod tests {
     }
 
     /// 2072, T8: a field that is new in each event makes a writer of each.
-    #[test]
-    fn planted_events_n() {
-        too_many_writers_are_counted_by_source_and_the_segment_says_so();
-    }
-
     #[test]
     fn too_many_writers_are_counted_by_source_and_the_segment_says_so() {
         let many = |limits: Limits| {

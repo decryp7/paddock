@@ -80,16 +80,6 @@ fn anchors(store: &dyn ScreenStore) -> Vec<(String, PageAnchor)> {
 }
 
 #[test]
-fn planted_place_off() {
-    both_stores_place_every_anchor_alike();
-}
-
-#[test]
-fn planted_event_twice() {
-    both_stores_place_every_anchor_alike();
-}
-
-#[test]
 fn both_stores_place_every_anchor_alike() {
     let (_dir, duck, ws) = stores("pages");
     assert_eq!(names(&rows(&duck)), ["a1", "a2", "a3", "b1", "b2", "a4", "b3", "a5", "b4"]);
@@ -274,11 +264,6 @@ fn screen(anchor: PageAnchor, before: u32, after: u32) -> PageQuery {
 }
 
 #[test]
-fn planted_hour_read() {
-    once_counted_the_last_page_reads_no_more_than_the_first();
-}
-
-#[test]
 fn once_counted_the_last_page_reads_no_more_than_the_first() {
     let (_dir, store) = long_logs("pages-last", 4_000, |n| n % 2 == 0);
     until_counted(&store, &needle());
@@ -300,11 +285,6 @@ fn once_counted_the_last_page_reads_no_more_than_the_first() {
 
 /// How much one answer counts depends on the machine. What it says doesn't: the places are right, or they aren't known yet.
 #[test]
-fn planted_part_has_places() {
-    a_count_that_is_held_after_each_segment_ends_with_the_same_places();
-}
-
-#[test]
 fn a_count_that_is_held_after_each_segment_ends_with_the_same_places() {
     let (_dir, store) = long_logs("pages-held", 4_000, |n| n % 2 == 0);
     let all = store.read_all(&needle());
@@ -317,11 +297,6 @@ fn a_count_that_is_held_after_each_segment_ends_with_the_same_places() {
         let page = at(place).unwrap();
         assert_eq!((page.first, names(&page.rows)), (Some(place as u64), vec![expected.as_str()]));
     }
-}
-
-#[test]
-fn planted_stop_untold() {
-    a_list_that_is_not_counted_yet_says_where_it_stopped_and_goes_on_there();
 }
 
 #[test]
@@ -346,11 +321,6 @@ fn a_list_that_is_not_counted_yet_says_where_it_stopped_and_goes_on_there() {
         let page = store.read_page(screen(PageAnchor::Start, 0, 9), count);
         assert_eq!((names(&page.rows).len(), page.matches), (3, Total::Exact { n: 3 }));
     }
-}
-
-#[test]
-fn planted_no_untimed() {
-    events_without_a_time_stand_at_the_end_on_every_way_to_a_page();
 }
 
 #[test]

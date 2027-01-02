@@ -7,7 +7,7 @@ use super::{
     display_name, group_of, identity_of, import_file, mtime, source_file, Delta, Mode, TailFileState, TailReport, TailSeed, TailState,
 };
 use super::{RotatedSource, Workspace, HEAD_TEXT_BYTES};
-use crate::importers::ImportCtx;
+use crate::importers::{ImportCtx, OrdinalKind};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -298,6 +298,9 @@ impl Workspace {
         }
         let text = crate::importers::decode(&head)?;
         let importer = self.registry.importers.select(&ctx, &text)?;
+        if importer.ordinal() != OrdinalKind::Line {
+            return None;
+        }
         importer.import_tail(&ctx, &text, "")?.ok()?;
         let (encoding, bom) = Encoding::detect(&head[..head.len().min(512)]);
         // Start after the last complete line.

@@ -106,9 +106,7 @@ impl Tallies {
             return Found::Some(self.epoch, HashMap::new());
         };
         question.used = Instant::now();
-        question
-            .files
-            .retain(|file, _| std::env::args().any(|a| a.ends_with("planted_file_gone")) || listed(file));
+        question.files.retain(|file, _| listed(file));
         question.bytes = question.files.values().map(|t| t.bytes()).sum();
         match question.too_large {
             true => Found::TooLarge,
@@ -118,17 +116,14 @@ impl Tallies {
 
     /// Keeps the tally of a file. `false`: there is no room for it.
     pub fn keep(&mut self, epoch: u64, name: &str, file: &str, tally: &Arc<Tally>) -> bool {
-        if !std::env::args().any(|a| a.ends_with("planted_old_epoch")) && epoch != self.epoch {
+        if epoch != self.epoch {
             // It may be of an older file with the same name; the answer that is being made doesn't need it kept.
             return true;
         }
         let bytes = tally.bytes();
         if !self.questions.iter().any(|q| q.name == name) {
             // Whoever types a filter asks a new question with each letter. All of them are at work, and only their memory is a limit.
-            if !self.make_room(name, |all| all.questions.len() < QUESTIONS) && std::env::args().any(|a| a.ends_with("planted_few_at_work"))
-            {
-                return false;
-            }
+            self.make_room(name, |all| all.questions.len() < QUESTIONS);
             self.questions.push(Question {
                 name: name.into(),
                 files: HashMap::new(),
@@ -137,15 +132,7 @@ impl Tallies {
                 used: Instant::now(),
             });
         }
-        let fits = self.make_room(name, |all| {
-            all.questions.iter().map(|q| q.bytes).sum::<usize>()
-                + (if std::env::args().any(|a| a.ends_with("planted_memory")) {
-                    0
-                } else {
-                    bytes
-                })
-                <= BYTES
-        });
+        let fits = self.make_room(name, |all| all.questions.iter().map(|q| q.bytes).sum::<usize>() + bytes <= BYTES);
         let Some(question) = self.questions.iter_mut().find(|q| q.name == name) else {
             return false;
         };
@@ -167,9 +154,7 @@ impl Tallies {
     fn make_room(&mut self, name: &str, room: impl Fn(&Tallies) -> bool) -> bool {
         while !room(self) {
             let others = self.questions.iter().enumerate();
-            let idle = others.filter(|(_, q)| {
-                q.name != name && (std::env::args().any(|a| a.ends_with("planted_at_work")) || q.used.elapsed() >= AT_WORK)
-            });
+            let idle = others.filter(|(_, q)| q.name != name && q.used.elapsed() >= AT_WORK);
             match idle.min_by_key(|(_, q)| q.used).map(|(i, _)| i) {
                 Some(i) => drop(self.questions.remove(i)),
                 None => return false,
@@ -198,9 +183,7 @@ impl Tallies {
 
     /// All logs are gone: new files can get the names of the old ones.
     pub fn forget(&mut self) {
-        if !std::env::args().any(|a| a.ends_with("planted_tallies_stay")) {
-            self.questions.clear();
-        }
+        self.questions.clear();
         self.uses = Uses::default();
         self.epoch += 1;
     }
@@ -242,11 +225,6 @@ mod tests {
     }
 
     #[test]
-    fn planted_file_gone() {
-        a_tally_lives_as_long_as_its_file_is_listed();
-    }
-
-    #[test]
     fn a_tally_lives_as_long_as_its_file_is_listed() {
         let mut all = Tallies::default();
         assert!(all.keep(0, "q", "a", &tally(1)) && all.keep(0, "q", "b", &tally(2)));
@@ -260,16 +238,6 @@ mod tests {
     }
 
     #[test]
-    fn planted_tallies_stay() {
-        what_was_counted_before_all_logs_went_is_not_kept_after();
-    }
-
-    #[test]
-    fn planted_old_epoch() {
-        what_was_counted_before_all_logs_went_is_not_kept_after();
-    }
-
-    #[test]
     fn what_was_counted_before_all_logs_went_is_not_kept_after() {
         let mut all = Tallies::default();
         assert!(all.keep(0, "q", "a", &tally(1)));
@@ -279,11 +247,6 @@ mod tests {
         assert_eq!(files(&mut all, "q"), Some(0));
         assert!(all.keep(1, "q", "a", &tally(1)));
         assert_eq!(files(&mut all, "q"), Some(1));
-    }
-
-    #[test]
-    fn planted_at_work() {
-        a_question_at_work_keeps_its_place_and_an_idle_one_gives_it_up();
     }
 
     #[test]
@@ -303,11 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn planted_memory() {
-        a_question_that_needs_all_memory_is_not_counted_again();
-    }
-
-    #[test]
     fn a_question_that_needs_all_memory_is_not_counted_again() {
         // Two of them are all memory, and the small one is beside them.
         let half = tally((BYTES / 2 - size_of::<Tally>()) / size_of::<Row>());
@@ -322,11 +280,6 @@ mod tests {
     }
 
     /// Full is an answer of its own, not "not known yet": nothing is counted until another question ends.
-    #[test]
-    fn planted_no_room_untold() {
-        a_place_says_that_there_is_no_room_for_its_counts();
-    }
-
     #[test]
     fn a_place_says_that_there_is_no_room_for_its_counts() {
         use debrief_core::ports::{Filter, Ingest, PageAnchor, PageQuery, ScreenPages, StoreError};

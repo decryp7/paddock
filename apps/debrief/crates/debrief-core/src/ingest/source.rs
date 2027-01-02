@@ -13,7 +13,7 @@ use super::{json, legacy, text};
 use crate::api::{FileKind, UnrecognizedFile};
 use crate::batch::{EventSchema, SourceId};
 use crate::guard::NotRead;
-use crate::importers::{decode, ImportCtx, Importers};
+use crate::importers::{decode, ImportCtx, Importers, OrdinalKind};
 use crate::parser::set::{Candidate, SCORE_CHARS};
 use crate::parser::ParserSet;
 use crate::workspace::{ImportProgress, NOT_IMPORTED};
@@ -279,7 +279,7 @@ fn import_source<R: Read + Seek>(
         }),
     };
     let why: NotRead = match result {
-        Ok((batched, skipped)) if batched.parsed > 0 => {
+        Ok((batched, skipped, numbers)) if batched.parsed > 0 => {
             let dropped = batched
                 .step_stats
                 .first()
@@ -296,6 +296,7 @@ fn import_source<R: Read + Seek>(
                 } else {
                     file_kind
                 },
+                ordinal: numbers,
                 events: batched.events,
                 skipped,
                 dropped,
@@ -332,9 +333,9 @@ fn read_events<R: Read + Seek>(
     id: SourceId,
     name: &str,
     sink: &mut dyn BatchSink,
-) -> Result<(BatchedSource, usize)> {
+) -> Result<(BatchedSource, usize, OrdinalKind)> {
     let mut batcher = RecordBatcher::new(ctx.profile, env.schema.clone(), id, name, sink, env.progress).with_window(env.window);
-    let skipped = match plan.kind {
+    let (skipped, numbers) = match plan.kind {
         PlanKind::Binary => {
             reader.seek(SeekFrom::Start(0))?;
             let mut bytes = Vec::new();
@@ -344,19 +345,23 @@ fn read_events<R: Read + Seek>(
                 .binary_importers()
                 .find(|i| i.id() == plan.importer)
                 .ok_or_else(|| anyhow!("importer {} is not installed", plan.importer))?;
-            legacy::import_binary(importer, ctx, &bytes, &mut batcher)?
+            (legacy::import_binary(importer, ctx, &bytes, &mut batcher)?, importer.ordinal())
         }
         PlanKind::Text { format, day_first, .. } => {
             reader.seek(SeekFrom::Start(plan.data_start))?;
             let mut chunks = ReaderChunks::new(reader, plan.encoding, plan.data_start);
             let mut lines = LineReader::new(&mut chunks);
-            text::import_text(ctx, format, day_first, &mut lines, &mut batcher)?
+            (
+                text::import_text(ctx, format, day_first, &mut lines, &mut batcher)?,
+                OrdinalKind::Line,
+            )
         }
         PlanKind::Json(shape) => {
             reader.seek(SeekFrom::Start(plan.data_start))?;
             let mut chunks = ReaderChunks::new(reader, plan.encoding, plan.data_start);
             let mut lines = LineReader::new(&mut chunks);
-            json::import_json(ctx, shape, size.saturating_sub(plan.data_start), &mut lines, &mut batcher)?
+            let skipped = json::import_json(ctx, shape, size.saturating_sub(plan.data_start), &mut lines, &mut batcher)?;
+            (skipped, OrdinalKind::Line)
         }
         PlanKind::Legacy => {
             reader.seek(SeekFrom::Start(0))?;
@@ -368,10 +373,11 @@ fn read_events<R: Read + Seek>(
                 .importers
                 .find(&plan.importer)
                 .ok_or_else(|| anyhow!("importer {} is not installed", plan.importer))?;
-            legacy::import_text_whole(importer, ctx, &content, plan.data_start, &mut batcher)?
+            let skipped = legacy::import_text_whole(importer, ctx, &content, plan.data_start, &mut batcher)?;
+            (skipped, importer.ordinal())
         }
     };
-    Ok((batcher.finish()?, skipped))
+    Ok((batcher.finish()?, skipped, numbers))
 }
 
 #[cfg(test)]
@@ -563,6 +569,9 @@ mod tests {
         fn id(&self) -> &str {
             "test-bin"
         }
+        fn ordinal(&self) -> crate::importers::OrdinalKind {
+            crate::importers::OrdinalKind::Position
+        }
         fn sniff(&self, _ctx: &ImportCtx, head: &[u8]) -> u8 {
             if head.starts_with(b"BINX") {
                 90
@@ -639,6 +648,9 @@ mod tests {
         impl crate::importers::BinaryImporter for Stopped {
             fn id(&self) -> &str {
                 "stopped"
+            }
+            fn ordinal(&self) -> crate::importers::OrdinalKind {
+                crate::importers::OrdinalKind::Position
             }
             fn sniff(&self, ctx: &ImportCtx, _head: &[u8]) -> u8 {
                 ctx.progress.expect("an import asks").cancel();

@@ -111,9 +111,7 @@ impl<'a> Lanes<'a> {
 
     pub fn lane(&self, writer: &Writer) -> Option<String> {
         let source = writer.source;
-        if !self.ready.contains(&source)
-            || !(std::env::args().any(|a| a.ends_with("planted_any_source")) || self.sources.is_empty() || self.sources.contains(&source))
-        {
+        if !self.ready.contains(&source) || !(self.sources.is_empty() || self.sources.contains(&source)) {
             return None;
         }
         let value = |field: &str| writer.who.iter().find(|(f, _)| f == field).map(|(_, value)| value.as_str());
@@ -215,7 +213,7 @@ impl Inner {
             lanes,
             matches,
             marks,
-            part: (!std::env::args().any(|a| a.ends_with("planted_part_exact")) && looked < of).then_some(Part { looked, of }),
+            part: (looked < of).then_some(Part { looked, of }),
         }))
     }
 
@@ -241,10 +239,7 @@ impl Inner {
         let (mut found, mut looked) = (Vec::new(), 0);
         let mut missing = Vec::new();
         for segment in segments {
-            match have
-                .remove(&segment.file)
-                .filter(|_| !std::env::args().any(|a| a.ends_with("planted_recounted")))
-            {
+            match have.remove(&segment.file) {
                 Some(tally) => {
                     looked += segment.rows;
                     found.push(tally);
@@ -259,7 +254,7 @@ impl Inner {
         let asked = Asked { name, filter, cq, ctx };
         for (i, segment) in missing.into_iter().enumerate() {
             // Each answer gets at least one segment further.
-            if !std::env::args().any(|a| a.ends_with("planted_no_pace")) && i > 0 && Instant::now() >= until {
+            if i > 0 && Instant::now() >= until {
                 break;
             }
             let tally = match self.tally(conn, &asked, &segment.file) {
@@ -326,7 +321,7 @@ impl Inner {
                             key: PageKey {
                                 ts: row.ts(),
                                 source: SourceId(source),
-                                ordinal: u64::from(row.line()),
+                                ordinal: row.ordinal(),
                                 id: row.id(),
                             },
                             level,
@@ -366,7 +361,7 @@ impl Inner {
         }
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT e.source, e.level, e.ts, e.line, e.id, e.markers, left(e.message, {MESSAGE_CHARS}), ({}){who_sql} FROM {from}
+                "SELECT e.source, e.level, e.ts, e.ordinal, e.id, e.markers, left(e.message, {MESSAGE_CHARS}), ({}){who_sql} FROM {from}
                  WHERE {condition} AND e.markers <> 0",
                 filter.content_sql()
             ))
@@ -380,13 +375,13 @@ impl Inner {
                 key: PageKey {
                     ts: Some(r.get(2).map_err(engine)?),
                     source: SourceId(source),
-                    ordinal: u64::from(r.get::<_, u32>(3).map_err(engine)?),
+                    ordinal: r.get(3).map_err(engine)?,
                     id: event_id(r.get(4))?,
                 },
                 level: r.get(1).map_err(engine)?,
                 markers: r.get(5).map_err(engine)?,
                 message: r.get::<_, String>(6).map_err(engine)?.into(),
-                matched: std::env::args().any(|a| a.ends_with("planted_mark_matched")) || r.get::<_, bool>(7).map_err(engine)?,
+                matched: r.get(7).map_err(engine)?,
             });
         }
         Ok(Tally {

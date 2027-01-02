@@ -38,6 +38,9 @@ impl TextImporter for ProcmonCsvImporter {
     fn id(&self) -> &'static str {
         "procmon-csv"
     }
+    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
+        debrief_plugin_api::importer::OrdinalKind::Position
+    }
 
     /// 95 when the first line is a ProcMon header: above the generic CSV importer (≤ 80).
     fn sniff(&self, _ctx: &ImportCtx, head: &str) -> u8 {

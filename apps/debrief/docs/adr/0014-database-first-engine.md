@@ -231,7 +231,8 @@ Phase R2a ("foundations") adds the new engine next to `Workspace`; the app keeps
   escaped literals; text containing NUL never enters SQL). Regex text, field filters, instance selection and the
   query language scan the SQL-prefiltered events in time order through the existing `CompiledQuery`. Timeline
   (lanes, density, histogram, first sources, marker clusters) and facets are SQL aggregates on the SQL path and the
-  in-memory algorithm on the scan path. Time order is `coalesce(ts, i64::MAX), source, line, id`.
+  in-memory algorithm on the scan path. Time order is `coalesce(ts, i64::MAX), source, line, id`; since store format 4
+  `ordinal` stands there instead of `line` (ADR 0062, amendment of 2 January 2027).
 - **Tests**: differential tests against `Workspace` on `/samples` with the default and the sample profile (page
   totals and rows in both directions and at deep offsets, anchors, the source filter, timelines at 10 and 400
   buckets, facets including `@group`, the field list, the instance key, unrecognised files); a peak-RSS test of
@@ -901,6 +902,8 @@ duckdb-rs `=1.20001.0`. The research is
   DuckDB 1.5. 2.0 keeps the version of a 1.x file it opens (tested with a catalog written by the 1.5.6 CLI). DuckDB's "version
   number N" error for a catalog written by something newer becomes the existing "saved by a newer Debrief" message. The pin is
   lifted by a `FORMAT_VERSION` bump that rebuilds the catalog.
+  **Amendment (Proposed, 2 January 2027, roadmap 2047):** store format 4 lifts it. New catalogs are written in `v2.0.0`, which
+  DuckDB 1.5 can't read. Nothing is rebuilt: a store of an older format is refused and its file stays as it is.
 - **`async_threads`** (DuckDB 2.0's I/O pool for Parquet and CSV, four per core by default, independent of `threads`) is set to
   the Performance threads setting for the store and for the console sandbox.
 - **macOS is Apple silicon only** (DuckDB 2.1 drops Intel; user decision 2026-10-27): the fetch scripts refuse Intel Macs and the
@@ -935,7 +938,7 @@ cover. The duckdb-rs `CHANGELOG.md` path returned 404; the release notes were us
 | Zone maps and Bloom filters for more types, `IN` and function predicates | id lookups, source filters over many segments | Automatic |
 | Lazy column metadata | Wide `events_wide` views, many segments | Automatic |
 | Aggregations spill to disk (#24499) | Old out-of-memory work-arounds in ADR 0014 (distinct counts, lanes) | **Now, re-tested** (below): the all-keys distinct count no longer runs out of memory but peaks 70 to 100 MB higher, so the one-key-per-statement work-around stays; the window-operator and lane work-arounds were not re-tested |
-| `DICT_FSST` string compression, compact deletes, storage v2.0.0 | Only the small catalog is DuckDB storage | **Later**: lifting the `v1.5.0` pin with a `FORMAT_VERSION` bump; the catalog is too small to gain |
+| `DICT_FSST` string compression, compact deletes, storage v2.0.0 | Only the small catalog is DuckDB storage | Lifted with store format 4 (see the amendment above); the catalog is too small to gain |
 | Non-blocking checkpoints (1.5) | Catalog checkpoints are tiny | Not relevant |
 | Native time zones instead of ICU (2.2x on `AT TIME ZONE`) | Few time-zone expressions | Automatic |
 | `VARIANT` with shredding, `variant_*` functions, VARIANT in Parquet | `extra` is a `MAP(VARCHAR, VARCHAR)` | **Later**: research whether typed shredded extras beat promoted columns |

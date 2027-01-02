@@ -13,7 +13,7 @@ pub(super) fn key(r: &Record) -> PageKey {
     PageKey {
         ts: r.ts,
         source: SourceId(r.source),
-        ordinal: u64::from(r.line),
+        ordinal: r.number_in_source(),
         id: EventId::from(r.id),
     }
 }

@@ -18,6 +18,9 @@ impl TextImporter for NfoImporter {
     fn id(&self) -> &'static str {
         "msinfo"
     }
+    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
+        debrief_plugin_api::importer::OrdinalKind::Line
+    }
 
     fn sniff(&self, _ctx: &ImportCtx, head: &str) -> u8 {
         sniff_text(head)
@@ -192,6 +195,9 @@ pub struct NfoConfigParser;
 impl ConfigParser for NfoConfigParser {
     fn id(&self) -> &str {
         "msinfo"
+    }
+    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
+        debrief_plugin_api::importer::OrdinalKind::Line
     }
 
     fn name(&self) -> &str {

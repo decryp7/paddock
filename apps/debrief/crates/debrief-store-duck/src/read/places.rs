@@ -95,7 +95,7 @@ impl<'a> Places<'a> {
 
     /// The same piece in finer ones; `None` when it is a second.
     pub fn finer(&self, piece: Piece) -> StoreResult<Option<Vec<Piece>>> {
-        match !std::env::args().any(|a| a.ends_with("planted_hour_read")) && piece.rung + 1 < LADDER.len() {
+        match piece.rung + 1 < LADDER.len() {
             true => Ok(Some(self.pieces(piece.rung + 1, piece.from, piece.to)?)),
             false => Ok(None),
         }

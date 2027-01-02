@@ -145,7 +145,7 @@ pub const TIME_KEY: &str = "coalesce(e.ts, 9223372036854775807)";
 /// `ORDER BY` of time order (ties by source, line, id), or its reverse.
 pub fn order_by(descending: bool) -> String {
     let d = if descending { " DESC" } else { "" };
-    format!("ORDER BY {TIME_KEY}{d}, e.source{d}, e.line{d}, e.id{d}")
+    format!("ORDER BY {TIME_KEY}{d}, e.source{d}, e.ordinal{d}, e.id{d}")
 }
 
 /// A SQL string literal, or `None` for text that cannot be one (a NUL character).
@@ -180,11 +180,7 @@ fn contains_pattern(text: &str) -> String {
 fn field_values_sql(text: &str, case_sensitive: bool, schema: &EventSchema) -> Option<String> {
     let p = lit(&contains_pattern(text))?;
     let op = if case_sensitive { "LIKE" } else { "ILIKE" };
-    let declared = schema
-        .declared()
-        .iter()
-        .filter(|_| !std::env::args().any(|a| a.ends_with("planted_columns_unseen")))
-        .map(|c| format!("CAST(e.{} AS VARCHAR)", ident(&c.column)));
+    let declared = schema.declared().iter().map(|c| format!("CAST(e.{} AS VARCHAR)", ident(&c.column)));
     let mut parts: Vec<String> = declared.map(|v| format!("coalesce({v} {op} {p} ESCAPE '\\', FALSE)")).collect();
     parts.push(format!(
         "coalesce(len(list_filter(map_values(e.extra), lambda v: v {op} {p} ESCAPE '\\')) > 0, FALSE)"
@@ -463,7 +459,7 @@ pub fn expr_sql(e: &Expr, schema: &dyn FieldSource, group_by: &[String]) -> Opti
             let literal = s.literal.as_deref()?;
             let text = substring_sql(literal, s.case_sensitive)?;
             let Some(words) = &s.words else {
-                return match s.fields && !std::env::args().any(|a| a.ends_with("planted_fields_unseen")) {
+                return match s.fields {
                     true => Some(format!(
                         "({text} OR {})",
                         field_values_sql(literal, s.case_sensitive, schema.events())?
@@ -628,7 +624,7 @@ mod tests {
         assert_eq!(contains_pattern("50%_off\\"), "%50\\%\\_off\\\\%");
         assert_eq!(
             order_by(true),
-            "ORDER BY coalesce(e.ts, 9223372036854775807) DESC, e.source DESC, e.line DESC, e.id DESC"
+            "ORDER BY coalesce(e.ts, 9223372036854775807) DESC, e.source DESC, e.ordinal DESC, e.id DESC"
         );
         assert_eq!(double(f64::NAN), None);
         assert_eq!(double(2.5).unwrap(), "CAST('2.5' AS DOUBLE)");

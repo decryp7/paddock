@@ -64,16 +64,6 @@ fn five_segments(name: &str) -> (TempDir, TempDir, DuckStore) {
 }
 
 #[test]
-fn planted_part_exact() {
-    a_filter_is_counted_segment_by_segment_and_says_how_far_it_is();
-}
-
-#[test]
-fn planted_no_pace() {
-    a_filter_is_counted_segment_by_segment_and_says_how_far_it_is();
-}
-
-#[test]
 fn a_filter_is_counted_segment_by_segment_and_says_how_far_it_is() {
     let (_logs, _dir, store) = five_segments("tally-part");
     let all = store.summary().unwrap().total as u64;
@@ -104,11 +94,6 @@ fn a_filter_is_counted_segment_by_segment_and_says_how_far_it_is() {
 }
 
 #[test]
-fn planted_recounted() {
-    only_what_is_new_is_counted_again();
-}
-
-#[test]
 fn only_what_is_new_is_counted_again() {
     let (logs, _dir, store) = five_segments("tally-new");
     let q = boom();
@@ -118,18 +103,26 @@ fn only_what_is_new_is_counted_again() {
         drop(bars(&store, &q, most));
     }
     // Levels, logs and instances are known of what was counted.
-    let source = store.summary().unwrap().sources[0].id;
-    for other in [
-        Filter {
-            levels: vec![debrief_core::model::Level::Information],
-            ..q.clone()
-        },
-        Filter {
-            sources: vec![source],
-            ..q.clone()
-        },
-    ] {
-        assert!(sum(&bars(&store, &other, 50).rows[0].bars) > 0);
+    let summary = store.summary().unwrap();
+    let source = summary.sources[0].id;
+    let narrowed = [
+        (
+            Filter {
+                levels: vec![debrief_core::model::Level::Information],
+                ..q.clone()
+            },
+            summary.total,
+        ),
+        (
+            Filter {
+                sources: vec![source],
+                ..q.clone()
+            },
+            summary.sources[0].records,
+        ),
+    ];
+    for (other, events) in narrowed {
+        assert_eq!(sum(&bars(&store, &other, 50).rows[0].bars) as usize, events / 10, "{other:?}");
     }
     assert_eq!(store.segments_tallied(), counted, "moved, zoomed and narrowed: no event was read");
 
@@ -170,11 +163,6 @@ fn a_store_that_was_emptied_counts_anew() {
 
 /// A step that a segment doesn't keep is added up from a finer one.
 #[test]
-fn planted_missing_step() {
-    a_log_without_a_coarser_step_has_all_its_events_in_it();
-}
-
-#[test]
 fn a_log_without_a_coarser_step_has_all_its_events_in_it() {
     let logs = TempDir::new("tally-thin-logs");
     let line = |n: usize| format!("{{\"@t\":\"2026-10-14T{:02}:{:02}:00Z\",\"@mt\":\"tick\"}}\n", n / 6, n % 6 * 10);
@@ -191,21 +179,6 @@ fn a_log_without_a_coarser_step_has_all_its_events_in_it() {
 }
 
 /// The segments didn't count the new candidate: each is read for it, once, and a log that grows costs its new part only.
-#[test]
-fn planted_lacking() {
-    another_candidate_makes_the_right_lanes_at_once_and_reads_each_segment_once();
-}
-
-#[test]
-fn planted_uses_read_again() {
-    another_candidate_makes_the_right_lanes_at_once_and_reads_each_segment_once();
-}
-
-#[test]
-fn planted_old_rule() {
-    another_candidate_makes_the_right_lanes_at_once_and_reads_each_segment_once();
-}
-
 #[test]
 fn another_candidate_makes_the_right_lanes_at_once_and_reads_each_segment_once() {
     let logs = TempDir::new("tally-rule-logs");

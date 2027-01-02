@@ -72,7 +72,7 @@ fn own_sql(sought: Earlier) -> String {
         Earlier::ThanKey(key) => {
             let ts = key.ts.map_or("e.ts IS NULL".to_string(), |ts| format!("e.ts = {ts}"));
             format!(
-                "({ts} AND e.id = {} AND e.source = {} AND e.line = {})",
+                "({ts} AND e.id = {} AND e.source = {} AND e.ordinal = {})",
                 key.id.get(),
                 key.source.0,
                 key.ordinal
@@ -110,7 +110,7 @@ impl Inner {
             source: row.source(),
             source_name,
             line: row.line(),
-            ordinal: u64::from(row.line()),
+            ordinal: row.ordinal(),
             byte_offset: row.byte_offset(),
             search_match: None,
         }
@@ -118,11 +118,11 @@ impl Inner {
 
     /// The key of an event, whether a filter shows it or not.
     fn key_of(&self, conn: &Connection, id: EventId) -> StoreResult<Option<PageKey>> {
-        let found = conn.query_row("SELECT ts, source, line FROM events WHERE id = ?", params![id.get()], |r| {
+        let found = conn.query_row("SELECT ts, source, ordinal FROM events WHERE id = ?", params![id.get()], |r| {
             Ok(PageKey {
                 ts: r.get(0)?,
                 source: SourceId(r.get(1)?),
-                ordinal: u64::from(r.get::<_, u32>(2)?),
+                ordinal: r.get(2)?,
                 id,
             })
         });
@@ -168,16 +168,10 @@ impl Inner {
             self.in_order(&conn, req, sought)?
         } else {
             let counted = self.counted(&asked, &req.query, reader, began + time / 2)?;
-            let whole = counted.as_ref().filter(|counted| {
-                (std::env::args().any(|a| a.ends_with("planted_part_has_places")) || counted.part.is_none()) && !reading_in
-            });
+            let whole = counted.as_ref().filter(|counted| counted.part.is_none() && !reading_in);
             match (whole, reader) {
                 (Some(counted), _) => self.by_counts(&asked, req, sought, counted)?,
-                (None, Reader::Screen)
-                    if !std::env::args().any(|a| a.ends_with("planted_no_room_untold")) && by_place && counted.is_none() =>
-                {
-                    return Err(StoreError::Busy(NO_ROOM.into()))
-                }
+                (None, Reader::Screen) if by_place && counted.is_none() => return Err(StoreError::Busy(NO_ROOM.into())),
                 (None, Reader::Screen) if by_place => return Err(StoreError::PlaceNotKnown),
                 (None, Reader::Screen) => self.walked(&asked, req, sought, counted.as_ref(), Some(began + time))?,
                 (None, Reader::Program(Count::RowsOnly)) if !by_place => self.walked(&asked, req, sought, None, None)?,
@@ -312,10 +306,7 @@ impl Inner {
                     true => in_seconds(begin, places.second_of(to - 1)?.ok_or_else(gone)?.0 + 1),
                     false => format!("(e.ts IS NULL OR e.ts >= {})", begin.saturating_mul(1_000)),
                 };
-                (
-                    condition,
-                    from - before + u64::from(std::env::args().any(|a| a.ends_with("planted_place_off"))),
-                )
+                (condition, from - before)
             };
             self.events_looked_at.fetch_add(skip + (to - from), Ordering::Relaxed);
             ids = self::ids(&self.keys(asked, &condition, false, skip, to - from)?);
@@ -460,7 +451,7 @@ impl Inner {
                 let key = PageKey {
                     ts: row.row.ts(),
                     source: row.row.source(),
-                    ordinal: u64::from(row.row.line()),
+                    ordinal: row.row.ordinal(),
                     id: row.id(),
                 };
                 visit(key.id.get());

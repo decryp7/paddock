@@ -76,6 +76,9 @@ impl Importer for Tailing {
     fn id(&self) -> &'static str {
         "tailing"
     }
+    fn ordinal(&self) -> crate::importers::OrdinalKind {
+        crate::importers::OrdinalKind::Line
+    }
     fn sniff(&self, _: &ImportCtx, _: &str) -> u8 {
         50
     }
@@ -200,6 +203,9 @@ impl Importer for Ident {
     fn id(&self) -> &'static str {
         "ident"
     }
+    fn ordinal(&self) -> crate::importers::OrdinalKind {
+        crate::importers::OrdinalKind::Line
+    }
     fn sniff(&self, _: &ImportCtx, _: &str) -> u8 {
         0
     }
@@ -234,6 +240,9 @@ struct Bin;
 impl BinaryImporter for Bin {
     fn id(&self) -> &'static str {
         "bin"
+    }
+    fn ordinal(&self) -> crate::importers::OrdinalKind {
+        crate::importers::OrdinalKind::Position
     }
     fn sniff(&self, _: &ImportCtx, head: &[u8]) -> u8 {
         if head.first() == Some(&0) {

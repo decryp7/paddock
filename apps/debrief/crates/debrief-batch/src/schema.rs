@@ -1,6 +1,6 @@
 //! The Arrow schema of an event (ADR 0014 §3).
 //!
-//! Fixed columns, in this order: `id`, `ts`, `ts_state`, `level`, `source`, `line`, `byte_offset`,
+//! Fixed columns, in this order: `id`, `ts`, `ts_state`, `level`, `source`, `line`, `ordinal`, `byte_offset`,
 //! `message`, `template`, `exception`, `markers`, `raw`; then one column per field the profile declares
 //! with a type (named [`DECLARED_PREFIX`] + field name), then `extra`, a `MAP(VARCHAR, VARCHAR)` of every
 //! other field.
@@ -18,6 +18,7 @@ pub mod col {
     pub const LEVEL: &str = "level";
     pub const SOURCE: &str = "source";
     pub const LINE: &str = "line";
+    pub const ORDINAL: &str = "ordinal";
     pub const BYTE_OFFSET: &str = "byte_offset";
     pub const MESSAGE: &str = "message";
     pub const TEMPLATE: &str = "template";
@@ -109,7 +110,7 @@ pub struct EventSchema {
 }
 
 /// Number of fixed columns before the declared ones.
-pub(crate) const FIXED: usize = 12;
+pub(crate) const FIXED: usize = 13;
 
 impl EventSchema {
     /// A schema with no declared columns: every field goes to `extra`.
@@ -235,6 +236,7 @@ fn fixed_after_id() -> Vec<Field> {
         Field::new(col::LEVEL, DataType::UInt8, false),
         Field::new(col::SOURCE, DataType::UInt32, false),
         Field::new(col::LINE, DataType::UInt32, false),
+        Field::new(col::ORDINAL, DataType::UInt64, false),
         Field::new(col::BYTE_OFFSET, DataType::UInt64, false),
         Field::new(col::MESSAGE, DataType::Utf8, false),
         Field::new(col::TEMPLATE, DataType::Utf8, true),
@@ -274,6 +276,7 @@ mod tests {
                 "level",
                 "source",
                 "line",
+                "ordinal",
                 "byte_offset",
                 "message",
                 "template",

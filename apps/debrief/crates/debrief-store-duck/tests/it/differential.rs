@@ -737,16 +737,6 @@ fn check_id_lists(p: &Pair) {
 }
 
 #[test]
-fn planted_any_source() {
-    answers_like_the_workspace_with_the_default_profile();
-}
-
-#[test]
-fn planted_mark_matched() {
-    answers_like_the_workspace_with_the_default_profile();
-}
-
-#[test]
 fn answers_like_the_workspace_with_the_default_profile() {
     let p = pair(Profile::default_profile());
     check_summary(&p);
@@ -758,11 +748,6 @@ fn answers_like_the_workspace_with_the_default_profile() {
     check_facets(&p);
     check_timelines(&p);
     check_counted_timelines(&p);
-}
-
-#[test]
-fn planted_few_at_work() {
-    answers_like_the_workspace_with_the_sample_profile();
 }
 
 #[test]
@@ -870,11 +855,6 @@ fn identity_fields_split_only_the_sources_of_their_parser() {
 
 /// The Spark log declares `Logger`. The other log is larger and has a field of that name, which its reader doesn't declare: there
 /// its values make no lanes, and they don't decide for the Spark log either, whether that has one logger or several.
-#[test]
-fn planted_values_of_all() {
-    a_field_of_another_log_decides_nothing_for_the_log_that_declares_it();
-}
-
 #[test]
 fn a_field_of_another_log_decides_nothing_for_the_log_that_declares_it() {
     let spark = debrief_core::parser::builtin::file("hadoop-spark").unwrap();

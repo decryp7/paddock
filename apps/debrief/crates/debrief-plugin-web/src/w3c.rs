@@ -13,6 +13,9 @@ impl TextImporter for W3cImporter {
     fn id(&self) -> &'static str {
         "w3c"
     }
+    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
+        debrief_plugin_api::importer::OrdinalKind::Line
+    }
 
     fn sniff(&self, _ctx: &ImportCtx, head: &str) -> u8 {
         let header = head

@@ -452,9 +452,17 @@ pub async fn import_progress(state: CurrentWindow) -> debrief_core::workspace::P
 }
 
 /// The automatic health check: findings, most severe first, with how much of the data it covered.
-pub async fn overview(app: App, state: CurrentWindow, request: debrief_core::api::QueryRequest) -> CmdResult<Bounded<Vec<Finding>>> {
+pub async fn overview(
+    app: App,
+    state: CurrentWindow,
+    request: debrief_core::api::QueryRequest,
+    announce: impl FnOnce(crate::jobs::JobId),
+) -> CmdResult<Bounded<Vec<Finding>>> {
     let ql = request.query.ql.clone();
-    crate::insights::analysis(&app, &state, "Check the data", "overview", &ql, move |s| s.overview(&request)).await
+    crate::insights::analysis(&app, &state, "Check the data", "overview", &ql, announce, move |s| {
+        s.overview(&request)
+    })
+    .await
 }
 
 /// The Home dashboard's summary: counts, the history by level with its markers and anomalies, exception groups.
@@ -463,9 +471,10 @@ pub async fn home_summary(
     app: App,
     state: CurrentWindow,
     request: debrief_core::home::HomeRequest,
+    announce: impl FnOnce(crate::jobs::JobId),
 ) -> CmdResult<debrief_core::home::HomeSummary> {
     let ql = request.query.ql.clone();
-    crate::insights::analysis(&app, &state, "Summarise the data", "home", &ql, move |s| {
+    crate::insights::analysis(&app, &state, "Summarise the data", "home", &ql, announce, move |s| {
         debrief_core::home::home_summary(s, &request)
     })
     .await

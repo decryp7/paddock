@@ -538,6 +538,8 @@ pub struct WireEvent {
     pub fields: Vec<(String, WireValue)>,
     /// One-based line number in the source file.
     pub line: u32,
+    /// The event's own number, where it isn't the line ([`Record::ordinal`]).
+    pub ordinal: Option<u64>,
     /// The marker mask ([`Record::markers`]).
     pub markers: u64,
 }
@@ -554,6 +556,7 @@ impl WireEvent {
             exception: r.exception.clone(),
             fields: r.fields.iter().map(|(k, v)| (k.clone(), WireValue::from(v))).collect(),
             line: r.line,
+            ordinal: r.ordinal,
             markers: r.markers,
         }
     }
@@ -574,6 +577,7 @@ impl WireEvent {
             fields,
             source: 0,
             line: self.line,
+            ordinal: self.ordinal,
             markers: self.markers,
         }
     }

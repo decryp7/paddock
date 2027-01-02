@@ -5,6 +5,7 @@
 use super::sink::{EventSink, ParsedEvent};
 use super::MAX_EVENT_BYTES;
 use crate::importers::{BinaryImporter, ImportCtx, Importer};
+use crate::ordinal;
 use anyhow::Result;
 
 /// Runs a text importer on the whole decoded file; returns its skipped count.
@@ -19,7 +20,8 @@ pub fn import_text_whole(
     data_start: u64,
     sink: &mut dyn EventSink,
 ) -> Result<usize> {
-    let imported = importer.import(ctx, content)?;
+    let mut imported = importer.import(ctx, content)?;
+    ordinal::number(importer.id(), importer.ordinal(), &mut imported.records)?;
     let starts = line_starts(content);
     let line_text = |n: u32| -> Option<(usize, usize)> {
         let i = (n as usize).checked_sub(1)?;
@@ -50,7 +52,8 @@ pub fn import_text_whole(
 
 /// Runs a binary importer on the bytes; events have no raw text.
 pub fn import_binary(importer: &dyn BinaryImporter, ctx: &ImportCtx, bytes: &[u8], sink: &mut dyn EventSink) -> Result<usize> {
-    let imported = importer.import(ctx, bytes)?;
+    let mut imported = importer.import(ctx, bytes)?;
+    ordinal::number(importer.id(), importer.ordinal(), &mut imported.records)?;
     sink.problems(imported.problems);
     for record in imported.records {
         sink.event(ParsedEvent {
@@ -124,6 +127,9 @@ mod tests {
         fn id(&self) -> &'static str {
             "fixed"
         }
+        fn ordinal(&self) -> crate::importers::OrdinalKind {
+            crate::importers::OrdinalKind::Line
+        }
         fn sniff(&self, _ctx: &ImportCtx, _head: &str) -> u8 {
             1
         }
@@ -151,6 +157,9 @@ mod tests {
     impl BinaryImporter for Fixed {
         fn id(&self) -> &'static str {
             "fixed-bin"
+        }
+        fn ordinal(&self) -> crate::importers::OrdinalKind {
+            crate::importers::OrdinalKind::Position
         }
         fn sniff(&self, _ctx: &ImportCtx, _head: &[u8]) -> u8 {
             1

@@ -110,7 +110,7 @@ impl<'a> FieldUses<'a> {
     /// `events` events of the source at this place have `field`. `values` are two different ones of its values there, or its only
     /// one twice.
     pub fn add(&mut self, field: &str, source: usize, events: usize, values: [&str; 2]) {
-        if events == 0 || !std::env::args().any(|a| a.ends_with("planted_any_scope")) && !self.applies(field, source) {
+        if events == 0 || !self.applies(field, source) {
             return;
         }
         let known = self.fields.entry(field.to_string()).or_default();
@@ -245,11 +245,6 @@ mod tests {
     }
 
     /// 2072, T6: a Spark log that declares `Logger`, beside a large log with a field of that name that its reader doesn't declare.
-    #[test]
-    fn planted_any_scope() {
-        a_field_counts_only_where_it_is_declared_in_each_step_of_the_rule();
-    }
-
     #[test]
     fn a_field_counts_only_where_it_is_declared_in_each_step_of_the_rule() {
         let c = cfg(&["ProcessId"]);

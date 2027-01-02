@@ -94,7 +94,7 @@ pub(crate) fn is_stale(conn: &Connection) -> bool {
 }
 
 /// The time order of the events (untimed last; `id` makes it total).
-const KEY: &str = "coalesce(ts, 9223372036854775807), source, line, id";
+const KEY: &str = "coalesce(ts, 9223372036854775807), source, ordinal, id";
 
 /// `INSERT` of positions `? + 0, ? + 1, …` for the visible events with ids from `?` on, in time order, stored in position
 /// order. One sort: the ids come sorted from the subquery and `row_number() OVER ()` numbers them in the order they
@@ -121,22 +121,22 @@ pub(crate) fn rebuild(conn: &Connection) -> duckdb::Result<()> {
 fn remember_last(conn: &Connection) -> duckdb::Result<()> {
     let key = conn
         .query_row(
-            "SELECT coalesce(e.ts, 9223372036854775807), e.source, e.line FROM events e WHERE e.id = (SELECT id FROM ord ORDER BY pos DESC LIMIT 1)",
+            "SELECT coalesce(e.ts, 9223372036854775807), e.source, e.ordinal FROM events e WHERE e.id = (SELECT id FROM ord ORDER BY pos DESC LIMIT 1)",
             [],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?, r.get::<_, u32>(2)?)),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?, r.get::<_, u64>(2)?)),
         )
         .ok();
     match key {
-        Some((ts, source, line)) => conn.execute(
+        Some((ts, source, ordinal)) => conn.execute(
             "INSERT OR REPLACE INTO meta VALUES (?, ?)",
-            params![LAST_KEY, format!("{ts},{source},{line}")],
+            params![LAST_KEY, format!("{ts},{source},{ordinal}")],
         ),
         None => conn.execute("DELETE FROM meta WHERE key = ?", params![LAST_KEY]),
     }
     .map(drop)
 }
 
-fn last_key(conn: &Connection) -> Option<(i64, u32, u32)> {
+fn last_key(conn: &Connection) -> Option<(i64, u32, u64)> {
     let text: String = conn
         .query_row("SELECT value FROM meta WHERE key = ?", params![LAST_KEY], |r| r.get(0))
         .ok()?;
@@ -160,9 +160,9 @@ pub(crate) fn append(conn: &Connection, first_new: u64, before: u64) -> duckdb::
     }
     let positioned = conn.query_row("SELECT count(*) FROM ord", [], |r| r.get::<_, u64>(0))?;
     let smallest = conn.query_row(
-        "SELECT coalesce(ts, 9223372036854775807), source, line FROM events WHERE id >= ? ORDER BY 1, 2, 3 LIMIT 1",
+        "SELECT coalesce(ts, 9223372036854775807), source, ordinal FROM events WHERE id >= ? ORDER BY 1, 2, 3 LIMIT 1",
         params![first_new],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?, r.get::<_, u32>(2)?)),
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?, r.get::<_, u64>(2)?)),
     );
     let smallest = match smallest {
         Ok(k) => k,
@@ -352,7 +352,7 @@ mod tests {
         conn.execute_batch(&format!(
             "SET threads = 4; SET memory_limit = '64MB';
 CREATE TABLE ev AS SELECT CASE WHEN i % 17 = 0 THEN NULL ELSE (hash(i) % 5000)::BIGINT END AS ts, (hash(i * 7) % 9)::UINTEGER AS source,
-  (i % 1000)::UINTEGER AS line, i::UBIGINT AS id FROM range({rows}) t(i) ORDER BY hash(i * 31);
+  (i % 1000)::UBIGINT AS ordinal, i::UBIGINT AS id FROM range({rows}) t(i) ORDER BY hash(i * 31);
 CREATE OR REPLACE VIEW events AS SELECT * FROM ev;"
         ))
         .unwrap();
@@ -380,14 +380,14 @@ CREATE OR REPLACE VIEW events AS SELECT * FROM ev;"
         );
         let unordered: u64 = conn
             .query_row(
-                "SELECT count(*) FROM (SELECT (coalesce(e.ts, 9223372036854775807), e.source, e.line, e.id) AS k,
-                   lag((coalesce(e.ts, 9223372036854775807), e.source, e.line, e.id)) OVER (ORDER BY o.pos) AS prev
+                "SELECT count(*) FROM (SELECT (coalesce(e.ts, 9223372036854775807), e.source, e.ordinal, e.id) AS k,
+                   lag((coalesce(e.ts, 9223372036854775807), e.source, e.ordinal, e.id)) OVER (ORDER BY o.pos) AS prev
                    FROM ord o JOIN ev e USING (id)) WHERE k < prev",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(unordered, 0, "positions follow (ts, source, line, id), untimed last");
+        assert_eq!(unordered, 0, "positions follow (ts, source, ordinal, id), untimed last");
     }
 
     #[test]

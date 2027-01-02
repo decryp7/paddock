@@ -114,11 +114,7 @@ impl Inner {
     fn uses(&self, conn: &Connection, candidates: &[String]) -> StoreResult<Vec<Use>> {
         let segments = counting::listed(conn)?;
         let fits = |counted: &Instances| candidates.iter().all(|c| counted.names(c));
-        let lacking: Vec<&str> = segments
-            .iter()
-            .filter(|s| !std::env::args().any(|a| a.ends_with("planted_lacking")) && !fits(&s.counted))
-            .map(|s| s.file.as_str())
-            .collect();
+        let lacking: Vec<&str> = segments.iter().filter(|s| !fits(&s.counted)).map(|s| s.file.as_str()).collect();
         let files: Vec<String> = lacking.iter().map(|f| format!("'{f}'")).collect();
         let writers = match files.is_empty() {
             true => "writers".to_string(),
@@ -143,10 +139,7 @@ impl Inner {
         let (epoch, known) = lock(&self.tallies).uses(candidates, |file| all.contains(file));
         let fields = self.fields(conn)?;
         for file in lacking {
-            let of_file = match known
-                .get(file)
-                .filter(|_| !std::env::args().any(|a| a.ends_with("planted_uses_read_again")))
-            {
+            let of_file = match known.get(file) {
                 Some(of_file) => of_file.clone(),
                 None => {
                     let of_file = Arc::new(self.uses_in(conn, file, candidates, &fields)?);

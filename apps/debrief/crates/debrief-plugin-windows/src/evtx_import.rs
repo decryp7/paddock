@@ -20,6 +20,9 @@ impl BinaryImporter for EvtxImporter {
     fn id(&self) -> &'static str {
         "evtx"
     }
+    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
+        debrief_plugin_api::importer::OrdinalKind::RecordNumber
+    }
 
     /// The computer and the process that logged the event.
     fn identity_fields(&self) -> Vec<String> {
@@ -104,6 +107,7 @@ const FILETIME_ZERO_MS: i64 = -11_644_473_600_000;
 
 pub fn to_record(data: &Value, record_id: u64, line: u32) -> Record {
     let mut r = Record::new(line);
+    r.ordinal = Some(record_id);
     let event = data.get("Event").unwrap_or(data);
     let system = event.get("System").unwrap_or(&Value::Null);
     let mut put = |name: &str, v: Option<&Value>| {
@@ -284,7 +288,7 @@ mod tests {
         assert_eq!(r.level, Level::Error);
         assert_eq!(r.ts, Some(1_791_972_000_250));
         assert_eq!(r.fields["EventId"], 7036);
-        assert_eq!(r.fields["RecordId"], 9);
+        assert_eq!((&r.fields["RecordId"], r.ordinal), (&json!(9), Some(9)));
         assert_eq!(r.fields["ProcessId"], 4);
         assert_eq!(r.fields["UserId"], "S-1-5-18");
         assert_eq!(r.fields["Name"], "Svc");

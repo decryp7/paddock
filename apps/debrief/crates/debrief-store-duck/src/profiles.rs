@@ -96,9 +96,7 @@ impl Inner {
         drop(s);
         // The field list and instance key depend on the profile.
         *crate::lock(&self.derived) = None;
-        if !std::env::args().any(|a| a.ends_with("planted_old_rule")) {
-            *crate::lock(&self.rule) = None;
-        }
+        *crate::lock(&self.rule) = None;
     }
 }
 

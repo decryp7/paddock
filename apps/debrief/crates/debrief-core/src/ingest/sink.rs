@@ -5,6 +5,7 @@ use super::problems::{Problem, ProblemKind, Problems};
 use crate::api::FileKind;
 use crate::batch::{PendingBatch, SourceId};
 use crate::model::Record;
+use crate::ordinal::OrdinalKind;
 use crate::pipeline::StepStats;
 use anyhow::Result;
 
@@ -49,6 +50,8 @@ pub struct SourceReport {
     /// The parser that read it (ADR 0026).
     pub parser: crate::ports::ParserRef,
     pub file_kind: FileKind,
+    /// What the numbers of its events are.
+    pub ordinal: OrdinalKind,
     /// Events written.
     pub events: usize,
     /// Lines the importer skipped (not events).

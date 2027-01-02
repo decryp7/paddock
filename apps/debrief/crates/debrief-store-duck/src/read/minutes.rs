@@ -44,16 +44,7 @@ fn step(seconds: Option<u64>) -> String {
         .rev()
         .filter(|(_, step)| seconds.is_none_or(|s| s % u64::from(**step) == 0));
     let cases: String = fits
-        .map(|(i, step)| {
-            format!(
-                "WHEN (g.steps & {}) <> 0 THEN {step} ",
-                if std::env::args().any(|a| a.ends_with("planted_missing_step")) {
-                    255
-                } else {
-                    1 << i
-                }
-            )
-        })
+        .map(|(i, step)| format!("WHEN (g.steps & {}) <> 0 THEN {step} ", 1 << i))
         .collect();
     match cases.is_empty() {
         true => STEPS[0].to_string(),
