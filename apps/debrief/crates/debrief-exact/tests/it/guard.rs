@@ -1,8 +1,8 @@
-//! For a run on a machine where each start with .NET Framework leaves an entry in the event log: how many starts there may be, and when to stop.
+//! A test starts a real .NET only in a run that was begun for it, on every system: the landing, the nightly and an ordinary `cargo nextest run`
+//! begin none. So nobody's own .NET is used by surprise, and nothing gets into the event log of a Windows computer. ADR 0073 says who may begin one.
 //!
-//! A test is a process of its own, so both stand in a folder that [`FOLDER`] names. Without that variable no test starts .NET on Windows
-//! ([`only_when_begun`]): the landing, the nightly or anybody's `cargo nextest run` leaves nothing in the event log there. On other systems
-//! nothing is limited then.
+//! On Windows each start with .NET Framework leaves an entry in the event log, so the run also says how many starts there may be, and it stops at
+//! the first fault. A test is a process of its own, so all of it stands in a folder that [`FOLDER`] names.
 //!
 //! The tests take turns through the nextest group [`GROUP`]: a start is counted and its end is looked at before another test starts anything. The
 //! file `running` shows that they do, and it stays behind when a test is ended hard.
@@ -28,17 +28,6 @@ pub fn takes_turns(group: Option<&str>) -> Result<(), String> {
     Err(format!(
         "this test starts .NET and is in nextest's group {group:?}, not in {GROUP:?}. Next: start it with `cargo nextest run` in apps/debrief. If \
          that says the same, its name isn't in the filter of that group in .config/nextest.toml"
-    ))
-}
-
-/// On Windows .NET starts only in a run that a person has agreed to and that has its limits. Elsewhere a start leaves nothing behind.
-pub fn only_when_begun(on_windows: bool, begun: bool) -> Result<(), String> {
-    if begun || !on_windows {
-        return Ok(());
-    }
-    Err(format!(
-        "on Windows this test starts .NET only in a run that a person has agreed to, because each start can leave an entry in the event log. \
-         {FOLDER} names no folder of such a run"
     ))
 }
 
@@ -102,7 +91,7 @@ pub struct Guard {
 }
 
 impl Guard {
-    /// The guard of this run, if it has one. A limit that can't be read is 0.
+    /// The guard of this run, if somebody has begun one. A limit that can't be read is 0, and then nothing starts.
     pub fn of_this_run() -> Option<Guard> {
         let folder = std::env::var_os(FOLDER).filter(|f| !f.is_empty())?;
         let limit = std::env::var(LIMIT).ok().and_then(|n| n.parse().ok()).unwrap_or(0);

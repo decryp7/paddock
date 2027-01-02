@@ -84,8 +84,8 @@ Commits: Mac, the branch before its last test changes; Windows `f78ae4077c`. Loa
 | Windows, .NET Framework 4.8.1, 32 bits (same run) | profile `release` | 42.9 | **84.0**, over the limit |
 
 One run each on Windows, on a CI computer that other jobs use too, so its numbers are rough. Command: `cargo nextest run --release -p debrief-exact
--E 'test(/::cost::/)' --success-output immediate` in `apps/debrief`. On Windows the test starts nothing outside a run that a person has agreed to
-(`tests/it/guard.rs`).
+-E 'test(/::cost::/)' --success-output immediate` in `apps/debrief`. Without a run that was begun for it the test starts nothing
+(`tests/it/guard.rs`; ADR 0073, "Where the tests run").
 
 ### 2027-01-01, timeline: 50 lanes of 1,000 bars in one GPUI frame (branch `feat/debrief-first`, roadmap 1115 and 2072)
 

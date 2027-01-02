@@ -58,7 +58,7 @@ B, because it gives time and memory in one window, on three systems.
 10. **Before the product uses the library, the lint that ADR 0019 promised exists** (roadmap 1371): nothing else in Debrief may load code into another
     program.
 
-"Exact" is offered only on a system where the tests are green with the real .NET.
+"Exact" is offered only on a system where a run with the real .NET was green.
 
 **Left out:** exact counts in programs that already run. .NET refuses them after the start, and what it still allows on .NET Framework, Debrief mostly
 has from outside.
@@ -68,13 +68,24 @@ has from outside.
 One more file to build and test for each system. "No target is ever modified" then holds only for the way from outside. **Way back:** remove the choice
 "exact" and the library; nothing else depends on them.
 
-Each start of .NET Framework with a profiler leaves an entry in the event log of Windows. So on Windows our tests start .NET only in a run that a
-person has agreed to, with a limit: not in a landing, not at night (`tests/it/guard.rs`, `only_when_begun`).
+**Where the tests run.** A test starts a real .NET only in a run that was begun for it; everywhere else it says "not measured"
+(`tests/it/guard.rs`). Who may begin one:
+
+| System | May it run? | Why |
+|---|---|---|
+| Linux, with a .NET of its own in the job's folder | yes, nobody has to be asked | it touches nothing outside the job. This run is not built yet |
+| Windows | only with the user's yes, each time, with a limit | each start of .NET Framework leaves an entry in the event log |
+| Mac | not at all, unless the user asks for it | the CI computer is the user's own, and so is its .NET |
+
+**What that costs:** no landing and no nightly ever counts inside a real .NET. They still test the modules that decide, the file and its reader. Whoever
+changes `debrief-exact` starts such a run by hand and names it in the hand-over. If that is forgotten, nothing turns red; the log only says "not
+measured" for the tests that were left out.
 
 **Tests, in `crates/debrief-exact`.** There: known counts with the real .NET, each also seen red (1, 9); a program that says it was started by another
 one runs on and isn't counted (2); known results of methods with many arguments while they are counted (5); a cut or damaged file, and a hard end (7);
 small methods in each mode (8). **Still missing:** the lint (10); a real second program (2); a library with another hash is refused (5); "did not
-load" and another profiler, as Debrief shows them (6). The record counts as built when all of them block on main.
+load" and another profiler, as Debrief shows them (6). The record counts as built
+when all of them are there, those that need no .NET block on main, and a run with the real .NET was green for the last change of the library.
 
 **Not known:** Linux, where the hooks are assembled but never ran inside .NET; a real or large program; .NET Framework before 4.8.1; the price on a quiet
 Windows PC and with 8 threads there.

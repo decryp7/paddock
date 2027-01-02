@@ -1,6 +1,6 @@
 //! Finds a runtime, compiles the sample for it and runs it, with the library inside or without.
 
-use crate::guard::{is_a_fault, only_when_begun, takes_turns, Guard, Turn};
+use crate::guard::{self, is_a_fault, takes_turns, Guard, Turn};
 use crate::judge::{faults, Control, Row};
 use crate::results::{self, Results};
 use crate::sample::Sample;
@@ -40,8 +40,8 @@ pub struct Cell {
     work: TempDir,
     /// Starts with the library. .NET Framework leaves an entry in the event log of Windows for each of them.
     starts: std::cell::Cell<u32>,
-    /// On a machine that counts its starts. It ends after the last look at the event log.
-    turn: Option<Turn>,
+    /// This test's turn in the run that was begun. It ends after the last look at the event log.
+    turn: Turn,
 }
 
 impl Drop for Cell {
@@ -256,17 +256,23 @@ fn library(runtime: Runtime) -> Result<PathBuf, String> {
 impl Cell {
     /// Gets a runtime ready. The error says what this machine lacks.
     pub fn new(runtime: Runtime) -> Result<Cell, String> {
-        Cell::on(cfg!(windows), runtime, Guard::of_this_run())
+        Cell::on(runtime, Guard::of_this_run())
     }
 
-    /// Nothing is compiled, asked or started before the first line has agreed.
-    fn on(windows: bool, runtime: Runtime, guard: Option<Guard>) -> Result<Cell, String> {
-        only_when_begun(windows, guard.is_some())?;
+    /// Without a guard there is no turn, and without a turn no `Cell`. Nothing is compiled, asked or started before.
+    fn on(runtime: Runtime, guard: Option<Guard>) -> Result<Cell, String> {
+        let guard = guard.ok_or_else(|| {
+            format!(
+                "this test starts a real .NET only in a run that was begun for it, and {} names no folder of one. Next: read \"Where the \
+                 tests run\" in apps/debrief/docs/adr/0073-exact-dotnet-profiler.md",
+                guard::FOLDER
+            )
+        })?;
         paddock_testkit::build_cost::charge("the C# compiler");
         if let Err(why) = takes_turns(std::env::var("NEXTEST_TEST_GROUP").ok().as_deref()) {
             panic!("NOT STARTED: {why}");
         }
-        let turn = guard.map(Guard::begin).transpose().map_err(|why| format!("not started: {why}"))?;
+        let turn = guard.begin().map_err(|why| format!("not started: {why}"))?;
         no_windows_of_the_system();
         let library = library(runtime)?;
         let work = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -317,10 +323,8 @@ impl Cell {
     }
 
     fn run_this(&self, sample: &Sample, library: &Path, what: &str, n: u64, variables: &[(&str, &str)]) -> Ran {
-        if let Some(turn) = &self.turn {
-            if let Err(why) = turn.start(what, self.runtime != Runtime::Modern) {
-                panic!("NOT STARTED: {why}");
-            }
+        if let Err(why) = self.turn.start(what, self.runtime != Runtime::Modern) {
+            panic!("NOT STARTED: {why}");
         }
         self.starts.set(self.starts.get() + 1);
         // A folder of its own for each run, as Debrief makes one.
@@ -350,8 +354,8 @@ impl Cell {
                     Outcome::Exited(status) => is_a_fault(status.code(), signal(status)),
                     _ => true,
                 };
-                if let (true, Some(turn)) = (fault, &self.turn) {
-                    turn.stop(&format!("the sample \"{what}\" ended in a fault: {:?}", o.outcome));
+                if fault {
+                    self.turn.stop(&format!("the sample \"{what}\" ended in a fault: {:?}", o.outcome));
                 }
                 Ran {
                     well: o.success() && stdout.contains(&format!("done {what}")),
@@ -384,17 +388,13 @@ fn signal(status: &std::process::ExitStatus) -> Option<i32> {
     }
 }
 
-/// The landing and the nightly set no folder. The first line of `Cell::on` ends such a test on Windows before it looks for a compiler or a runtime;
-/// without that line this test ends in a panic, because its name isn't one of a test that compiles.
+/// The landing, the nightly and an ordinary test run set no folder, on Windows, Linux and the Mac alike.
 #[test]
-fn on_windows_nothing_starts_outside_a_run_that_was_begun() {
+fn no_dotnet_starts_outside_a_run_that_was_begun() {
     for &runtime in Runtime::ALL {
-        let why = Cell::on(true, runtime, None).err().expect("refused");
+        let why = Cell::on(runtime, None).err().expect("refused");
         assert!(why.contains("DEBRIEF_EXACT_RUN names no folder"), "{runtime:?}: {why}");
     }
-    assert!(only_when_begun(true, false).is_err());
-    assert_eq!(only_when_begun(true, true), Ok(()));
-    assert_eq!(only_when_begun(false, false), Ok(()));
 }
 
 #[test]

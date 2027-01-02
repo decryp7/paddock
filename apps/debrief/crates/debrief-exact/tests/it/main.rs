@@ -2,7 +2,8 @@
 //!
 //! Each group of checks runs again with the counting broken on purpose. Only a check that went red then has shown that it can see anything.
 //! The runtimes: modern .NET 10 (`DEBRIEF_DOTNET`, `PATH`, `~/.dotnet`), and on Windows .NET Framework 4.8 with 64 and 32 bits. What isn't there
-//! is "not measured", never green. The library for 32 bits is built apart; `DEBRIEF_EXACT_LIB_32` names its file.
+//! is "not measured", never green. So is every test with a real .NET outside a run that was begun for it (`guard.rs`).
+//! The library for 32 bits is built apart; `DEBRIEF_EXACT_LIB_32` names its file.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test may stop at the first surprise")]
 
 mod calls;
