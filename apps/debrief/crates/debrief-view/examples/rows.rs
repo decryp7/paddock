@@ -35,7 +35,7 @@ fn main() {
                 Column::new("source", "Source"),
                 Column::new("message", "Message"),
             ];
-            let table = cx.new(|cx| Table::new(lines, columns, cx).hold());
+            let table = cx.new(|cx| Table::new(lines, columns, cx));
             *keep.borrow_mut() = Some(table.clone());
             table
         });

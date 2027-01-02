@@ -11,7 +11,7 @@ fn the_row_in_view_stays_while_ten_minutes_of_rows_come(cx: &mut TestAppContext)
         let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
         let build = move |cx: &mut gpui::Context<Table<Lines>>| {
             let columns = vec![Column::new("number", "Number"), Column::new("message", "Message")];
-            Table::new(Lines::new(newest_first), columns, cx).hold()
+            Table::new(Lines::new(newest_first), columns, cx)
         };
         cx.update(|cx| cx.open_window(WindowOptions::default(), move |_, cx| cx.new(build)).detach());
         cx.run_until_parked();
