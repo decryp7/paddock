@@ -234,6 +234,9 @@ pub unsafe extern "system" fn melts(_: Object, _caller: usize, callee: usize, an
         let method = shared.method(callee);
         #[cfg(feature = "red-proof")]
         if shared.has(crate::settings::Fault::Small) {
+            // "Yes" in words: what .NET takes when nobody answers isn't documented, and .NET Framework with 64 bits then melted nothing.
+            // SAFETY: .NET gives a place for the answer.
+            unsafe { *(answer as *mut i32) = 1 };
             return S_OK;
         }
         let yes = super::shared::lock(&shared.melted).asked(shared.settings.small, method);

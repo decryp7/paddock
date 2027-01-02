@@ -9,6 +9,12 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
+// Said here, not left to the compiler. The one of modern .NET writes this mark for /optimize-. With the one that comes with Windows, .NET
+// optimised the program all the same (run 15658), and a sample without this mark does the same on a Mac.
+#if UNOPTIMISED
+[assembly: Debuggable(DebuggableAttribute.DebuggingModes.Default | DebuggableAttribute.DebuggingModes.DisableOptimizations)]
+#endif
+
 public class Box<T>
 {
     public T Last;
@@ -187,6 +193,12 @@ public static class Workload
             case "values":
                 Console.WriteLine("wrong " + Checked.Values((int)n));
                 break;
+            case "mark": // what this file tells .NET about optimising
+            {
+                object[] marks = typeof(Workload).Assembly.GetCustomAttributes(typeof(DebuggableAttribute), false);
+                Console.WriteLine("optimising " + (marks.Length == 1 && ((DebuggableAttribute)marks[0]).IsJITOptimizerDisabled ? "off" : "on"));
+                break;
+            }
             case "small": // Tiny = TinyKept = n, a multiple of 1000
             {
                 long tiny = 0, kept = 0;

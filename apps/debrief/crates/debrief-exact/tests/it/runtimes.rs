@@ -200,7 +200,12 @@ fn compile(runtime: Runtime, dotnet: Option<&Path>, to: &Path, optimise: bool) -
             c.arg(format!("/r:{}", file.path().display()));
         }
     }
-    c.args(["/nologo", "/target:exe", if optimise { "/optimize+" } else { "/optimize-" }]);
+    c.args(["/nologo", "/target:exe"]);
+    c.args(if optimise {
+        &["/optimize+"][..]
+    } else {
+        &["/optimize-", "/define:UNOPTIMISED"]
+    });
     c.arg(format!("/out:{}", to.display()));
     c.args([samples.join("Calls.cs"), samples.join("Memory.cs")]);
     text(c).map(|_warnings| ())
@@ -295,9 +300,26 @@ impl Cell {
 
     /// Runs the sample without the library and gives what it prints.
     pub fn plain(&self, what: &str, n: u64) -> Result<String, String> {
-        let mut c = command(&self.start[0]);
-        c.args(&self.start[1..]).arg(what).arg(n.to_string());
+        Self::without_library(&self.start, what, n)
+    }
+
+    fn without_library(start: &[PathBuf], what: &str, n: u64) -> Result<String, String> {
+        let mut c = command(&start[0]);
+        c.args(&start[1..]).arg(what).arg(n.to_string());
         text(c)
+    }
+
+    /// Reads from both built samples whether .NET may optimise them. The error says which one isn't what its name says.
+    pub fn samples_say_how_they_run(&self) -> Result<(), String> {
+        for (start, name, expected) in [(&self.start, "optimised", "on"), (&self.unoptimised, "unoptimised", "off")] {
+            let said = Self::without_library(start, "mark", 0)?;
+            if !said.lines().any(|l| l == format!("optimising {expected}")) {
+                return Err(format!(
+                    "the {name} sample should tell .NET \"optimising {expected}\", and it says: {said}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Runs the sample with the library.

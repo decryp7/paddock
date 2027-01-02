@@ -346,6 +346,9 @@ fn time(cell: &Cell) {
 
 /// .NET melts small methods into their callers. The counts say so, and each of the two other choices gives whole counts.
 fn small_methods(cell: &Cell) {
+    if let Err(why) = cell.samples_say_how_they_run() {
+        paddock_testkit::not_measured!(&why);
+    }
     const N: u64 = 1_000_000;
     const TINY: &str = "Workload.Tiny(System.Int32)";
     const KEPT: &str = "Workload.TinyKept(System.Int32)";

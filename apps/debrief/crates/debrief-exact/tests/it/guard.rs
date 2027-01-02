@@ -112,7 +112,7 @@ impl Guard {
         self.may_start()?;
         // Windows may name another reason than "it exists", so each one ends the run.
         if let Err(e) = std::fs::OpenOptions::new().create_new(true).write(true).open(self.running()) {
-            let why = format!("the test before this one was ended hard, or it still runs ({e})");
+            let why = format!("the test before this one was ended hard, still runs, or could not remove its file `running` ({e})");
             self.stop(&why);
             return Err(why);
         }
