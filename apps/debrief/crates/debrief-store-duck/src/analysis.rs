@@ -796,7 +796,7 @@ impl Inner {
     }
 
     fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>> {
-        self.cached("exceptions.2", &req.query, || {
+        self.cached("exceptions.3", &req.query, || {
             let read = Read {
                 extra: Some("e.exception IS NOT NULL"),
                 ..Read::ordered(Columns::only(false, Vec::<String>::new()))
@@ -804,9 +804,10 @@ impl Inner {
             let (groups, looked_at) = self.analyse(&req.query, read, |rows, cq| {
                 exceptions::group_pipelined(
                     rows.map(|r| {
-                        let key = cq.group_key_of(&r);
-                        (r, key)
+                        let instance = cq.instance_of(&r);
+                        (r, instance)
                     }),
+                    &cq.group_by,
                     &crate::mining::stages(),
                 )
                 .0

@@ -363,6 +363,61 @@ fn check_analyses(p: &Pair) {
     }
 }
 
+/// The places of an exception are values. Without the fields they come from nobody can say whether these are files or hosts.
+#[test]
+fn planted_source_unnamed() {
+    a_group_of_exceptions_names_the_fields_of_its_places();
+}
+
+#[test]
+fn planted_fields_of_all() {
+    a_group_of_exceptions_names_the_fields_of_its_places();
+}
+
+#[test]
+fn a_group_of_exceptions_names_the_fields_of_its_places() {
+    let dir = common::TempDir::new("places-data");
+    let path = dir.0.join("app.clef");
+    let boom = |i: u32| {
+        let (minute, second, host) = (i / 60, i % 60, i % 120);
+        format!(
+            r#"{{"@t":"2026-10-14T10:{minute:02}:{second:02}Z","@l":"Error","@mt":"failed","@x":"System.InvalidOperationException: nope\n   at Shop.Pay()","MachineName":"WEB{host:03}","Env":"prod"}}"#
+        )
+    };
+    let bare =
+        |t: &str| format!(r#"{{"@t":"2026-10-14T11:00:00Z","@l":"Error","@mt":"failed","@x":"System.{t}: nope\n   at Shop.Old()"}}"#);
+    let boom_in_old = boom(0).replace(",\"MachineName\":\"WEB000\",\"Env\":\"prod\"", "");
+    std::fs::write(&path, (0..240).map(boom).collect::<Vec<_>>().join("\n")).unwrap();
+    let old = dir.0.join("legacy.clef");
+    std::fs::write(&old, [bare("TimeoutException"), boom_in_old].join("\n")).unwrap();
+    let p = common::pair_of(Profile::default_profile(), &[path, old]);
+    let places = |group_by: &[&str]| {
+        let query = Filter {
+            group_by: group_by.iter().map(|f| f.to_string()).collect(),
+            ..Filter::default()
+        };
+        let req = QueryRequest { query };
+        let of_duck = p.duck.exception_groups(&req).unwrap().result.into_parts().0;
+        let of_memory = p.ws.exception_groups(&req).unwrap();
+        for (one, other) in of_duck.iter().zip(&of_memory) {
+            assert_eq!((&one.instance_fields, &one.instances), (&other.instance_fields, &other.instances));
+        }
+        let said = of_duck
+            .iter()
+            .map(|g| (g.instance_fields.join(", "), g.instances.parts().0.len(), g.instance_count()));
+        said.collect::<Vec<_>>()
+    };
+    // 2602: an event without the field is named by its log, and the group says that too.
+    let of_a_log = ("@source".to_string(), 1, 1);
+    let of_both = ("@source, MachineName".to_string(), 100, 121);
+    assert_eq!(places(&[]), [of_both, of_a_log.clone()], "what the logs themselves say");
+    assert_eq!(
+        places(&["Env"]),
+        [("@source, Env".to_string(), 2, 2), of_a_log],
+        "what was asked for"
+    );
+}
+
 /// 2366: ten events, one in each second, and an analysis looks at three. Each that reads events says so, in its own list; those
 /// that SQL answers from all events are complete.
 #[test]

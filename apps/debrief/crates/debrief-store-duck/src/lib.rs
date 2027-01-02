@@ -7,8 +7,6 @@
 
 mod analysis;
 mod anomalies;
-#[doc(hidden)]
-pub mod b4;
 mod catalogue;
 mod compact;
 mod console;

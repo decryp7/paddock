@@ -38,35 +38,9 @@ pub const SEGMENTS_DIR: &str = "segments";
 /// Extension of a segment being written.
 const TMP: &str = "tmp";
 
-fn ordinal() -> u8 {
-    crate::b4::ORDINAL.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-fn with_ordinal(rb: duckdb::arrow::array::RecordBatch) -> Result<duckdb::arrow::array::RecordBatch> {
-    use duckdb::arrow::{array, datatypes as dt};
-    if ordinal() == 0 {
-        return Ok(rb);
-    }
-    let line = rb.column_by_name("line").context("no line")?;
-    let line = line.as_any().downcast_ref::<array::UInt32Array>().context("line is no u32")?;
-    let own: array::UInt64Array = line.iter().map(|l| l.map(u64::from)).collect();
-    let mut fields: Vec<dt::Field> = rb.schema().fields().iter().map(|f| f.as_ref().clone()).collect();
-    fields.push(dt::Field::new("ordinal", dt::DataType::UInt64, false));
-    let mut cols = rb.columns().to_vec();
-    cols.push(Arc::new(own));
-    Ok(array::RecordBatch::try_new(Arc::new(dt::Schema::new(fields)), cols)?)
-}
-
 fn props() -> WriterProperties {
-    let b = WriterProperties::builder();
-    let b = if ordinal() == 2 {
-        let own = parquet::schema::types::ColumnPath::from("ordinal");
-        b.set_column_dictionary_enabled(own.clone(), false)
-            .set_column_encoding(own, parquet::basic::Encoding::DELTA_BINARY_PACKED)
-    } else {
-        b
-    };
-    b.set_compression(Compression::ZSTD(ZstdLevel::default()))
+    WriterProperties::builder()
+        .set_compression(Compression::ZSTD(ZstdLevel::default()))
         .set_max_row_group_row_count(Some(ROW_GROUP_ROWS))
         .build()
 }
@@ -89,7 +63,6 @@ pub struct Segment {
     pub promotion: Promotion,
     pub fields: Vec<FieldStat>,
     pub histogram: Vec<(Bucket, u64)>,
-    pub b4: crate::b4::Closed,
 }
 
 /// A segment being written (by one parse thread, or by compaction).
@@ -172,14 +145,13 @@ impl SegmentWriter {
             let promotion = Promotion::decide(batch);
             let tmp = self.dir.join(&self.file).with_extension(TMP);
             let f = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
-            let first = with_ordinal(promotion.apply(batch)?)?;
-            let w = ArrowWriter::try_new(f, first.schema(), Some(props())).context("starting a segment")?;
+            let w = ArrowWriter::try_new(f, promotion.schema(&self.schema), Some(props())).context("starting a segment")?;
             self.writer = Some((w, promotion));
         }
         let Some((w, promotion)) = self.writer.as_mut() else {
             unreachable!("created above")
         };
-        w.write(&with_ordinal(promotion.apply(batch)?)?).context("writing a segment")?;
+        w.write(&promotion.apply(batch)?).context("writing a segment")?;
         self.stats.add(batch);
         self.rows += batch.num_rows() as u64;
         let mut new = Vec::new();
@@ -218,7 +190,6 @@ impl SegmentWriter {
         Ok(Segment {
             fields: self.stats.fields(),
             histogram: self.stats.histogram(),
-            b4: self.stats.b4.close(),
             file: self.file,
             first_id: self.first_id,
             end_id: self.end_id,

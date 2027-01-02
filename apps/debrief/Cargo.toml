@@ -86,7 +86,6 @@ opt-level = 2
 # `CARGO_PROFILE_DEV_DEBUG=full`.
 [profile.dev]
 debug = "line-tables-only"
-opt-level = 2
 
 # Shipped builds (tag builds and installers: `cargo build --profile dist`):
 # release plus cross-crate inlining, one codegen unit and no symbols. Slower to build, so day-to-day

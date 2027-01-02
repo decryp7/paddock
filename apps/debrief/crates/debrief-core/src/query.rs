@@ -321,6 +321,21 @@ impl CompiledQuery {
     pub fn group_key_of(&self, row: &dyn RowRef) -> String {
         group_key_row_in(&self.group_keys, &self.scopes, row)
     }
+
+    /// The instance key of an event, and what it is made from.
+    pub fn instance_of(&self, row: &dyn RowRef) -> Instance {
+        instance_row_in(&self.group_keys, &self.scopes, row)
+    }
+}
+
+/// An instance key and what it is made from.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Instance {
+    pub key: String,
+    /// Whether the name of the log stands in it, because the event lacks the first field or all of them.
+    pub names_source: bool,
+    /// Which of the fields have a value in it, by their place in the list.
+    pub fields: Vec<usize>,
 }
 
 /// The instance key: the values of `fields` from the first present one to the last present one, joined
@@ -353,8 +368,12 @@ pub fn group_key_row(fields: &[FieldKey], row: &dyn RowRef) -> String {
 
 /// [`group_key_in`] of any event, with interned fields.
 pub fn group_key_row_in(fields: &[FieldKey], scopes: &KeyScopes, row: &dyn RowRef) -> String {
+    instance_row_in(fields, scopes, row).key
+}
+
+fn instance_row_in(fields: &[FieldKey], scopes: &KeyScopes, row: &dyn RowRef) -> Instance {
     let source = row.source_name();
-    group_key_with(
+    instance_with(
         fields.len(),
         |i| scopes.applies(fields[i].name(), source).then(|| row.text(&fields[i])).flatten(),
         source,
@@ -362,12 +381,23 @@ pub fn group_key_row_in(fields: &[FieldKey], scopes: &KeyScopes, row: &dyn RowRe
 }
 
 fn group_key_with<'a>(n: usize, text: impl Fn(usize) -> Option<Cow<'a, str>>, source_name: &str) -> String {
+    instance_with(n, text, source_name).key
+}
+
+fn instance_with<'a>(n: usize, text: impl Fn(usize) -> Option<Cow<'a, str>>, source_name: &str) -> Instance {
     if n == 0 {
-        return "all".into();
+        return Instance {
+            key: "all".into(),
+            ..Instance::default()
+        };
     }
     let values: Vec<Option<Cow<'a, str>>> = (0..n).map(|i| text(i).filter(|v| !v.is_empty())).collect();
     let (Some(first), Some(last)) = (values.iter().position(Option::is_some), values.iter().rposition(Option::is_some)) else {
-        return source_name.to_string();
+        return Instance {
+            key: source_name.to_string(),
+            names_source: true,
+            fields: Vec::new(),
+        };
     };
     let mut key = String::new();
     if first > 0 {
@@ -380,7 +410,11 @@ fn group_key_with<'a>(n: usize, text: impl Fn(usize) -> Option<Cow<'a, str>>, so
         }
         key.push_str(v.as_deref().unwrap_or(MISSING));
     }
-    key
+    Instance {
+        key,
+        names_source: first > 0,
+        fields: (0..n).filter(|i| values[*i].is_some()).collect(),
+    }
 }
 
 /// The instance key when the query names none, from field totals over all events (see

@@ -226,7 +226,7 @@ fn a_name_only_in_message_text_is_resolved_with_its_kind() {
 }
 
 /// A store whose catalogue is not built yet: everything else is the workspace's.
-struct Unbuilt(WorkspaceStore);
+struct Unbuilt(WorkspaceStore, u64);
 
 impl SearchSource for Unbuilt {
     fn summary(&self) -> StoreResult<crate::ports::SummaryReply> {
@@ -244,7 +244,7 @@ impl SearchSource for Unbuilt {
     fn catalogue(&self, _: &CatalogueRequest) -> StoreResult<crate::catalogue::CatalogueReply> {
         Ok(crate::catalogue::CatalogueReply {
             built: false,
-            pending: 1,
+            pending: self.1,
             candidates: Bounded::complete(Vec::new()),
         })
     }
@@ -261,7 +261,7 @@ fn a_list_of_values_that_is_cut_says_how_many_there_are() {
         let cuts: Vec<String> = values.cuts().iter().map(Cut::describe).collect();
         (values.parts().0.len(), cuts)
     };
-    let of = |shown: usize| format!("values: showing the top {shown} by match descending of 13 (find.values)");
+    let of = |shown: usize| format!("values: showing the first {shown} of 13 (find.values)");
     assert_eq!(said(100), (12, vec![of(12)]));
     assert_eq!(said(5), (5, vec![of(5)]));
     let s = store_with("values-whole", &many[..12]);
@@ -270,12 +270,36 @@ fn a_list_of_values_that_is_cut_says_how_many_there_are() {
     assert_eq!(found.values.parts().0.len(), 12);
 }
 
+/// 2597: names beyond the ones that are compared are not in the number of matches.
+#[test]
+fn planted_total_exact() {
+    a_number_of_values_is_not_exact_when_not_all_names_were_compared();
+}
+
+#[test]
+fn a_number_of_values_is_not_exact_when_not_all_names_were_compared() {
+    let many: Vec<String> = (0..2_100).map(|i| format!("Started srv{i:04}.worker.exe")).collect();
+    let many: Vec<(&str, &str)> = many.iter().map(|m| (m.as_str(), "agent")).collect();
+    let found = resolve_names(&store_with("values-alike", &many), "worker", 100, None).unwrap();
+    let cuts: Vec<String> = found.values.cuts().iter().map(Cut::describe).collect();
+    assert_eq!(cuts, ["values: showing the first 12 of more than 1,999 (find.values)"]);
+    assert_eq!(found.not_searched, ["Only the 2000 names most like it were compared."]);
+}
+
+#[test]
+fn planted_pending_only() {
+    until_the_catalogue_is_built_values_come_from_facets();
+}
+
 #[test]
 fn until_the_catalogue_is_built_values_come_from_facets() {
-    let s = Unbuilt(store_with(
-        "unbuilt",
-        &[("Started Acme.Render.Worker.exe", "Acme.Render.Worker.exe"), ("idle", "agent")],
-    ));
+    let logs = || {
+        store_with(
+            "unbuilt",
+            &[("Started Acme.Render.Worker.exe", "Acme.Render.Worker.exe"), ("idle", "agent")],
+        )
+    };
+    let s = Unbuilt(logs(), 1);
     let v = values_of(&s, "render worker", 5);
     assert_eq!(v.len(), 1, "{v:#?}");
     assert_eq!(
@@ -283,6 +307,12 @@ fn until_the_catalogue_is_built_values_come_from_facets() {
         ("ProcessName", None),
         "the names in message text need the catalogue"
     );
+    // 2603: nothing is pending any more while the names of the last log are being saved, and they can't be searched yet.
+    for pending in [1, 0] {
+        let said = resolve_names(&Unbuilt(logs(), pending), "zebrafish", 5, None).unwrap();
+        assert!(said.values.parts().0.is_empty());
+        assert_eq!(said.not_searched, ["The names in the texts of the logs were not searched."]);
+    }
 }
 
 /// A store that still reads logs in and lists only some of their fields; nothing matches any text.

@@ -101,7 +101,6 @@ struct FieldAcc {
     values: FxMap<u64, (String, u64)>,
     /// More distinct values than tracked were seen: from then on every value also feeds the sketch.
     hll: Option<Box<Hll>>,
-    b4: Option<u64>,
 }
 
 impl FieldAcc {
@@ -111,11 +110,10 @@ impl FieldAcc {
             numeric: 0,
             values: FxMap::default(),
             hll: None,
-            b4: None,
         }
     }
 
-    fn add(&mut self, text: &str) -> u64 {
+    fn add(&mut self, text: &str) {
         let h = value_hash(text);
         if let Some(hll) = &mut self.hll {
             hll.add(h);
@@ -133,7 +131,6 @@ impl FieldAcc {
             hll.add(h);
             self.hll = Some(hll);
         }
-        h
     }
 }
 
@@ -159,7 +156,6 @@ pub struct Bucket {
 /// Accumulates the statistics of one segment.
 #[derive(Default)]
 pub struct SegmentStats {
-    pub(crate) b4: crate::b4::Counts,
     fields: FxMap<String, FieldAcc>,
     histogram: FxMap<Bucket, u64>,
 }
@@ -180,9 +176,7 @@ fn is_number(v: &FieldValue<'_>) -> bool {
 
 impl SegmentStats {
     pub fn add(&mut self, batch: &EventBatch) {
-        let counting = crate::b4::COUNTS.load(std::sync::atomic::Ordering::Relaxed) == 1;
         for r in batch.rows() {
-            let mut who = 0u64;
             *self
                 .histogram
                 .entry(Bucket {
@@ -196,9 +190,7 @@ impl SegmentStats {
                     if self.fields.len() >= MAX_FIELDS {
                         continue;
                     }
-                    let mut acc = FieldAcc::new();
-                    acc.b4 = crate::b4::candidate(k);
-                    self.fields.insert(k.to_string(), acc);
+                    self.fields.insert(k.to_string(), FieldAcc::new());
                 }
                 let Some(acc) = self.fields.get_mut(k) else { continue };
                 acc.rows += 1;
@@ -211,16 +203,7 @@ impl SegmentStats {
                         &rendered
                     }
                 };
-                let h = acc.add(text);
-                if let Some(c) = acc.b4 {
-                    who ^= h.wrapping_mul(2 * c + 1).rotate_left(c as u32);
-                }
-            }
-            if counting {
-                self.b4.add(r.source().0, who, r.ts(), r.level().get(), || {
-                    let value = |k: &&str| r.field(k).map(|v| v.render().to_string()).unwrap_or_default();
-                    crate::b4::CANDIDATES.iter().map(value).collect::<Vec<_>>().join("\u{1f}")
-                });
+                acc.add(text);
             }
         }
     }

@@ -536,6 +536,9 @@ impl<'a> EngineTools<'a> {
                 let (values, cuts) = r.values.parts();
                 let n = values.len();
                 let mut out = json!({"text": a.text, "values": values, "leftOut": left_out(cuts)});
+                if !r.not_searched.is_empty() {
+                    out["notSearched"] = json!(r.not_searched);
+                }
                 if let Some(c) = r.clarify {
                     out["ask_the_user"] = json!(c.question);
                 }
