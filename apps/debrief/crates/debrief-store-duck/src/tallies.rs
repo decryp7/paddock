@@ -309,7 +309,8 @@ mod tests {
 
     #[test]
     fn a_question_that_needs_all_memory_is_not_counted_again() {
-        let half = tally(BYTES / 2 / size_of::<Row>());
+        // Two of them are all memory, and the small one is beside them.
+        let half = tally((BYTES / 2 - size_of::<Tally>()) / size_of::<Row>());
         let mut all = Tallies::default();
         assert!(all.keep(0, "small", "a", &tally(4)));
         assert!(all.keep(0, "q", "a", &half));
