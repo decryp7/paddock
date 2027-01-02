@@ -70,6 +70,8 @@ struct Fake {
     numbering_by_head: Vec<(String, Numbering)>,
     /// What releasing the used-up growth approvals answers (`None`: none was used up, the head stays).
     released: Option<Result<Released, String>>,
+    /// What one main already carries, before `released`.
+    released_by_main: Vec<(String, Released)>,
     ci: VecDeque<CiState>,
     /// What the next waits fail with, one per call (an empty queue: the wait succeeds).
     wait_errors: VecDeque<String>,
@@ -149,6 +151,7 @@ impl Default for Fake {
             taken: Ok(std::collections::BTreeSet::new()),
             numbering_by_head: Vec::new(),
             released: None,
+            released_by_main: Vec::new(),
             ci: VecDeque::from([CiState::Green { run: 7 }]),
             wait_errors: VecDeque::new(),
             first_red: VecDeque::new(),
@@ -293,6 +296,9 @@ impl Ports for Fake {
     }
     fn release_growth(&mut self, _: &str, main: &str, head: &str) -> Result<Released, String> {
         self.log(format!("release-growth {} {}", &main[..1], &head[..1]));
+        if let Some((_, r)) = self.released_by_main.iter().find(|(m, _)| m == main) {
+            return Ok(r.clone());
+        }
         self.released.clone().unwrap_or_else(|| {
             Ok(Released {
                 head: head.to_string(),
@@ -1967,7 +1973,7 @@ fn a_queue_that_ends_early_never_leaves_the_preparation_running() {
     let mut f = two_branches();
     let (mut ev, _) = events();
     let mut ov = Overlap::for_next(Some("b"));
-    ov.start(&mut f, &mut ev, MERGED);
+    ov.start(&mut f, &mut ev, MERGED, MAIN2);
     drop(ov);
     assert!(
         f.trace().iter().any(|c| c == "prep: push-check"),
@@ -2299,6 +2305,36 @@ fn a_release_that_fails_stops_the_landing_before_anything_is_pushed() {
 
 const NUMBERED_B: &str = "1111111111111111111111111111111111111111";
 
+/// Roadmap 2157: `a` brings a growth and its approval. While `a` is in CI main has neither, so the preparation of `b` keeps the approval:
+/// its push check compares with that main. Once `a` is on main it is used up: it goes, and the commit without it is checked and landed.
+#[test]
+fn an_approval_of_the_branch_in_ci_stays_in_the_preparation_and_goes_when_it_is_used() {
+    let mut f = two_branches();
+    f.released_by_main = vec![(
+        MERGED.into(),
+        Released {
+            head: NUMBERED_B.into(),
+            removed: vec![("C155".into(), "e29892b9".into())],
+        },
+    )];
+    f.holds.push((NUMBERED_B.into(), MERGED.into()));
+    let (out, _) = queue(&mut f);
+    assert!(
+        matches!(&out[1], Ended::Landed { branch, sha, .. } if branch == "b" && sha == NUMBERED_B),
+        "{out:?}"
+    );
+    let t = f.trace();
+    assert!(
+        t.contains(&"prep: release-growth c f".to_string()),
+        "compared with main as it is: {t:#?}"
+    );
+    assert!(!t.contains(&"prep: release-growth d f".to_string()), "{t:#?}");
+    let used = at(&t, "main: release-growth d f");
+    let checked = t[used..].iter().position(|c| c == "main: push-check").map(|n| used + n);
+    assert!(checked.is_some_and(|c| c < at(&t, "main: push-branch b 1")), "{t:#?}");
+    assert!(!t.contains(&"main: push-branch b f".to_string()), "{t:#?}");
+}
+
 /// Review of the 788 merge: the rules of a prepared merge are numbered in the preparation, between its merge check and its push check,
 /// so the head the push check judged is the one that is pushed, tested and landed. The queue's own world numbers nothing for it. It goes
 /// red when `number_rules` is taken out of `merge_checked`: the preparation's head is then the unnumbered merge.
@@ -2321,8 +2357,8 @@ fn the_rules_of_a_prepared_merge_are_numbered_in_the_preparation_and_the_numbere
     let t = f.trace();
     assert!(
         at(&t, "prep: merge-check") < at(&t, "prep: number-rules f")
-            && at(&t, "prep: number-rules f") < at(&t, "prep: release-growth d 1")
-            && at(&t, "prep: release-growth d 1") < at(&t, "prep: push-check"),
+            && at(&t, "prep: number-rules f") < at(&t, "prep: release-growth c 1")
+            && at(&t, "prep: release-growth c 1") < at(&t, "prep: push-check"),
         "numbered between the merge check and the push check, in the preparation: {t:#?}"
     );
     assert!(
