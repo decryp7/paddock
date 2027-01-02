@@ -239,7 +239,7 @@ mod tests {
         let found = names_in(&kit.join("../sample/src")).unwrap();
         for hook in [
             "updates::start",
-            "about::news_after_update",
+            "about::news",
             "removal::start",
             "notices::List",
             "safe_mode::command",

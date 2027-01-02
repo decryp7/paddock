@@ -231,7 +231,11 @@ fn workspace(dir: &Path, lib: &str) -> PathBuf {
 /// Has the real Clippy look at a workspace of one crate.
 fn look(dir: &Path, lib: &str) -> Result<ByType, String> {
     paddock_testkit::build_cost::charge("cargo clippy");
-    let root = workspace(dir, lib);
+    look_at(&workspace(dir, lib))
+}
+
+/// The same over a workspace that is there already, in its folder `target`.
+fn look_at(root: &Path) -> Result<ByType, String> {
     let clippy = Clippy {
         area: Area::Crates,
         workspace: root.join("crates"),
@@ -239,8 +243,8 @@ fn look(dir: &Path, lib: &str) -> Result<ByType, String> {
         windows: false,
         start: &start,
     };
-    let (found, built) = clippy.look(&root)?;
-    let (tree, config) = (Tree::open(&root), Config::bare("fixture"));
+    let (found, built) = clippy.look(root)?;
+    let (tree, config) = (Tree::open(root), Config::bare("fixture"));
     judge(
         &Ctx::new(&tree, tree.files(), None, &config, None, String::new()),
         Area::Crates,
@@ -280,6 +284,33 @@ fn build_the_real_clippy_finds_each_form_on_a_result_only() {
     assert_eq!(lines, [3, 5, 7, 8, 10], "{open:?}");
     let lines: Vec<usize> = excused.iter().map(|f| f.line).collect();
     assert_eq!((lines, out.nothing_lost, out.in_tests), (vec![16], 1, 1));
+}
+
+/// The kit's job on Linux gives the look the folder that Clippy has just used: cargo must not answer it with what it kept of that run.
+#[test]
+fn build_the_look_finds_its_places_in_a_folder_that_clippy_has_used() {
+    paddock_testkit::build_cost::charge("cargo clippy");
+    let dir = tempfile::tempdir().unwrap();
+    let root = workspace(dir.path(), LIB);
+    // conformance: test-env — the look starts cargo with this environment too; with another one cargo could build anew, and the test would show nothing
+    let mut c = paddock_proc::command("cargo");
+    c.args([
+        "clippy",
+        "--workspace",
+        "--lib",
+        "--bins",
+        "--all-features",
+        "--locked",
+        "--message-format=json",
+    ]);
+    c.args(["--config", &format!("build.target-dir={:?}", root.join("target"))]);
+    c.current_dir(root.join("crates"));
+    let before = said(&start(c).unwrap()).unwrap();
+    assert!(before.built.contains(&root.join("crates/a/src/lib.rs")), "{:?}", before.built);
+    assert!(before.found.is_empty(), "without the look's configuration nothing is banned");
+    let out = look_at(&root).unwrap();
+    let lines: Vec<usize> = out.findings.iter().map(|f| f.line).collect();
+    assert_eq!(lines, [3, 5, 7, 8, 10, 16], "{:?}", out.findings);
 }
 
 #[test]

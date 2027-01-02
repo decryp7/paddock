@@ -188,7 +188,7 @@ fn the_menu_of_one_text_copies_no_other(cx: &mut TestAppContext) {
     page.drag(PATH, 400.0, 0.0);
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("From elsewhere".into()));
     page.click_other(NEXT);
-    page.click("Copy");
+    page.click_off("Copy");
     assert_eq!(copied(&cx).as_deref(), Some("From elsewhere"));
     page.press("escape");
     // Of both, when both are selected.
@@ -203,7 +203,7 @@ fn the_other_button_offers_copy(cx: &mut TestAppContext) {
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("From elsewhere".into()));
     page.click_other(PATH);
     // Nothing is selected yet: the entry is there and takes nothing away.
-    page.click("Copy");
+    page.click_off("Copy");
     assert_eq!(copied(&cx).as_deref(), Some("From elsewhere"));
     page.press("escape");
     page.drag(PATH, 400.0, 0.0);

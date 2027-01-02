@@ -3,7 +3,7 @@
 //! and range problem is reported per field with a message the user can act on. [`ValidValues::decode`] then gives the
 //! app its own typed struct.
 
-use crate::format::{format_bytes, format_ms};
+use crate::format::Measure;
 use crate::schema::{
     FieldKind, MAX_ITEM_LEN, MAX_PATH_LEN, SettingField, SettingsSection, anchored,
 };
@@ -141,6 +141,15 @@ pub fn sanitize(section: &SettingsSection, values: &Value) -> (ValidValues, Vec<
     (ValidValues(out), errors)
 }
 
+/// The value, or the sentence that names both limits.
+fn within(n: u64, least: u64, most: u64, measure: Measure) -> Result<Value, String> {
+    if (least..=most).contains(&n) {
+        return Ok(Value::from(n));
+    }
+    let [least, most] = [least, most].map(|limit| measure.amount(limit));
+    Err(format!("Must be between {least} and {most}."))
+}
+
 /// Checks one value, returning it normalised (`5.0` becomes `5` for an int).
 pub fn validate_field(field: &SettingField, value: &Value) -> Result<Value, String> {
     match &field.kind {
@@ -215,30 +224,25 @@ pub fn validate_field(field: &SettingField, value: &Value) -> Result<Value, Stri
             }
             Ok(Value::from(s))
         }
-        FieldKind::Duration { min_ms, max_ms } => {
+        FieldKind::Duration {
+            min_ms,
+            max_ms,
+            zero,
+        } => {
             let n = unsigned(value).ok_or("Must be a duration in whole milliseconds.")?;
-            if n < *min_ms || n > *max_ms {
-                return Err(format!(
-                    "Must be between {} and {}.",
-                    format_ms(*min_ms),
-                    format_ms(*max_ms)
-                ));
-            }
-            Ok(Value::from(n))
+            let measure = Measure::of_times(*min_ms, *max_ms);
+            within(n, *min_ms, *max_ms, measure).map_err(|limits| match zero {
+                Some(name) => format!("{limits} 0 means \"{name}\"."),
+                None => limits,
+            })
         }
         FieldKind::Size {
             min_bytes,
             max_bytes,
         } => {
             let n = unsigned(value).ok_or("Must be a size in whole bytes.")?;
-            if n < *min_bytes || n > *max_bytes {
-                return Err(format!(
-                    "Must be between {} and {}.",
-                    format_bytes(*min_bytes),
-                    format_bytes(*max_bytes)
-                ));
-            }
-            Ok(Value::from(n))
+            let measure = Measure::of_sizes(*min_bytes, *max_bytes);
+            within(n, *min_bytes, *max_bytes, measure)
         }
         FieldKind::StringList { max_items } => {
             let items = value.as_array().ok_or("Must be a list of text.")?;
@@ -438,6 +442,7 @@ mod tests {
         let duration = FieldKind::Duration {
             min_ms: 1000,
             max_ms: 3_600_000,
+            zero: None,
         };
         assert_eq!(check(duration.clone(), json!(90_000)), Ok(json!(90_000)));
         assert_eq!(
@@ -449,6 +454,21 @@ mod tests {
                 .unwrap_err()
                 .contains("whole milliseconds")
         );
+        let pause = |zero: Option<&str>| FieldKind::Duration {
+            min_ms: 0,
+            max_ms: 30_000,
+            zero: zero.map(str::to_owned),
+        };
+        assert_eq!(check(pause(Some("No pause")), json!(0)), Ok(json!(0)));
+        for (zero, message) in [
+            (None, "Must be between 0 s and 30 s."),
+            (
+                Some("No pause"),
+                "Must be between 0 s and 30 s. 0 means \"No pause\".",
+            ),
+        ] {
+            assert_eq!(check(pause(zero), json!(30_001)).unwrap_err(), message);
+        }
 
         let size = FieldKind::Size {
             min_bytes: 1024,
@@ -568,6 +588,7 @@ mod tests {
                 FieldKind::Duration {
                     min_ms: 0,
                     max_ms: 9000,
+                    zero: None,
                 },
                 1500,
             ))

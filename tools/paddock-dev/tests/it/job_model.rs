@@ -88,7 +88,7 @@ fn every_job_but_the_plan_needs_the_plan_and_asks_rerun_jobs_for_itself() {
 fn the_inputs_file_declares_what_no_condition_shows() {
     let d = declared();
     assert_eq!(d.projects["plan"], ["everything"]);
-    assert!(d.projects.contains_key("gitleaks") && d.projects.contains_key("test-cache-shadow") && d.projects.contains_key("quick"));
+    assert!(d.projects.contains_key("gitleaks") && d.projects.contains_key("quick"));
 }
 
 /// The probe that the check sees what it checks (ER-33): on the real tree it reads ci.yml's jobs and the action files, the model builds

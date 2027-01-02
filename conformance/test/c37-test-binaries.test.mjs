@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hakariPackage, namesPackage, packageName, workspaceMembers, workspaceTests } from '../src/checks/C37-test-binaries.mjs';
+import { hakariPackage, namesPackage, packageName, unnamedModules, workspaceMembers, workspaceTests } from '../src/checks/C37-test-binaries.mjs';
 import { findingsOf, makeApp, messages } from './helpers.mjs';
 
 const pkg = (name, deps = '') => `[package]\nname = "${name}"\nversion = "0.1.0"\n\n[dependencies]\n${deps}`;
@@ -57,6 +57,30 @@ test('C37: ownTestBinaries allows a file with a reason; no reason is an error, a
   assert.equal(stale.length, 1);
   assert.equal(stale[0].severity, 'warn');
   assert.match(stale[0].message, /gone\.rs, which does not exist/);
+});
+
+test('C37 bad: a file below tests/it that no module names is an error, at each depth', async () => {
+  const it = 'crates/alpha/tests/it';
+  const deep = {
+    [`${it}/main.rs`]: 'mod one;\n#[cfg(unix)]\npub(crate) mod shared;\n// mod forgotten;\n#[path = "odd/place.rs"]\nmod elsewhere;\n',
+    [`${it}/shared/mod.rs`]: 'mod inner;\n',
+    [`${it}/shared/inner.rs`]: 'mod leaf;\n',
+    [`${it}/shared/inner/leaf.rs`]: '',
+    [`${it}/odd/place.rs`]: '',
+  };
+  assert.deepEqual(await findingsOf('C37', makeApp(workspace(deep))), []);
+  const lost = { [`${it}/forgotten.rs`]: '#[test]\nfn t() {}\n', [`${it}/shared/one.rs`]: '' };
+  const f = await findingsOf('C37', makeApp(workspace({ ...deep, ...lost })));
+  assert.deepEqual(f.map((x) => [x.file, x.severity]).sort(), Object.keys(lost).sort().map((x) => [x, 'error']));
+  assert.match(f[0].message, /its tests never run/);
+});
+
+test('C37: a module is looked for where Rust looks for it', () => {
+  const unnamed = (texts) => unnamedModules(new Map(Object.entries(texts)));
+  assert.deepEqual(unnamed({ 'main.rs': '' }), []);
+  assert.deepEqual(unnamed({ 'main.rs': 'mod a;', 'a.rs': 'mod b;', 'b.rs': '', 'a/b.rs': '' }), ['b.rs']);
+  assert.deepEqual(unnamed({ 'main.rs': 'mod a;', 'a/mod.rs': 'mod b;', 'a/b.rs': '', 'a/c.rs': '' }), ['a/c.rs']);
+  assert.deepEqual(unnamed({ 'main.rs': '#[allow(dead_code)] mod r#type;', 'type.rs': '' }), []);
 });
 
 test('C37 bad: a member without a CI step, and one without the workspace hack', async () => {

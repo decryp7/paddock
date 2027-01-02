@@ -15,10 +15,11 @@ fn answers(window: &Window, after: &str) {
     assert!(window.shows("focus-ring"), "Tab shows nothing after {after}");
 }
 
-const PLACES: [&str; 10] = [
+const PLACES: [&str; 11] = [
     "parts",
     "tables",
     "workbench",
+    "editor",
     "dialogs",
     "notices",
     "past",

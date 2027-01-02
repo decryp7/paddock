@@ -1,16 +1,17 @@
 //! Dyno's updates over a network that is in memory. No address is ever asked, and what installs only notes that it was called.
 
+use super::super::menus;
 use super::super::tests::{ended, plans, Stage};
 use super::*;
 use crate::quit;
 use crate::testrig::InProcess;
-use crate::{UPDATE_FEED, VERSION};
+use crate::{HOMEPAGE, UPDATE_FEED, VERSION};
 use dyno_core::names;
 use dyno_core::power::idle::IdleAction;
 use dyno_core::power::timed::TimedEnd;
 use futures::FutureExt as _;
 use gpui::test_support::Page;
-use gpui::{AppContext as _, OwnedMenuItem, TestAppContext};
+use gpui::{Action, AppContext as _, OwnedMenuItem, TestAppContext};
 use paddock_desktop::settings;
 use paddock_desktop::updates::{Error, Installer, Installs, Product, UpdateKey, UpdaterConfig};
 use paddock_desktop::windows::{Ended, LastWork};
@@ -86,13 +87,21 @@ fn dyno(key: Option<&'static str>, folder: &Path, shelf: &Shelf) -> NewVersions 
     }
 }
 
-fn choose_check(stage: &Stage) -> Page {
+fn in_the_menu(stage: &Stage, label: &str) -> Option<Box<dyn Action>> {
     let menus = stage.cx.read(|cx| cx.get_menus()).unwrap();
-    let action = menus.into_iter().flat_map(|m| m.items).find_map(|item| match item {
-        OwnedMenuItem::Action { name, action, .. } if name == "Check for updates..." => Some(action),
+    menus.into_iter().flat_map(|m| m.items).find_map(|item| match item {
+        OwnedMenuItem::Action { name, action, .. } if name == label => Some(action),
         _ => None,
-    });
-    stage.cx.clone().update(|cx| cx.dispatch_action(&*action.expect("the menu has it")));
+    })
+}
+
+fn choose(stage: &Stage, label: &str) {
+    let action = in_the_menu(stage, label).expect("the menu has it");
+    stage.cx.clone().update(|cx| cx.dispatch_action(&*action));
+}
+
+fn choose_check(stage: &Stage) -> Page {
+    choose(stage, "Check for updates...");
     stage.window("settings")
 }
 
@@ -407,17 +416,16 @@ fn an_agent_that_may_still_run_keeps_the_update_away(cx: &mut TestAppContext) {
     assert!(ran.lock().unwrap().is_empty());
 }
 
-/// "What's new" comes once with the main window, also when that opens long after the start.
+/// A release's menu leads to its own page, where its changes stand. A build without the key belongs to no release, and its menu has no such line.
 #[gpui::test]
-fn after_an_update_the_news_come_once_with_the_window(cx: &mut TestAppContext) {
-    let folder = paddock_testkit::tempdir();
-    let earlier = About::new(names::NAME, "0.0.1", Arc::new(RecordStore::new(Some(folder.path()))));
-    earlier.whats_new_on_start();
-    let stage = Stage::that_updates(cx, dyno(None, folder.path(), &Shelf::default()));
-    let news = || stage.cx.read(|cx| paddock_desktop::windows::get("news", cx));
-    assert!(news().is_some());
-    stage.window("news").vanish();
-    stage.main().vanish();
-    stage.show();
-    assert!(news().is_none(), "once");
+fn what_is_new_opens_the_page_of_this_release(cx: &mut TestAppContext) {
+    let key: &'static str = Box::leak(text("key.pub").into_boxed_str());
+    let stage = Stage::new(cx);
+    let has_news = || in_the_menu(&stage, "What's new").is_some();
+    assert!(!has_news(), "this build has no key");
+    stage.cx.clone().update(|cx| menus(&spec_with(Some(key)), cx)).unwrap();
+    assert!(has_news());
+    choose(&stage, "What's new");
+    stage.cx.run_until_parked();
+    assert_eq!(stage.opened(), Some(format!("{HOMEPAGE}/releases/tag/dyno-v{VERSION}")));
 }

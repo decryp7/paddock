@@ -36,7 +36,6 @@ fn plan(reruns: Vec<Rerun>, everything: Option<&str>) -> SincePlan {
         reruns,
         not_rerun: 0,
         everything: everything.map(String::from),
-        full_ran: false,
         expected: Default::default(),
     }
 }

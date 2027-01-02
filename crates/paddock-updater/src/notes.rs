@@ -1,14 +1,12 @@
-//! What's New: the release notes of the running version, from the app's `CHANGELOG.md` (compiled into the binary).
+//! Reads `CHANGELOG.md` for the release that is made from it ([`crate::release::notes`]). The window holds no notes: it opens
+//! the page of its release ([`crate::release::page`]).
 //!
-//! The notes shown are always the running version's: when the changelog has no section for it, there are none, and the
-//! newest release's notes are never shown in their place (Debrief's fixed bug: a build between releases showed another
-//! version's notes as its own).
+//! The notes are always those of the version asked for: when the changelog has no section for it, there are none, and another version's are
+//! never given in their place.
 //!
 //! Format read: `## <version>` per release, with an optional `v`, square brackets and a date as `(2026-10-24)` or
 //! `- 2026-10-24`; `### <Group>` per group; `- item` or `* item` per entry, wrapped lines (indented) joined to it.
 //! `## Unreleased` and anything before the first release is ignored. Bounded; never panics.
-
-use serde::Serialize;
 
 /// A changelog longer than this many characters is read up to there.
 pub const MAX_CHANGELOG_CHARS: usize = 4 << 20;
@@ -17,8 +15,7 @@ const MAX_ITEMS: usize = 500;
 const MAX_GROUPS: usize = 32;
 
 /// One release's notes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseNotes {
     pub version: String,
     /// `YYYY-MM-DD`, when the heading has one.
@@ -27,31 +24,10 @@ pub struct ReleaseNotes {
 }
 
 /// One group of a release (Added, Changed, Fixed…). Items are plain text.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotesGroup {
     pub title: String,
     pub items: Vec<String>,
-}
-
-/// What What's New shows: the running version and its notes (`None`: the changelog has none for it).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WhatsNew {
-    pub version: String,
-    pub release: Option<ReleaseNotes>,
-}
-
-/// What the start-up check decides.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum WhatsNewDecision {
-    /// The app was updated to a version with notes: open What's New once.
-    Show,
-    /// Nothing to show (a first run, or a version without notes); the version is recorded as seen.
-    Remember,
-    /// This version was seen already.
-    Nothing,
 }
 
 /// The notes of `version` in `changelog` (exact semantic version; never another release's).
@@ -60,17 +36,6 @@ pub fn release_for(changelog: &str, version: &str) -> Option<ReleaseNotes> {
     parse(changelog)
         .into_iter()
         .find(|r| semver::Version::parse(&r.version).is_ok_and(|v| v == want))
-}
-
-/// Whether to open What's New at start-up. `seen` is the last version recorded (none on a first run, which only records
-/// the version: a fresh install has nothing "new"); a version without notes shows nothing.
-pub fn decide(seen: Option<&str>, version: &str, has_notes: bool) -> WhatsNewDecision {
-    match seen {
-        Some(s) if s == version => WhatsNewDecision::Nothing,
-        None => WhatsNewDecision::Remember,
-        Some(_) if has_notes => WhatsNewDecision::Show,
-        Some(_) => WhatsNewDecision::Remember,
-    }
 }
 
 /// Every release of the changelog, in the order written (newest first by convention). Empty groups are dropped.

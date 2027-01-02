@@ -3,12 +3,10 @@
 //! GPUI doesn't say whether the person allows them. macOS shows them only for a program in its bundle, and Windows only for one whose
 //! installer gave the shortcut the same `id`.
 
-use super::Notices;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{App, SystemNotification, SystemNotificationAction, SystemNotificationResponse};
-use paddock_health::notify::centre::NoticeId;
-use paddock_health::notify::os::{Click, ClickSink, OsToast, Target, ToastError, Toaster};
+use paddock_health::notify::os::{Click, ClickSink, OsToast, Tag, Target, ToastError, Toaster};
 use std::sync::{Arc, OnceLock};
 
 /// What the system is asked for, in this order.
@@ -42,9 +40,9 @@ impl Native {
         let clicks = Arc::<OnceLock<ClickSink>>::default();
         let sink = clicks.clone();
         // GPUI knows one listener. This one takes the place of GPUI Kit's, whose own notifications nobody uses.
-        cx.on_system_notification_response(move |response, cx| match (click_of(&response, cx), sink.get()) {
+        cx.on_system_notification_response(move |response, cx| match (click_of(&response), sink.get()) {
             (Some(click), Some(sink)) => sink(click),
-            _ => super::show_program(cx),
+            _ => super::show_program("", cx),
         });
         Self { ask, clicks }
     }
@@ -57,7 +55,7 @@ impl Toaster for Native {
             label: b.label.clone().into(),
         });
         let notification = SystemNotification {
-            tag: tag(toast.notice, &toast.cause).into(),
+            tag: toast.tag.to_string().into(),
             title: toast.title.shown().to_owned().into(),
             body: toast.body.shown().to_owned().into(),
             actions: actions.collect(),
@@ -66,9 +64,9 @@ impl Toaster for Native {
         asked.map_err(|e| ToastError(e.to_string()))
     }
 
-    fn withdraw(&self, notice: NoticeId, cause: &str) {
+    fn withdraw(&self, tag: &Tag) {
         // Nobody listens only when the program ends.
-        gpui::if_there(self.ask.unbounded_send(Ask::Withdraw(tag(notice, cause))));
+        gpui::if_there(self.ask.unbounded_send(Ask::Withdraw(tag.to_string())));
     }
 
     fn subscribe(&self, sink: ClickSink) {
@@ -78,20 +76,14 @@ impl Toaster for Native {
     }
 }
 
-/// What the system knows a message by. The same message replaces its earlier notification.
-fn tag(notice: NoticeId, cause: &str) -> String {
-    format!("{}:{cause}", notice.0)
-}
-
-/// The click that the system reports, when it is about a message that is still there. A notification may be older than this run of the
-/// program, and its number may belong to another message by now: its buttons must not act on that one.
-fn click_of(response: &SystemNotificationResponse, cx: &App) -> Option<Click> {
-    let (id, cause) = response.tag.split_once(':')?;
-    let notice = NoticeId(id.parse().ok()?);
+/// The click that the system reports. None when the system gives back what no notification of ours has.
+fn click_of(response: &SystemNotificationResponse) -> Option<Click> {
     let target = match &response.action_id {
         None => Target::Toast,
         Some(id) => Target::from_id(id)?,
     };
-    let now = cx.try_global::<Notices>()?.centre.find(notice)?;
-    (now.cause == cause).then_some(Click { notice, target })
+    Some(Click {
+        tag: Tag::from_text(&response.tag)?,
+        target,
+    })
 }

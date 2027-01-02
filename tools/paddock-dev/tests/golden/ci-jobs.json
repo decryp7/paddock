@@ -23,9 +23,6 @@
  "kit": [
   "kit"
  ],
- "test-cache-shadow": [
-  "crates"
- ],
  "app": [
   "apps"
  ],

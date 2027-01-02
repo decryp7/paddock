@@ -5,8 +5,9 @@
 //! locked, when another window covers it, or when the person puts it away afterwards: no system says for sure who sees a window, and somebody
 //! who planned a shutdown for the night has the screen off. The system's notification comes too. When it is refused, the window alone is enough.
 //!
-//! Each system may refuse the front to a program that nobody uses at that moment: macOS leaves the window where it is, Windows lets the button
-//! in the taskbar blink, and on Linux the desktop mostly marks the window as wanting something.
+//! Each system may refuse the front to a program that nobody uses at that moment: on macOS the window stands in front of the others then, but
+//! the keyboard stays with the other program; Windows lets the button in the taskbar blink, and on Linux the desktop mostly marks the window
+//! as wanting something.
 
 use crate::data::{self, Outcome};
 use crate::pages::told::{last_sent, Told};
@@ -16,7 +17,7 @@ use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
 use paddock_desktop::notices;
-use paddock_desktop::windows::Showing;
+use paddock_desktop::windows::{self, By, Showing};
 use std::time::Duration;
 
 /// So long until the agent is told once more, or a window that opens is looked for again. The shortest warning is 30 seconds.
@@ -48,8 +49,7 @@ pub(super) fn start(cx: &mut App) {
         Warning {
             ends: None,
             tells: None,
-            // "What's new" would stand in front of the warning.
-            opens: super::show_alone,
+            opens: super::show,
             _hears: cx.observe(&power, hears),
         }
     });
@@ -70,7 +70,7 @@ impl Warning {
             return;
         }
         // Who works in a window of Dyno sees the warning there. A dialog has no room for it.
-        let opens = (!notices::in_front(cx)).then(|| (self.opens)(cx));
+        let opens = (!notices::in_front(cx)).then(|| windows::for_a_person(By::Warning, cx, self.opens));
         self.tells = Some(cx.spawn(async move |_, cx| {
             if let Some(Err(why)) = match opens {
                 Some(opens) => Some(opens.await),

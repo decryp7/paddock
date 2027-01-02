@@ -67,7 +67,7 @@ pub(super) fn conformance_tests(plan: &Value, facts: &Facts) -> Planned {
             reason: SkipReason::Untouched(Untouched::Conformance),
         };
     }
-    // The phase also compiles paddock-dev's contracts tests: the executor puts this build folder on that line as cargo configuration
+    // The phase `toolTests` compiles paddock-dev's contracts tests: the executor puts this build folder on that line as cargo configuration
     // (never a CARGO_* variable) and the gate runs through heavy (ER-24), compiling through the local sccache.
     let mut env: Vec<(String, String)> = Vec::new();
     if let Some(dir) = super::named_build_dir(facts, "tools/paddock-dev") {
@@ -77,7 +77,7 @@ pub(super) fn conformance_tests(plan: &Value, facts: &Facts) -> Planned {
         dev_run(
             facts,
             Gate {
-                args: strs(&["ci", "run", "conformance", "tests"]),
+                args: strs(&["ci", "run", "conformance", "tests", "toolTests"]),
                 heavy: true,
                 env,
                 ..gate(

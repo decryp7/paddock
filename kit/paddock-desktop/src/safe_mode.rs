@@ -1,5 +1,5 @@
 //! Leads into safe mode and out of it. There the program uses its original settings and windows, so that a person can see whether their own ones
-//! are the reason for a trouble. The other way into it is the question after a fault ([`crate::crash`]).
+//! are the reason for a trouble. What they switched off stays off. The other way into it is the question after a fault ([`crate::crash`]).
 
 use crate::app::Program;
 use crate::ending::{self, Way};

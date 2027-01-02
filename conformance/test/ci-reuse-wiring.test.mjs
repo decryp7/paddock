@@ -1,12 +1,12 @@
 // ER-49 (test a commit once): a push to main of a commit that a complete green run already tested ends early. `./dev ci reuse`
-// (tools/paddock-dev/src/ci_runs/reuse.rs) decides; these tests keep the workflows that use it wired so that a reused run runs no
+// (tools/paddock-dev/src/ci_runs/reuse.rs) decides; these tests keep ci.yml wired so that a reused run runs no
 // job and never counts as a complete run (the reused run decides the commit for `./dev ci verdict`).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { PADDOCK } from './helpers.mjs';
-import { codeLines, jobText } from './ci-verdict-reader.test.mjs';
+import { jobText } from './ci-verdict-reader.test.mjs';
 import { loadWorkflow } from './lib/workflow.mjs';
 
 const text = (w) => readFileSync(join(PADDOCK, '.gitea', 'workflows', w), 'utf8');
@@ -23,8 +23,8 @@ export function reuseProblem(workflowText, file) {
   return null;
 }
 
-test('ci.yml and debrief.yml ask ./dev ci reuse for a push to main, and only for that', () => {
-  for (const w of ['ci.yml', 'debrief.yml']) assert.equal(reuseProblem(text(w), w), null, w);
+test('ci.yml asks ./dev ci reuse for a push to main, and only for that', () => {
+  assert.equal(reuseProblem(text('ci.yml'), 'ci.yml'), null);
 });
 
 test('the reuse check sees a missing, unguarded or unnamed step (positive control)', () => {
@@ -54,11 +54,4 @@ test('a reused ci.yml run is declared by the planner: PLAN_REUSE reaches `./dev 
     if (/^ {4}continue-on-error: true$/m.test(body) && !/^ {4}needs:/m.test(body)) continue;
     assert.match(body, /rerun_jobs \|\| '\[/, `${j}: its if reads rerun_jobs, so an empty list ends it`);
   }
-});
-
-test('a reused debrief.yml run plans nothing: REUSE turns run off before it is written, and the scope call comes after', () => {
-  const plan = jobText(text('debrief.yml'), 'plan');
-  assert.match(plan, /if \[ "\$REUSE" = true \]; then\n\s+run=false/);
-  const code = codeLines(plan);
-  assert.ok(code.indexOf('echo "run=$run" >> "$GITHUB_OUTPUT"') < code.findIndex((l) => l.startsWith('./dev ci scope ')), 'the scope is declared after run');
 });

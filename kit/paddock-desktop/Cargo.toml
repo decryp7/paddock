@@ -14,7 +14,7 @@ doctest = false
 test-reads = ["kit/sample/src/**"]
 
 [features]
-test-support = ["paddock-health/test-support", "paddock-jobs/test-support", "paddock-kit/test-support"]
+test-support = ["dep:paddock-testkit", "paddock-health/test-support", "paddock-jobs/test-support", "paddock-kit/test-support", "paddock-log/test-support"]
 leak-detection = ["test-support", "paddock-kit/leak-detection"]
 
 [dependencies]
@@ -41,6 +41,7 @@ paddock-service.workspace = true
 paddock-settings.workspace = true
 paddock-startup.workspace = true
 paddock-setup.workspace = true
+paddock-testkit = { workspace = true, optional = true }
 paddock-updater.workspace = true
 paddock-widgets.workspace = true
 paddock-window.workspace = true
