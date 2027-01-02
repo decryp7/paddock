@@ -1153,7 +1153,6 @@ fn only_a_red_foundation_job_holds_and_an_old_night_is_not_measured() {
 /// the foundation's to everybody. The words "(cancelled: not measured)" behind its name change nothing in that.
 #[test]
 fn a_cancelled_job_belongs_to_the_same_part_as_a_failed_one() {
-    let runs = [listed(30, NIGHTLY, "schedule", NIGHT_AT)];
     for caller in ["", "gates / "] {
         for state in ["failure", "cancelled"] {
             let (dyno, shared) = (
@@ -1165,7 +1164,9 @@ fn a_cancelled_job_belongs_to_the_same_part_as_a_failed_one() {
                 job(32, &shared, state),
                 job(33, &dyno, state),
             ];
-            let mut f = serve(&runs, &[(30, jobs)]);
+            let mut run = listed(30, NIGHTLY, "schedule", NIGHT_AT);
+            run["conclusion"] = json!(state);
+            let mut f = serve(&[run], &[(30, jobs)]);
             f.log(
                 31,
                 &scope(
