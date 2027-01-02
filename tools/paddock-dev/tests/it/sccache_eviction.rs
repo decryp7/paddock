@@ -374,9 +374,23 @@ fn the_real_client_tells_a_server_without_requests_from_no_server() {
 #[cfg(unix)]
 #[test]
 fn a_server_that_starts_slower_than_sccache_waits_by_itself_is_waited_for() {
+    slow(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn planted_without_the_file_sccache_gives_up() {
+    slow(false);
+}
+
+#[cfg(unix)]
+fn slow(with_the_file: bool) {
     let scratch = tempfile::tempdir().unwrap();
     let cache = Cache::start(&scratch.path().join("mount"), &scratch.path().join("work"));
     cache.stop();
+    if !with_the_file {
+        std::fs::remove_file(cache.conf()).unwrap();
+    }
     paddock_testkit::wait_until("the port is free", || cache.asked().is_none());
     let log = scratch.path().join("log");
     assert!(TestCommand::new("mkfifo").arg(&log).status().unwrap().success());
