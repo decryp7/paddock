@@ -205,7 +205,8 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let ask = |lines: &str| {
             let shell = t.path().join("shell");
-            paddock_testkit::exe::write_program(&shell, format!("#!/bin/sh\n{lines}\n")).unwrap();
+            paddock_testkit::exe::write_program(&shell, format!("#!/bin/sh\nsleep 3\n{lines}\n"))
+                .unwrap();
             crate::testchild::log_lines();
             (
                 ask_shell(&shell, Duration::from_secs(60)),

@@ -340,7 +340,7 @@ mod waited_tests {
         let pid_file = dir.path().join("grandchild.pid");
         let mut cmd = command("sh");
         cmd.arg("-c").arg(format!(
-            "sleep 60 & echo $! > '{}'; wait",
+            "sleep 3; sleep 60 & echo $! > '{}'; wait",
             pid_file.display()
         ));
         // The time begins when the shell has said who its helper is, so a slow start can't use it up (roadmap 1908).

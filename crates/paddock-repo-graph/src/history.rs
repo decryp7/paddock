@@ -254,7 +254,7 @@ mod tests {
         let limit = std::time::Duration::from_secs(1);
         assert!(asks().stall(limit).file_at("a", "b").is_err());
         // One that ends by itself gets the time that it needs (roadmap 1908).
-        paddock_testkit::exe::write_program(&git, "#!/bin/sh\nexit 128\n").unwrap();
+        paddock_testkit::exe::write_program(&git, "#!/bin/sh\nsleep 3\nexit 128\n").unwrap();
         assert_eq!(asks().file_at("a", "b").unwrap(), None);
     }
 

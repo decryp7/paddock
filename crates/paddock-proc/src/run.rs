@@ -1304,7 +1304,14 @@ mod tests {
             ..Seams::default()
         };
         let limits = Limits::new(Duration::MAX).stall(Duration::from_secs(1));
-        let o = run_bounded_inner(child(Mode::Sleep), limits, None, &|_| {}, seams).unwrap();
+        let o = run_bounded_inner(
+            child(Mode::Sleep),
+            limits,
+            None,
+            &|_| std::thread::sleep(Duration::from_secs(9)),
+            seams,
+        )
+        .unwrap();
         let program = STARTED.lock().unwrap().expect("its start can be read");
         let outlived_the_run = !program.has_ended();
         crate::end(program);
@@ -1765,7 +1772,7 @@ mod tests {
     fn each_stream_says_for_itself_whether_it_is_whole() {
         let sh = |script: &str, limits: Limits| {
             let mut cmd = crate::command("/bin/sh");
-            cmd.args(["-c", script]);
+            cmd.args(["-c", &format!("sleep 3; {script}")]);
             run_bounded_noting(cmd, limits, &|id| {
                 // The time begins when the script has ended: then it has printed everything, however slow the machine is.
                 assert!(has_ended_within_the_guard(id), "{script} goes on");
