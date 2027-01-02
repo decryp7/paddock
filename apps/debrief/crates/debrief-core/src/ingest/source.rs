@@ -793,7 +793,10 @@ mod tests {
         };
         let mut sink = Memory::default();
         let f = write(&dir, "old.log", b"2026-10-14 10:00:00 INFO a\n");
-        assert!(import_path(&env, &f, "old.log", &HashSet::new(), &mut sink).is_empty());
+        assert!(matches!(
+            import_path(&env, &f, "old.log", &HashSet::new(), &mut sink)[..],
+            [Outcome::BeforeWindow]
+        ));
         assert!(sink.batches.is_empty() && sink.finished.is_empty() && sink.aborted.is_empty());
         std::fs::remove_dir_all(dir).ok();
     }

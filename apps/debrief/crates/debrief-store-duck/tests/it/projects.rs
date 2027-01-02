@@ -186,7 +186,7 @@ fn projects_open_without_their_files_and_degrade_source_context() {
         zip.by_name("data.duckdb").unwrap().read_exact(&mut header).unwrap();
         assert_eq!(&header[8..12], b"DUCK");
         let version = u64::from_le_bytes(header[12..20].try_into().unwrap());
-        assert_eq!(version, 69);
+        assert_eq!(version, 999, "DuckDB writes this from 2.0 on");
     }
     // The project is shared: the original files are gone.
     std::fs::remove_dir_all(&logs).unwrap();

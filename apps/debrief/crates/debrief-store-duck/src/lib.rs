@@ -762,6 +762,8 @@ impl Inner {
         progress: &ImportProgress,
         keep: std::collections::HashMap<String, u32>,
     ) -> StoreResult<ImportReport> {
+        // From here the progress reads "finding files" with live counts; it ends with this function, however.
+        let _run = progress.begin();
         let roots = read_lock(&self.state).roots.clone();
         let conn = self.conn()?;
         self.noting_unread(&conn, paths, &roots, progress, || self.import_noted(paths, progress, keep))
@@ -774,8 +776,6 @@ impl Inner {
         keep: std::collections::HashMap<String, u32>,
     ) -> StoreResult<ImportReport> {
         let started = std::time::Instant::now();
-        // From here the progress reads "finding files" with live counts; it ends with this function, however.
-        let _run = progress.begin();
         #[cfg(all(feature = "exit-hold", debug_assertions))]
         progress::hold_for_tests("import");
         let (profile, parser_set, roots, removed) = {
@@ -1707,8 +1707,17 @@ mod tests {
         conn.execute_batch("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (1); CHECKPOINT")
             .unwrap();
         drop(conn);
-        // DuckDB 1.5 wrote 64 to 68. A later DuckDB with a newer default still writes 69 here.
-        assert_eq!(storage_version(&dir.join(DB_FILE)), 69);
+        // DuckDB 1.5 wrote 64 to 68 here. From 2.0 on it writes 999, and the version stands in a header that only DuckDB reads.
+        assert_eq!(storage_version(&dir.join(DB_FILE)), 999);
+        let told: String = Connection::open(dir.join(DB_FILE))
+            .unwrap()
+            .query_row(
+                "SELECT tags['storage_version'] FROM duckdb_databases() WHERE database_name = current_database()",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(told.starts_with(STORAGE_VERSION), "{told}");
     }
 
     #[test]

@@ -265,7 +265,9 @@ fn a_followed_file_that_cannot_be_read_is_no_deleted_one() {
     // One that is really gone afterwards keeps no note.
     std::fs::rename(&busy, &a).unwrap();
     store.append_tail(std::slice::from_ref(&a)).unwrap();
-    assert_eq!(store.summary().unwrap().unrecognized.len(), 1);
+    drop(store);
+    let store = DuckStore::open(&dir.0, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap();
+    assert_eq!(store.summary().unwrap().unrecognized.len(), 1, "also after opening the store again");
     std::fs::rename(&a, &busy).unwrap();
     let r = store.append_tail(&[]).unwrap();
     assert_eq!((r.deleted.len(), store.summary().unwrap().unrecognized.len()), (1, 0), "{r:?}");

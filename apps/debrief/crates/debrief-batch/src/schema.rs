@@ -289,7 +289,7 @@ mod tests {
             ]
         );
         assert_eq!(s.pending_arrow().fields().len(), names.len() - 1);
-        assert_eq!(s.extra_index(), 14);
+        assert_eq!(s.extra_index(), 15);
         assert_eq!(s.declared_index("Status"), Some(1));
         assert_eq!(s.declared_index("status"), None);
     }

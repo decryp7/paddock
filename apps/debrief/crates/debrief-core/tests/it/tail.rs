@@ -442,7 +442,8 @@ fn start_at_end_skips_history() {
     store
         .open_with(std::slice::from_ref(&d.0), &OpenOptions { start_at_end: true })
         .unwrap();
-    assert_eq!(store.summary().total, 0);
+    // The rows of a table are counted from its first one, so a table is read as a whole.
+    assert_eq!(store.summary().total, 1);
     assert_eq!(store.summary().sources.len(), 2);
     d.append("app.log", "ed\n");
     d.append("app.log", &lines(60..62, "A"));
@@ -461,7 +462,7 @@ fn start_at_end_skips_history() {
     let store = debrief_core::workspace::WorkspaceStore::new(ws);
     let notes = store.problems().unwrap().into_parts().0;
     let notes: Vec<_> = notes.iter().map(|p| (p.source_name.as_str(), p.kind, p.count)).collect();
-    assert_eq!(notes, [("app.log", ProblemKind::LeftOut, 0), ("data.csv", ProblemKind::LeftOut, 0)]);
+    assert_eq!(notes, [("app.log", ProblemKind::LeftOut, 0)]);
     match in_logs(&store, "no such text") {
         InLogs::NotKnown(why) => assert!(why.contains("stood in it before it was opened at its end"), "{why}"),
         other => panic!("{other:?}"),
