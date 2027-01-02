@@ -7,6 +7,7 @@
 //! - `ends-at-once`: the planted fault. It ends as soon as tonic says that the first answer is out.
 //! - `worker`: opens both connections; its own call comes first, then it serves until the app closes.
 //! - `locks-itself`: the same, and it locks itself before tokio starts. `locks-too-late`, the planted fault: after that.
+//! - `filters-first`, `filters-late`: the same pair on Linux with a filter in Landlock's place (see `refuse_files_on_this_thread`).
 //! - `app <pid>`: plays the app for the process `<pid>`. It prints endpoint and token, serves, and never answers. It prints `paired` when the child's
 //!   call is here.
 #![allow(
@@ -49,17 +50,18 @@ fn main() {
     let token = Token::from_hex(token).unwrap();
     let app_calls = open(at, &token, Way::AppCalls);
     let other = match mode.as_str() {
-        "pair" | "worker" | "locks-itself" | "locks-too-late" => {
-            Some(open(at, &token, Way::ChildCalls))
-        }
+        "pair" | "worker" | "locks-itself" | "locks-too-late" | "filters-first"
+        | "filters-late" => Some(open(at, &token, Way::ChildCalls)),
         "twice" => Some(open(at, &token, Way::AppCalls)),
         _ => None,
     };
     if matches!(mode.as_str(), "one" | "twice") {
         return until_stdin_ends();
     }
-    if mode == "locks-itself" {
-        lock();
+    match mode.as_str() {
+        "locks-itself" => lock(),
+        "filters-first" => refuse_files_on_this_thread(),
+        _ => {}
     }
     std::thread::spawn(|| {
         until_stdin_ends();
@@ -70,7 +72,7 @@ fn main() {
         .enable_all()
         .build()
         .unwrap();
-    if mode == "locks-too-late" {
+    if matches!(mode.as_str(), "locks-too-late" | "filters-late") {
         // One task on each of the two threads at the same time, so both have started.
         let both = std::sync::Arc::new(std::sync::Barrier::new(3));
         for _ in 0..2 {
@@ -78,7 +80,11 @@ fn main() {
             rt.spawn(async move { both.wait() });
         }
         both.wait();
-        lock();
+        if mode == "filters-late" {
+            refuse_files_on_this_thread();
+        } else {
+            lock();
+        }
     }
     rt.block_on(async {
         let service = Trial::default();
@@ -94,7 +100,7 @@ fn main() {
                 );
                 println!("my call: {:?}", mine.await.unwrap().map_err(|e| e.code()));
             }
-            "worker" | "locks-itself" | "locks-too-late" => {
+            "worker" | "locks-itself" | "locks-too-late" | "filters-first" | "filters-late" => {
                 let mut calls = Calls::on(opened(other.unwrap()).0).await.unwrap();
                 calls.echo(Echo::default()).await.unwrap();
                 serve(opened(app_calls), service, 16, std::future::pending())
@@ -153,4 +159,48 @@ fn lock() {
     for note in notes {
         eprintln!("{}", note.log_line());
     }
+}
+
+/// A stand-in for Landlock where the system has it switched off: this thread and those it starts from now on can't open files. Threads that run
+/// already still can, as with Landlock. Debrief's own filter goes to all threads and so can't show that.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn refuse_files_on_this_thread() {
+    use libc::{BPF_ABS, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W, sock_filter};
+    let line = |code: u32, jt, k| sock_filter {
+        code: code as u16,
+        jt,
+        jf: 0,
+        k,
+    };
+    // The number of the call stands at the start of what the filter sees.
+    let mut program = vec![line(BPF_LD | BPF_W | BPF_ABS, 0, 0)];
+    for call in [libc::SYS_openat, libc::SYS_openat2] {
+        let refuse = libc::SECCOMP_RET_ERRNO | libc::EACCES as u32;
+        program.push(sock_filter {
+            jf: 1,
+            ..line(BPF_JMP | BPF_JEQ | BPF_K, 0, call as u32)
+        });
+        program.push(line(BPF_RET | BPF_K, 0, refuse));
+    }
+    program.push(line(BPF_RET | BPF_K, 0, libc::SECCOMP_RET_ALLOW));
+    let filter = libc::sock_fprog {
+        len: program.len() as u16,
+        filter: program.as_mut_ptr(),
+    };
+    // SAFETY: documented arguments, and `filter` points at `program`, which lives until after the calls.
+    unsafe {
+        assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+        let set = libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER,
+            &raw const filter,
+        );
+        assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn refuse_files_on_this_thread() {
+    panic!("only Linux has a lock for single threads");
 }

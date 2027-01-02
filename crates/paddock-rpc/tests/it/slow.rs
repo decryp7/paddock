@@ -69,6 +69,20 @@ fn unread(unread: u64, items: u64, size: u32, windows: Windows) -> Seen {
     })
 }
 
+/// The window follows from the number of streams, and the planted one of 64 KiB doesn't hold even one.
+#[test]
+fn the_windows_hold_for_every_number_of_streams() {
+    for streams in [1, 2, 16, 100, 327, 328, 1000, 10_000] {
+        let windows = Windows::for_streams(streams);
+        assert!(windows.hold(streams), "{streams} streams: {windows:?}");
+    }
+    let small = Windows {
+        stream: 65_535,
+        connection: 65_535,
+    };
+    assert!(!small.hold(1));
+}
+
 /// Sixteen streams that nobody reads: the server waits, memory holds no more than the windows and a few buffers, and another call is answered.
 #[test]
 fn streams_that_nobody_reads_hold_up_nobody_else() {

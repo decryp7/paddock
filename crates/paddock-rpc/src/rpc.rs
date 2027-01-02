@@ -84,19 +84,30 @@ impl Windows {
     /// HTTP/2's largest window.
     const MOST: u32 = (1 << 31) - 1;
 
+    /// What h2 counts for one small frame that waits unread, and the bytes of the smallest message.
+    const COST: u64 = 256;
+    const SMALLEST: u64 = 5;
+
     /// So that `streams` streams that nobody reads stop neither the others nor the connection.
     ///
-    /// h2 counts up to 256 bytes for each small frame that waits unread, and ends the whole connection when that passes half of the connection's
-    /// window. The smallest message has 5 bytes, so a full stream can cost about 50 times its window, and the window has to be twice that.
+    /// h2 ends the whole connection when the cost of the small frames that wait unread passes half of the connection's window. So that window is
+    /// twice what all streams can cost when each is full of the smallest messages. Where HTTP/2 has no window that large, each stream gets less.
     pub fn for_streams(streams: u32) -> Windows {
-        let stream = 65_535;
-        let connection = (u64::from(stream) * u64::from(streams)).saturating_mul(100);
+        let streams = u64::from(streams.max(1));
+        let each = 2 * Windows::COST.div_ceil(Windows::SMALLEST);
+        let most = u64::from(Windows::MOST);
+        let stream = 65_535.min(most / (streams * each)).max(1);
         Windows {
-            stream,
-            connection: u32::try_from(connection)
-                .unwrap_or(u32::MAX)
-                .min(Windows::MOST),
+            stream: stream as u32,
+            connection: (stream * streams * each).clamp(65_535, most) as u32,
         }
+    }
+
+    /// Whether `streams` full streams of the smallest messages stay under h2's limit.
+    pub fn hold(self, streams: u32) -> bool {
+        let frames = u64::from(self.stream).div_ceil(Windows::SMALLEST);
+        frames * (Windows::COST - Windows::SMALLEST) * u64::from(streams)
+            <= u64::from(self.connection / 2)
     }
 }
 
