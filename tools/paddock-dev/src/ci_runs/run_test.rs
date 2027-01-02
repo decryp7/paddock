@@ -1247,7 +1247,7 @@ pub fn read_results(client: &mut Client, run: u64) -> Result<Vec<(String, super:
 fn read_artifact(client: &mut Client, run: u64) -> Result<Vec<u8>, String> {
     let list = client
         .run_artifacts(run, ARTIFACT)?
-        .ok_or_else(|| format!("the server has no artifact list for run {run}"))?;
+        .ok_or_else(|| format!("the server has no run {run}"))?;
     let a = list
         .iter()
         .find(|a| a.name == ARTIFACT && !a.expired)

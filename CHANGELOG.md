@@ -47,6 +47,12 @@ Conventional Commits; one semver tag for the whole repo.
   the one new exception, until gRPC replaces it.
 - The scenario `stall` can no longer hang: its clock moves on until the sender has ended, for 30 s at most.
 
+### The CI image has clang 20 (for Debrief's first landing, roadmap 1115)
+
+- Version 6 has clang, lld and llvm 20.1.2 from Ubuntu itself, also as `clang-cl`, `lld-link` and `llvm-rc`. Ubuntu's own choice is 18, and
+  Microsoft's C++ library refuses it (STL1000), so Linux couldn't check Debrief's code for Windows (run 15903).
+- The check at the end of the image's build asks for exactly this version.
+
 ### A test run deletes only what the test made itself (roadmap 2158)
 
 - The tool's guard allowed a test run everything below the temp folder, and the temp folder is everybody's. Now the entry of the temp folder in which something lies must have come into being

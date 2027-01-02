@@ -105,11 +105,9 @@ pub fn fetch(client: &mut Client, run: u64, test: &str, out: &Path) -> Result<Ou
     }
     let all = client
         .all_run_artifacts(run)?
-        .ok_or_else(|| format!("the server has no artifact list for run {run}"))?;
+        .ok_or_else(|| format!("the server has no run {run}"))?;
     let traces: Vec<_> = all.iter().filter(|a| is_results_artifact(&a.name)).collect();
     if traces.is_empty() {
-        // The list of a run that doesn't exist is empty, not a 404 (seen 30 December 2026).
-        client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
         return Ok(Outcome::NoArtifact(format!(
             "run {run} has no results artifact (`<app>-<leg>-results-<n>` or `e2e-webkit-results`): no browser leg failed, or the retention ended"
         )));

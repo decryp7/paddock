@@ -559,10 +559,3 @@ moved_to = "nothing: it read calls of installLeakDetector (@decryp7/paddock-ui/t
 id = "C174"
 commit = "the commit that wrote this entry (roadmap 2156)"
 moved_to = "nothing: it only warned, and its 62 findings stood as on day one. Rule 102 stays"
-
-[[register_growth]]
-check = "C155"
-by = "user"
-date = "2027-01-02"
-count = 1
-digest = "b71d25a1d43a019ec8aec118898a33e03fb924baf27ef6a1f1cac036e7c95385"
