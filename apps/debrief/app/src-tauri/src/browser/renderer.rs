@@ -1612,6 +1612,56 @@ mod tests {
             renderers.kill_all();
         }
 
+        #[test]
+        fn planted_go_is_read_before_late() {
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                eprintln!("planted: it hangs, so it ends here");
+                std::process::exit(99);
+            });
+            let Some((_dir, renderers, page, _)) = live_page() else {
+                paddock_testkit::not_measured!("no test browser was found", "install the pinned Chrome for Testing");
+            };
+            let port = serve();
+            let url = |path: &str| WebUrl::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+            page.navigate(&url("/link")).expect("navigate");
+            let seen = page.snapshot().unwrap();
+            let link = seen.elements.iter().find(|e| e.name == "Late").expect("the link");
+            // A browser opens connections in advance and sends nothing on them.
+            let silent = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            page.click(link).expect("the click ends well");
+            let s = renderers.current("main").unwrap();
+            assert_eq!(s.page().info().unwrap().url, url("/late").as_str());
+            drop(silent);
+            drop(s);
+            renderers.kill_all();
+        }
+
+        #[test]
+        fn planted_a_silent_connection_stands_before_the_click() {
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                eprintln!("planted: it hangs, so it ends here");
+                std::process::exit(99);
+            });
+            let Some((_dir, renderers, page, _)) = live_page() else {
+                paddock_testkit::not_measured!("no test browser was found", "install the pinned Chrome for Testing");
+            };
+            let port = serve();
+            let url = |path: &str| WebUrl::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+            page.navigate(&url("/link")).expect("navigate");
+            let seen = page.snapshot().unwrap();
+            let link = seen.elements.iter().find(|e| e.name == "Late").expect("the link");
+            // A browser opens connections in advance and sends nothing on them.
+            let silent = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            page.click(link).expect("the click ends well");
+            let s = renderers.current("main").unwrap();
+            assert_eq!(s.page().info().unwrap().url, url("/late").as_str());
+            drop(silent);
+            drop(s);
+            renderers.kill_all();
+        }
+
         /// What a page writes as its address is what the script compares, also where the browser would write it another way.
         #[test]
         fn a_page_is_read_at_any_address_it_can_have() {

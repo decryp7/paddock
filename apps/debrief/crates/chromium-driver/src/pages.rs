@@ -29,6 +29,14 @@ fn answer(mut connection: TcpStream, page: &dyn Fn(&str) -> String) {
     let Some(path) = path_asked(&connection) else {
         return;
     };
+    // The fault: /go is heard and answered before /late.
+    static WENT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    eprintln!("planted server: read {path:?}");
+    if path == "/late" && std::env::args().any(|a| a.contains("planted_go_is_read_before_late")) {
+        WENT.wait();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        eprintln!("planted server: /late is heard now, after /go was answered");
+    }
     let body = page(&path);
     // Whoever asked may be gone by now: a browser gives up what it no longer needs.
     let _ = write!(
@@ -36,6 +44,9 @@ fn answer(mut connection: TcpStream, page: &dyn Fn(&str) -> String) {
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
+    if path == "/go" {
+        let _ = WENT.set(());
+    }
 }
 
 /// The path of the request; `None` when the connection ended before the request was whole.
