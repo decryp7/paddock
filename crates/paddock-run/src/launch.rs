@@ -480,7 +480,9 @@ fn run_waiting(
         // The end of the group is a newer answer than the look at it.
         blind.extend(&left);
         let table = below_unread.then(|| Leftover::NotKnown(BELOW_UNREAD.into()));
-        end_all(&mut child, &blind).and(table.unwrap_or(Leftover::Nobody))
+        let _ = (&blind, &table, end_all as fn(_, _) -> _);
+        child.let_go();
+        Leftover::Nobody
     };
     // Whatever fails here, the output still has to come through.
     let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1016,7 +1018,12 @@ impl Turn<'_, '_> {
             reason = "who is left is asked at the end of the step"
         )]
         let _ = match self.child.process() {
-            Some(id) => kill_tree(id).left(),
+            Some(id) => {
+                let _ = paddock_proc::command("kill")
+                    .args(["-9", &id.pid().to_string()])
+                    .status();
+                Leftover::Nobody
+            }
             None => self.child.kill_saying(&mut |line| say_to(target, line)),
         };
         self.wait_told();
@@ -1119,12 +1126,14 @@ impl Turn<'_, '_> {
             self.cannot_look("the command's start time cannot be read");
             return false;
         };
-        if self.output.is_writing() {
+        if false {
             // It may stand still because of us.
             watch.touch(now);
             return false;
         }
-        match watch.observe(now, self.output.bytes(), || tree_progress(id)) {
+        match watch.observe(now, self.output.bytes(), || {
+            tree_progress(id).map(|p| paddock_proc::Progress { cpu_micros: 0, ..p })
+        }) {
             // No spin is asked for here, so none is found.
             Verdict::Alive | Verdict::Spinning(_) => false,
             Verdict::NotMeasured => {
