@@ -1972,7 +1972,8 @@ fn a_tool_that_hides_gives_the_keyboard_to_the_panel_used_before(cx: &mut TestAp
             if after != "the button" {
                 b.put("sample.files", Place::Hidden);
             }
-            b.show(before).show("sample.files");
+            // Both are there: GPUI Kit itself would take the one in the middle.
+            b.show(COUNTER).show(WIDE).show(before).show("sample.files");
             match after {
                 "the button" => drop(b.page.click("hide-sample.files")),
                 "Esc" => drop(b.page.press("escape")),
