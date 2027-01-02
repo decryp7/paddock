@@ -14,7 +14,7 @@ pub const BREADCRUMBS_PER_WINDOW: usize = 200;
 pub const BREADCRUMBS_PER_ERROR: usize = 30;
 /// Most windows tracked; the least recently active one is forgotten beyond it.
 const MAX_WINDOWS: usize = 32;
-/// Most parameters one entry carries.
+/// Most parameters one entry carries, beside what became of the action.
 pub const MAX_PARAMS: usize = 16;
 /// The breadcrumbs attached to one error are cut to this many bytes of JSON (oldest first).
 pub const MAX_BREADCRUMB_JSON: usize = 16 * 1024;
@@ -30,6 +30,15 @@ const RESERVED: &[&str] = &[
     "Window",
     "MessageTemplate",
     "Severity",
+];
+/// Properties that say what became of the action ([`crate::steps`]): never left out for the number of the others.
+const ABOUT: &[&str] = &[
+    "Trigger",
+    "Outcome",
+    "ErrorCode",
+    "Code",
+    "DurationMs",
+    "View",
 ];
 
 /// One activity entry.
@@ -60,10 +69,13 @@ impl Breadcrumb {
         };
         let operation = text(props.get("Operation")?);
         let get = |k: &str| props.get(k).map(text).filter(|v| !v.is_empty());
-        let params = props
+        let (about, others): (Vec<_>, Vec<_>) = props
             .iter()
             .filter(|(k, _)| !RESERVED.contains(&k.as_str()))
-            .take(MAX_PARAMS)
+            .partition(|(k, _)| ABOUT.contains(&k.as_str()));
+        let params = about
+            .into_iter()
+            .chain(others.into_iter().take(MAX_PARAMS))
             .map(|(k, v)| (k.clone(), text(v)))
             .collect();
         Some(Breadcrumb {
@@ -73,6 +85,16 @@ impl Breadcrumb {
             operation_id: get("OperationId"),
             params,
         })
+    }
+}
+
+impl Breadcrumb {
+    /// A parameter that says something.
+    pub fn param(&self, key: &str) -> Option<&str> {
+        self.params
+            .get(key)
+            .map(String::as_str)
+            .filter(|v| !v.is_empty())
     }
 }
 
@@ -230,6 +252,19 @@ mod tests {
         );
         assert_eq!(b.params.get("Rows").map(String::as_str), Some("3"));
         assert!(!b.params.contains_key("Operation"));
+    }
+
+    #[test]
+    fn what_became_of_an_action_is_never_left_out() {
+        let mut props: Map<String, Value> =
+            (0..40).map(|i| (format!("A{i:02}"), json!(i))).collect();
+        props.insert("Operation".into(), json!("Open"));
+        for key in ABOUT {
+            props.insert((*key).into(), json!("x"));
+        }
+        let b = Breadcrumb::from_props(at(0), &props).unwrap();
+        assert_eq!(b.params.len(), MAX_PARAMS + ABOUT.len());
+        assert!(ABOUT.iter().all(|key| b.params.contains_key(*key)));
     }
 
     #[test]

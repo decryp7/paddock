@@ -14,12 +14,14 @@
 //! * [`stamp`] formats a `jiff::Timestamp` as RFC 3339 UTC with a fixed precision, and reads a clock as one.
 //! * [`time`] is the family's clock port ([`Clock`], [`SystemClock`], [`FakeClock`]), deadlines and restart back-off.
 //! * [`wire`] is the postcard-safe form of a snapshot, for apps whose jobs run in an agent process and are relayed to the UI.
+//! * [`caught`] runs work whose fault the program survives, and the panic hook knows it.
 //! * [`CancelToken`] is checked cooperatively; [`par_walk`], [`par_map_ordered`], [`pipeline_ordered`] and [`HashingWriter`] honour it
 //!   within [`CANCEL_CHECK_ITEMS`] items or [`CHUNK`] bytes.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod cancel;
+mod caught;
 mod error;
 mod eta;
 mod hash;
@@ -39,6 +41,7 @@ pub mod wire;
 mod workers;
 
 pub use cancel::{CancelReason, CancelToken, Cancelled, OnCancel};
+pub use caught::{caught, is_caught};
 pub use error::JobError;
 pub use eta::EtaEstimator;
 pub use hash::{CHUNK, HashingWriter, copy_hashed, hex};

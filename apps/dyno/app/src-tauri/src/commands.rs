@@ -254,8 +254,13 @@ impl Commands {
 impl crate::actions::ActionPorts for Commands {
     fn navigate(&self, to: Navigate) -> Result<(), CommandError> {
         // The request waits in the shell until the main window takes it, so a window that is only now being made gets it too.
-        self.shell.navigate(to);
-        self.desk.show_main();
+        match to {
+            Navigate::Page(page) => {
+                self.shell.navigate(page);
+                self.desk.show_main();
+            }
+            Navigate::Settings(section) => self.desk.show_settings(section),
+        }
         Ok(())
     }
     fn refresh(&self) {
@@ -750,7 +755,7 @@ mod tests {
     fn a_widgets_button_opens_its_page_and_shows_the_window() {
         let d = desktop(FakeDesk::default(), |_| Some(Reply::Ok));
         d.commands.run_widget_action(&WidgetActionId::OpenPage(Page::Alarms)).unwrap();
-        assert!(matches!(d.stage.front.take()[..], [Push::Navigate(Navigate::Page(Page::Alarms))]));
+        assert!(matches!(d.stage.front.take()[..], [Push::Navigate(Page::Alarms)]));
         assert_eq!(d.desk.take(), ["show main"]);
     }
 

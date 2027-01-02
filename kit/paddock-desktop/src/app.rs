@@ -12,7 +12,7 @@ use crate::not_opened;
 use crate::system::{self, System};
 use crate::tray;
 use crate::updates::Published;
-use crate::windows::{self, Showing};
+use crate::windows::{self, By, Showing};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::button::{Button, Kind};
@@ -334,7 +334,7 @@ impl Program {
                         None if asked.is_nothing() => {}
                         None => {
                             not_opened::tell(&asked.not_opened, cx);
-                            open(asked, cx);
+                            windows::for_a_person(By::SecondStart, cx, |cx| open(asked, cx));
                         }
                     });
                 }
@@ -480,7 +480,7 @@ pub async fn open_urls(mut told: UnboundedReceiver<Vec<String>>, spec: Spec, ope
             .await;
         cx.update(|cx| {
             not_opened::tell(&asked.not_opened, cx);
-            open(asked, cx);
+            windows::for_a_person(By::Link, cx, |cx| open(asked, cx));
         });
     }
 }

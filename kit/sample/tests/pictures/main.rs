@@ -481,6 +481,7 @@ fn the_report_of_a_problem_looks_as_stored() -> Result<(), NotMeasured> {
                 secrets: 1,
                 home_paths: 214,
                 user_names: 12,
+                names: 31,
                 ..report::RedactionCounts::default()
             },
             notes: vec!["The agent's older log can't be read.".into()],
@@ -490,6 +491,10 @@ fn the_report_of_a_problem_looks_as_stored() -> Result<(), NotMeasured> {
         path: "/Users/ann/Desktop/sample-report-2026-12-31.zip".into(),
         bytes: 184_200,
         files: 5,
+        names: report::NameList::Written {
+            path: "/Users/ann/Library/Logs/sample/sample-names.txt".into(),
+            missing: 0,
+        },
     });
     let failed = report::SaveOutcome::Failed {
         message: "The disk is full. Free some space, or choose another folder.".into(),

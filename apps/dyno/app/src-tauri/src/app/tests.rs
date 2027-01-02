@@ -8,14 +8,14 @@ use crate::testrig::{FakeLogin, InProcess};
 use crate::tray_hint;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
-use dyno_core::widgets::popover_values::{Navigate, Page as To};
+use dyno_core::widgets::popover_values::Page as To;
 use gpui::test_support::{self, Page};
 use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, WindowOptions};
 use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::{self, FakeToaster};
 use paddock_desktop::test_support as kit;
 use paddock_desktop::tray::Memory;
-use paddock_desktop::windows::Ended;
+use paddock_desktop::windows::{By, Ended, Step};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
@@ -525,7 +525,7 @@ fn after_lost_news_the_jobs_are_asked_for(cx: &mut TestAppContext) {
 fn whoever_is_sent_to_a_page_gets_there(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let shell = stage.shell();
-    shell.navigate(Navigate::Page(To::Alarms));
+    shell.navigate(To::Alarms);
     stage.rests();
     assert!(stage.main().shows("page-alarms"));
     // The way was gone once: the next window begins at the first page.
@@ -533,7 +533,7 @@ fn whoever_is_sent_to_a_page_gets_there(cx: &mut TestAppContext) {
     assert!(stage.show().shows("page-dashboard"));
     // Without a window it waits for the next one.
     stage.main().vanish();
-    shell.navigate(Navigate::Page(To::Disk));
+    shell.navigate(To::Disk);
     stage.rests();
     assert!(stage.show().shows("page-disk-map"));
 }
@@ -829,10 +829,13 @@ fn a_window_opens_for_the_warning_of_a_shutdown(cx: &mut TestAppContext) {
     use dyno_core::power::timed::TimedEnd;
     let stage = Stage::new(cx);
     stage.main().vanish();
+    stage.cx.update(windows::steps);
     let shared = plans(&stage, IdleAction::ShutDown);
     stage.until("a window shows the warning", || {
         stage.cx.read(|cx| windows::get("main", cx).is_some()) && stage.main().shows("Dyno is about to shut down")
     });
+    let by = By::Warning;
+    assert_eq!(stage.cx.update(windows::steps), [Step::Asked(by), Step::Ahead(by)]);
     stage.until_later(Duration::from_millis(500), "the agent knows that it stands there", || {
         shared.power.countdown_is_shown()
     });

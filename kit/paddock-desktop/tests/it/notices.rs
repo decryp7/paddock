@@ -8,7 +8,7 @@ use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::notices::{
     self, Action, NewNotice, NoticeAction, NoticeScope, NoticeSeverity, Program, SharedOsSettings, SystemClock, Toaster,
 };
-use paddock_desktop::windows;
+use paddock_desktop::windows::{self, By, Step};
 use paddock_health::notify::centre::NoticeId;
 use paddock_health::notify::os::{ClockTime, FakeToaster, LocalTime, OsLevel, OsSettings, QuietHours, Slot, SystemLocalTime, Target};
 use std::cell::{Cell, RefCell};
@@ -316,8 +316,11 @@ fn a_click_on_a_notification_shows_its_message_or_does_what_the_button_says(cx: 
         assert!(app.system.click(NoticeId(notice), target));
         app.cx.run_until_parked();
     };
+    app.cx.update(windows::steps);
     click(1, Target::Toast);
     assert!(app.main().shows("It is done"));
+    let by = By::Notification;
+    assert_eq!(app.cx.update(windows::steps), [Step::Asked(by), Step::Ahead(by)]);
     // Also when its time in the window was over.
     app.go_away();
     app.post(message("copy", NoticeSeverity::Warning, "Copied, with a gap"));

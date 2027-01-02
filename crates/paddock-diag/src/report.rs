@@ -6,6 +6,7 @@
 //!    preview equals the zip (names, kinds, sizes). The zip is built in memory (bounded) and replaces the destination
 //!    atomically at the end: a cancel or a failure leaves no partial file.
 
+use crate::codes::{Seen, kept};
 use crate::error::{DiagError, Result, io};
 use crate::manifest::{
     AppInfo, FileKind, MANIFEST_KIND, MANIFEST_NAME, Manifest, ManifestFile, SCHEMA_VERSION,
@@ -19,7 +20,6 @@ use paddock_jobs::stamp::{Precision, rfc3339};
 use paddock_jobs::{CancelToken, Counter};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -95,6 +95,8 @@ pub struct Collected {
     files: Vec<ReportFile>,
     notes: Vec<String>,
     redactions: RedactionCounts,
+    /// What the codes in the files stand for. It stays on this computer.
+    names: Seen,
 }
 
 fn cut_to_char(bytes: &mut Vec<u8>, max: usize) -> bool {
@@ -143,12 +145,17 @@ impl Collected {
             files: Vec::new(),
             notes: Vec::new(),
             redactions: RedactionCounts::default(),
+            names: Seen::default(),
         };
+        // Here and not with the one who asks, so that no report goes without codes.
+        let (codes, about_codes) = kept::open(app, dirs);
+        let redactor = &redactor.with_codes(codes.clone());
+        out.notes.extend(about_codes.map(note));
         let mut total = 0usize;
         for section in sections {
             let id = section.id().to_string();
             // conformance: dropped-error — the panic hook logged the cause, and the note says that the section is missing
-            let Ok(output) = catch_unwind(AssertUnwindSafe(|| section.collect(&cx))) else {
+            let Ok(output) = paddock_jobs::caught(|| section.collect(&cx)) else {
                 out.notes
                     .push(note(format!("The {id} section failed and was left out.")));
                 continue;
@@ -183,6 +190,14 @@ impl Collected {
                 // The input is bounded before redaction: a section that hands over 100 MB costs a 4 MB pass, not a 100 MB one.
                 let (content, input_cut) = bound_content(file.content, limits.max_file_bytes);
                 let (mut data, counts) = redact_content(redactor, content);
+                // Whoever has the list can read every code. Asked of what is written, so no name and no place of a file gets around it.
+                if kept::is_in(&data) {
+                    out.notes.push(note(format!(
+                        "{} was left out: it holds the names behind the codes, which stay on this computer.",
+                        file.name
+                    )));
+                    continue;
+                }
                 let cut = cut_to_char(&mut data, limits.max_file_bytes) || input_cut;
                 if cut {
                     data.extend_from_slice(TRUNCATION_NOTE.as_bytes());
@@ -205,7 +220,13 @@ impl Collected {
                 });
             }
         }
+        out.names = codes.seen();
         out
+    }
+
+    /// What the codes in the files stand for.
+    pub(crate) fn names(&self) -> &Seen {
+        &self.names
     }
 
     /// The files collected so far (without description and manifest).
@@ -370,6 +391,9 @@ pub struct Saved {
     pub bytes: u64,
     /// How many files it holds (the manifest included).
     pub files: u32,
+    /// Where the names are that stand for the codes in it.
+    #[serde(default)]
+    pub names: kept::NameList,
 }
 
 /// The files of a report, ready to preview and to write.
@@ -450,6 +474,7 @@ impl Report {
             path: dest.display().to_string(),
             bytes: bytes.len() as u64,
             files: self.files.len() as u32,
+            names: kept::NameList::NotNeeded,
         })
     }
 }
