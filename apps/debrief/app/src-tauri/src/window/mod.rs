@@ -15,7 +15,8 @@ use crate::desk::Look;
 use crate::pages::{self, PAGES};
 use crate::window_manager;
 use gpui::{
-    App, AppContext, Context, Entity, ExternalPaths, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    App, AppContext, Context, Entity, ExternalPaths, Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled,
+    Task, Window,
 };
 use paddock_desktop::dock::{Area, Changed, Dock, Place, Start};
 use paddock_desktop::frame::Frame;
@@ -34,6 +35,17 @@ const FIRST: [(Area, &[&str]); 3] = [
     (Area::Bottom, &["events"]),
     (Area::Right, &["inspector"]),
 ];
+
+/// The tasks that listen as long as Debrief runs. They go with the program. GPUI would go on with a detached one: when a thread of Debrief still
+/// says something after the end, it would look for the program and panic.
+#[derive(Default)]
+struct Listening(Vec<Task<()>>);
+
+impl Global for Listening {}
+
+fn listens(task: Task<()>, cx: &mut App) {
+    cx.default_global::<Listening>().0.push(task);
+}
 
 /// One main window as it is drawn. The work that it shows is the [`crate::windows::WindowState`] with its label; that one stays when
 /// the window is only hidden.

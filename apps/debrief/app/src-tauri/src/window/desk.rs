@@ -59,12 +59,12 @@ pub fn start(app: Debrief, ordered: Ordered, cx: &mut App) -> Option<Showing> {
         let showing = does(order, cx);
         first = first.or(showing);
     }
-    cx.spawn(async move |cx| {
+    let task = cx.spawn(async move |cx| {
         while let Some(order) = orders.next().await {
             cx.update(|cx| does(order, cx));
         }
-    })
-    .detach();
+    });
+    super::listens(task, cx);
     first
 }
 

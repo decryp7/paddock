@@ -72,7 +72,7 @@ impl Page for Bus {
 /// From now on the menus and the icon follow.
 pub fn start(heard: Heard, cx: &mut App) {
     let Heard { mut calls, called } = heard;
-    cx.spawn(async move |cx| {
+    let task = cx.spawn(async move |cx| {
         while let Some(call) = calls.next().await {
             cx.update(|cx| match call {
                 Call::Look => {
@@ -85,8 +85,8 @@ pub fn start(heard: Heard, cx: &mut App) {
                 Call::Ask(label, names) => files::asks(label, names, cx),
             });
         }
-    })
-    .detach();
+    });
+    super::listens(task, cx);
 }
 
 #[cfg(test)]
@@ -123,5 +123,16 @@ mod tests {
             heard.calls.try_recv().unwrap(),
             Call::Ask("main".into(), vec!["a.log".into(), "b".into()])
         );
+    }
+
+    #[gpui::test]
+    fn what_a_thread_still_says_after_the_end_of_the_program_reaches_nobody(cx: &mut gpui::TestAppContext) {
+        let (bus, heard) = new();
+        let program = cx.new_app();
+        program.update(|cx| start(heard, cx));
+        program.run_until_parked();
+        drop(program);
+        bus.hears(To::Window("main"), OPEN_EVENT, Value::Null);
+        cx.run_until_parked();
     }
 }

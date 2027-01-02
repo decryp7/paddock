@@ -91,7 +91,7 @@ impl System for Wishes {
 pub fn start(wished: Wished, icon: tray::Make, cx: &mut App) {
     let Wished { mut told, icon_seen } = wished;
     let mut icon = Some(icon);
-    cx.spawn(async move |cx| {
+    let task = cx.spawn(async move |cx| {
         while let Some(wish) = told.next().await {
             cx.update(|cx| match wish {
                 Wish::Tray => {
@@ -103,8 +103,8 @@ pub fn start(wished: Wished, icon: tray::Make, cx: &mut App) {
                 Wish::End => windows::quit(cx),
             });
         }
-    })
-    .detach();
+    });
+    super::listens(task, cx);
 }
 
 /// The kit shows it in the window, or on the desktop when no window is in front.
