@@ -3,10 +3,10 @@
 
 use super::budget::{Timing, hang_limit};
 use super::gates::{Gate, Need, Planned};
-use super::progress::{Counter, Progress, with_cargo_json, without_json};
+use super::progress::{Progress, with_cargo_json, without_json};
 use super::skip::{NotHere, SkipReason};
 use super::stacks;
-use super::watchdog::{Observation, StepInfo, StepWatch, Stuck, WATCH_POLL, Watchdog, phase_line, stuck_how};
+use super::watchdog::{WATCH_POLL, phase_line};
 use crate::ci_tool::{ToolCall, tail};
 use crate::fan_out::held;
 use crate::log_text::or_warn;
@@ -44,13 +44,6 @@ pub struct Limits {
 pub enum Ending {
     /// It ended by itself, with any exit code.
     Exited,
-    /// The watchdog ended it as stuck.
-    Stuck {
-        /// The guard's name.
-        guard: String,
-        /// What the step said last: its log goes on with `run`'s own words about the end.
-        last_line: String,
-    },
     /// It reached the row cap (or the backstop beyond it).
     RowCap,
     /// The person stopped the push.
@@ -73,7 +66,6 @@ impl Ending {
     /// The guard that ended it, as the summary names it.
     pub fn guard(&self) -> Option<String> {
         match self {
-            Ending::Stuck { guard, .. } => Some(guard.clone()),
             Ending::RowCap => Some(ROW_CAP_GUARD.to_string()),
             Ending::Hung => Some(HANG_GUARD.to_string()),
             _ => None,
@@ -118,17 +110,9 @@ impl Done {
         self.ending.cut_short()
     }
 
-    /// The guard that ended the run ([`Ending::guard`]): the watchdog's name, or `row cap`.
+    /// The guard that ended the run ([`Ending::guard`]): `row cap` or `hang detector`.
     pub fn ended_by(&self) -> Option<String> {
         self.ending.guard()
-    }
-
-    /// What a step that the watchdog ended had said last.
-    fn last_line(&self) -> &str {
-        match &self.ending {
-            Ending::Stuck { last_line, .. } if !last_line.trim().is_empty() => last_line.trim(),
-            _ => "(none)",
-        }
     }
 
     /// The command never ran: its build folder stayed in use.
@@ -188,7 +172,7 @@ pub struct Row {
     pub next: String,
     /// A not-measured row a person named in the override: who. Logged; the push may go, but the row is still not proven.
     pub excused_by: Option<String>,
-    /// The guard that ended the step: the watchdog's name, or `row cap` (the summary names it).
+    /// The guard that ended the step: `row cap` or `hang detector` (the summary names it).
     pub ended_by: Option<String>,
     /// A failed step that ran nextest: the tests that ended failed, as nextest names them (binary and test).
     pub failed_tests: Vec<String>,
@@ -424,22 +408,6 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
                 first_word(&gate.id)
             ),
         ),
-        // The watchdog ended it: the step made no progress. Not measured, never a finding or a pass; the row names the step, the last
-        // output line and how long nothing moved.
-        Ok(done) if matches!(done.ending, Ending::Stuck { .. }) => Row::not_measured(
-            format!(
-                "stuck: {} was stopped by the watchdog ({}); last output line: {}{}",
-                gate.rerun(),
-                done.how,
-                done.last_line(),
-                done.log.as_ref().map_or(String::new(), |l| format!("; output so far in {l}"))
-            ),
-            format!(
-                "read the log, then re-run it alone: {} (a step the watchdog stops is hung or deadlocked, not a finding in your change); an agent reports it (ER-33)",
-                gate.rerun()
-            ),
-        )
-        .ended_by_guard(done.ended_by()),
         // `run --stall` ended it: nothing moved and nothing computed for the row's hang limit. Not measured, never a pass.
         Ok(done) if done.ending == Ending::Hung => Row::not_measured(
             format!(
@@ -980,8 +948,6 @@ pub struct RealExec {
     pub stop: Arc<AtomicBool>,
     /// The local sccache wrapper for the gates that compile (`None`: off, or CI; [`crate::local_sccache`]).
     pub wrapper: crate::local_sccache::Lazy,
-    /// What ends a step that has stopped making progress ([`super::watchdog`]); [`super::watchdog::Never`] leaves it to the row cap.
-    pub watchdog: Arc<dyn Watchdog>,
     /// What one started row may run ([`ROW_CAP`]); a test sets a short one.
     pub row_cap: Duration,
     /// How long another run may honestly hold a build folder: a row of its own to its end ([`ROW_CAP`]) and what it writes down then.
@@ -1440,14 +1406,6 @@ impl Exec for RealExec {
             or_warn(written, &format!("the build folder of {} is not written beside its log", gate.id));
         }
         let kept = Arc::new(LogFile::new(file));
-        let info = StepInfo {
-            id: &gate.id,
-            heavy: gate.heavy,
-            progress: gate.progress,
-            kind: gate.id.split(' ').next().unwrap_or(&gate.id),
-            ws: &gate.cwd,
-        };
-        let watch = self.watchdog.watch(&info);
         let root: Arc<Mutex<Option<paddock_proc::ProcessId>>> = Arc::default();
         // When the command started: what the row waited for room before is no part of its cap.
         let started: Arc<std::sync::OnceLock<Instant>> = Arc::default();
@@ -1469,33 +1427,28 @@ impl Exec for RealExec {
             opts: step_opts(gate),
             row: gate.heavy.then_some(gate.id.as_str()),
         };
-        let stuck: Mutex<Option<(Stuck, String)>> = Mutex::new(None);
+        let capped: Mutex<Option<Duration>> = Mutex::new(None);
         let done = AtomicBool::new(false);
-        let ran = std::thread::scope(|s| {
-            // Always watched: the row cap is enforced here (so the stacks are written before the tree is ended), and the
-            // watchdog, when there is one, judges the step.
-            let (log, root, done, stuck, progress) = (&log, &root, &done, &stuck, gate.progress);
-            let started = &started;
-            let watcher = s.spawn(move || self.watch_step(watch, log, root, done, stuck, started, progress));
+        let over = std::thread::scope(|s| {
+            // The row cap is enforced here and not by `run`, so that the stacks are written before the tree is ended.
+            let (log, root, done, capped, started) = (&log, &root, &done, &capped, &started);
+            let watcher = s.spawn(move || self.watch_row_cap(log, root, done, capped, started));
             let over = crate::run_step::run(&self.root, &self.env, &self.around, job, &self.stop);
             done.store(true, Ordering::SeqCst);
-            (over, watcher.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            if let Err(panic) = watcher.join() {
+                std::panic::resume_unwind(panic);
+            }
+            over
         });
-        let (over, watch) = ran;
         // The one place the step's end becomes the row's; every later decision reads `ending`.
         let (mut how, mut ending) = end_of(&over)?;
         let mut success = over.end.exit == 0;
-        // The watchdog or the row cap ended the tree: say so, whatever the OS reported (a signal), so the row is "not measured".
-        if let Some((s, last_line)) = stuck.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        // The row cap ended the tree: say so, whatever the OS reported (a signal), so the row is "not measured".
+        if let Some(ran) = capped.into_inner().unwrap_or_else(PoisonError::into_inner) {
             success = false;
-            if s.guard == ROW_CAP_GUARD {
-                // The row cap reads as a timeout (it is one), not as a stall.
-                how = format!("timed out after {} s of running ({ROW_CAP_GUARD})", s.quiet.as_secs());
-                ending = Ending::RowCap;
-            } else {
-                how = stuck_how(&s);
-                ending = Ending::Stuck { guard: s.guard, last_line };
-            }
+            // The row cap reads as a timeout (it is one), not as a stall.
+            how = format!("timed out after {} s of running ({ROW_CAP_GUARD})", ran.as_secs());
+            ending = Ending::RowCap;
         }
         // The wait for the build folder and for room was waiting for others, not run time.
         let timing = Timing {
@@ -1504,19 +1457,11 @@ impl Exec for RealExec {
         };
         // The step's phases with their durations (ER-27): on the console and beside the gate logs.
         drop(build_lock);
-        let note = watch.and_then(|mut w| w.finish(timing.ran, success));
         // A reader who finds the end missing must not look for it in the command (a full disk).
         let cut = kept
             .fault()
             .map(|why| format!("the log of this row ends early, the rest could not be written: {why}"));
-        let mut line = phase_line(
-            &gate.id,
-            Some(timing.queued),
-            timing.ran,
-            &how,
-            ending.guard().as_deref(),
-            note.as_deref(),
-        );
+        let mut line = phase_line(&gate.id, Some(timing.queued), timing.ran, &how, ending.guard().as_deref());
         if let Some(cut) = &cut {
             line = format!("{line}; {cut}");
         }
@@ -1544,15 +1489,6 @@ impl Exec for RealExec {
             ending,
         })
     }
-}
-
-/// The row cap's verdict: a row that has run for its whole cap, counted from its start, is ended. The one place the cap is decided, so a test reads it with plain durations.
-fn row_cap_verdict(active_for: Duration, cap: Duration) -> Option<Stuck> {
-    (active_for >= cap).then(|| Stuck {
-        guard: ROW_CAP_GUARD.into(),
-        reason: format!("the row ran its whole cap of {} s", cap.as_secs()),
-        quiet: active_for,
-    })
 }
 
 /// A held advisory lock on a build folder; dropping it (or the process ending) releases it.
@@ -1609,12 +1545,12 @@ impl RealExec {
 
     /// Writes down where the step's tree is (process list, stacks) and only then ends it, by identity through `paddock_proc`
     /// (rule 53); the capture is bounded ([`crate::run_step::STACK_CAPTURE_LIMIT`]) and its file named in the log (ER-27).
-    fn capture_then_kill(&self, root: paddock_proc::ProcessId, why: &Stuck, log: &Path) {
+    fn capture_then_kill(&self, root: paddock_proc::ProcessId, ran: Duration, log: &Path) {
         let name = log.file_stem().map_or("step".to_string(), |n| n.to_string_lossy().to_string());
         let c = stacks::capture(
             stacks::this_os(),
             &stacks::tree(root),
-            &format!("{}: {} (no progress for {} s)", why.guard, why.reason, why.quiet.as_secs()),
+            &format!("{ROW_CAP_GUARD}: the row ran its whole cap ({} s of running)", ran.as_secs()),
             &self.logs,
             &name,
             &self.env,
@@ -1624,20 +1560,16 @@ impl RealExec {
         paddock_proc::kill_tree(root);
     }
 
-    /// Shows a running step to its watch once per [`WATCH_POLL`] until it ends; a `Some` verdict ends the step's whole process tree
-    /// through `paddock_proc` (by identity, rule 53) and is left in `stuck`.
-    #[allow(clippy::too_many_arguments)]
-    fn watch_step(
+    /// Looks once per [`WATCH_POLL`], until the step ends, whether it has run for its whole row cap, counted from its start. Then it ends
+    /// the step's process tree through `paddock_proc` (by identity, rule 53) and leaves in `capped` how long it ran.
+    fn watch_row_cap(
         &self,
-        mut w: Option<Box<dyn StepWatch>>,
         log: &Path,
         root: &Mutex<Option<paddock_proc::ProcessId>>,
         done: &AtomicBool,
-        stuck: &Mutex<Option<(Stuck, String)>>,
+        capped: &Mutex<Option<Duration>>,
         started: &std::sync::OnceLock<Instant>,
-        progress: Progress,
-    ) -> Option<Box<dyn StepWatch>> {
-        let mut counter = Counter::new(progress);
+    ) {
         let mut last_check = Instant::now();
         while !done.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(100));
@@ -1647,47 +1579,20 @@ impl RealExec {
             }
             last_check = Instant::now();
             let Some(id) = *held(root) else { continue };
-            counter.read_new(log);
-            // conformance: dropped-error — a line not known is no news of the step, as a length not known is below
-            let tail = crate::ci_tool::read_tail(log, 4096).unwrap_or_default();
-            let last_line = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
-            let now = Instant::now();
-            let active_for = started.get().map_or(Duration::ZERO, |from| now.saturating_duration_since(*from));
-            // conformance: dropped-error — a length not known is no news of the step: its processor time still counts, and one that is ended is not measured
-            let log_len = std::fs::metadata(log).map_or(0, |m| m.len());
-            let verdict = if let Some(over) = row_cap_verdict(active_for, self.row_cap) {
-                Some(over)
-            } else {
-                w.as_mut().and_then(|w| {
-                    w.check(&Observation {
-                        now,
-                        active_for,
-                        log_len,
-                        last_line: &last_line,
-                        progress: counter.events(),
-                        units: counter.units().0,
-                        compiled: counter.units().1,
-                        last_event: counter.last_event(),
-                        waiting_on: counter.waiting_on(),
-                        cpu: paddock_proc::tree_cpu_time(id),
-                        root: id,
-                    })
-                })
-            };
-            if let Some(s) = verdict {
-                eprintln!(
-                    "pre-push: {} ends the step: {} (after {} s; last output line: {})",
-                    s.guard,
-                    s.reason,
-                    s.quiet.as_secs(),
-                    last_line
-                );
-                self.capture_then_kill(id, &s, log);
-                *held(stuck) = Some((s, last_line));
-                return w;
+            let ran = started.get().map_or(Duration::ZERO, Instant::elapsed);
+            if ran < self.row_cap {
+                continue;
             }
+            let tail = crate::ci_tool::read_tail(log, 4096).unwrap_or_else(|e| format!("not known, its log can't be read: {e}"));
+            eprintln!(
+                "pre-push: {ROW_CAP_GUARD} ends the step after {} s of running; last output line: {}",
+                ran.as_secs(),
+                tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("(none)")
+            );
+            self.capture_then_kill(id, ran, log);
+            *held(capped) = Some(ran);
+            return;
         }
-        w
     }
 }
 
@@ -1858,7 +1763,6 @@ mod tests {
                 logs: dir.join("logs"),
                 stop: Arc::new(AtomicBool::new(false)),
                 wrapper: crate::local_sccache::Lazy::off(),
-                watchdog: Arc::new(crate::pre_push::watchdog::Never),
                 row_cap: ROW_CAP,
                 folder_limit: ROW_CAP + CAP_GRACE,
                 state: dir.join("state"),
@@ -2907,165 +2811,6 @@ mod tests {
             }
         }
 
-        /// A watchdog for the tests: watches every step and ends it at its `after`-th look; records what it was shown.
-        struct Fires {
-            after: u32,
-            seen: Arc<Mutex<Vec<(u64, String, bool)>>>,
-        }
-
-        struct FiresWatch {
-            n: u32,
-            after: u32,
-            seen: Arc<Mutex<Vec<(u64, String, bool)>>>,
-        }
-
-        impl Watchdog for Fires {
-            fn name(&self) -> &str {
-                "fake"
-            }
-            fn watch(&self, _step: &StepInfo<'_>) -> Option<Box<dyn StepWatch>> {
-                Some(Box::new(FiresWatch {
-                    n: 0,
-                    after: self.after,
-                    seen: Arc::clone(&self.seen),
-                }))
-            }
-        }
-
-        impl StepWatch for FiresWatch {
-            fn check(&mut self, o: &Observation<'_>) -> Option<Stuck> {
-                self.seen
-                    .lock()
-                    .unwrap()
-                    .push((o.log_len, o.last_line.to_string(), o.cpu.is_some()));
-                self.n += 1;
-                (self.n >= self.after).then(|| Stuck {
-                    guard: "fake".into(),
-                    reason: "the stand-in went quiet".into(),
-                    quiet: Duration::from_secs(300),
-                })
-            }
-        }
-
-        /// The positive control of the watchdog plumbing (ER-33): a step its watch ends is stopped long before it would have ended,
-        /// and its row is "not measured: stuck", never a pass, with the step, the last output line and the guard named.
-        #[test]
-        fn a_step_the_watchdog_ends_is_not_measured_stuck_and_the_guard_is_named() {
-            let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path());
-            let seen = Arc::new(Mutex::new(Vec::new()));
-            ex.watchdog = Arc::new(Fires {
-                after: 2,
-                seen: Arc::clone(&seen),
-            });
-            let g = quiet_step(d.path(), 60);
-            // No assertion on elapsed wall time (ER-12: a busy machine never fails a test): the step is a 60 s sleep that would pass, so
-            // a row that is "not measured: stuck" with the guard named is the proof that the watchdog stopped it, not the step's end.
-            let r = decide(&g, &ex, &test_subject());
-            assert_eq!(
-                r.kind(),
-                Kind::NotMeasured,
-                "the step was stopped by the watchdog, not waited for to a pass: {r:?}"
-            );
-            let why = r.reason();
-            assert!(why.starts_with("stuck:") && why.contains("last output line: compiling x"), "{why}");
-            assert!(why.contains("stuck (fake)") && why.contains("no progress for 300 s"), "{why}");
-            assert_eq!(r.ended_by.as_deref(), Some("fake"));
-            let seen = seen.lock().unwrap();
-            assert!(
-                seen.len() >= 2 && seen.iter().all(|(len, line, cpu)| *len > 0 && line == "compiling x" && *cpu),
-                "{seen:?}"
-            );
-            let phases = std::fs::read_to_string(d.path().join("logs/phases.log")).unwrap();
-            assert!(phases.contains("ended by guard: fake"), "{phases}");
-        }
-
-        /// The same step with a watch that never fires, and with no watchdog, runs to its end and passes: the guard ends nothing by
-        /// itself, only what its watch says.
-        #[test]
-        fn a_step_whose_watch_stays_silent_runs_to_its_end_and_passes() {
-            let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path());
-            let g = quiet_step(d.path(), 2);
-            let r = decide(&g, &ex, &test_subject());
-            assert_eq!((r.kind(), r.ended_by.clone()), (Kind::Passed, None), "{r:?}");
-            ex.watchdog = Arc::new(Fires {
-                after: u32::MAX,
-                seen: Arc::default(),
-            });
-            let r = decide(&g, &ex, &test_subject());
-            assert_eq!((r.kind(), r.ended_by.clone()), (Kind::Passed, None), "{r:?}");
-        }
-
-        /// A stand-in step printing `lines` (each one output line), then sleeping `sleep` seconds, read as cargo's JSON progress.
-        fn json_step(dir: &Path, lines: &[&str], sleep: u64) -> Gate {
-            let mut step = paddock_testkit::StandIn::new(dir, "json-step");
-            for l in lines {
-                step = step.stdout(l);
-            }
-            let step = step.sleeps(Duration::from_secs(sleep)).install().unwrap();
-            Gate {
-                program: step.program().to_string_lossy().to_string(),
-                args: Vec::new(),
-                heavy: false,
-                progress: crate::pre_push::progress::Progress::CargoJson,
-                ..gate("tests json", "")
-            }
-        }
-
-        const UNIT_LINE: &str = r#"{"reason":"compiler-artifact","package_id":"x 0.1.0","fresh":false}"#;
-
-        fn stall_dog(mode: crate::pre_push::stall::Mode, gap: u64, history: Option<&Path>) -> Arc<dyn Watchdog> {
-            Arc::new(crate::pre_push::stall::StallWatchdog::new(
-                mode,
-                Duration::from_secs(gap),
-                history.map(|p| Arc::new(crate::pre_push::history::History::new(p))),
-            ))
-        }
-
-        /// The positive control of the progress watchdog (ER-33, ER-41): a step that finished one unit and then shows nothing is
-        /// stopped as stuck (enforcing), its stacks written, long before the step would have ended; the same step in report-only
-        /// mode is left running and passes, with "would have stopped" in its phase line.
-        #[test]
-        fn a_step_that_shows_no_progress_for_the_gap_is_stuck_when_enforced_and_only_reported_otherwise() {
-            use crate::pre_push::stall::Mode;
-            let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path());
-            ex.watchdog = stall_dog(Mode::Enforce, 3, None);
-            let g = json_step(d.path(), &[UNIT_LINE], 60);
-            // No wall-time assertion (ER-12): the 60 s step would pass, so "not measured: stuck" is the proof it was stopped.
-            let r = decide(&g, &ex, &test_subject());
-            assert_eq!(r.kind(), Kind::NotMeasured, "stopped, not waited for to a pass: {r:?}");
-            assert!(
-                r.reason().starts_with("stuck:") && r.reason().contains("progress watchdog"),
-                "{}",
-                r.reason()
-            );
-            assert!(r.ended_by.as_deref().is_some_and(|g| g.starts_with("progress watchdog")));
-            // the report-only control: the same silence, a step that ends by itself after 8 s
-            let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path());
-            ex.watchdog = stall_dog(Mode::ReportOnly, 3, None);
-            let g = json_step(d.path(), &[UNIT_LINE], 8);
-            let r = decide(&g, &ex, &test_subject());
-            assert_eq!(r.kind(), Kind::Passed, "report-only never ends a step: {r:?}");
-            let phases = std::fs::read_to_string(d.path().join("logs/phases.log")).unwrap();
-            assert!(phases.contains("watchdog: would have stopped"), "{phases}");
-        }
-
-        /// Cargo waiting for another cargo's file lock is a wait state, not a stall: the same silence that is stuck above is not
-        /// stuck when the step's last line says it waits for a lock.
-        #[test]
-        fn a_step_waiting_for_a_file_lock_is_not_stuck() {
-            use crate::pre_push::stall::Mode;
-            let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path());
-            ex.watchdog = stall_dog(Mode::Enforce, 3, None);
-            let g = json_step(d.path(), &[UNIT_LINE, "    Blocking waiting for file lock on build directory"], 8);
-            let r = decide(&g, &ex, &test_subject());
-            assert_eq!((r.kind(), r.ended_by.clone()), (Kind::Passed, None), "{r:?}");
-        }
-
         /// ER-33: a `./dev` child (`gen check`) that exits 6 says it did not look (a generator NOT MEASURED), which is not a finding in
         /// the change. The row reads not measured with the child's reason, never failed. Controls: exit 1 is still a failure, and a row
         /// that is not a `./dev` child keeps exit 6 as a failure (no such contract for other programs).
@@ -3095,29 +2840,6 @@ mod tests {
                 decide(&child(6, false), &ex, &test_subject()).kind(),
                 Kind::Failed,
                 "another program's 6 is not the contract"
-            );
-        }
-
-        /// A finished step is written to the history, cold or warm by its build folder.
-        #[test]
-        fn a_finished_step_is_recorded_in_the_history_cold_or_warm() {
-            use crate::pre_push::stall::Mode;
-            let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path());
-            let h = d.path().join("step-history.jsonl");
-            ex.watchdog = stall_dog(Mode::ReportOnly, 900, Some(&h));
-            // a step shorter than one look (a second) is never watched and so leaves no record: this one lasts two
-            let mut g = json_step(d.path(), &[UNIT_LINE, "error: the lint"], 2);
-            g.id = "clippy crates".into();
-            g.cwd = String::new();
-            g.build_dir = Some("nothing-built-here".into());
-            let r = decide(&g, &ex, &test_subject());
-            assert_eq!(r.kind(), Kind::Passed, "the stand-in exits 0: {r:?}");
-            let recs = crate::pre_push::history::History::new(&h).records();
-            assert_eq!(recs.len(), 1, "{recs:?}");
-            assert_eq!(
-                (recs[0].kind.as_str(), recs[0].cold, recs[0].ok, recs[0].events),
-                ("clippy", true, true, 1)
             );
         }
 
@@ -3193,16 +2915,11 @@ mod tests {
         }
 
         /// Review P2-1: every decision about an ending reads the type. A cut-short ending is exactly one that is not the run's own (the
-        /// guards, the cap, the person, the output cap); the guard named is the watchdog's or the row cap.
+        /// guards, the cap, the person, the output cap); the guard named is the row cap or the hang detector.
         #[test]
         fn the_ending_type_answers_cut_short_and_guard_for_every_ending() {
-            let stuck = Ending::Stuck {
-                guard: "fake".into(),
-                last_line: String::new(),
-            };
             let all = [
                 (Ending::Exited, false, None),
-                (stuck, true, Some("fake")),
                 (Ending::RowCap, true, Some("row cap")),
                 (Ending::Cancelled, true, None),
                 (Ending::FolderInUse, false, None),

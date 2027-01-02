@@ -12,10 +12,10 @@ pub struct Timing {
     pub ran: f64,
 }
 
-/// The longest quiet gap of a passed step, in seconds, per long row kind: the `max_gap_secs` of `step-history.jsonl` over every passed
-/// step on record (this Mac, 2026-11-14 to 2026-11-27: clippy 844 steps, clippy-windows 352, conformance-tests 592, member-audits 201,
-/// tests 123). It is the longest time between two progress events, so an upper bound of the time with no output and no CPU that
-/// `run --stall` counts. The limit of each kind is [`HANG_LIMITS`].
+/// The longest quiet gap of a passed step, in seconds, per long row kind, over every passed step on record (one Mac, 2026-11-14 to
+/// 2026-11-27: clippy 844 steps, clippy-windows 352, conformance-tests 592, member-audits 201, tests 123). It is the longest time
+/// between two progress events, so an upper bound of the time with no output and no CPU that `run --stall` counts. Measured in November
+/// from a file that is gone since 2156; the numbers stay until somebody measures again. The limit of each kind is [`HANG_LIMITS`].
 pub const HANG_MEASURED_GAP_SECS: [(&str, f64); 5] = [
     ("clippy", 230.1),
     ("clippy-windows", 291.0),

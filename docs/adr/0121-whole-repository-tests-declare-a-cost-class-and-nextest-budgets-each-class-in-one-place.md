@@ -174,7 +174,7 @@ and Chromium's are: a detector of hangs, not a limit on performance.
   (base/test/test_timeouts.h, read 2026-11-24).
 - **Hang by progress**: neither runner judges CPU. nextest has a wall-clock `slow-timeout` per test and runs a test through a wrapper
   program when asked (`[scripts.wrapper]`, experimental, nextest 0.9.98 and later; the CI pin is 0.9.149). Paddock's push gates already
-  judge a step by progress (rule 89's watchdog, src/pre_push/stall.rs), and `paddock_proc` reads a process tree's CPU time on all three OS.
+  judge a step by progress (rule 89's watchdog, src/pre_push/stall.rs; gone since 2 January 2027, roadmap 2156: the hang detector of `run` ends a silent step), and `paddock_proc` reads a process tree's CPU time on all three OS.
 
 ### Decision
 

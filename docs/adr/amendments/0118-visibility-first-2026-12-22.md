@@ -173,7 +173,7 @@ run, whose end freed the slot. It ends with the blocks of the landing sorted by 
 | 9. How it ended and by whom, growth, run id in app logs | 4 | – |
 | 10. The other steps | 12 | the unwrapped-step check of 0118 section 6, id by `./dev check new-id --reserve` |
 | 11. The judge: reports in the trial runs, ends when it lands | 8 | a slow healthy program under load: 0 ended |
-| 12. Delete `pre_push/stall.rs` and `history.rs` | 4 | – |
+| 12. Delete `pre_push/stall.rs` and `history.rs` (done with roadmap 2156, 2 January 2027) | 4 | – |
 | 13. The test watcher (836): **not built** (decision 1744 of 25 December 2026) | 18, not spent | none; nextest's 15 minutes stand (C114) |
 | 14. C201 reads product code (built with roadmap 1807: the tool and six crates; the others with 1731) | 8 | C201 |
 
