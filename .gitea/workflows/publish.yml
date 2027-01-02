@@ -61,8 +61,8 @@ jobs:
         working-directory: crates
         run: |
           cargo fmt --all --check
-          cargo clippy --workspace --all-targets --all-features -- -D warnings
-          cargo nextest run --workspace --all-features --profile ci
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+          cargo nextest run --locked --workspace --all-features --profile ci
           cargo deny check
 
       # What the tag publishes. The first command stops when a crate changed and kept its version, or when the registry gives no answer.
