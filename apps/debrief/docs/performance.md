@@ -89,7 +89,7 @@ some fields; "n/s" means the source does not state them.
 | Function diff | 280.0 ms | 1500 ms | 5.4 |
 | Findings with a baseline | 356.1 ms | 2000 ms | 5.6 |
 
-The step costs the daily run about 14 s: 7.5 s to build, because the memory budget before it has built most of it, and 1.4 s for the test.
+The step costs the daily run about 14 s: 7.5 s to build, because the memory budget before it has built most of it, 1.4 s for the test, and the rest is the pause before a heavy step.
 
 ### 2027-01-01, timeline: 50 lanes of 1,000 bars in one GPUI frame (branch `feat/debrief-first`, roadmap 1115 and 2072)
 
