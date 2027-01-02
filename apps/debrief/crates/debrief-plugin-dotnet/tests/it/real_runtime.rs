@@ -6,23 +6,20 @@
 //! - ETW (Windows, elevated): `#[ignore]`d; run once from an elevated prompt with
 //!   `DEBRIEF_ETW_TESTS=1 cargo test -p debrief-plugin-dotnet --test it real_runtime:: -- --ignored --nocapture`.
 
+use crate::sdk;
 use debrief_plugin_dotnet::{Limits, Preset};
 use debrief_profile::{Capture, CaptureImporter, MetricId, Profile};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
 
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a test starts the SDK or the fixture directly (no console window concerns)"
-)]
-fn dotnet() -> Option<PathBuf> {
+/// The installed SDK, or `None`. Each question is a call of its own folder, `own` (`sdk::call`).
+fn dotnet(own: &Path) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("DEBRIEF_DOTNET") {
         return Some(PathBuf::from(p));
     }
-    let probe = |p: &Path| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success());
+    let probe = |p: &Path| sdk::call(p, own).arg("--version").output().is_ok_and(|o| o.status.success());
     if probe(Path::new("dotnet")) {
         return Some(PathBuf::from("dotnet"));
     }
@@ -33,62 +30,29 @@ fn dotnet() -> Option<PathBuf> {
     probe(&p).then_some(p)
 }
 
-fn out_dir() -> PathBuf {
-    let base = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
-    base.join("dotnet-fixtures")
-}
-
-/// Builds the fixture for `tfm` (and `x86` when asked); `None` (with a message) when it cannot be built.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a test starts the SDK or the fixture directly (no console window concerns)"
-)]
-fn fixture(tfm: &str, x86: bool) -> Option<PathBuf> {
-    static BUILDS: OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<PathBuf>>>> = OnceLock::new();
-    let key = format!("{tfm}-{}", if x86 { "x86" } else { "x64" });
-    let map = BUILDS.get_or_init(Default::default);
-    let mut map = map.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(v) = map.get(&key) {
-        return v.clone();
+/// Builds the fixture for `tfm` (and `x86` when asked) in `own`, an empty folder of the test; `None`, recorded as not measured, when it
+/// can't be built.
+fn fixture(own: &Path, tfm: &str, x86: bool) -> Option<PathBuf> {
+    let missing = |reason: &str, next: &str| paddock_testkit::not_measured::record(env!("CARGO_PKG_NAME"), reason, next);
+    let Some(dotnet) = dotnet(own) else {
+        missing("no dotnet was found", "install the .NET SDK or set DEBRIEF_DOTNET");
+        return None;
+    };
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/Busy");
+    let o = sdk::build(&dotnet, own, &project, tfm, x86)
+        .and_then(|mut build| build.output())
+        .expect("start the SDK that was just found");
+    if !o.status.success() {
+        eprintln!("{tfm}:\n{}", String::from_utf8_lossy(&o.stdout));
+        missing(
+            "the program for this test did not build with the installed .NET SDK",
+            "read the build's output above: an SDK of another version than the target needs a package, and the test fetches none",
+        );
+        return None;
     }
-    let built = (|| {
-        let dotnet = dotnet().or_else(|| {
-            paddock_testkit::not_measured::record(
-                env!("CARGO_PKG_NAME"),
-                "no dotnet was found",
-                "install the .NET SDK or set DEBRIEF_DOTNET",
-            );
-            None
-        })?;
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/Busy");
-        let out = out_dir().join(&key);
-        let mut cmd = Command::new(&dotnet);
-        cmd.current_dir(&src)
-            .args(["build", "-c", "Release", "-f", tfm, "-o"])
-            .arg(&out)
-            .arg(format!(
-                "-p:BaseIntermediateOutputPath={}{}",
-                out_dir().join(format!("obj-{key}")).display(),
-                std::path::MAIN_SEPARATOR
-            ));
-        if x86 {
-            cmd.arg("-p:PlatformTarget=x86");
-        }
-        let o = cmd.output().ok()?;
-        if !o.status.success() {
-            eprintln!(
-                "skipped: the {key} fixture did not build (for net462 the Microsoft.NETFramework.ReferenceAssemblies package must restore):\n{}",
-                String::from_utf8_lossy(&o.stdout)
-            );
-            return None;
-        }
-        let exe = out.join(if tfm == "net462" || cfg!(windows) { "Busy.exe" } else { "Busy" });
-        exe.exists().then_some(exe)
-    })();
-    map.insert(key, built.clone());
-    built
+    let exe = sdk::out(own).join(if tfm == "net462" || cfg!(windows) { "Busy.exe" } else { "Busy" });
+    assert!(exe.is_file(), "the build ended well without {}", exe.display());
+    Some(exe)
 }
 
 /// The running fixture; killed when dropped.
@@ -105,10 +69,13 @@ impl Drop for Target {
     clippy::disallowed_methods,
     reason = "a test starts the SDK or the fixture directly (no console window concerns)"
 )]
-fn run(exe: &Path) -> Target {
+fn run(own: &Path, exe: &Path) -> Target {
     let mut cmd = Command::new(exe);
     // A framework-dependent fixture finds the runtime of a per-user install (`~/.dotnet`) only through DOTNET_ROOT.
-    if let Some(root) = dotnet().and_then(|d| d.parent().map(Path::to_path_buf)).filter(|r| r.is_absolute()) {
+    if let Some(root) = dotnet(own)
+        .and_then(|d| d.parent().map(Path::to_path_buf))
+        .filter(|r| r.is_absolute())
+    {
         cmd.env("DOTNET_ROOT", root);
     }
     let mut child = cmd
@@ -166,9 +133,11 @@ fn record_eventpipe(pid: u32, preset: Preset, out: &Path, secs: u64) -> debrief_
 #[test]
 fn eventpipe_cpu_allocations_and_heap_of_a_net10_process() {
     paddock_testkit::only_on_ci!("builds and runs a program with the installed .NET SDK");
-    let Some(exe) = fixture("net10.0", false) else { return };
     let dir = tempfile::tempdir().unwrap();
-    let target = run(&exe);
+    let Some(exe) = fixture(dir.path(), "net10.0", false) else {
+        return;
+    };
+    let target = run(dir.path(), &exe);
 
     let info = debrief_plugin_dotnet::eventpipe::process_info(target.1, Duration::from_secs(5)).expect("ProcessInfo");
     assert_eq!(info.pid, u64::from(target.1));
@@ -233,13 +202,16 @@ fn etw_framework_and_core_targets_elevated() {
     let dir = tempfile::tempdir().unwrap();
     let mut targets = Vec::new();
     for (tfm, x86) in [("net462", false), ("net462", true), ("net10.0", false)] {
-        if let Some(exe) = fixture(tfm, x86) {
-            targets.push((format!("{tfm}-{}", if x86 { "x86" } else { "x64" }), exe));
+        let label = format!("{tfm}-{}", if x86 { "x86" } else { "x64" });
+        let own = dir.path().join(format!("build-{label}"));
+        std::fs::create_dir(&own).unwrap();
+        if let Some(exe) = fixture(&own, tfm, x86) {
+            targets.push((label, exe));
         }
     }
     assert!(!targets.is_empty(), "no fixture could be built");
     for (label, exe) in targets {
-        let target = run(&exe);
+        let target = run(dir.path(), &exe);
         let info = debrief_plugin_dotnet::process::info(target.1).expect("the fixture is a .NET process");
         eprintln!("{label}: {info:?}");
         assert_eq!(info.arch.as_deref(), Some(if label.ends_with("x86") { "x86" } else { "x64" }));
