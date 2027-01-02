@@ -94,7 +94,7 @@ env:
       ../../dev ci step --name "$1" --kind test $LOOK -- cargo nextest run --locked -p debrief-exact --profile ci --retries 0 --no-fail-fast --success-output immediate $BUILD $OPTIONS -E "$2"
     }
     if [ "$ONLY" != all ]; then
-      found=$(cargo nextest list --color never --locked -p debrief-exact --profile ci $BUILD -T oneline -E "test(/::$ONLY::/)" | tr -d '\r' | sed -nE 's/.*[^a-z0-9_:]([a-z0-9_:]+)$/\1/p' | sort | tr '\n' ' ')
+      found=$(cargo nextest list --color never --locked -p debrief-exact --profile ci $BUILD -T oneline -E "test(/::$ONLY::/)" | tr -d '\r' | sed -nE 's/.*[^a-z0-9_:]([a-z0-9_:]+)$/\1/p' | sort | paste -sd ' ' -)
       [ "$found" = "$MEANT" ] || { echo "::error::NOT MEASURED: the filter should find exactly these tests: $MEANT; it finds: $found. No .NET was started"; exit 6; }
       echo "exactly these tests: $found"
     fi
@@ -243,7 +243,7 @@ jobs:
           BUILD: ''
           OPTIONS: --no-tests=pass
           ATTEMPT: 1
-          MEANT: 'calls::small_methods::build_and_check_on_modern_dotnet '
+          MEANT: calls::small_methods::build_and_check_on_modern_dotnet
         run: |
           # no launcher: each build and test inside COUNT (at the top of this file) goes through `./dev ci step` itself
           bash -c "$COUNT"
@@ -359,7 +359,7 @@ jobs:
           BUILD: --release
           OPTIONS: --no-tests=fail
           ATTEMPT: ${{ github.run_attempt }}
-          MEANT: 'calls::small_methods::build_and_check_on_framework_with_32_bits calls::small_methods::build_and_check_on_framework_with_64_bits calls::small_methods::build_and_check_on_modern_dotnet '
+          MEANT: calls::small_methods::build_and_check_on_framework_with_32_bits calls::small_methods::build_and_check_on_framework_with_64_bits calls::small_methods::build_and_check_on_modern_dotnet
         run: |
           # no launcher: each build and test inside COUNT (at the top of this file) goes through `./dev ci step` itself
           bash -c "$COUNT"
