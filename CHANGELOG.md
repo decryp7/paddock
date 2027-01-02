@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### CI makes the page that installed copies of an app read (roadmap 2136)
+
+- Before the first tag of an app, the workflow `tag` makes the release `paddock-<app>-latest` when it isn't there. A person had to do that by hand. One that is there is never changed. When the
+  release bot can't make it, or nobody knows whether it is there, no tag is made, and the message names the next step. Nothing is made before an app asks for its tag.
+
 ### The push check searches the finished files for secrets too (roadmap 2170)
 
 - The row `secrets` of a push and of `./dev land` searched only the commits, and CI the finished files as well. A made-up key whose head and end came with two
@@ -62,6 +67,15 @@ Conventional Commits; one semver tag for the whole repo.
   more than 30 minutes old, only the program's own start counts.
 - On macOS a folder that gets an older change time also gets that birth time. So a test that makes its outermost folder look old can no longer delete in it: make what lies in it look old.
 
+### A red night of an app holds only that app's landings (roadmap 2160)
+
+- A red job of an app in the nightly holds the landing of a branch that changes a file under `apps/<app>/` (texts aside), until its fix is recorded with `./dev ci nightly-ack` or a later night is
+  green. Before, it held none. The foundation's red jobs hold every landing, as before. What main changed since the branch left it is not the branch's change. `./dev land`, `./dev ci landing-held` and
+  the push to main ask the same function, and `./dev next` asks it for each cleared branch.
+- A job of an app that was cancelled counts as that app's. Before, it held everybody. Where only cancelled jobs would hold a branch, there is nothing to repair: the night isn't known, and a reason
+  recorded with `./dev ci nightly-ack --unmeasured "<why>" --run <id>` lets the landing go.
+- When an app is red and it is not known what the branch changes, the landing is not allowed, and the message says why.
+
 ### The plan is red for a project that nobody tests (roadmap 2076)
 
 - `./dev plan --ci` stops when a `[[project]]` of `docs/repo-graph.toml` has no CI job and doesn't say why (`no_job = "..."`), and when an app's contract gives CI nothing to run and
@@ -96,10 +110,23 @@ Conventional Commits; one semver tag for the whole repo.
   It counts for no push and no landing.
 - The arguments stand in one place, `clippy_forms`; the push check and the new command `./dev ci clippy-args` read them there.
 
+### Landings don't wait for real Windows any more (roadmap 2144)
+
+- A landing, a trial and a run by hand without `os_full` have no Windows jobs. Linux reads the code for Windows instead (below). The nightly, a release, a tag and an app's own gates keep every
+  system, and a tag refuses a run without Windows.
+- The nightly gives way to nobody. Before, it tested nothing when a landing was running. Every other schedule still gives way.
+- After each landing `windows-main.yml` tests on real Windows what changed on main since Windows was last green. One run goes at a time, and the newest landing waits for it. A red one holds no
+  landing; `./dev next` shows it, and its page names the landings that it can come from.
+- Gone: the job `dev-tool-prebuild`, the store `paddock-build-ci` (`PADDOCK_DEV_CI_PACKAGES`, `dev-tool-publish.sh --ci-tier`) and rule 104.
+
 ### CI checks our Windows code on Linux too (roadmap 2062)
 
 - `./dev ci windows-files <folder>...` gives a job on CI's Linux machine Microsoft's SDK and C library, so that `cargo xwin clippy` runs there. They lie once on the machine, in a folder named after
   their versions. The first job that needs a version fetches it; a stopped or half fetch is never used, and without files the step is red. They never go into an image, an artifact or a store.
+- The look for dropped errors comes after Clippy and takes its folder, so the crates of others are built once and not twice. In the nightly, a release and a tag Windows reads this code, and Linux
+  only for an app without a Windows job.
+- `./dev ci run <app> hostRustChecks --windows` checks each program of an app alone for Windows, from the one list of its contract; an app's Linux job runs it after Clippy. In run 14340 Clippy was
+  green, and `dyno-platform` alone did not compile for Windows.
 
 ### A full run by day can leave tests out on one system, and says which (roadmap 2074)
 

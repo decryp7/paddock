@@ -1,13 +1,6 @@
-# The two open places (decision 829 of 2026-12-20; why, and what closes each, is OPEN in write_jobs.rs).
+# The open place (decision 829 of 2026-12-20; why, and what closes it, is OPEN in write_jobs.rs).
 # `holds`: what each can publish or write with, names only. The places and these lines never grow.
-holds ci.yml dev-tool-prebuild: DEV_TOOL_CI_PUBLISH_TOKEN
 holds publish.yml publish: DOCKER_PASSWORD
 holds publish.yml publish: releases write
 # Their problems. A new or changed line is added here.
-ci.yml dev-tool-prebuild: ./.gitea/actions/git-private > foreign code beside the credential: call ACTION_PATH/git-private.cmd
-ci.yml dev-tool-prebuild: ./.gitea/actions/job-tmpdir > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/job-tmpdir.sh $MODE
-ci.yml dev-tool-prebuild: foreign code beside the credential: ./dev --print-binary
-ci.yml dev-tool-prebuild: foreign code beside the credential: ./dev ci role
-ci.yml dev-tool-prebuild: foreign code beside the credential: bash dev ci build-jobs 1
-ci.yml dev-tool-prebuild: foreign code beside the credential: trap rm -f "$blog" "$elog EXIT
 publish.yml publish: foreign code beside the credential: ./dev --print-binary

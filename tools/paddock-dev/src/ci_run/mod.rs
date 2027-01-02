@@ -68,6 +68,10 @@ pub struct RunArgs {
     /// As in `ci step`: the system refuses the lines what the rights of a file forbid, also where the job is root on Linux.
     #[arg(long)]
     pub obey_file_rights: bool,
+    /// Read what Windows builds, from another system: each line of the phase has to be a `cargo check` and runs as `cargo xwin check` for
+    /// Windows. In a job of CI `./dev ci windows-files` comes first.
+    #[arg(long)]
+    pub windows: bool,
     /// The repository root (default: the folder with a `.git` above the current one).
     #[arg(long)]
     pub root: Option<PathBuf>,
@@ -143,6 +147,21 @@ pub fn expand(lines: &[String]) -> Result<Vec<Line>, String> {
         });
     }
     Ok(out)
+}
+
+/// The lines of a phase as `--windows` runs them. `Err` for a line that is no `cargo check`: it would read this system's code, not Windows'.
+fn for_windows(lines: Vec<Line>) -> Result<Vec<Line>, String> {
+    let each = |line| match line {
+        Line::Cmd { text, cwd } => match text.strip_prefix("cargo check ") {
+            Some(rest) => Ok(Line::Cmd {
+                text: format!("cargo xwin check --target {} {rest}", crate::clippy_forms::WINDOWS),
+                cwd,
+            }),
+            None => Err(format!("`{text}` is no `cargo check`, so --windows can't run it for Windows")),
+        },
+        cd @ Line::Cd(_) => Ok(cd),
+    };
+    lines.into_iter().map(each).collect()
 }
 
 /// `base` then `target`, normalised (`..` resolved); a path that leaves the repository root is refused.
@@ -239,7 +258,8 @@ fn one_phase(
             );
         }
     };
-    let mut lines = match contract::phase_lines(&contract, &args.project, &args.phase).and_then(|l| expand(&l)) {
+    let of_phase = contract::phase_lines(&contract, &args.project, &args.phase).and_then(|l| expand(&l));
+    let mut lines = match of_phase.and_then(|l| if args.windows { for_windows(l) } else { Ok(l) }) {
         Ok(l) => l,
         Err(e) => return fail(out, e, "fix the phase in the project's paddock.ci.json"),
     };
