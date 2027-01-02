@@ -6,7 +6,9 @@ use crate::common;
 
 use common::{store_with, TempDir};
 use debrief_core::api::WorkspaceState;
-use debrief_core::ports::{Ingest, Query, ReadQuery, Search, SearchRequest, Tail, TailAppend, TailRead, WhoWrote};
+use debrief_core::ingest::ProblemKind;
+use debrief_core::ports::in_logs::{in_logs, InLogs};
+use debrief_core::ports::{Diagnostics, Ingest, Query, ReadQuery, Search, SearchRequest, Tail, TailAppend, TailRead, WhoWrote};
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
 use std::io::Write;
@@ -230,6 +232,21 @@ fn events_of_one_line_are_not_held_back_and_a_file_opened_at_its_end_follows_fro
         (TailRead::Append, 2, std::fs::metadata(&a).unwrap().len())
     );
     assert_eq!(files[0].note.as_deref(), Some("opened at its end"));
+    // What stood in it before is not read, and the store says so.
+    let problems = store.problems().unwrap().into_parts().0;
+    let left_out: Vec<_> = problems.iter().map(|p| (p.kind, p.count, p.detail.as_deref().unwrap())).collect();
+    let words = format!(
+        "the first {} bytes of the file stood in it before it was opened at its end",
+        files[0].offset
+    );
+    assert!(
+        matches!(left_out[..], [(ProblemKind::LeftOut, 0, why)] if why.starts_with(&words)),
+        "{left_out:?}"
+    );
+    match in_logs(&store, "event 1") {
+        InLogs::NotKnown(why) => assert!(why.contains(&words), "{why}"),
+        other => panic!("{other:?}"),
+    }
     // Lines written from now on are the events; a one-line format needs no holding back.
     append(&a, &format!("{}{}", clef(2), clef(3)));
     let r = store.append_tail(std::slice::from_ref(&a)).unwrap();

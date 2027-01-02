@@ -210,7 +210,14 @@ fn write_ready(conn: &Connection, reports: &[SourceReport]) -> Result<()> {
     for r in reports {
         for p in &r.problems {
             let samples = serde_json::to_string(&p.sample_lines)?;
-            app.append_row(params![r.id.0, p.kind.id(), format!("{:?}", p.kind.severity()), p.count, samples])?;
+            app.append_row(params![
+                r.id.0,
+                p.kind.id(),
+                format!("{:?}", p.kind.severity()),
+                p.count,
+                samples,
+                p.detail
+            ])?;
         }
     }
     app.flush()?;
@@ -695,6 +702,7 @@ pub(crate) mod tests {
                 kind: debrief_core::ingest::ProblemKind::LineTooLong,
                 count: 1,
                 sample_lines: vec![3],
+                detail: None,
             }],
         }
     }

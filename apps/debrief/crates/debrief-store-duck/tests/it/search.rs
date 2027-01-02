@@ -346,4 +346,15 @@ fn a_text_is_looked_for_in_the_values_of_all_fields() {
     for text in ["c_3391", "50%done", "4712", "OrderId", "nowhere"] {
         assert!(matches!(in_logs(&store, text), InLogs::NotInLogs(_)), "{text}");
     }
+    // A line that is no event is in the log, and no search finds it (finding 2638).
+    let more = logs.0.join("b.clef");
+    std::fs::write(&more, format!("{}not an event: hidden\n", field(7, "\"K\":1"))).unwrap();
+    store.open(&[more]).unwrap().wait().unwrap();
+    for text in ["hidden", "nowhere"] {
+        match in_logs(&store, text) {
+            InLogs::NotKnown(why) => assert!(why.contains("something was left out: 1"), "{why}"),
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+    assert!(matches!(in_logs(&store, "c-3391"), InLogs::Found));
 }

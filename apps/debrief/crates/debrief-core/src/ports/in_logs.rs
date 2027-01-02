@@ -3,6 +3,8 @@
 
 use super::page::{Count, PageAnchor, PageQuery, ReadQuery, ReadReply};
 use super::{Query as QueryPort, StoreResult};
+use crate::api::{SourceInfo, UnrecognizedFile};
+use crate::ingest::Problem;
 use crate::query::{Query, TextIn};
 use paddock_limits::Total;
 
@@ -12,7 +14,7 @@ use paddock_limits::Total;
 #[must_use]
 pub enum InLogs {
     Found,
-    /// Everything was looked at, and it isn't there.
+    /// Everything was looked at, and it isn't there: no line of a log was left out either.
     NotInLogs(AllLooked),
     /// It wasn't found, and not everything could be looked at: why.
     NotKnown(Box<str>),
@@ -43,7 +45,30 @@ pub fn in_logs(store: &dyn QueryPort, text: &str) -> InLogs {
         },
         count: Count::RowsOnly,
     };
-    judge(store.read(&question))
+    let answer = judge(store.read(&question));
+    if !matches!(answer, InLogs::NotInLogs(_)) {
+        return answer;
+    }
+    // The search saw the events. What a log has besides them, nobody looked at (finding 2638).
+    match store.summary() {
+        Ok(loaded) => left_out(&loaded.sources, &loaded.unrecognized).map_or(answer, |why| InLogs::NotKnown(why.into())),
+        Err(e) => InLogs::NotKnown(format!("it can't be said whether all logs were read whole: {e}").into()),
+    }
+}
+
+/// Why the events are not all that stands in the logs. `None`: they are.
+fn left_out(logs: &[SourceInfo], files: &[UnrecognizedFile]) -> Option<String> {
+    let in_part =
+        |log: &&SourceInfo| log.skipped > 0 || log.dropped > 0 || log.error.is_some() || log.problems.iter().any(Problem::lost_text);
+    let logs_in_part = logs.iter().filter(in_part).count();
+    (logs_in_part + files.len() > 0).then(|| {
+        let wanted = logs.iter().flat_map(|log| &log.problems).find_map(|p| p.detail.as_deref());
+        format!(
+            "the events don't hold all of the text: logs of which something was left out: {logs_in_part}, files that were not read: {}{}",
+            files.len(),
+            wanted.map(|which| format!(". For example: {which}")).unwrap_or_default()
+        )
+    })
 }
 
 /// What an answer to the question above means.
@@ -113,6 +138,51 @@ mod tests {
             let answer = word(judge(reply(n, matches, reading_in)));
             assert_eq!(answer, expected, "{n} rows, {matches:?}, reading in: {reading_in}");
         }
+    }
+
+    #[test]
+    fn a_log_that_was_not_read_whole_is_named() {
+        use crate::ingest::ProblemKind;
+        let log = |change: &dyn Fn(&mut SourceInfo)| {
+            let mut log: SourceInfo = serde_json::from_value(serde_json::json!({
+                "id": 1, "path": "a", "name": "a", "group": "a", "importer": "text", "records": 1, "skipped": 0, "splitEvents": 0,
+                "dropped": 0, "error": null, "from": null, "to": null, "offsetMs": 0, "fileKind": "text", "timestampIssue": null,
+            }))
+            .unwrap();
+            change(&mut log);
+            log
+        };
+        let problem = |kind, count| Problem {
+            kind,
+            count,
+            sample_lines: Vec::new(),
+            detail: None,
+        };
+        assert_eq!(left_out(&[log(&|_| {})], &[]), None);
+        assert_eq!(
+            left_out(&[log(&|l| l.problems = vec![problem(ProblemKind::TimestampUnparsed, 3)])], &[]),
+            None
+        );
+        let changes: [&dyn Fn(&mut SourceInfo); 5] = [
+            &|l| l.skipped = 1,
+            &|l| l.dropped = 1,
+            &|l| l.error = Some("it ended early".into()),
+            &|l| l.problems = vec![problem(ProblemKind::Encoding, 1)],
+            &|l| l.problems = vec![Problem::left_out(0, "what stood before".into())],
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let why = left_out(&[log(&|_| {}), log(change)], &[]).unwrap();
+            assert!(why.contains("left out: 1, files that were not read: 0"), "change {i}: {why}");
+        }
+        let file = UnrecognizedFile {
+            path: "b".into(),
+            name: "b".into(),
+            reason: "no format fits".into(),
+            crashed: false,
+            limit: None,
+        };
+        let why = left_out(&[], &[file]).unwrap();
+        assert!(why.ends_with("left out: 0, files that were not read: 1"), "{why}");
     }
 
     #[test]

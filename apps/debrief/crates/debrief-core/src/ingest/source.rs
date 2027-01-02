@@ -9,7 +9,7 @@ use super::encoding::EncodingPolicy;
 use super::parallel::Split;
 use super::plan::{plan_with, score_text_with, FilePlan, PlanKind, HEAD_BYTES};
 use super::sink::{BatchSink, ImportCancelled, NewSource, SourceReport};
-use super::{json, legacy, text};
+use super::{json, legacy, text, Problem};
 use crate::api::{FileKind, UnrecognizedFile};
 use crate::batch::{EventSchema, SourceId};
 use crate::guard::NotRead;
@@ -47,6 +47,8 @@ pub enum Outcome {
     /// Something the user should know that is not a failure (the import report's notices): an archive entry kept
     /// under a new name because the archive names its path more than once.
     Notice(String),
+    /// A file that was not opened: it was last changed before the time window of the import. Not a failure.
+    BeforeWindow,
 }
 
 fn unrecognized(path: &str, name: &str, why: impl Into<NotRead>) -> Outcome {
@@ -103,7 +105,7 @@ pub(super) fn import_path_with(
     // A file that stopped growing before the window began cannot hold an event of it (ADR 0047).
     if let (Some(w), Some(ms)) = (env.window, modified_ms(meta.as_ref())) {
         if w.rules_out_file(ms) {
-            return Vec::new();
+            return vec![Outcome::BeforeWindow];
         }
     }
     let (head, whole) = match read_head(&mut file, HEAD_BYTES) {
@@ -280,7 +282,16 @@ fn import_source<R: Read + Seek>(
         }),
     };
     let why: NotRead = match result {
-        Ok((batched, skipped, numbers)) if batched.parsed > 0 => {
+        // A log of which all events lie outside the window was read; it has none to show, and it says why.
+        Ok((mut batched, skipped, numbers)) if batched.parsed + batched.outside_window > 0 => {
+            if let (Some(window), 1..) = (env.window, batched.outside_window) {
+                let which = format!(
+                    "{} events outside the time window of the import, {}, were left out",
+                    batched.outside_window,
+                    window.words()
+                );
+                batched.problems.push(Problem::left_out(batched.outside_window as u64, which));
+            }
             let dropped = batched
                 .step_stats
                 .first()
