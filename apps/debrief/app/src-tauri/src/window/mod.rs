@@ -1,6 +1,7 @@
 //! A main window: the panels with its pages, and its title.
 
 pub mod desk;
+pub mod menus;
 #[cfg(test)]
 mod tests;
 
@@ -9,10 +10,11 @@ use crate::desk::Look;
 use crate::pages::{self, PAGES};
 use crate::window_manager;
 use gpui::{App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Window};
-use paddock_desktop::dock::{Area, Dock, Start};
+use paddock_desktop::dock::{Area, Changed, Dock, Place, Start};
 use paddock_desktop::frame::Frame;
 use paddock_desktop::layout::{Name, Sizes};
 use paddock_desktop::windows;
+use std::collections::BTreeSet;
 
 const SIZES: Sizes = Sizes {
     default: (1440.0, 900.0),
@@ -51,15 +53,17 @@ impl Main {
             hidden: false,
         });
         let start = start.collect();
+        let dock = cx.new(|cx| Dock::kept(place, start, window, cx));
+        cx.subscribe(&dock, |_, _, _: &Changed, cx| cx.defer(menus::refresh)).detach();
         Self {
             title: desk::title_of(&label, cx),
-            dock: cx.new(|cx| Dock::kept(place, start, window, cx)),
+            dock,
             label,
         }
     }
 
     /// The window came to the front, or another one did.
-    fn looks(&self, window: &Window, cx: &App) {
+    fn looks(&self, window: &Window, cx: &mut App) {
         let look = Look {
             focused: window.is_window_active(),
             ..Look::shown()
@@ -79,6 +83,18 @@ impl Main {
             Some(page) => self.dock.update(cx, |dock, cx| dock.show(page.panel, window, cx)),
             None => log::error!("there is no page {page:?}, only {} others", PAGES.len()),
         }
+    }
+
+    /// The names of the pages that are open in it, hidden ones and those in windows of their own too.
+    fn open_pages(&self, cx: &App) -> BTreeSet<&'static str> {
+        let dock = self.dock.read(cx);
+        let open = PAGES.iter().filter(|page| dock.place(page.panel, cx) != Place::Closed);
+        open.map(|page| page.id).collect()
+    }
+
+    /// All pages as at the first start.
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dock.update(cx, |dock, cx| dock.reset(window, cx));
     }
 }
 

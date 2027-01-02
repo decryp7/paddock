@@ -1,13 +1,13 @@
 //! The window's thread's half of [`crate::desk`]: it does the orders, and says how the windows stand.
 
-use super::{Main, SIZES};
+use super::{menus, Main, SIZES};
 use crate::app::App as Debrief;
 use crate::desk::{Desk, Ended, Gone, Look, Mirror, Opening, Order};
 use crate::window_manager;
 use crate::windows::{Windows, MAIN};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::{FutureExt, StreamExt};
-use gpui::{AnyWindowHandle, App, AppContext, EntityId, Global, SharedString, WeakEntity};
+use gpui::{AnyWindowHandle, App, AppContext, Entity, EntityId, Global, SharedString, WeakEntity};
 use paddock_desktop::layout::{self, Name};
 use paddock_desktop::windows::{self, Showing};
 use std::collections::BTreeMap;
@@ -31,6 +31,8 @@ struct Screens {
     app: Debrief,
     mirror: Mirror,
     windows: BTreeMap<String, Kept>,
+    /// The one that the person used last.
+    front: String,
 }
 
 impl Global for Screens {}
@@ -50,6 +52,7 @@ pub fn start(app: Debrief, ordered: Ordered, cx: &mut App) -> Option<Showing> {
         app,
         mirror,
         windows: BTreeMap::new(),
+        front: MAIN.to_string(),
     });
     let mut first = None;
     while let Some(Some(order)) = orders.next().now_or_never() {
@@ -98,6 +101,7 @@ fn does(order: Order, cx: &mut App) -> Option<Showing> {
                 });
                 // A window that closes just now needs no title; the next one reads it from its work.
                 gpui::if_there(set.flatten());
+                cx.defer(menus::refresh);
             }
         }
     }
@@ -147,6 +151,26 @@ fn draw(window: &str, new: bool, cx: &mut App) -> Option<Showing> {
     Some(showing)
 }
 
+/// The app behind the windows.
+pub(super) fn app(cx: &App) -> &Debrief {
+    &cx.global::<Screens>().app
+}
+
+/// The window that the person used last, drawn or hidden.
+pub(super) fn front(cx: &App) -> &str {
+    &cx.global::<Screens>().front
+}
+
+/// The drawn window with this label.
+pub(super) fn main(label: &str, cx: &App) -> Option<Entity<Main>> {
+    cx.global::<Screens>().windows.get(label)?.drawn.as_ref()?.upgrade()
+}
+
+/// Shows the window with this label, as [`Order::Reveal`] does.
+pub(super) fn show(label: &str, cx: &mut App) -> Option<Showing> {
+    draw(label, false, cx)
+}
+
 /// What the window's title says.
 pub(super) fn title_of(label: &str, cx: &App) -> SharedString {
     let work = cx.global::<Screens>().app.state::<Windows>().get(label);
@@ -154,12 +178,15 @@ pub(super) fn title_of(label: &str, cx: &App) -> SharedString {
 }
 
 /// A drawn window stands like this now.
-pub(super) fn stands(label: &str, look: Look, cx: &App) {
-    let screens = cx.global::<Screens>();
+pub(super) fn stands(label: &str, look: Look, cx: &mut App) {
+    let screens = cx.global_mut::<Screens>();
     if look.focused {
+        screens.front = label.to_string();
         window_manager::focused(&screens.app, label);
     }
     window_manager::seen(&screens.app, &screens.mirror, label, look);
+    // A window says this while it is being changed, and the menus read the windows.
+    cx.defer(menus::refresh);
 }
 
 /// The drawn window `main` has gone, whoever closed it. Its work stays when it was hidden, and when it was the last one that is drawn: then
@@ -183,7 +210,13 @@ pub(super) fn has_gone(label: &str, main: EntityId, cx: &mut App) {
 
 /// The window is no more, and its work neither.
 fn ends(label: &str, why: Gone, cx: &mut App) {
-    cx.global_mut::<Screens>().windows.remove(label);
-    let screens = cx.global::<Screens>();
+    let screens = cx.global_mut::<Screens>();
+    screens.windows.remove(label);
+    if screens.front == label {
+        let drawn = screens.windows.iter().find(|(_, kept)| kept.drawn.is_some());
+        let next = drawn.or_else(|| screens.windows.iter().next());
+        screens.front = next.map_or(MAIN, |(label, _)| label).to_string();
+    }
     window_manager::gone(&screens.app, &screens.mirror, label, why);
+    cx.defer(menus::refresh);
 }

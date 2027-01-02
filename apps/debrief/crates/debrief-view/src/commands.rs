@@ -353,8 +353,8 @@ pub fn known(id: &str) -> Option<Known> {
 }
 
 /// What is said when somebody starts a command that no page carries out yet. It is never silent.
-pub fn not_yet(command: &Command) -> String {
-    format!("\u{201c}{}\u{201d} isn't there yet.", command.title.trim_end_matches('…'))
+pub fn not_yet(title: &str) -> String {
+    format!("\u{201c}{}\u{201d} isn't there yet.", title.trim_end_matches('…'))
 }
 
 #[cfg(test)]
@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn a_command_without_a_page_says_so() {
-        let said = of("video.open").map(|command| not_yet(&command));
+        let said = of("video.open").map(|command| not_yet(command.title));
         assert_eq!(said.as_deref(), Some("\u{201c}Open video\u{201d} isn't there yet."));
         assert_eq!(of("video.nothing"), None);
     }

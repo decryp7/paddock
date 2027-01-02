@@ -100,6 +100,11 @@ impl Page {
         self
     }
 
+    /// The plugin that it belongs to.
+    pub fn plugin(&self) -> Option<&'static str> {
+        (self.id == "registry").then_some("Windows registry")
+    }
+
     /// The kit's panel for it. `open` gets the key of one of several, and what was in it before.
     pub fn kind<V: Content>(&'static self, open: impl Fn(Option<&str>, &Before, &mut Window, &mut App) -> Entity<V> + 'static) -> Kind {
         let kind = Kind::new(self.panel, self.title, self.icon.clone(), open).sizes(self.sizes);
@@ -109,6 +114,51 @@ impl Page {
         }
     }
 }
+
+/// The page that this command shows, when it does nothing else.
+pub fn shown_by(command: &str) -> Option<&'static str> {
+    let (_, page) = SHOWN_BY.iter().find(|(name, _)| *name == command)?;
+    Some(page)
+}
+
+const SHOWN_BY: [(&str, &str); 36] = [
+    ("ai.chat.show", "ai-chat"),
+    ("anomalies.show", "anomalies"),
+    ("compare.show", "compare"),
+    ("dashboards.show", "dashboards"),
+    ("diagnostics.snapshots.show", "error-snapshots"),
+    ("dumps.show", "dump"),
+    ("dumps.showUmdh", "umdh"),
+    ("exceptions.show", "exceptions"),
+    ("fieldstats.show", "field-stats"),
+    ("jobs.show", "jobs"),
+    ("live.alerts", "live-alerts"),
+    ("live.status", "tail-status"),
+    ("markers.manage", "markers"),
+    ("notes.show", "notes"),
+    ("notifications.show", "notifications"),
+    ("outliers.show", "outliers"),
+    ("patterns.show", "patterns"),
+    ("playbooks.show", "playbooks"),
+    ("problems.show", "problems"),
+    ("query.results", "query-results"),
+    ("registry.show", "registry"),
+    ("report.show", "report"),
+    ("runs.show", "runs"),
+    ("savedQueries.show", "saved-queries"),
+    ("store.show", "store"),
+    ("tools.configDiff.show", "config-diff"),
+    ("tools.eventlog.show", "event-log-follower"),
+    ("tools.health.show", "plugins"),
+    ("tools.monitor.show", "process-monitor"),
+    ("tools.perfmon.show", "perfmon"),
+    ("tools.runs.show", "collection-runs"),
+    ("tools.schedules.show", "collection-schedules"),
+    ("traces.show", "traces"),
+    ("video.show", "video"),
+    ("view.home", "home"),
+    ("watched.show", "watched-folders"),
+];
 
 /// All pages, in the order of the menus.
 #[rustfmt::skip] // One line each, to be read as a table.
@@ -339,6 +389,20 @@ mod tests {
             for name in names {
                 assert_eq!(of(name).map(|page| page.menu), Some(menu), "{name}");
             }
+        }
+    }
+
+    /// A command that shows a page does it, and each name here is one that there is.
+    #[test]
+    fn every_command_called_show_shows_its_page() {
+        let named = debrief_view::commands::all().filter(|c| c.id.ends_with(".show") || c.id.ends_with(".showUmdh"));
+        let without: Vec<&str> = named.map(|c| c.id).filter(|id| shown_by(id).is_none()).collect();
+        assert_eq!(without, [""; 0]);
+        for (command, page) in SHOWN_BY {
+            assert!(
+                debrief_view::commands::of(command).is_some() && of(page).is_some(),
+                "{command}, {page}"
+            );
         }
     }
 }

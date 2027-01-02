@@ -8,6 +8,8 @@ use gpui::test_support::Page;
 use gpui::theme::{Accent, Look as Colours};
 use gpui::TestAppContext;
 use paddock_desktop::layout;
+use paddock_desktop::notices::{self, FakeClock, FakeToaster, SharedOsSettings};
+use std::sync::Arc;
 
 /// The program with what `orders` ordered before the window's thread came to it.
 fn started(cx: &TestAppContext, orders: impl FnOnce(&Debrief)) -> (Debrief, TestAppContext) {
@@ -18,9 +20,22 @@ fn started(cx: &TestAppContext, orders: impl FnOnce(&Debrief)) -> (Debrief, Test
     let cx = gpui::test_support::start(cx, Colours::new(Accent::GRAPHITE), move |cx| {
         layout::start_with(None, cx);
         pages::start(cx);
+        start_messages(cx);
         drop(desk::start(of, ordered, cx));
     });
     (app, cx)
+}
+
+fn start_messages(cx: &mut App) {
+    let messages = notices::Program {
+        show: Box::new(|_| {}),
+        actions: Vec::new(),
+        settings: SharedOsSettings::default(),
+        list: None,
+        file: None,
+        clock: Arc::new(FakeClock::at_wall_ms(0)),
+    };
+    notices::start(messages, Arc::new(FakeToaster::default()), cx);
 }
 
 fn shown(app: &Debrief) {
@@ -67,7 +82,7 @@ fn a_hidden_window_goes_from_the_screen_and_its_work_comes_back_with_it(cx: &mut
     app.desk().reveal("w-2").unwrap();
     cx.run_until_parked();
     assert!(drawn("main-2", &cx).is_some());
-    assert!(std::sync::Arc::ptr_eq(&before, &app.state::<Windows>().get("w-2").unwrap()));
+    assert!(Arc::ptr_eq(&before, &app.state::<Windows>().get("w-2").unwrap()));
 }
 
 #[gpui::test]
@@ -125,4 +140,76 @@ fn a_new_title_stands_in_its_window_and_is_still_there_after_hiding(cx: &mut Tes
     app.desk().reveal(MAIN).unwrap();
     cx.run_until_parked();
     assert!(drawn("main", &cx).unwrap().shows("Incident 12"));
+}
+
+/// Runs a line of a menu and waits for what it does.
+fn choose(id: &str, label: &str, cx: &TestAppContext) {
+    cx.update(|cx| menus::run(id, label, cx));
+    cx.run_until_parked();
+}
+
+fn is_open(page: &str, label: &str, cx: &TestAppContext) -> bool {
+    cx.read(|cx| desk::main(label, cx).unwrap().read(cx).open_pages(cx).contains(page))
+}
+
+/// Nothing that a person knows from the old menus may be missing, and no keys may mean two things.
+#[gpui::test]
+fn the_kit_takes_the_menus_of_each_system_and_every_command_is_in_them(cx: &mut TestAppContext) {
+    let (_app, cx) = started(cx, shown);
+    for mac in [false, true] {
+        let (menus, there) = cx.read(|cx| menus::all(mac, cx));
+        cx.update(|cx| paddock_desktop::menus::set("Debrief", menus, cx)).unwrap();
+        let missing: Vec<&str> = debrief_view::commands::all()
+            .map(|c| c.id)
+            .filter(|id| !there.contains(*id))
+            .collect();
+        // The kit has the palette's own line.
+        assert_eq!(missing, ["palette.open"], "on macOS: {mac}");
+    }
+}
+
+#[gpui::test]
+fn a_page_opens_from_view_and_from_the_command_that_shows_it_in_the_window_in_front(cx: &mut TestAppContext) {
+    let (app, cx) = started(cx, shown);
+    window_manager::open_new(&app, Vec::new()).unwrap();
+    cx.run_until_parked();
+    app.desk().reveal(MAIN).unwrap();
+    cx.run_until_parked();
+    for (id, page) in [("view:markers", "markers"), ("jobs.show", "jobs")] {
+        assert!(!is_open(page, MAIN, &cx));
+        choose(id, page, &cx);
+        assert!(is_open(page, MAIN, &cx) && !is_open(page, "w-2", &cx), "{id}");
+    }
+    choose("view.resetLayout", "Reset layout", &cx);
+    assert!(!is_open("markers", MAIN, &cx));
+}
+
+/// macOS keeps the menus when no window is drawn.
+#[gpui::test]
+fn a_page_that_is_chosen_while_the_window_is_hidden_brings_the_window_back(cx: &mut TestAppContext) {
+    let (app, cx) = started(cx, shown);
+    app.desk().hide(MAIN).unwrap();
+    cx.run_until_parked();
+    choose("view:markers", "Markers", &cx);
+    assert!(drawn("main", &cx).is_some());
+    assert!(is_open("markers", MAIN, &cx));
+}
+
+#[gpui::test]
+fn the_window_menu_leads_to_each_window_and_opens_another(cx: &mut TestAppContext) {
+    let (app, cx) = started(cx, shown);
+    choose("window.new", "New window", &cx);
+    let front = || cx.read(|cx| desk::front(cx).to_string());
+    assert_eq!(app.desk().windows().len(), 2);
+    choose("win:main", "Debrief", &cx);
+    assert_eq!(front(), MAIN);
+    choose("window.next", "Switch to next window", &cx);
+    assert_eq!(front(), "w-2");
+}
+
+#[gpui::test]
+fn a_command_that_is_not_built_says_so_by_its_name(cx: &mut TestAppContext) {
+    let (_app, cx) = started(cx, shown);
+    choose("video.open", "Open video…", &cx);
+    assert!(drawn("main", &cx).unwrap().shows("“Open video” isn't there yet."));
 }
