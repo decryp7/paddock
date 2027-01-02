@@ -3,18 +3,23 @@
 use crate::{Child, runtime};
 use paddock_ipc::Token;
 use paddock_ipc::endpoint::{Listener, Stream};
-use paddock_rpc::first::{Way, say};
+use paddock_rpc::first::{FirstError, LENGTH, LIMIT, Way, hear, message, say, say_as};
 use paddock_rpc::handover::{Conn, End, to_async};
-use paddock_rpc::pair::{Pair, PairError, accept};
+use paddock_rpc::pair::{Pair, PairError, Whose, accept, accept_pairs};
 use paddock_rpc::rpc::{Calls, Echo, Trial, serve};
 use paddock_testkit::{HANG_GUARD, wait_until};
+use std::io::{Read, Write};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tonic::Code;
 
 /// The time is over on purpose in the tests that use it: nobody else comes.
 const OVER: Duration = Duration::from_secs(3);
+
+fn whose(child: &Child) -> Whose {
+    Whose::Child(child.program.id().unwrap())
+}
 
 fn endpoint() -> (Listener, Token, String) {
     let listener = Listener::bind().unwrap();
@@ -60,7 +65,7 @@ fn the_death_of_the_child_ends_the_calls_of_both_directions() {
     let (mut listener, token, line) = endpoint();
     let mut child = Child::start(&["pair"]);
     child.tell(&line);
-    let pair = accept(&mut listener, &token, child.program.id(), HANG_GUARD).unwrap();
+    let pair = accept(&mut listener, &token, whose(&child), HANG_GUARD).unwrap();
     let app = app(pair);
     let waiting: Vec<_> = (0..50)
         .map(|number| {
@@ -75,7 +80,7 @@ fn the_death_of_the_child_ends_the_calls_of_both_directions() {
             })
         })
         .collect();
-    child.program.kill();
+    drop(child.program.kill());
     let ends: Vec<_> = app.rt.block_on(async {
         let mut ends = Vec::new();
         for call in waiting {
@@ -100,7 +105,7 @@ fn the_death_of_the_app_ends_the_child() {
     let line = app.line();
     child.tell(&line);
     assert_eq!(app.line(), "paired");
-    app.program.kill();
+    drop(app.program.kill());
     let (said, code) = child.rest();
     assert!(
         said.contains("served: Ok(())") && said.contains("my call: Err("),
@@ -115,7 +120,7 @@ fn one_connection_alone_is_no_pair() {
     let (mut listener, token, line) = endpoint();
     let mut child = Child::start(&["one"]);
     child.tell(&line);
-    let end = accept(&mut listener, &token, child.program.id(), OVER).map(|_| ());
+    let end = accept(&mut listener, &token, whose(&child), OVER).map(|_| ());
     assert!(
         matches!(end, Err(PairError::Alone(Way::AppCalls))),
         "{end:?}"
@@ -127,7 +132,7 @@ fn the_same_way_twice_is_no_pair() {
     let (mut listener, token, line) = endpoint();
     let mut child = Child::start(&["twice"]);
     child.tell(&line);
-    let end = accept(&mut listener, &token, child.program.id(), HANG_GUARD).map(|_| ());
+    let end = accept(&mut listener, &token, whose(&child), HANG_GUARD).map(|_| ());
     assert!(
         matches!(end, Err(PairError::Twice(Way::AppCalls))),
         "{end:?}"
@@ -139,15 +144,18 @@ fn a_stranger_with_the_token(asked: bool) -> Result<(), PairError> {
     let (mut listener, token, line) = endpoint();
     let mut child = Child::start(&["one"]);
     child.tell(&line);
-    let id = child.program.id();
-    assert!(id.is_some());
+    let whose = if asked {
+        whose(&child)
+    } else {
+        Whose::NotAsked
+    };
     let at = listener.name().to_owned();
     std::thread::scope(|s| {
         let stranger = s.spawn(|| {
             let mut stream = Stream::connect(&at, HANG_GUARD).unwrap();
             say(&mut stream, &token, Way::ChildCalls).is_ok()
         });
-        let end = accept(&mut listener, &token, id.filter(|_| asked), OVER).map(|_| ());
+        let end = accept(&mut listener, &token, whose, OVER).map(|_| ());
         assert_eq!(stranger.join().unwrap(), !asked);
         end
     })
@@ -166,4 +174,156 @@ fn a_second_connection_from_another_process_is_refused() {
 #[test]
 fn without_the_question_a_stranger_would_be_half_of_the_pair() {
     a_stranger_with_the_token(false).unwrap();
+}
+
+/// Two pairs of this one process, opened crosswise. Each half then says whose it is: how many pairs fit together, or the refusal.
+fn two_pairs_crosswise(whose: Whose) -> Result<usize, PairError> {
+    let (mut listener, token, _line) = endpoint();
+    let at = listener.name().to_owned();
+    std::thread::scope(|s| {
+        let clients = s.spawn(|| {
+            let mut open = Vec::new();
+            for (pair, way) in [
+                (1, Way::AppCalls),
+                (2, Way::AppCalls),
+                (2, Way::ChildCalls),
+                (1, Way::ChildCalls),
+            ] {
+                let mut stream = Stream::connect(&at, HANG_GUARD).unwrap();
+                // With the planted fault the app gives up in between, and there is nobody left to talk to.
+                if say_as(&mut stream, &token, way, [pair; 16]).is_ok() {
+                    drop(stream.write_all(&[pair]));
+                }
+                open.push(stream);
+            }
+            open
+        });
+        let pairs = accept_pairs(&mut listener, &token, whose, 2, HANG_GUARD);
+        drop(listener);
+        let _open = clients.join().unwrap();
+        let mut right = 0;
+        for mut pair in pairs? {
+            let (mut one, mut other) = ([0], [0]);
+            pair.app_calls.0.read_exact(&mut one).unwrap();
+            pair.child_calls.0.read_exact(&mut other).unwrap();
+            right += usize::from(one == other);
+        }
+        Ok(right)
+    })
+}
+
+#[test]
+fn two_clients_at_once_are_never_mixed() {
+    assert_eq!(two_pairs_crosswise(Whose::Anybody).unwrap(), 2);
+}
+
+/// The planted fault: without the pair number the app takes what comes, and that is not the other half.
+#[test]
+fn without_the_pair_number_two_clients_get_mixed() {
+    let end = two_pairs_crosswise(Whose::NotAsked);
+    assert!(
+        matches!(end, Err(PairError::Twice(Way::AppCalls))),
+        "{end:?}"
+    );
+}
+
+/// One caller says nothing, one stops in the middle of its message, one says it a byte at a time: a good client beside them has its pair
+/// long before their time is over.
+#[test]
+fn silent_and_slow_callers_hold_up_only_themselves() {
+    let (mut listener, token, _line) = endpoint();
+    let at = listener.name().to_owned();
+    let connect = || Stream::connect(&at, HANG_GUARD).unwrap();
+    let begun = Instant::now();
+    std::thread::scope(|s| {
+        let clients = s.spawn(|| {
+            let silent = connect();
+            let mut half = connect();
+            half.write_all(&message(&token, Way::AppCalls, [9; 16])[..LENGTH / 2])
+                .unwrap();
+            let mut slow = connect();
+            let mut good = [connect(), connect()];
+            for (stream, way) in good.iter_mut().zip([Way::AppCalls, Way::ChildCalls]) {
+                // The slow one goes on between the two of the good one.
+                slow.write_all(b"P").unwrap();
+                say_as(stream, &token, way, [1; 16]).unwrap();
+            }
+            (silent, half, slow, good)
+        });
+        let pairs = accept_pairs(&mut listener, &token, Whose::Anybody, 1, HANG_GUARD).unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert!(begun.elapsed() < LIMIT, "it took {:?}", begun.elapsed());
+        drop(clients.join().unwrap());
+    });
+}
+
+/// The planted fault: heard one after the other, the silent caller keeps everybody waiting until its time is over.
+#[test]
+fn heard_one_after_the_other_a_silent_caller_holds_up_all() {
+    let (mut listener, token, _line) = endpoint();
+    let _silent = Stream::connect(listener.name(), HANG_GUARD).unwrap();
+    let (mut stream, _) = listener.accept(HANG_GUARD).unwrap();
+    let begun = Instant::now();
+    let end = hear(&mut stream, &token).map(|_| ());
+    assert!(matches!(end, Err(FirstError::Io(_))), "{end:?}");
+    assert!(begun.elapsed() >= LIMIT);
+}
+
+/// The child closes only the connection on which it calls. `tied`: do the two belong together for the app? Whether the app's waiting call on
+/// the other one ends.
+fn one_half_ends(tied: bool) -> bool {
+    let (calls_out, calls_in) = (
+        crate::greeted(Way::AppCalls),
+        crate::greeted(Way::ChildCalls),
+    );
+    let (app, child) = (runtime(), runtime());
+    let quiet = Trial::that_waits_for(tokio::sync::Semaphore::MAX_PERMITS);
+    let arrived = quiet.arrived.clone();
+    let serving = {
+        let _in = child.enter();
+        let conn = Conn::new(to_async(calls_out.1, End::Opened).unwrap(), None);
+        child.spawn(serve(conn, quiet, 16, std::future::pending()))
+    };
+    let (mut out, mut into) = {
+        let _in = app.enter();
+        (
+            Conn::new(to_async(calls_out.0.0, End::Accepted).unwrap(), None),
+            Conn::new(
+                to_async(calls_in.0.0, End::Accepted).unwrap(),
+                Some(calls_in.0.1),
+            ),
+        )
+    };
+    if tied {
+        Conn::tie(&mut out.0, &mut into.0);
+    }
+    let served = app.spawn(serve(into, Trial::default(), 16, std::future::pending()));
+    let mut calls = app.block_on(Calls::on(out.0)).unwrap();
+    let mut waiting = app.spawn(async move { calls.echo(Echo::default()).await.map(|_| ()) });
+    wait_until("the call is at the child", || {
+        arrived.load(Ordering::SeqCst) == 1
+    });
+    drop(calls_in.1);
+    app.block_on(served).unwrap().unwrap();
+    let patience = if tied { HANG_GUARD } else { OVER };
+    let ended = app.block_on(async { tokio::time::timeout(patience, &mut waiting).await });
+    drop(serving);
+    match ended {
+        Ok(end) => {
+            end.unwrap().unwrap_err();
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[test]
+fn when_one_half_ends_the_other_ends_too() {
+    assert!(one_half_ends(true));
+}
+
+/// The planted fault: nothing ties them, and the call on the other half waits on.
+#[test]
+fn without_the_tie_the_other_half_lives_on() {
+    assert!(!one_half_ends(false));
 }
