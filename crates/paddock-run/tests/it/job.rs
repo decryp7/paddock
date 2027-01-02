@@ -307,11 +307,11 @@ fn a_step_that_the_judge_finds_stuck_is_ended_as_hung() {
     // Its record is on, and the old detector is off: only the judge can end it.
     let env = [("DEVKIT_RECORD", "1"), ("DEVKIT_RUN_STALL", "0")];
     let env = environment(dir.path(), &env);
-    let run = |ends: bool, secs: &str| {
+    let run = |ends: bool, words: [&str; 3]| {
         let kept = dir.path().join("said");
         let target = Arc::new(LogFile::new(std::fs::File::create(&kept).unwrap()));
         let given = Given {
-            argv: Argv::new(["sleep", secs]),
+            argv: Argv::new(words),
             command: in_folder(dir.path()),
             target,
             started: None,
@@ -322,10 +322,20 @@ fn a_step_that_the_judge_finds_stuck_is_ended_as_hung() {
             opts: RunOpts::default(),
             row: None,
         };
-        let over = job(step, &around(ends), &env, &|| None);
+        // The step goes on once the judge has said its line.
+        let let_go = || {
+            if std::fs::read_to_string(&kept)
+                .unwrap()
+                .contains("the judge only reports")
+            {
+                std::fs::write(dir.path().join("go"), "").unwrap();
+            }
+            None
+        };
+        let over = job(step, &around(ends), &env, &let_go);
         (over, std::fs::read_to_string(kept).unwrap())
     };
-    let (over, said) = run(true, "40");
+    let (over, said) = run(true, ["sh", "-c", "exec sleep 40"]);
     assert!(
         matches!(over.by, Some(By::Judge(_))),
         "{:?}: {said}",
@@ -336,8 +346,9 @@ fn a_step_that_the_judge_finds_stuck_is_ended_as_hung() {
         said.contains("judged summary: exit 81") && said.contains(", hung"),
         "{said}"
     );
-    // The same limits, and it only reports.
-    let (over, said) = run(false, "4");
+    // The same limits, and it only reports. The step is still between two looks for the file, and gives up after about a minute.
+    let waits = "n=0; while [ ! -e go ]; do [ $n -lt 20 ] || exit 3; n=$((n+1)); sleep 3; done";
+    let (over, said) = run(false, ["sh", "-c", waits]);
     assert_eq!((over.end.exit, over.end.hung), (0, false), "{said}");
     assert!(said.contains("the judge only reports"), "{said}");
 }

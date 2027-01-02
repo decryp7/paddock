@@ -1148,6 +1148,38 @@ fn child() {
             deaf.wait().unwrap();
             0
         }
+        // Its helper is an ordinary program below it.
+        "starts one" => {
+            let mut below = me("deaf");
+            below
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let mut below = below.spawn().unwrap();
+            stay();
+            below.wait().unwrap();
+            0
+        }
+        // At work without a sign but its processor time, until its test ends it or is gone. It looks for its test seldom: a look reads, and that
+        // is a sign of life too.
+        "computes" => {
+            println!("at work");
+            let test = ProcessId::of(test());
+            let (since, mut looked, mut n) = (Instant::now(), Instant::now(), 0_u64);
+            // clock: expires — it is ended long before
+            while since.elapsed() < HANG_GUARD {
+                // pace: the time between two looks, longer than the limit of a still step under test
+                if looked.elapsed() > SLEEPER / 60 {
+                    if test.is_none_or(|t| t.has_ended()) {
+                        break;
+                    }
+                    looked = Instant::now();
+                }
+                for _ in 0..10_000_000 {
+                    n = std::hint::black_box(n.wrapping_add(1));
+                }
+            }
+            124
+        }
         // Its helper needs a moment to clean up once it is told to stop; the command itself ends at once.
         "has one that cleans up" => {
             std::fs::write(marker("command"), format!("{}\n", std::process::id())).unwrap();
@@ -3022,6 +3054,17 @@ fn the_programs_below_are_looked_for_seldom_and_once_more_at_the_commands_end() 
 const LETS_GO: &str = "LAUNCH_TEST_LETS_GO";
 const PRINTS: &str = "LAUNCH_TEST_PRINTS";
 
+/// Comes back once `log` holds `what`. The times without a sign of life and the judge's looks count from there on, so a program that starts
+/// late is not still before its first line.
+fn once_said(log: &Path, what: &str) -> Started {
+    let (log, what) = (log.to_path_buf(), what.to_string());
+    Box::new(move |_| {
+        paddock_testkit::wait::wait_until("the program has said its line", || {
+            std::fs::read_to_string(&log).unwrap().contains(&what)
+        });
+    })
+}
+
 /// Runs a step that prints `prints` and is still from then on, judged by `judge`, until its log holds `until` (`None`: nobody lets it go
 /// on). Its log, how it ended and the end in its record.
 fn still_step(prints: &str, judge: Option<Limits>, until: Option<&str>) -> (String, Ended, End) {
@@ -3045,6 +3088,7 @@ fn still_step_with(
         .env(PRINTS, prints);
     let mut step = Step {
         target: Arc::new(LogFile::new(std::fs::File::create(&log).unwrap())),
+        started: Some(once_said(&log, prints)),
         ..Step::new(command, "cc", title("build"), Work::Test)
     };
     change(&mut step);
@@ -3083,7 +3127,7 @@ fn still_step_with(
 /// wait, and only while that line is the last one.
 #[test]
 fn a_step_without_a_sign_of_life_is_told_as_stuck_and_goes_on() {
-    // clock: absence — the program is still until the finding is in its log; load makes that later, not different
+    // clock: absence — the program is still from the judge's first look until the finding is in its log; load makes that later, not different
     let limits = Limits {
         silence: Duration::from_secs(2),
         spin: HANG_GUARD,
@@ -3117,6 +3161,91 @@ fn a_step_without_a_sign_of_life_is_told_as_stuck_and_goes_on() {
     let (said, _, end) = still_step("at work\n", None, Some("at work"));
     assert_eq!(end.judge, NO_JUDGE);
     assert!(!said.contains("the judge only reports"), "{said}");
+}
+
+/// A still step is ended with the program below it, whoever found it still. The watch begins when that program has said that it is there:
+/// before, it may not have been started yet, and nothing would have been shown.
+#[test]
+fn a_step_without_a_sign_of_life_is_ended_with_the_program_below_it() {
+    // clock: expires — two programs that do nothing
+    let silence = Duration::from_secs(1);
+    for judged in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("below");
+        let mut command = me("starts one");
+        command.env(DEAF, &file).env(A_MINUTE, "");
+        let (say, below) = channel();
+        let started: Started = Box::new(move |_| {
+            say.send(read_pid_file(&file, "the program below").expect_running("it"))
+                .unwrap();
+        });
+        let step = Step {
+            still: if judged {
+                Still::NotRead
+            } else {
+                Still::Ends(silence)
+            },
+            started: Some(started),
+            ..Step::new(command, "cc", title("build"), Work::Test)
+        };
+        let mut record = plain_record(dir.path(), "one");
+        record.judge = judged.then_some(Limits {
+            silence,
+            spin: HANG_GUARD,
+            ends: true,
+        });
+        let Ok(ended) = run(step, Some(record), &mut || None) else {
+            panic!("it did not run")
+        };
+        let below = below.recv().unwrap();
+        // It would end by itself only after a minute, and the launcher has sent the end: the system takes a moment.
+        let gone = paddock_testkit::poll_until_within(HANG_GUARD / 20, || below.has_ended());
+        kill_tree(below);
+        assert!(gone, "the program below still runs: {ended:?}");
+        let by_judge = matches!(ended.by, By::Judge(f) if f.what == Ok(Judged::Silence));
+        assert!(
+            if judged {
+                by_judge
+            } else {
+                ended.by == By::Still
+            },
+            "{ended:?}"
+        );
+    }
+}
+
+/// A step that prints, reads and writes nothing and only computes is not still. It is stopped once it has computed for twice the limit, by its
+/// own processor time: on a slow machine that takes longer, and nothing else changes.
+#[test]
+fn a_step_that_only_computes_is_not_still() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    // clock: absence — a step at work is ended as still
+    let limit = Duration::from_secs(2);
+    let (say, command) = channel();
+    let at_work = once_said(&log, "at work");
+    let step = Step {
+        target: Arc::new(LogFile::new(std::fs::File::create(&log).unwrap())),
+        still: Still::Ends(limit),
+        started: Some(Box::new(move |id| {
+            at_work(id);
+            say.send(id.expect("who it is")).unwrap();
+        })),
+        ..Step::new(me("computes"), "cc", title("build"), Work::Test)
+    };
+    // Its processor time so far in microseconds.
+    let used = |id| tree_progress(id).map_or(0, |p| u128::from(p.cpu_micros));
+    let enough = (limit * 2).as_micros();
+    let mut its = None;
+    let mut stop = || {
+        its = its.or_else(|| command.try_recv().ok().map(|id| (id, used(id))));
+        its.is_some_and(|(id, before)| used(id).saturating_sub(before) >= enough)
+            .then_some(15)
+    };
+    let Ok(ended) = run(step, None, &mut stop) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Stop(15), "{ended:?}");
 }
 
 /// A finished child that its parent never asks about is no program that cannot be read; one that runs is.

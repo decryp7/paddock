@@ -1014,8 +1014,7 @@ mod tests {
             log,
             go,
         } = held_run();
-        // Long enough that a command is not this quiet before its first line on a slow machine: the launcher takes no clock.
-        // clock: absence — a command that the log holds up is ended as hung
+        // clock: absence — a command that the log holds up is ended as hung; the watch begins once it is held
         let stall = Duration::from_secs(3);
         let opts = RunOpts {
             stall: Some(stall),
@@ -1032,10 +1031,20 @@ mod tests {
         let args = talks_much("held");
         let mut req = request();
         req.row = Some("row".into());
+        let filled = Arc::clone(&log);
+        let given = Given {
+            // The time without a sign of life counts from here on, so a command that starts late is not quiet before its first line.
+            started: Some(Box::new(move |_| {
+                paddock_testkit::wait::wait_until("the disk holds the command up", || {
+                    filled.holds()
+                });
+            })),
+            ..unshown(&args)
+        };
         let over = run_into(
             &h,
             &req,
-            unshown(&args),
+            given,
             opts,
             &|| None,
             Some(Arc::clone(&log)),
