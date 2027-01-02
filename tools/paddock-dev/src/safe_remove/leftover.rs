@@ -295,8 +295,7 @@ fn ours(what: What<'_>, real: &Path, roots: &[PathBuf]) -> Result<Option<PathBuf
     // Only a removal of ours gives such a name, and it had asked whether the folder may go; cargo's marks and our record may be gone already.
     if under(crate::disk::config::WORKTREES) {
         let gone = super::is_going(real) && rec.as_ref().is_none_or(|r| r.kind == Kind::Worktree);
-        eprintln!("plant 10");
-        if gone {
+        if gone || crate::worktree::away::is_rest(real, rec.as_ref()).map_err(Stays::Kept)? {
             return Ok(None);
         }
     }

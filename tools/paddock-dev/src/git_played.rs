@@ -1,5 +1,6 @@
 //! A git that a test plays. Every git that [`crate::git::Git`] starts on the test's own thread ends here, while the test holds a [`Played`].
 //! What is played is only the start of the program: the words to git and our reading of its answer are the real ones.
+//! On another thread the real git starts, and so it does for code that starts git without [`crate::git::Git`]: nothing says so yet.
 //!
 //! [`watch`] is the other way round: the real git answers, and one call, or every call from one on, ends badly.
 //!

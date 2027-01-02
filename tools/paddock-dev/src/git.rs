@@ -1059,8 +1059,7 @@ fn nothing_is_there(top: &Path, entry: &str) -> Result<bool, String> {
 /// `None` for a command that does something ([`does_something`]): what it did, its end says, and it also tells there how it goes on.
 pub fn left_out(args: &[&str], stderr: &str) -> Option<String> {
     let words = stderr.trim();
-    eprintln!("plant 11");
-    (false && !words.is_empty() && !does_something(args)).then(|| words.to_string())
+    (!words.is_empty() && !does_something(args)).then(|| words.to_string())
 }
 
 /// Whether git is asked to do something here. A command that isn't named counts as a question.
@@ -1081,6 +1080,8 @@ fn does_something(args: &[&str]) -> bool {
         | "submodule" | "switch" | "update-index" | "update-ref" => true,
         // A question, but the server and the way to it may say something beside a whole answer. A cut one ends badly.
         "ls-remote" => true,
+        // Here git says "... is okay"; a file that isn't ends badly.
+        "bundle" => next == Some("verify"),
         "worktree" | "stash" => next != Some("list"),
         "branch" => next.is_some_and(|n| matches!(n, "-d" | "-D" | "-f" | "-m" | "-M" | "--set-upstream-to")),
         _ => false,
@@ -1244,7 +1245,8 @@ mod tests {
             &["fetch", "origin"][..],
             &["-c", "a=b", "commit"],
             &["worktree", "add", "x"],
-            &["branch", "-D", "x"],
+            &["branch", "-m", "x", "y"],
+            &["bundle", "verify", "x"],
             &["ls-remote", "origin"],
         ] {
             assert_eq!(left_out(work, "warning: x\n"), None, "{work:?}");

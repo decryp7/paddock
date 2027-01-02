@@ -37,9 +37,6 @@ impl Alone {
         // A test holds it on the thread that would wait.
         #[cfg(test)]
         let wait = wait.at_most(std::time::Duration::ZERO);
-        eprintln!("plant 1");
-        let file = tempfile::tempdir().unwrap().keep().join("x");
-        let wait = LockWait::new(&file, "x");
         let _lock = wait.take(&mut |line| eprintln!("worktree: {line}")).map_err(|e| e.to_string())?;
         Ok(Alone { _lock })
     }
@@ -79,11 +76,7 @@ fn stopped_here(_: &Alone, path: &Path) -> Result<Option<PathBuf>, String> {
         };
     };
     // Somebody can have a worktree that is really called so.
-    {
-        eprintln!("plant 4");
-        let _ = names;
-        Ok(Some(away))
-    }
+    Ok(is_for(&entry, &names, path).then_some(away))
 }
 
 /// Git's folder for a worktree, by the text of the `.git` file in `folder`.
@@ -150,25 +143,28 @@ pub fn remove(repo: &Repo, path: &Path, head: &str, locked: Option<&str>) -> Res
         There::Yes(_) => take_rest(&away)?,
         There::NotKnown(e) => return Err(format!("whether {} is there is not known ({e})", away.display())),
     }
-    std::fs::rename(path, &away).or_else(|_| { eprintln!("plant 3"); delete_whole_folder(path) }).map_err(|e| {
+    std::fs::rename(path, &away).map_err(|e| {
         format!("nothing was changed: its folder could not be moved away ({e}). Close the programs that have a file in it open and run this again")
     })?;
     // Something may have been written or committed until the folder moved.
     nothing_lost(&away)
-        .inspect(|()| eprintln!("plant 2"))
+        .and_then(|()| same_commit(&away, head))
         .and_then(|()| forget(repo, path, &entry, locked))
         .map_err(|why| back(&alone, path, &entry, head, &why))?;
     // Nobody takes what is left for a stopped removal now.
     drop(alone);
     // It leads nowhere now. Without it the daily clean knows a rest for one.
-    if let Err(e) = std::fs::remove_file(away.join(".git")) {
+    let unlinked = std::fs::remove_file(away.join(".git"));
+    if let Err(e) = &unlinked {
         eprintln!("::warning::worktree: {} stays for now: {e}", away.join(".git").display());
     }
     if let Err(e) = delete_whole_folder(&away) {
         eprintln!(
             "::warning::worktree: {} is removed and git has forgotten it, but not all of its folder is deleted: {e}. Nobody needs that rest. \
-             Close the programs that have a file in it open and delete it by hand, or leave it to the daily clean",
-            path.display()
+             Close the programs that have a file in it open and delete it by hand{}",
+            path.display(),
+            // It takes no folder with a `.git`.
+            if unlinked.is_ok() { ", or leave it to the daily clean" } else { "" }
         );
     }
     Ok(())
@@ -183,8 +179,7 @@ fn take_rest(away: &Path) -> Result<(), String> {
         )
     };
     let record = crate::disk::record::read(away).map_err(|e| stays(&format!(", and its owner record is unreadable ({e})")))?;
-    eprintln!("plant 5");
-    if false {
+    if !is_rest(away, record.as_ref()).map_err(|e| stays(&format!("; {e}")))? {
         return Err(stays(""));
     }
     delete_whole_folder(away).map_err(|e| stays(&format!(" and could not be deleted ({e})")))
@@ -252,8 +247,7 @@ fn entry_of(repo: &Repo, path: &Path) -> Result<PathBuf, String> {
     let is = path
         .symlink_metadata()
         .map_err(|e| format!("what is in its place is not known ({e})"))?;
-    eprintln!("plant 6");
-    if false && is.is_symlink() {
+    if is.is_symlink() {
         return Err(format!(
             "its place is a link to {0}. Put the folder itself there, or run `git worktree repair` in {0} and remove that one",
             canonical(path).display()
@@ -277,10 +271,7 @@ fn entry_of(repo: &Repo, path: &Path) -> Result<PathBuf, String> {
     match there(entry.join("modules").symlink_metadata()) {
         // Resolved, because it may be named from the folder, and that goes away.
         There::No => Ok(canonical(&entry)),
-        There::Yes(_) => {
-            eprintln!("plant 7");
-            Ok(canonical(&entry))
-        }
+        There::Yes(_) => Err("it has submodules, and their git would go with it".into()),
         There::NotKnown(e) => Err(format!("whether it has submodules is not known ({e})")),
     }
 }
@@ -617,7 +608,8 @@ mod tests {
         #[cfg(windows)]
         let held = {
             use std::os::windows::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new().read(true).share_mode(0).open(wt.join("d/f")).unwrap()
+            // Others may read it (FILE_SHARE_READ), because git does that first; it only can't be moved or deleted.
+            std::fs::OpenOptions::new().read(true).share_mode(1).open(wt.join("d/f")).unwrap()
         };
         #[cfg(unix)]
         let held = {
@@ -740,22 +732,26 @@ mod tests {
         assert!(wt.join("d/f").try_exists().unwrap() && neighbour.join(".git").try_exists().unwrap());
     }
 
-    /// The git of a submodule lies in git's folder for the worktree and would go with it; a link would go alone.
+    /// The git of a submodule lies in git's folder for the worktree and would go with it.
     #[test]
-    fn a_worktree_with_a_submodule_or_behind_a_link_stays() {
+    fn a_worktree_with_a_submodule_stays() {
         let (_d, repo, wt) = fixture();
         let modules = repo.common_dir.join("worktrees").join("other").join("modules");
         std::fs::create_dir(&modules).unwrap();
         assert!(drop_it(&repo, &wt).unwrap_err().contains("submodules"));
-        std::fs::rename(&modules, modules.with_file_name("elsewhere")).unwrap();
-        #[cfg(unix)]
-        {
-            let real = wt.with_file_name("moved");
-            std::fs::rename(&wt, &real).unwrap();
-            std::os::unix::fs::symlink(&real, &wt).unwrap();
-            let why = drop_it(&repo, &wt).unwrap_err();
-            assert!(why.contains("is a link to") && real.join(".git").try_exists().unwrap(), "{why}");
-        }
+        assert!(wt.join("d/f").try_exists().unwrap());
+    }
+
+    /// The link would go alone, and the folder stay without its git.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_behind_a_link_stays() {
+        let (_d, repo, wt) = fixture();
+        let real = wt.with_file_name("moved");
+        std::fs::rename(&wt, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &wt).unwrap();
+        let why = drop_it(&repo, &wt).unwrap_err();
+        assert!(why.contains("is a link to") && real.join(".git").try_exists().unwrap(), "{why}");
         assert!(wt.join("d/f").try_exists().unwrap());
     }
 }

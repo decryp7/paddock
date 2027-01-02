@@ -733,7 +733,7 @@ pub fn drop_own(
     let (k, _lane) = store
         .update(|map| -> Result<(String, Option<super::pool::Removed>), CliError> {
             let (w, k) = find_secondary(repo, path)?;
-            eprintln!("plant 8"); 
+            not_half_way(repo, &k, opts.dry_run)?;
             let mut free = false;
             match (map.get(&k), &caller.agent) {
                 (Some(e), Some(a)) if e.agent_id == a.id => {}

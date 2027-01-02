@@ -225,6 +225,26 @@ fn a_switch_leaves_no_file_of_the_earlier_branch_behind_but_keeps_a_target_folde
     assert!(path.join("b.txt").try_exists().unwrap());
 }
 
+/// Roadmap 2151: main had taken out a part of the tree with its ignore rule. What that part had left in the slot was a new file then, and
+/// the push check took 41 of them for uncommitted changes.
+#[test]
+fn what_only_the_earlier_commit_ignored_is_gone_after_the_switch() {
+    let f = fixture();
+    let path = f.make(1, &f.a);
+    f.write_record_with(1, &f.a, Vec::new());
+    git_in(&f.main, &["checkout", "-q", "other"]);
+    std::fs::write(f.main.join(".gitignore"), "target/\n").unwrap();
+    git_in(&f.main, &["commit", "-q", "-am", "chore: no generator any more"]);
+    let without_the_rule = git_in(&f.main, &["rev-parse", "HEAD"]);
+    std::fs::write(path.join("out.gen"), "x").unwrap();
+    std::fs::create_dir_all(path.join("cache")).unwrap();
+    std::fs::write(path.join("cache/c"), "x").unwrap();
+    assert_eq!(read_tree(&path).unwrap().untracked, Vec::<String>::new(), "ignored until now");
+    let slot = slot_of(f.claim("next", &without_the_rule));
+    assert_eq!(slot.path(), path, "the slot is land's own");
+    assert_eq!(read_tree(&path).unwrap().untracked, Vec::<String>::new());
+}
+
 #[test]
 fn the_record_is_written_before_the_switch_and_a_killed_landing_leaves_a_slot_that_is_land_own() {
     let f = fixture();
