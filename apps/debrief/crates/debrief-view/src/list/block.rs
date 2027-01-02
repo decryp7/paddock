@@ -3,6 +3,7 @@
 //! One question is on its way at a time, and its answer either joins the piece or takes its place. So there are never rows of two states below each
 //! other, and no answer moves the view for a reason that is over (Debrief ADR 0072).
 
+use crate::number::Number;
 use std::collections::VecDeque;
 use std::fmt::Debug;
 
@@ -74,6 +75,17 @@ pub enum Extent {
         /// Of so many.
         of: u64,
     },
+}
+
+impl Extent {
+    /// How many rows the list has, for its head.
+    pub fn number(self) -> Number {
+        match self {
+            Self::Places(rows) | Self::Number { rows, least: false } => Number::exact(rows),
+            Self::Number { rows, least: true } => Number::at_least(rows, "the list goes on"),
+            Self::Looking { found, .. } => Number::at_least(found, "the store is still looking"),
+        }
+    }
 }
 
 /// Where the row stands that a question began at.
@@ -755,6 +767,21 @@ mod tests {
         empty.restart(From::End);
         empty.let_go();
         assert_eq!(empty.ask(0..0).unwrap().from, From::End);
+    }
+
+    #[test]
+    fn a_list_that_is_not_read_to_its_end_says_so() {
+        let looking = |found| Extent::Looking { found, looked: 5, of: 9 };
+        let cases = [
+            (Extent::Places(7), Number::exact(7)),
+            (Extent::Number { rows: 7, least: false }, Number::exact(7)),
+            (Extent::Number { rows: 7, least: true }, Number::at_least(7, "")),
+            (looking(3), Number::at_least(3, "")),
+            (looking(0), Number::not_known("the store is still looking")),
+        ];
+        for (extent, want) in cases {
+            assert_eq!(extent.number(), want, "{extent:?}");
+        }
     }
 
     #[test]

@@ -16,6 +16,9 @@ use super::lanes::{LaneOrder, Lanes, List, Wanted, PAGE};
 use super::source::{BarsOf, BarsRequest};
 use super::tiles::Tiles;
 use super::view::Span;
+use super::words::count;
+use crate::number::{counting, Number};
+use gpui::number::Region;
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
@@ -157,15 +160,15 @@ pub enum Says<'a> {
 
 impl Says<'_> {
     /// The words, with numbers as the person writes them.
-    pub fn words(&self, number: impl Fn(u64) -> String) -> Cow<'static, str> {
+    pub fn words(&self, region: &Region) -> Cow<'static, str> {
         match self {
             Self::Loading => "loading".into(),
             Self::NoData => "no data".into(),
             Self::Details => "Loading details".into(),
             Self::NoFiner => "No finer counts".into(),
-            Self::Counting(done, of) => format!("Counting: {} %", done.min(of).saturating_mul(100) / of.max(&1)).into(),
-            Self::Lanes(found, all) if found == all => format!("{} lanes", number(*all)).into(),
-            Self::Lanes(found, all) => format!("{} of {} lanes", number(*found), number(*all)).into(),
+            Self::Counting(done, of) => counting(*done, *of).into(),
+            Self::Lanes(found, all) if found == all => Number::exact(*all).of(region, "lane").into(),
+            Self::Lanes(found, all) => format!("{} lanes", count(region, &Number::exact(*found), &Number::exact(*all))).into(),
             Self::OrderWaits => "New order waiting".into(),
             Self::Failed(why) => format!("Not up to date. {why}").into(),
             Self::NotKnown(why) => format!("Some counts are not known. {why}").into(),
@@ -537,7 +540,7 @@ mod tests {
         }
 
         fn failure(&self) -> Option<String> {
-            let words = |says: Says<'_>| says.words(|n| n.to_string()).into_owned();
+            let words = |says: Says<'_>| says.words(&Region::new("en-GB").unwrap()).into_owned();
             self.with_shown(|shown| self.known.failure(shown).map(words))
         }
 
@@ -548,7 +551,7 @@ mod tests {
             let words = gaps
                 .iter()
                 .chain(&head)
-                .map(|says| says.words(|n| n.to_string()))
+                .map(|says| says.words(&Region::new("en-GB").unwrap()))
                 .collect::<Vec<_>>();
             let failure = self.failure().map(|why| format!(" || {why}")).unwrap_or_default();
             words.join(" | ") + failure.as_str()

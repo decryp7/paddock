@@ -3,6 +3,7 @@
 //! Everything that a person does counts at once, in the order in which it happens. What takes time is only the answer of the store, and
 //! [`super::block::Block::let_go`] forgets the question for it. So nothing late can pull the view back.
 
+use crate::number::Number;
 use crate::timeline::view;
 use debrief_core::query::{Query, Times};
 use serde_json::{json, Value};
@@ -115,8 +116,8 @@ impl Follow {
     }
 
     /// So many rows came and aren't shown.
-    pub fn new_rows(&self) -> u64 {
-        self.new
+    pub fn new_rows(&self) -> Number {
+        Number::exact(self.new)
     }
 
     /// Whether the view stays at the newest row.
@@ -359,7 +360,7 @@ mod tests {
             let mut follow = live(at_newest);
             let answer = steps.iter().map(|step| step(&mut follow)).last().flatten();
             assert_eq!(answer, want, "{name}");
-            assert_eq!((follow.at_newest(), follow.held(), follow.new_rows()), state, "{name}");
+            assert_eq!((follow.at_newest(), follow.held(), follow.new), state, "{name}");
         }
     }
 
@@ -399,7 +400,7 @@ mod tests {
                     Some(Hold::Paused) => 'p',
                     None => '-',
                 };
-                assert_eq!(format!("{place}{why}{}", follow.new_rows()), want, "{first}, then {second}");
+                assert_eq!(format!("{place}{why}{}", follow.new), want, "{first}, then {second}");
                 // Only what somebody switched off is off at the next start too.
                 assert_eq!(follow.saved()["follow"], json!(why != 'o'), "{first}, then {second}");
             }
@@ -463,7 +464,7 @@ mod tests {
         follow.hold(Hold::Paused);
         follow.came(3);
         follow.choose(Window::One, 9.0);
-        assert_eq!(follow.new_rows(), 0);
+        assert_eq!(follow.new_rows(), Number::exact(0));
     }
 
     #[test]

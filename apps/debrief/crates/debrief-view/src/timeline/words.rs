@@ -1,6 +1,7 @@
 //! The words around the picture: numbers and titles of the lanes, the day, the legend, and the line under the pointer.
 //! Names of kinds and numbers come as arguments. What stands in the picture itself ("loading", "no data") is in `known.rs`.
 
+use crate::number::Number;
 use gpui::number::Region;
 use jiff::{tz::TimeZone, Timestamp};
 
@@ -9,22 +10,12 @@ const KINDS: usize = 4;
 /// So many letters of a message stand under the pointer.
 const MESSAGE: usize = 200;
 
-/// A whole number, as the region writes it.
-fn whole(region: &Region, n: u64) -> String {
-    region.number(n as f64, 0)
-}
-
-/// A number with its noun: "1 event", "12,345 events".
-fn many(region: &Region, n: u64, one: &str) -> String {
-    format!("{} {one}{}", whole(region, n), if n == 1 { "" } else { "s" })
-}
-
 /// How many events a lane has: "12 of 30" when the filters hide some.
-pub fn count(region: &Region, matched: u64, total: u64) -> String {
+pub fn count(region: &Region, matched: &Number, total: &Number) -> String {
     if matched == total {
-        whole(region, total)
+        total.words(region)
     } else {
-        format!("{} of {}", whole(region, matched), whole(region, total))
+        format!("{} of {}", matched.words(region), total.words(region))
     }
 }
 
@@ -59,13 +50,13 @@ pub struct Legend {
 }
 
 /// The legend for the marks in the picture: their kinds and their numbers, in any order. A smaller number is more important.
-pub fn legend(region: &Region, marks: impl IntoIterator<Item = (u8, u64)>, name: impl Fn(u8) -> Option<String>) -> Legend {
-    let mut all = std::collections::BTreeMap::<u8, u64>::new();
-    for (kind, n) in marks.into_iter().filter(|(_, n)| *n > 0) {
-        let sum = all.entry(kind).or_default();
-        *sum = sum.saturating_add(n);
+pub fn legend(region: &Region, marks: impl IntoIterator<Item = (u8, Number)>, name: impl Fn(u8) -> Option<String>) -> Legend {
+    let mut all = std::collections::BTreeMap::<u8, Number>::new();
+    for (kind, n) in marks.into_iter().filter(|(_, n)| !n.is_none()) {
+        let sum = all.remove(&kind).unwrap_or(Number::exact(0)).plus(n);
+        all.insert(kind, sum);
     }
-    let words = |(number, n): (&u8, &u64)| (*number, format!("{} {}", kind(*number, &name), whole(region, *n)));
+    let words = |(number, n): (&u8, &Number)| (*number, format!("{} {}", kind(*number, &name), n.words(region)));
     Legend {
         kinds: all.iter().take(KINDS).map(words).collect(),
         more: (all.len() > KINDS).then(|| format!("+{} more", all.len() - KINDS)),
@@ -74,27 +65,25 @@ pub fn legend(region: &Region, marks: impl IntoIterator<Item = (u8, u64)>, name:
 
 /// What a bar says under the pointer: "1,000 events, 1 error, 12 warnings". Errors and warnings stand apart, because the picture shows them by the
 /// logarithm. So it is for the minimap too.
-pub fn bar(region: &Region, events: u64, errors: u64, warnings: u64) -> String {
-    let mut words = many(region, events, "event");
+pub fn bar(region: &Region, events: &Number, errors: &Number, warnings: &Number) -> String {
+    let mut words = events.of(region, "event");
     for (n, one) in [(errors, "error"), (warnings, "warning")] {
-        if n > 0 {
-            words = format!("{words}, {}", many(region, n, one));
+        if !n.is_none() {
+            words = format!("{words}, {}", n.of(region, one));
         }
     }
     words
 }
 
-/// What a mark says under the pointer: the name of its kind, how many events it stands for, and the first message. `more`: there can be more events
-/// than the picture could take.
-pub fn mark(region: &Region, kind: (u8, Option<&str>), events: u64, more: bool, message: &str) -> String {
+/// What a mark says under the pointer: the name of its kind, how many events it stands for, and the first message.
+pub fn mark(region: &Region, kind: (u8, Option<&str>), events: &Number, message: &str) -> String {
     let name = self::kind(kind.0, |_| kind.1.map(str::to_owned));
-    let least = if more { "at least " } else { "" };
     let line = message.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-    let mut words = format!("{name}: {least}{}", many(region, events, "event"));
+    let mut words = format!("{name}: {}", events.of(region, "event"));
     if !line.is_empty() {
         let short: String = line.chars().take(MESSAGE).collect();
         let cut = if short.len() < line.len() { "…" } else { "" };
-        words = format!("{words}. {}{short}{cut}", if events > 1 || more { "First: " } else { "" });
+        words = format!("{words}. {}{short}{cut}", if events.can_be_many() { "First: " } else { "" });
     }
     words
 }
@@ -117,8 +106,10 @@ mod tests {
             (1_234, 1_234_567, "1,234 of 1,234,567"),
         ];
         for (matched, total, want) in cases {
-            assert_eq!(count(&region(), matched, total), want);
+            assert_eq!(count(&region(), &Number::exact(matched), &Number::exact(total)), want);
         }
+        let least = Number::at_least(12, "cut");
+        assert_eq!(count(&region(), &least, &Number::exact(30)), "at least 12 of 30");
         assert_eq!(title("WEB01", false), "WEB01: click to show only this lane");
         assert_eq!(title("WEB01", true), "WEB01: click to show all lanes again");
     }
@@ -149,7 +140,7 @@ mod tests {
         let names = ["Fatal", "Error", "Start", "Stop", "Slow", "Retry"];
         let name = |n: u8| names.get(usize::from(n)).map(|name| (*name).to_owned());
         let told = |marks: &[(u8, u64)]| {
-            let legend = legend(&region(), marks.iter().copied(), name);
+            let legend = legend(&region(), marks.iter().map(|(kind, n)| (*kind, Number::exact(*n))), name);
             let mut words: Vec<String> = legend.kinds.iter().map(|(n, words)| format!("{n}:{words}")).collect();
             words.extend(legend.more);
             words.join(", ")
@@ -168,6 +159,9 @@ mod tests {
         for (marks, want) in cases {
             assert_eq!(told(marks), want);
         }
+        // One part that is not complete makes the sum so.
+        let marks = [(0, Number::exact(2)), (0, Number::at_least(3, "cut"))];
+        assert_eq!(legend(&region(), marks, name).kinds, [(0, "Fatal at least 5".to_owned())]);
     }
 
     #[test]
@@ -178,8 +172,14 @@ mod tests {
             (1_000, 300, 12, "1,000 events, 300 errors, 12 warnings"),
             (0, 0, 0, "0 events"),
         ] {
-            assert_eq!(bar(&region(), events, errors, warnings), want);
+            let [events, errors, warnings] = [events, errors, warnings].map(Number::exact);
+            assert_eq!(bar(&region(), &events, &errors, &warnings), want);
         }
+        let looking = |n| Number::at_least(n, "the store is still counting");
+        assert_eq!(
+            bar(&region(), &looking(9), &looking(1), &looking(0)),
+            "at least 9 events, at least 1 error, warnings: not known: the store is still counting"
+        );
         let long = "x".repeat(300);
         for (kind, events, more, message, want) in [
             (
@@ -206,7 +206,12 @@ mod tests {
             ((7, None), 2, false, "", "Unnamed kind 7: 2 events".into()),
             ((0, Some("Fatal")), 1, false, &long, format!("Fatal: 1 event. {}…", "x".repeat(200))),
         ] {
-            assert_eq!(mark(&region(), kind, events, more, message), want);
+            let events = if more {
+                Number::at_least(events, "cut")
+            } else {
+                Number::exact(events)
+            };
+            assert_eq!(mark(&region(), kind, &events, message), want);
         }
     }
 }

@@ -1,11 +1,13 @@
 //! What Home shows, made ready from the engine's answer: the past in bars, what was done last, what was found, and which plugins have trouble.
 
+use crate::number::{counting, Number};
 use crate::timeline::view::{micros, Span};
-use debrief_core::api::{Finding, FindingAction, FindingKind, Severity, WorkspaceSummary};
+use debrief_core::analysis::AnomalyKind;
+use debrief_core::api::{Finding, FindingAction, Severity};
 use debrief_core::home::HomeSummary;
-use debrief_core::model::Level;
 use debrief_core::plugin::{PluginInfo, PluginStatus};
 use debrief_core::ports::timeline::BarsState;
+use debrief_core::ports::Total;
 
 /// So many of the last actions are shown.
 pub const LAST: usize = 8;
@@ -31,17 +33,23 @@ pub fn bar_of_time(home: &HomeSummary, at: i64) -> Option<usize> {
     usize::try_from(bar).ok().filter(|bar| *bar < history.histogram.len())
 }
 
-/// What has to stand beside the bars, because their numbers aren't right or not yet. None: they are right.
+/// What has to stand beside the bars, or in their place. None: there are bars, and their numbers are right.
 pub fn about_bars(home: &HomeSummary) -> Option<String> {
-    match &home.history.as_ref()?.state {
+    let Some(history) = &home.history else {
+        return Some("No event has a time.".into());
+    };
+    match &history.state {
         BarsState::Exact | BarsState::Coarser(_) => None,
-        BarsState::Counting { looked, of } => {
-            let part = (*looked as f64 / (*of).max(1) as f64 * 100.0).min(99.0) as u64;
-            Some(format!("Still counting: {part}%. The bars can grow."))
-        }
+        BarsState::Counting { looked, of } => Some(format!("{}. The bars can grow.", counting(*looked, *of))),
         BarsState::NoSuchLane => Some("The number of events over time isn't known.".into()),
         BarsState::NotKnown(why) => Some(format!("The number of events over time isn't known: {why}")),
     }
+}
+
+/// What has to stand beside the marks of the history. None: all of them are there, or there is no history.
+pub fn about_marks(home: &HomeSummary) -> Option<&'static str> {
+    let (_, missing) = home.history.as_ref()?.markers.parts();
+    (!missing.is_empty()).then_some("There are more marks than are shown.")
 }
 
 /// Names of what the program notes for itself. Between them nobody would find their own actions.
@@ -100,21 +108,44 @@ pub fn trouble(plugin: &PluginInfo) -> Option<String> {
     }
 }
 
-/// The numbers at the head of the page that the engine's answer doesn't hold ready.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The numbers at the head of the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Numbers {
+    /// All events.
+    pub events: Number,
     /// Events with the level Error or Fatal.
-    pub errors: usize,
-    /// Crashes among the findings, without the possible ones.
-    pub crashes: usize,
+    pub errors: Number,
+    /// Events with the level Warning.
+    pub warnings: Number,
+    /// Programs that surely crashed.
+    pub crashes: Number,
+    /// Programs that perhaps crashed: nothing came after a fatal event or an exception.
+    pub possible_crashes: Number,
+    /// Anomalies of every kind.
+    pub anomalies: Number,
+    /// Kinds of exceptions.
+    pub exception_groups: Number,
+    /// Events with an exception.
+    pub exception_events: Number,
 }
 
 /// These numbers.
-pub fn numbers(summary: &WorkspaceSummary, findings: &[Finding]) -> Numbers {
-    let of = |level| summary.levels.get(&level).copied().unwrap_or(0);
+pub fn numbers(home: &HomeSummary) -> Numbers {
+    // The engine counts over everything that it found, not only over what the lists on the page hold. It doesn't know a number only when the
+    // analyses didn't run.
+    let found = |total| match total {
+        Total::Unknown => Number::not_looked(),
+        total => total.into(),
+    };
     Numbers {
-        errors: of(Level::Error) + of(Level::Fatal),
-        crashes: findings.iter().filter(|f| f.kind == FindingKind::Crash).count(),
+        events: Number::exact(home.events as u64),
+        errors: Number::exact(home.errors as u64),
+        warnings: Number::exact(home.warnings as u64),
+        crashes: found(home.found_of(AnomalyKind::Crash)),
+        possible_crashes: found(home.found_of(AnomalyKind::PossibleCrash)),
+        anomalies: found(home.found_anomalies()),
+        exception_groups: found(home.found_exception_groups()),
+        exception_events: found(home.found_exception_events()),
     }
 }
 
@@ -187,10 +218,13 @@ pub fn around(from: i64, to: i64) -> Span {
 #[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
     use super::*;
+    use debrief_core::api::FindingKind;
     use debrief_core::home::HomeHistory;
+    use debrief_core::limits::{FieldPath, EVENTS};
     use debrief_core::ports::timeline::Step;
-    use debrief_core::ports::Bounded;
+    use debrief_core::ports::{Bounded, Cut};
     use debrief_core::time_span::TimeSpan;
+    use gpui::number::Region;
 
     fn home(from: i64, bucket_ms: u64, bars: usize) -> HomeSummary {
         HomeSummary {
@@ -276,8 +310,13 @@ mod tests {
         let counting = |looked, of| said(BarsState::Counting { looked, of }).unwrap();
         assert_eq!(said(BarsState::Exact), None);
         assert_eq!(said(BarsState::Coarser(Step::ALL[9])), None, "fewer bars, and each is right");
-        assert!(counting(1, 4).contains("25%"));
-        assert!(counting(999, 1_000).contains("99%") && counting(0, 0).contains("0%"));
+        assert!(counting(1, 4).contains("25 %"));
+        assert!(counting(1_000, 1_000).contains("99 %"), "it isn't over");
+        let timeless = HomeSummary {
+            history: None,
+            ..home(1_000, 1_000, 3)
+        };
+        assert_eq!(about_bars(&timeless).as_deref(), Some("No event has a time."));
         assert!(said(BarsState::NotKnown("the file is locked".into()))
             .unwrap()
             .ends_with("the file is locked"));
@@ -328,6 +367,75 @@ mod tests {
         assert_eq!(told, [("Critical", vec![Crash]), ("Info", vec![FileNotOpened, Dropped])]);
         assert!(by_weight(&[]).is_empty());
         assert_eq!(weight(finding(Severity::Warning, Exception).severity), "Warning");
+    }
+
+    /// What makes a case out of an answer.
+    type Change = fn(&mut HomeSummary);
+
+    /// Says that something is missing.
+    fn cut() -> Cut {
+        Cut::counted_first(&EVENTS, FieldPath::lit("events"), 1, 2, 0).unwrap()
+    }
+
+    #[test]
+    fn the_head_never_shows_a_plain_number_for_what_is_not_known() {
+        let region = Region::new("en-GB").unwrap();
+        // Two crashes and 200 slow moments, in four groups of seven exceptions.
+        let told = |change: Change| {
+            let mut home = HomeSummary {
+                anomaly_count: 202,
+                anomaly_kinds: [(AnomalyKind::Crash, 2), (AnomalyKind::SlowOutlier, 200)].into(),
+                exception_groups: 4,
+                exception_events: 7,
+                ..home(1_000, 1_000, 3)
+            };
+            change(&mut home);
+            let all = numbers(&home);
+            let found = [&all.crashes, &all.possible_crashes, &all.anomalies];
+            let thrown = [&all.exception_groups, &all.exception_events];
+            assert_eq!([all.events, all.errors, all.warnings], [30, 3, 4].map(Number::exact));
+            (
+                found.map(|n| n.words(&region)).join(", "),
+                thrown.map(|n| n.words(&region)).join(", "),
+            )
+        };
+        let (found, thrown) = ("2, 0, 202", "4, 7");
+        let partly = "at least 2, not known: not all were counted, at least 202";
+        let cases: [(_, Change, _, _); 4] = [
+            ("nothing was left out", |_| (), found, thrown),
+            (
+                "the anomalies were cut",
+                |home| home.anomalies_left_out = vec![cut()],
+                partly,
+                thrown,
+            ),
+            (
+                "the exceptions were cut",
+                |home| home.exceptions_left_out = vec![cut()],
+                found,
+                "at least 4, at least 7",
+            ),
+            (
+                "the analyses were not asked",
+                |home| home.analysed = false,
+                "not looked yet, not looked yet, not looked yet",
+                "not looked yet, not looked yet",
+            ),
+        ];
+        for (name, change, found, thrown) in cases {
+            assert_eq!(told(change), (found.to_owned(), thrown.to_owned()), "{name}");
+        }
+    }
+
+    #[test]
+    fn marks_that_are_missing_are_named_and_a_cut_of_the_analyses_is_not_one_of_them() {
+        let mut home = home(1_000, 1_000, 3);
+        (home.anomalies_left_out, home.exceptions_left_out) = (vec![cut()], vec![cut()]);
+        assert_eq!(about_marks(&home), None);
+        home.history.as_mut().unwrap().markers = Bounded::with(vec![], Some(cut()));
+        assert!(about_marks(&home).unwrap().contains("more marks"));
+        home.history = None;
+        assert_eq!(about_marks(&home), None, "about_bars says that there is no history");
     }
 
     fn plugin(change: impl FnOnce(&mut PluginInfo)) -> PluginInfo {

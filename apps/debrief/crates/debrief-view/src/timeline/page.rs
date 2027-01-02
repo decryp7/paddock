@@ -508,7 +508,7 @@ impl Timeline {
         let failure = self.known.failure(&Shown { lanes: &all, ..shown });
         self.strip = failure.is_some();
         let region = Region::get(cx);
-        let words = |says: &Says<'_>| -> SharedString { says.words(|n| region.number(n as f64, 0)).into() };
+        let words = |says: &Says<'_>| -> SharedString { says.words(region).into() };
         let line = |words: SharedString| {
             let name = words.clone();
             div().debug_selector(move || name.to_string()).child(words)
@@ -637,7 +637,7 @@ impl Picture {
                 let gap = Bounds::new(point(left, within.top()), size(wide, within.size.height));
                 window.paint_quad(fill(gap, c.skeleton));
                 if to - from > 60.0 {
-                    let word = word(says.words(|n| n.to_string()).into(), c.text_subtle, window);
+                    let word = word(says.words(Region::get(cx)).into(), c.text_subtle, window);
                     say(&word, point(left + px(4.0), gap.center().y), window, cx);
                 }
             }
@@ -685,8 +685,7 @@ impl Picture {
                     let at = point(lanes.left() + px(sign.x), middle);
                     paint_sign(sign.kind, at, c.text, c.bg, window);
                     if sign.says {
-                        let more = if sign.more { "+" } else { "" };
-                        let number = word(format!("{}{more}", sign.n).into(), c.text, window);
+                        let number = word(sign.number().short().into(), c.text, window);
                         let at = at + point(px(8.0), px(0.0));
                         // A plate in the window's colour: on a bar nobody could read the number.
                         let plate = Bounds::new(at - point(px(1.0), px(6.0)), size(number.width() + px(2.0), px(12.0)));

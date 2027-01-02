@@ -13,6 +13,7 @@ pub mod home;
 pub mod list;
 pub mod markers;
 pub mod menus;
+pub mod number;
 pub mod order;
 pub mod plan;
 #[cfg(feature = "test-support")]

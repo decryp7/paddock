@@ -4,6 +4,7 @@ use super::counts::{Bar, Lane};
 use super::step::Step;
 use super::tiles::{Tile, Tiles};
 use super::view::{Span, View};
+use crate::number::Number;
 
 /// The most tiles of a finer step that are added up for one longer tile.
 const FOLD: usize = 16;
@@ -43,14 +44,25 @@ pub struct Sign {
     pub x: f32,
     /// The most important kind.
     pub kind: u8,
-    /// How many events it stands for.
+    /// How many events it stands for. In words only through [`Sign::number`].
     pub n: u32,
-    /// Whether there can be more: the store could not send all marks.
+    /// Whether there can be more: the store could not send all marks, or still counts.
     pub more: bool,
     /// Whether its number has room.
     pub says: bool,
     /// The time of the first event of that kind.
     pub at: i64,
+}
+
+impl Sign {
+    /// How many events it stands for, for a text.
+    pub fn number(&self) -> Number {
+        if self.more {
+            Number::at_least(self.n.into(), "not all marks are here")
+        } else {
+            Number::exact(self.n.into())
+        }
+    }
 }
 
 /// A picture of one lane.
@@ -313,7 +325,7 @@ impl Drawing<'_> {
                 x: self.pen.view.x(mark.at, self.pen.width),
                 kind: mark.kind,
                 n: mark.n,
-                more: tile.more_marks,
+                more: tile.more_marks || tile.counting,
                 says: false,
                 at: mark.at,
             });
@@ -612,9 +624,10 @@ mod tests {
     }
 
     #[test]
-    fn a_number_says_when_there_are_more_marks_than_the_store_sent() {
+    fn a_number_says_when_there_can_be_more_marks() {
         let mut tiles = tiles();
-        for (number, more_marks) in [(0, true), (1, false)] {
+        let counting = State::Counting { done: 1, of: 2 };
+        for (number, state, more_marks) in [(0, State::Exact, true), (1, State::Exact, false), (2, counting, false)] {
             let question = Question {
                 number: 1,
                 step: step(1),
@@ -623,7 +636,7 @@ mod tests {
             };
             let at = (number * 256 + 100) * SECOND;
             let row = Row {
-                state: State::Exact,
+                state,
                 bars: vec![],
                 marks: vec![Mark { at, kind: 1, n: 1 }],
                 more_marks,
@@ -631,8 +644,9 @@ mod tests {
             tiles.take(&question, vec![row], 0);
         }
         let signs = pen().lane(&tiles, LANE).signs;
-        let got: Vec<_> = signs.iter().map(|sign| (sign.n, sign.more, sign.says)).collect();
-        assert_eq!(got, [(1, true, true), (1, false, false)], "one and more is said, one alone isn't");
+        let got: Vec<_> = signs.iter().map(|sign| (sign.number().short(), sign.says)).collect();
+        let want = [("1+", true), ("1", false), ("1+", true)].map(|(number, says)| (number.to_owned(), says));
+        assert_eq!(got, want, "one alone isn't said");
     }
 
     #[test]
