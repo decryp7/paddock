@@ -99,7 +99,7 @@ fn notes() -> &'static paddock_env::PartNotes {
     thread_local! {
         static DIR: tempfile::TempDir = tempfile::tempdir().unwrap();
     }
-    Box::leak(Box::new(DIR.with(|dir| paddock_env::PartNotes::watch(dir.path(), |_| ()))))
+    Box::leak(Box::new(DIR.with(|dir| paddock_testkit::part_notes(dir.path()))))
 }
 
 fn collector<'a>(plan: CollectPlan, r: &'a dyn CommandRunner, p: &'a dyn Progress, platform: Platform) -> Collector<'a> {

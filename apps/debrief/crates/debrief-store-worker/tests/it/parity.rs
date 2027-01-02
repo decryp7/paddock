@@ -144,7 +144,7 @@ fn every_operation_over_the_worker_answers_like_the_store() {
         phase.at("plugins loaded");
         let registry = debrief_store_worker::server::install_plugins(plugins, &[]);
         let options = debrief_store_duck::StoreOptions {
-            part_notes: Some(paddock_env::PartNotes::watch(exports.0.join("unfinished-here"), |_| {})),
+            part_notes: Some(paddock_testkit::part_notes(exports.0.join("unfinished-here"))),
             ..Default::default()
         };
         let store = DuckStore::create_with(&dir.0, Profile::default_profile(), registry, options).unwrap();

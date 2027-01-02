@@ -44,7 +44,7 @@ fn env(frames: &[(u64, f32)]) -> Env {
     let work = root.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let folder = VideoFolder::of_project(&root.join("project"));
-    let notes = paddock_env::PartNotes::watch(root.join("notes"), |_| ());
+    let notes = paddock_testkit::part_notes(root.join("notes"));
     Env {
         _dir: dir,
         notes,

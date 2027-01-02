@@ -113,7 +113,7 @@ fn a_cancelled_export_leaves_the_older_file_as_it_is() {
     registry.add_exporter(std::sync::Arc::new(CancelledHalfway)).unwrap();
     let notes = TempDir::new("export-cancel-notes");
     let options = debrief_store_duck::StoreOptions {
-        part_notes: Some(paddock_env::PartNotes::watch(&notes.0, |_| ())),
+        part_notes: Some(paddock_testkit::part_notes(&notes.0)),
         ..Default::default()
     };
     let store = debrief_store_duck::DuckStore::create_with(&dir.0, Profile::default_profile(), registry, options).unwrap();
