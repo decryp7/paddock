@@ -1485,10 +1485,34 @@ mod tests {
             let port = l.local_addr().unwrap().port();
             std::thread::spawn(move || {
                 let mut late = None;
-                for mut s in l.incoming().flatten() {
-                    let mut b = [0u8; 2048];
-                    let n = s.read(&mut b).unwrap_or(0);
-                    let first = String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string();
+                let started = std::time::Instant::now();
+                let mut first_late = std::env::args().any(|a| a.contains("planted_go_is_read_before_late"));
+                let mut aside: std::collections::VecDeque<(std::net::TcpStream, String)> = Default::default();
+                let mut incoming = l.incoming().flatten();
+                loop {
+                    let (mut s, first) = if let Some(next) = aside.pop_front() {
+                        next
+                    } else {
+                        let Some(mut s) = incoming.next() else { break };
+                        eprintln!("planted server: {:?} accepted", started.elapsed());
+                        let mut b = [0u8; 2048];
+                        let n = s.read(&mut b).unwrap_or(0);
+                        let first = String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string();
+                        eprintln!("planted server: {:?} read {first:?}", started.elapsed());
+                        (s, first)
+                    };
+                    if first_late && first.contains("/late") {
+                        // The fault: what came on the next connection is read first.
+                        first_late = false;
+                        let Some(mut o) = incoming.next() else { break };
+                        let mut b = [0u8; 2048];
+                        let n = o.read(&mut b).unwrap_or(0);
+                        let other = String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string();
+                        eprintln!("planted server: {:?} read {other:?} before /late", started.elapsed());
+                        aside.push_back((o, other));
+                        aside.push_back((s, first));
+                        continue;
+                    }
                     if first.contains("/late") {
                         // Answered when the old page asks for `/go`, which it does while it waits.
                         late = Some(s);
@@ -1603,6 +1627,44 @@ mod tests {
         /// The old page is complete and open until the server answers.
         #[test]
         fn a_step_ends_on_the_page_it_leads_to_however_late_the_server_answers() {
+            let Some((_dir, renderers, page, _)) = live_page() else {
+                paddock_testkit::not_measured!("no test browser was found", "install the pinned Chrome for Testing");
+            };
+            let port = serve();
+            let url = |path: &str| WebUrl::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+            page.navigate(&url("/link")).expect("navigate");
+            let seen = page.snapshot().unwrap();
+            let link = seen.elements.iter().find(|e| e.name == "Late").expect("the link");
+            page.click(link).expect("the click ends well");
+            let s = renderers.current("main").unwrap();
+            assert_eq!(s.page().info().unwrap().url, url("/late").as_str());
+            drop(s);
+            renderers.kill_all();
+        }
+
+        /// The old page is complete and open until the server answers.
+        #[test]
+        fn planted_a_silent_connection_stands_before_the_click() {
+            let Some((_dir, renderers, page, _)) = live_page() else {
+                paddock_testkit::not_measured!("no test browser was found", "install the pinned Chrome for Testing");
+            };
+            let port = serve();
+            let url = |path: &str| WebUrl::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap();
+            page.navigate(&url("/link")).expect("navigate");
+            let seen = page.snapshot().unwrap();
+            let link = seen.elements.iter().find(|e| e.name == "Late").expect("the link");
+            let silent = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            page.click(link).expect("the click ends well");
+            let s = renderers.current("main").unwrap();
+            assert_eq!(s.page().info().unwrap().url, url("/late").as_str());
+            drop(s);
+            renderers.kill_all();
+            drop(silent);
+        }
+
+        /// The old page is complete and open until the server answers.
+        #[test]
+        fn planted_go_is_read_before_late() {
             let Some((_dir, renderers, page, _)) = live_page() else {
                 paddock_testkit::not_measured!("no test browser was found", "install the pinned Chrome for Testing");
             };
