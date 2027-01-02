@@ -3,7 +3,7 @@
 //! refused, the segmented range download through a redirect, and a host that ignores `Range`. Never the real network.
 
 use crate::common;
-use common::{blob, partial, sha256_hex, Mock, Resp};
+use common::{blob, partial, sha256_hex, Mock, Req, Resp};
 use debrief_ai::models::{DiskSpace, DownloadOptions, Downloader, ModelSource, Progress};
 use debrief_ai::runtimes::{GithubReleases, ReleaseConfig, RuntimeCatalog};
 use debrief_ai::AiError;
@@ -29,7 +29,18 @@ fn catalog(name: &str, data: &[u8]) -> RuntimeCatalog {
 }
 
 /// GitHub: the release URL redirects to the "CDN", which serves byte ranges when `ranges` and ignores them otherwise.
-fn github(name: &'static str, data: Vec<u8>, ranges: bool, delay_ms: u64) -> Mock {
+fn github(name: &'static str, data: Vec<u8>, ranges: bool) -> Mock {
+    github_with(name, move |req| {
+        if ranges {
+            partial(req, &data)
+        } else {
+            Resp::new(200, data.clone())
+        }
+    })
+}
+
+/// The same with an answer of its own for each request to the "CDN".
+fn github_with(name: &'static str, cdn: impl Fn(&Req) -> Resp + Send + Sync + 'static) -> Mock {
     Mock::start(move |req, port| {
         let file = req
             .path
@@ -46,13 +57,7 @@ fn github(name: &'static str, data: Vec<u8>, ranges: bool, delay_ms: u64) -> Moc
         if req.path.starts_with("/ggml-org/") {
             return Resp::redirect(&format!("http://127.0.0.1:{port}/cdn/{name}?sig=secret"));
         }
-        let mut r = if ranges {
-            partial(req, &data)
-        } else {
-            Resp::new(200, data.clone())
-        };
-        r.delay_ms = delay_ms;
-        r
+        cdn(req)
     })
 }
 
@@ -73,6 +78,7 @@ fn opts(connections: usize) -> DownloadOptions {
         max_bytes: 10_000_000,
         margin_bytes: 0,
         attempts: 2,
+        // clock: data — the step between two tries
         backoff: Duration::from_millis(1),
         connections,
         segment_threshold: 32 * 1024,
@@ -121,19 +127,17 @@ fn only_github_hosts_and_catalog_assets_are_fetched() {
 fn a_cancelled_download_resumes() {
     let data = blob(60_000);
     let c = catalog("a.zip", &data);
-    let mock = github("a.zip", data.clone(), true, 20);
     let dir = tempfile::tempdir().unwrap();
     let p = Arc::new(Progress::new());
-    let canceller = {
-        let p = p.clone();
-        std::thread::spawn(move || {
-            // A hang guard, not a verdict: the download below fails with its own message if the bytes never arrive.
-            let _ = paddock_testkit::wait::poll_until_within(Duration::from_secs(20), || p.snapshot().bytes >= 8192);
-            p.cancel();
-        })
-    };
+    // The cancel comes from the host itself, when it is asked for what follows the first 8 KiB.
+    let (served, cancelled) = (data.clone(), p.clone());
+    let mock = github_with("a.zip", move |req| {
+        if common::range_of(req).is_some_and(|(from, _)| from >= 8192) {
+            cancelled.cancel();
+        }
+        partial(req, &served)
+    });
     let r = download(&source(&mock, &c), "a.zip", dir.path(), opts(1), &p);
-    canceller.join().unwrap();
     assert_eq!(r.unwrap_err(), AiError::Cancelled);
     assert!(dir.path().join("a.zip.part").is_file(), "the partial download is kept");
     let before = mock.log().len();
@@ -152,7 +156,7 @@ fn a_corrupt_download_is_refused_and_nothing_appears_under_the_real_name() {
     let mut tampered = data.clone();
     let last = tampered.len() - 1;
     tampered[last] ^= 0xff;
-    let mock = github("a.zip", tampered, true, 0);
+    let mock = github("a.zip", tampered, true);
     let dir = tempfile::tempdir().unwrap();
     let e = download(&source(&mock, &c), "a.zip", dir.path(), opts(1), &Progress::new()).unwrap_err();
     assert!(matches!(e, AiError::Integrity(_)), "{e:?}");
@@ -163,7 +167,7 @@ fn a_corrupt_download_is_refused_and_nothing_appears_under_the_real_name() {
 fn a_range_capable_cdn_downloads_in_segments_and_matches_the_original() {
     let data = blob(400_000);
     let c = catalog("big.zip", &data);
-    let mock = github("big.zip", data.clone(), true, 0);
+    let mock = github("big.zip", data.clone(), true);
     let src = source(&mock, &c);
     assert!(src.supports_ranges(&src.describe("b7", "big.zip").unwrap()));
     let dir = tempfile::tempdir().unwrap();
@@ -177,7 +181,7 @@ fn a_range_capable_cdn_downloads_in_segments_and_matches_the_original() {
 fn a_host_that_ignores_range_is_no_range_host_and_the_download_says_so() {
     let data = blob(100_000);
     let c = catalog("big.zip", &data);
-    let mock = github("big.zip", data.clone(), false, 0);
+    let mock = github("big.zip", data.clone(), false);
     let src = source(&mock, &c);
     assert!(
         !src.supports_ranges(&src.describe("b7", "big.zip").unwrap()),
@@ -244,7 +248,7 @@ fn a_part_that_cannot_be_looked_at_stops_the_download_and_stays() {
     let c = catalog("a.zip", &data);
     let ranges = "a.zip.part.ranges";
     for blind in ["a.zip", "a.zip.part", ranges] {
-        let mock = github("a.zip", data.clone(), true, 0);
+        let mock = github("a.zip", data.clone(), true);
         let dir = tempfile::tempdir().unwrap();
         // As long as the whole file, as a download in several ranges makes it.
         for name in ["a.zip.part", ranges] {

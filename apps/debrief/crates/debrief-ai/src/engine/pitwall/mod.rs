@@ -114,6 +114,8 @@ struct Inner {
 #[derive(Debug, Clone, Copy)]
 pub struct Tuning {
     pub poll_every: Duration,
+    /// Every request but a chat: a server on this computer answers them at once.
+    pub quick: http::Timeouts,
     pub chat: http::Timeouts,
 }
 
@@ -121,6 +123,7 @@ impl Default for Tuning {
     fn default() -> Self {
         Tuning {
             poll_every: Duration::from_secs(1),
+            quick: http::Timeouts::QUICK,
             chat: http::Timeouts::CHAT,
         }
     }
@@ -223,7 +226,7 @@ impl Pitwall {
         };
         v.found = if installed { FoundKind::Installed } else { FoundKind::Absent };
         let Some(port) = port else { return (v, None, None, 0, false) };
-        let anon = Client::new(port, None);
+        let anon = Client::new(port, None, self.tuning.quick);
         let health = match anon.health() {
             Ok(h) => h,
             // Something else on the port, or nothing: not Pitwall.
@@ -247,7 +250,7 @@ impl Pitwall {
             ));
             return (v, Some(port), None, 0, false);
         }
-        let client = Client::new(port, Some(key));
+        let client = Client::new(port, Some(key), self.tuning.quick);
         let needs = *self.needs.lock().unwrap_or_else(|p| p.into_inner());
         let found_model = client.model_ids().and_then(|ids| {
             let spec = if ids.iter().any(|i| i == PRESET) {
@@ -290,7 +293,7 @@ impl Pitwall {
         };
         let me = self.me.clone();
         Ok(PitwallProvider {
-            client: Client::new(port, self.keys.get()),
+            client: Client::new(port, self.keys.get(), self.tuning.quick),
             auto: spec.starts_with("auto:"),
             spec,
             model: i.view.model.clone().unwrap_or_default(),
@@ -360,7 +363,7 @@ impl Pitwall {
             }
         };
         // A stored key Pitwall no longer accepts is replaced by the new one.
-        let start = Client::new(port, None).pair().map_err(AiError::from)?;
+        let start = Client::new(port, None, self.tuning.quick).pair().map_err(AiError::from)?;
         let cancel = Arc::new(AtomicBool::new(false));
         let expires_at_ms = now_ms() + start.expires_in_secs.min(3600) * 1000;
         {
@@ -377,7 +380,7 @@ impl Pitwall {
         }
         self.tell(PitwallEvent::Changed);
         let me = self.me.clone();
-        let every = self.tuning.poll_every;
+        let (every, quick) = (self.tuning.poll_every, self.tuning.quick);
         std::thread::Builder::new()
             .name("pitwall-pairing".into())
             .spawn(move || {
@@ -393,7 +396,7 @@ impl Pitwall {
                             "The pairing request expired before it was approved in Pitwall. Choose Connect to try again.".to_string(),
                         ))
                     } else {
-                        match Client::new(port, None).poll(&start.pairing_id, &start.poll_token) {
+                        match Client::new(port, None, quick).poll(&start.pairing_id, &start.poll_token) {
                             Ok(PairPoll::Pending) => None,
                             Ok(PairPoll::Approved(Some(key))) => Some(p.keys.set(&key).map_err(|e| {
                                 format!("Pitwall approved Debrief, but the key could not be stored in the credential store ({e}).")

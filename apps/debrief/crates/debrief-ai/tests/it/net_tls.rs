@@ -8,12 +8,12 @@
 
 use debrief_ai::net::{self, HttpConfig, NetKind};
 use debrief_ai::AiError;
+use paddock_testkit::HANG_GUARD;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 const CERT: &[u8] = include_bytes!("../fixtures/tls/cert.der");
 const KEY: &[u8] = include_bytes!("../fixtures/tls/key.der");
@@ -39,7 +39,7 @@ fn https_server() -> (u16, Arc<AtomicUsize>) {
         for stream in listener.incoming().flatten() {
             let (cfg, count) = (cfg.clone(), count.clone());
             std::thread::spawn(move || {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.set_read_timeout(Some(HANG_GUARD));
                 let Ok(conn) = rustls::ServerConnection::new(cfg) else { return };
                 let mut tls = rustls::StreamOwned::new(conn, stream);
                 let mut buf = [0u8; 4096];
@@ -56,8 +56,8 @@ fn https_server() -> (u16, Arc<AtomicUsize>) {
 fn client() -> ureq::Agent {
     net::agent(&HttpConfig {
         proxy: None,
-        connect_timeout: Duration::from_secs(5),
-        timeout: Duration::from_secs(10),
+        connect_timeout: HANG_GUARD,
+        timeout: HANG_GUARD,
     })
     .unwrap()
 }
@@ -125,14 +125,14 @@ fn a_proxy_that_wants_a_sign_in_is_reported_as_such() {
                 b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"corp\"\r\ncontent-length: 0\r\n\r\n",
             );
             // Keep the connection until the client hangs up (closing first would reset it on Windows).
-            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = s.set_read_timeout(Some(HANG_GUARD));
             while matches!(s.read(&mut buf), Ok(n) if n > 0) {}
         }
     });
     let via = net::agent(&HttpConfig {
         proxy: Some(format!("http://127.0.0.1:{port}")),
-        connect_timeout: Duration::from_secs(5),
-        timeout: Duration::from_secs(10),
+        connect_timeout: HANG_GUARD,
+        timeout: HANG_GUARD,
     })
     .unwrap();
     let err = via.get("https://github.com/").call().unwrap_err();

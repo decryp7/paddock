@@ -5,6 +5,7 @@ use crate::common;
 use common::*;
 use debrief_ai::models::*;
 use debrief_ai::AiError;
+use paddock_testkit::HANG_GUARD;
 use serde_json::json;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -28,7 +29,7 @@ struct Fake {
     rendezvous: usize,
     /// Whether that many have been open at once: one of them can be gone again before the others look.
     opened: (Mutex<bool>, Condvar),
-    calls: AtomicUsize,
+    calls: Arc<AtomicUsize>,
     in_flight: AtomicUsize,
     served: AtomicU64,
     log: Mutex<Vec<(u64, u64, usize)>>,
@@ -45,7 +46,7 @@ impl Fake {
             one_buffer: false,
             rendezvous: 0,
             opened: (Mutex::new(false), Condvar::new()),
-            calls: AtomicUsize::new(0),
+            calls: Arc::default(),
             in_flight: AtomicUsize::new(0),
             served: AtomicU64::new(0),
             log: Mutex::new(vec![]),
@@ -99,13 +100,14 @@ impl ModelSource for Fake {
         let _g = InFlight(&self.in_flight);
         self.log.lock().unwrap().push((start, end, now));
         if call < self.rendezvous {
-            // Nothing is served until `rendezvous` connections are open together. The bound only turns a serial engine into a
-            // failed assertion instead of a hang; a parallel engine releases every holder the moment the last one arrives.
+            // Nothing is served until `rendezvous` connections are open together. The bound only ends a serial engine; a parallel one
+            // releases every holder the moment the last one arrives.
             let (m, cv) = &self.opened;
             let mut met = m.lock().unwrap();
             *met |= now >= self.rendezvous;
             cv.notify_all();
-            let _ = cv.wait_timeout_while(met, Duration::from_secs(30), |met| !*met).unwrap();
+            let (met, _) = cv.wait_timeout_while(met, HANG_GUARD, |met| !*met).unwrap();
+            assert!(*met, "{} connections were never open together", self.rendezvous);
         }
         if let Some(e) = self.reject.as_ref().and_then(|f| f(start, call, now)) {
             return Err(e);
@@ -116,6 +118,7 @@ impl ModelSource for Fake {
                 return Err(AiError::Cancelled);
             }
             if let Some(d) = &self.delay {
+                // clock: data — the pace of a host, which no result depends on
                 std::thread::sleep(d(start, call));
             }
             let to = (at + 16 * 1024).min(end as usize);
@@ -145,6 +148,7 @@ fn opts() -> DownloadOptions {
         max_bytes: 1 << 30,
         margin_bytes: 0,
         attempts: 3,
+        // clock: data — the step between two tries
         backoff: Duration::from_millis(2),
         connections: 4,
         segment_threshold: 1 << 20,
@@ -186,13 +190,13 @@ fn ranges_in_parallel_reassemble_to_the_original_bytes_and_hash() {
 #[test]
 fn the_connection_setting_is_capped_at_eight() {
     let mut src = Fake::new(blob(SIZE));
-    src.delay = Some(Box::new(|_, _| Duration::from_millis(2)));
+    src.rendezvous = 8;
     let dir = tempfile::tempdir().unwrap();
     let mut o = opts();
     o.connections = 64;
     download(&src, dir.path(), o, &Progress::new()).unwrap();
     let peak = src.log.lock().unwrap().iter().map(|l| l.2).max().unwrap();
-    assert!((2..=8).contains(&peak), "{peak}");
+    assert_eq!(peak, 8);
 }
 
 #[test]
@@ -254,14 +258,20 @@ fn a_definite_error_is_not_retried() {
 #[test]
 fn idle_connections_steal_the_tail_of_a_slow_one() {
     let mut src = Fake::new(blob(8 << 20));
-    // The very first request crawls (20 ms per 16 KiB); the others are fast.
-    src.delay = Some(Box::new(
-        |_, call| if call == 0 { Duration::from_millis(20) } else { Duration::ZERO },
-    ));
+    let blocks = (8usize << 20) / (256 * 1024);
+    // The very first request stands still until there are more requests than blocks: until somebody took a part of a block.
+    let calls = src.calls.clone();
+    src.delay = Some(Box::new(move |_, call| {
+        if call == 0 {
+            paddock_testkit::wait_until("an idle connection to take a part of a block", || {
+                calls.load(Ordering::SeqCst) > blocks
+            });
+        }
+        Duration::ZERO
+    }));
     let dir = tempfile::tempdir().unwrap();
     let path = download(&src, dir.path(), opts(), &Progress::new()).unwrap();
     assert_eq!(std::fs::read(path).unwrap(), *src.data);
-    let blocks = (8usize << 20) / (256 * 1024);
     let calls = src.calls.load(Ordering::SeqCst);
     assert!(calls > blocks, "{calls} requests for {blocks} blocks: the slow block was split");
 }
@@ -271,6 +281,7 @@ fn throttling_lowers_the_connections() {
     let mut src = Fake::new(blob(SIZE));
     // The host allows one connection at a time and says 429 to the others. Two are there before it serves the first.
     src.rendezvous = 2;
+    // clock: data — a buffer takes a moment, so that others meet it
     src.delay = Some(Box::new(|_, _| Duration::from_millis(1)));
     src.reject = Some(Box::new(|_, _, now| {
         (now > 1).then(|| {
@@ -333,6 +344,15 @@ fn a_host_that_only_refuses_ends_the_download_with_its_answer() {
     assert!(e.throttle().is_some(), "{e:?}");
 }
 
+/// Waits a year after a refusal, so only a cancel that is heard ends the download.
+fn waits_a_year(o: DownloadOptions) -> DownloadOptions {
+    DownloadOptions {
+        // clock: data — no test waits it out
+        backoff: Duration::from_secs(365 * 24 * 3600),
+        ..o
+    }
+}
+
 #[test]
 fn a_cancel_while_a_refused_connection_waits_ends_the_download() {
     let mut src = Fake::new(blob(SIZE));
@@ -341,14 +361,11 @@ fn a_cancel_while_a_refused_connection_waits_ends_the_download() {
     let dir = tempfile::tempdir().unwrap();
     let p = Arc::new(Progress::new());
     let (s2, p2, d2) = (src.clone(), p.clone(), dir.path().to_path_buf());
-    let started = Instant::now();
-    let h = std::thread::spawn(move || download(&*s2, &d2, opts(), &p2));
+    let h = std::thread::spawn(move || download(&*s2, &d2, waits_a_year(opts()), &p2));
     paddock_testkit::wait_until("a connection was refused", || src.calls.load(Ordering::SeqCst) >= 1);
     p.cancel();
     let r = h.join().unwrap();
     assert!(matches!(r, Err(AiError::Cancelled)), "{r:?}");
-    // The host asked for 30 s: an end before that did not wait them out.
-    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
 }
 
 /// One connection, so the file comes as one stream.
@@ -396,6 +413,7 @@ fn a_refused_stream_waits_as_long_as_the_host_asked() {
     let dir = tempfile::tempdir().unwrap();
     let started = Instant::now();
     download(&src, dir.path(), one_stream(), &Progress::new()).unwrap();
+    // clock: absence — it must not be over before the time that the host asked for
     assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
 }
 
@@ -407,14 +425,11 @@ fn a_cancel_while_a_refused_stream_waits_ends_the_download() {
     let dir = tempfile::tempdir().unwrap();
     let p = Arc::new(Progress::new());
     let (s2, p2, d2) = (src.clone(), p.clone(), dir.path().to_path_buf());
-    let started = Instant::now();
-    let h = std::thread::spawn(move || download(&*s2, &d2, one_stream(), &p2));
+    let h = std::thread::spawn(move || download(&*s2, &d2, waits_a_year(one_stream()), &p2));
     paddock_testkit::wait_until("the stream was refused", || src.calls.load(Ordering::SeqCst) >= 1);
     p.cancel();
     let r = h.join().unwrap();
     assert!(matches!(r, Err(AiError::Cancelled)), "{r:?}");
-    // The host asked for 30 s: an end before that did not wait them out.
-    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
     assert_eq!(src.calls.load(Ordering::SeqCst), 1, "nothing was asked after the cancel");
 }
 
@@ -422,6 +437,7 @@ fn a_cancel_while_a_refused_stream_waits_ends_the_download() {
 fn cancelling_stops_every_connection_quickly_and_keeps_the_resumable_state() {
     const BUFFER: u64 = 16 * 1024;
     let mut src = Fake::new(blob(SIZE));
+    // clock: data — the other connections are at work when the cancel comes
     src.delay = Some(Box::new(|_, _| Duration::from_millis(5)));
     let dir = tempfile::tempdir().unwrap();
     let p = Arc::new(Progress::new());
@@ -455,16 +471,17 @@ fn cancelling_stops_every_connection_quickly_and_keeps_the_resumable_state() {
 fn an_interrupted_download_resumes_only_the_missing_ranges() {
     let data = blob(SIZE);
     let mut first = Fake::new(data.clone());
-    first.delay = Some(Box::new(|_, _| Duration::from_millis(2)));
     let dir = tempfile::tempdir().unwrap();
     let p = Arc::new(Progress::new());
-    let (p2, d2) = (p.clone(), dir.path().to_path_buf());
-    let first = Arc::new(first);
-    let f2 = first.clone();
-    let h = std::thread::spawn(move || download(&*f2, &d2, opts(), &p2));
-    paddock_testkit::wait_until("half of the download", || p.snapshot().bytes >= (SIZE as u64) / 2);
-    p.cancel();
-    assert!(matches!(h.join().unwrap(), Err(AiError::Cancelled)));
+    // The host itself cancels after half of the bytes, so the download can't be through before.
+    let cancelled = p.clone();
+    first.on_data = Some(Box::new(move |total| {
+        if total >= SIZE as u64 / 2 {
+            cancelled.cancel();
+        }
+    }));
+    let r = download(&first, dir.path(), opts(), &p);
+    assert!(matches!(r, Err(AiError::Cancelled)), "{r:?}");
     let had = p.snapshot().bytes;
     assert!(had >= SIZE as u64 / 2 && had < SIZE as u64);
 
@@ -545,28 +562,25 @@ fn an_unreadable_sidecar_or_a_wrong_checksum_never_leaves_a_bad_file() {
 #[test]
 fn progress_never_goes_backwards_or_past_the_total_and_names_the_connections() {
     let mut src = Fake::new(blob(SIZE));
-    src.delay = Some(Box::new(|_, call| Duration::from_millis(if call % 3 == 0 { 3 } else { 1 })));
+    src.rendezvous = 4;
     let dir = tempfile::tempdir().unwrap();
     let p = Arc::new(Progress::new());
-    let done = Arc::new(AtomicBool::new(false));
-    let (p2, d2) = (p.clone(), done.clone());
-    let watcher = std::thread::spawn(move || {
-        let (mut last, mut peak, mut samples) = (0u64, 0u32, 0);
-        while !d2.load(Ordering::Relaxed) {
-            let s = p2.snapshot();
-            assert!(s.bytes >= last && s.bytes <= SIZE as u64, "{} after {last}", s.bytes);
-            assert_eq!(s.phase, Phase::Downloading);
-            last = s.bytes;
-            peak = peak.max(s.connections);
-            samples += 1;
-            std::thread::sleep(Duration::from_millis(3));
-        }
-        (peak, samples)
-    });
+    // Looked at after each buffer, under one lock, so the looks have an order.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (p2, looks) = (p.clone(), seen.clone());
+    src.on_data = Some(Box::new(move |_| {
+        let mut looks = looks.lock().unwrap();
+        looks.push(p2.snapshot());
+    }));
     download(&src, dir.path(), opts(), &p).unwrap();
-    done.store(true, Ordering::Relaxed);
-    let (peak, samples) = watcher.join().unwrap();
-    assert!(samples > 5 && peak >= 2, "{samples} samples, {peak} connections");
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter().all(|s| s.phase == Phase::Downloading && s.bytes <= SIZE as u64),
+        "{seen:?}"
+    );
+    assert!(seen.windows(2).all(|w| w[0].bytes <= w[1].bytes), "{seen:?}");
+    let peak = seen.iter().map(|s| s.connections).max();
+    assert!(seen.len() > 5 && peak >= Some(2), "{} looks, {peak:?} connections", seen.len());
     let end = p.snapshot();
     assert_eq!((end.bytes, end.total), (SIZE as u64, SIZE as u64));
 }

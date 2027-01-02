@@ -15,15 +15,19 @@ fn locator(dir: &Path) -> Locator {
     }
 }
 
+/// The fake answers every request that a test doesn't hold, however long that takes.
+const PATIENT: http::Timeouts = http::Timeouts {
+    connect: HANG_GUARD,
+    first_byte: HANG_GUARD,
+    idle: HANG_GUARD,
+};
+
 fn quick() -> Tuning {
     Tuning {
         // clock: data — the step between two polls
         poll_every: Duration::from_millis(10),
-        chat: http::Timeouts {
-            connect: HANG_GUARD,
-            first_byte: HANG_GUARD,
-            idle: HANG_GUARD,
-        },
+        quick: PATIENT,
+        chat: PATIENT,
     }
 }
 

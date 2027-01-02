@@ -114,10 +114,7 @@ fn both_spellings_resolve_to_values_the_query_can_use() {
     // (`@entity graphicbuilder.exe`), and the process name must still be among the values (CI 7843 returned only the
     // entity: a call without `limit` got one value).
     let f = fixture();
-    assert!(
-        f.store.wait_for_catalogue(std::time::Duration::from_secs(60)).unwrap(),
-        "catalogue built"
-    );
+    assert!(f.store.wait_for_catalogue(paddock_testkit::HANG_GUARD).unwrap(), "catalogue built");
     let mut tools = debrief_ai::assistant::EngineTools::new(f.store(), debrief_ai::assistant::ToolLimits::for_context(8192));
     use debrief_ai::assistant::ToolHost;
     for text in ["graphic builder", "graphicbuilder.exe"] {

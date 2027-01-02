@@ -1259,6 +1259,7 @@ mod tests {
             log,
             id: "research:1".into(),
             cancel,
+            // clock: data — `sleep` only moves the made-up clock
             pacing: Pacing::fixed(Duration::from_millis(300)),
             jitter: &|| 0.0,
             searches: &SearchClock::default(),
@@ -1569,10 +1570,12 @@ mod tests {
             log: &log,
             id: "research:2".into(),
             cancel: &AtomicBool::new(false),
+            // clock: data — `sleep` only moves the made-up clock
             pacing: Pacing::fixed(Duration::from_secs(100)),
             jitter: &|| 0.0,
             searches: &SearchClock::default(),
             cache: None,
+            // clock: data — `sleep` only moves the made-up clock
             total: Duration::from_secs(150),
             sleep: &|d| {
                 let mut c = clock.lock().unwrap();
@@ -1635,6 +1638,7 @@ mod tests {
         let searches = SearchClock::default();
         // Another research searched just now: this one pauses before its search too.
         searches.record(t0);
+        // clock: data — `sleep` only moves the made-up clock
         let pacing = Pacing::new(Duration::from_millis(1500), Duration::from_millis(4000), 2);
         let (_, steps) = paced(&w, "q", pacing, &searches, None, &clock);
         let pause = Duration::from_millis(2750);
@@ -1652,10 +1656,12 @@ mod tests {
             w.visited.lock().unwrap().iter().any(|u| u.contains("&start=")),
             "the second search was made"
         );
+        // clock: data — `sleep` only moves the made-up clock
         let waited = clock.lock().unwrap().duration_since(t0);
         assert!(waited >= pause * 5, "{waited:?}");
         let hour = Duration::from_secs(3600);
         assert!(
+            // clock: data — `sleep` only moves the made-up clock
             searches.wait_for(hour, *clock.lock().unwrap()) > hour - waited,
             "this research's last search is noted for the next one"
         );
@@ -1973,6 +1979,7 @@ mod tests {
         let search = WebUrl::parse(GOOGLE).unwrap();
         w.navigate(&search).unwrap();
         let r = read_results(&env, &search, 10).unwrap();
+        // clock: data — `sleep` only moves the made-up clock
         let waited = clock.lock().unwrap().duration_since(t0);
         (r, waited)
     }

@@ -85,9 +85,9 @@ impl Drop for GateGuard {
     }
 }
 
-/// The wait after a 429/503: what the host asked for, at least `backoff`, at most [`MAX_THROTTLE_WAIT`].
+/// The wait after a 429/503: what the host asked for, at most [`MAX_THROTTLE_WAIT`], at least our own `backoff`.
 pub(super) fn throttle_wait(asked: Option<Duration>, backoff: Duration) -> Duration {
-    asked.unwrap_or(backoff).max(backoff).min(MAX_THROTTLE_WAIT)
+    asked.unwrap_or(backoff).min(MAX_THROTTLE_WAIT).max(backoff)
 }
 
 /// Sleeps `d` in short slices so a cancel is noticed quickly. Returns false when `halt` said stop.
@@ -789,6 +789,7 @@ mod tests {
             connections: 2,
             min_block: BLOCK,
             attempts: 3,
+            // clock: data — the step between two tries
             backoff: Duration::from_millis(1),
             gate: None,
         };

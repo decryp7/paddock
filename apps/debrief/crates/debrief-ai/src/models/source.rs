@@ -186,6 +186,7 @@ mod tests {
     fn progress_tracks_bytes_rate_and_cancel() {
         let p = Progress::new();
         p.begin(Phase::Downloading, 1000, 100);
+        // clock: data — a speed is shown once 50 ms are over; a longer pause changes nothing below
         std::thread::sleep(std::time::Duration::from_millis(80));
         p.add(400);
         let s = p.snapshot();

@@ -247,11 +247,13 @@ pub struct StreamEnd {
 pub struct Client {
     pub port: u16,
     key: Option<String>,
+    /// How long each request may wait.
+    timeouts: Timeouts,
 }
 
 impl Client {
-    pub fn new(port: u16, key: Option<String>) -> Client {
-        Client { port, key }
+    pub fn new(port: u16, key: Option<String>, timeouts: Timeouts) -> Client {
+        Client { port, key, timeouts }
     }
 
     fn authed<'a>(&self, r: Request<'a>) -> Request<'a> {
@@ -262,7 +264,7 @@ impl Client {
     }
 
     fn json(&self, req: Request<'_>) -> Result<Value, PitwallError> {
-        let r = http::send(self.port, &req, Timeouts::QUICK, None)?;
+        let r = http::send(self.port, &req, self.timeouts, None)?;
         let status = r.status;
         let retry = r.header("retry-after").map(str::to_string);
         let body = r.read_all(MAX_JSON)?;

@@ -194,15 +194,18 @@ mod tests {
         let c = SearchClock::default();
         let t = Instant::now();
         assert_eq!(
+            // clock: data — the time is made up; nothing waits
             c.wait_for(Duration::from_secs(3), t),
             Duration::ZERO,
             "the first search goes at once"
         );
         c.record(t);
         assert_eq!(
+            // clock: data — the time is made up; nothing waits
             c.wait_for(Duration::from_secs(3), t + Duration::from_secs(1)),
             Duration::from_secs(2)
         );
+        // clock: data — the time is made up; nothing waits
         assert_eq!(c.wait_for(Duration::from_secs(3), t + Duration::from_secs(9)), Duration::ZERO);
     }
 

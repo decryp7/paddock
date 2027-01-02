@@ -127,12 +127,17 @@ mod tests {
         assert_eq!(r.per_minute(), 3);
         assert_eq!(r.wait(t0), None);
         r.record(t0);
+        // clock: data — the time is made up; nothing waits
         assert_eq!(r.wait(t0 + Duration::from_millis(500)), Some(Duration::from_millis(1000)));
         assert_eq!(r.wait(t0 + MIN_GAP), None);
+        // clock: data — the time is made up; nothing waits
         r.record(t0 + Duration::from_secs(2));
+        // clock: data — the time is made up; nothing waits
         r.record(t0 + Duration::from_secs(4));
         // Three in this minute: wait until the first one is a minute old.
+        // clock: data — the time is made up; nothing waits
         assert_eq!(r.wait(t0 + Duration::from_secs(10)), Some(Duration::from_secs(50)));
+        // clock: data — the time is made up; nothing waits
         assert_eq!(r.wait(t0 + Duration::from_secs(60)), None);
         assert_eq!(RateLimiter::new(0).per_minute(), MIN_ACTIONS_PER_MINUTE);
         assert_eq!(RateLimiter::new(999).per_minute(), MAX_ACTIONS_PER_MINUTE);

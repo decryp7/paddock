@@ -14,6 +14,7 @@ areas = [
   "crates/paddock-chromium/tests/",
   "crates/paddock-run/",
   "apps/debrief/crates/cargo-debrief-plugin/",
+  "apps/debrief/crates/debrief-ai/",
   "apps/debrief/crates/debrief-alloc/",
   "apps/debrief/crates/debrief-batch/",
   "apps/debrief/crates/debrief-budget/",

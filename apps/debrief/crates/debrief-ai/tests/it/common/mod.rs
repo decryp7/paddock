@@ -22,10 +22,6 @@ pub struct Resp {
     pub body: Vec<u8>,
     /// Send only this many body bytes, then close (a dropped connection).
     pub cut_after: Option<usize>,
-    /// Wait this long before answering (a slow server).
-    pub delay_ms: u64,
-    /// Send the body at about this many bytes per second (a per-connection rate limit).
-    pub rate_bps: Option<u64>,
 }
 
 impl Resp {
@@ -35,8 +31,6 @@ impl Resp {
             headers: vec![],
             body: body.into(),
             cut_after: None,
-            delay_ms: 0,
-            rate_bps: None,
         }
     }
     pub fn json(status: u16, v: serde_json::Value) -> Resp {
@@ -101,7 +95,7 @@ impl Drop for Mock {
 }
 
 fn serve(mut s: TcpStream, h: Handler, reqs: Arc<Mutex<Vec<Req>>>, port: u16) {
-    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let _ = s.set_read_timeout(Some(paddock_testkit::HANG_GUARD));
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     let head_end = loop {
@@ -138,9 +132,6 @@ fn serve(mut s: TcpStream, h: Handler, reqs: Arc<Mutex<Vec<Req>>>, port: u16) {
     };
     reqs.lock().unwrap().push(req.clone());
     let resp = h(&req, port);
-    if resp.delay_ms > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(resp.delay_ms));
-    }
     let mut out = format!(
         "HTTP/1.1 {} X\r\nconnection: close\r\ncontent-length: {}\r\n",
         resp.status,
@@ -155,20 +146,7 @@ fn serve(mut s: TcpStream, h: Handler, reqs: Arc<Mutex<Vec<Req>>>, port: u16) {
         Some(n) => &resp.body[..n.min(resp.body.len())],
         None => &resp.body[..],
     };
-    match resp.rate_bps {
-        Some(rate) => {
-            let slice = 16 * 1024;
-            for part in body.chunks(slice) {
-                if s.write_all(part).is_err() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_secs_f64(part.len() as f64 / rate as f64));
-            }
-        }
-        None => {
-            let _ = s.write_all(body);
-        }
-    }
+    let _ = s.write_all(body);
     let _ = s.flush();
 }
 

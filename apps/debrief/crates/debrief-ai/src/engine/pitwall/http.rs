@@ -402,8 +402,15 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc;
 
-    /// Serves one connection with `answer` (written in the given pieces, `pause` apart) and returns the request it read.
-    fn serve(pieces: Vec<Vec<u8>>, pause: Duration) -> (u16, std::thread::JoinHandle<String>) {
+    /// For servers that answer, however long that takes.
+    const PATIENT: Timeouts = Timeouts {
+        connect: HANG_GUARD,
+        first_byte: HANG_GUARD,
+        idle: HANG_GUARD,
+    };
+
+    /// Serves one connection with `pieces` and returns the request it read.
+    fn serve(pieces: Vec<Vec<u8>>) -> (u16, std::thread::JoinHandle<String>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let h = std::thread::spawn(move || {
@@ -416,7 +423,6 @@ mod tests {
                     break;
                 }
                 let _ = s.flush();
-                std::thread::sleep(pause);
             }
             String::from_utf8_lossy(&req[..n]).into_owned()
         });
@@ -425,41 +431,51 @@ mod tests {
 
     #[test]
     fn content_length_chunked_and_close_delimited_bodies() {
-        let (port, h) = serve(
-            vec![b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-Pitwall-Model: m\r\n\r\nhello".to_vec()],
-            Duration::ZERO,
-        );
-        let r = send(port, &Request::get("/x").header("Authorization", "Bearer k"), Timeouts::QUICK, None).unwrap();
+        let (port, h) = serve(vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-Pitwall-Model: m\r\n\r\nhello".to_vec()
+        ]);
+        let r = send(port, &Request::get("/x").header("Authorization", "Bearer k"), PATIENT, None).unwrap();
         assert_eq!((r.status, r.header("x-pitwall-model")), (200, Some("m")));
         assert_eq!(r.read_all(100).unwrap(), b"hello");
         let req = h.join().unwrap();
         assert!(req.starts_with("GET /x HTTP/1.1\r\nHost: 127.0.0.1:"), "{req}");
         assert!(req.contains("Authorization: Bearer k\r\n") && req.contains("Connection: close"));
 
-        let (port, _h) = serve(
-            vec![
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n".to_vec(),
-                b"2;x=y\r\nde\r\n0\r\nTrailer: t\r\n\r\n".to_vec(),
-            ],
-            Duration::from_millis(20),
-        );
-        let r = send(port, &Request::post("/c", b"{}".to_vec()), Timeouts::QUICK, None).unwrap();
-        assert_eq!(r.read_all(100).unwrap(), b"abcde");
+        // The second chunk is sent once the first has been read, so the two never come together.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (read, first_was_read) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            read_head(&mut s);
+            s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n")
+                .unwrap();
+            paddock_testkit::wait::recv("the first chunk to be read", &first_was_read);
+            s.write_all(b"2;x=y\r\nde\r\n0\r\nTrailer: t\r\n\r\n").unwrap();
+        });
+        let mut r = send(port, &Request::get("/c"), PATIENT, None).unwrap();
+        let mut first = Vec::new();
+        while first.len() < 3 {
+            let piece = r.next_piece().unwrap();
+            assert!(!piece.is_empty(), "the body ended after {first:?}");
+            first.extend(piece);
+        }
+        assert_eq!(first, b"abc");
+        read.send(()).unwrap();
+        assert_eq!(r.read_all(100).unwrap(), b"de");
+        server.join().unwrap();
 
-        let (port, _h) = serve(vec![b"HTTP/1.1 500 Oops\r\n\r\nbody".to_vec()], Duration::ZERO);
-        let r = send(port, &Request::get("/"), Timeouts::QUICK, None).unwrap();
+        let (port, _h) = serve(vec![b"HTTP/1.1 500 Oops\r\n\r\nbody".to_vec()]);
+        let r = send(port, &Request::get("/"), PATIENT, None).unwrap();
         assert_eq!(r.status, 500);
         assert_eq!(r.read_all(100).unwrap(), b"body");
 
-        let (port, _h) = serve(vec![b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort".to_vec()], Duration::ZERO);
-        let r = send(port, &Request::get("/"), Timeouts::QUICK, None).unwrap();
+        let (port, _h) = serve(vec![b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort".to_vec()]);
+        let r = send(port, &Request::get("/"), PATIENT, None).unwrap();
         assert_eq!(r.read_all(100).unwrap_err(), HttpError::Closed);
 
-        let (port, _h) = serve(
-            vec![b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n".to_vec(), vec![b'x'; 500]],
-            Duration::ZERO,
-        );
-        let r = send(port, &Request::get("/"), Timeouts::QUICK, None).unwrap();
+        let (port, _h) = serve(vec![b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n".to_vec(), vec![b'x'; 500]]);
+        let r = send(port, &Request::get("/"), PATIENT, None).unwrap();
         assert!(matches!(r.read_all(100), Err(HttpError::Protocol(_))));
     }
 
@@ -470,7 +486,7 @@ mod tests {
     fn a_port_nothing_listens_on_is_refused() {
         let held = paddock_testkit::net::HeldPort::refusing();
         assert!(matches!(
-            send(held.port(), &Request::get("/"), Timeouts::QUICK, None),
+            send(held.port(), &Request::get("/"), PATIENT, None),
             Err(HttpError::Refused(_))
         ));
     }
@@ -486,40 +502,29 @@ mod tests {
             assert_eq!(on(ran_out, false), HttpError::Timeout("connecting"));
             assert!(matches!(on(ran_out, true), HttpError::Refused(_)), "a closed port on Windows");
         }
-        let (port, _h) = serve(vec![b"SSH-2.0-nope\r\n\r\n".to_vec()], Duration::ZERO);
-        assert!(matches!(
-            send(port, &Request::get("/"), Timeouts::QUICK, None),
-            Err(HttpError::Protocol(_))
-        ));
-        let (port, _h) = serve(
-            vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n".to_vec()],
-            Duration::ZERO,
-        );
-        let r = send(port, &Request::get("/"), Timeouts::QUICK, None).unwrap();
+        let (port, _h) = serve(vec![b"SSH-2.0-nope\r\n\r\n".to_vec()]);
+        assert!(matches!(send(port, &Request::get("/"), PATIENT, None), Err(HttpError::Protocol(_))));
+        let (port, _h) = serve(vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n".to_vec()]);
+        let r = send(port, &Request::get("/"), PATIENT, None).unwrap();
         assert!(matches!(r.read_all(10), Err(HttpError::Protocol(_))));
-        let (port, _h) = serve(vec![], Duration::ZERO);
+        let (port, _h) = serve(vec![]);
         let bad = Request::get("/").header("X", "a\r\nInjected: 1");
-        assert!(matches!(send(port, &bad, Timeouts::QUICK, None), Err(HttpError::Protocol(_))));
+        assert!(matches!(send(port, &bad, PATIENT, None), Err(HttpError::Protocol(_))));
         // A server that closes without answering.
-        let (port, _h) = serve(vec![], Duration::ZERO);
-        assert_eq!(send(port, &Request::get("/"), Timeouts::QUICK, None).err(), Some(HttpError::Closed));
+        let (port, _h) = serve(vec![]);
+        assert_eq!(send(port, &Request::get("/"), PATIENT, None).err(), Some(HttpError::Closed));
         assert!(HttpError::Timeout("x").to_string().contains("in time"));
     }
 
     #[test]
     fn slow_first_byte_and_stalled_body_time_out_and_cancel_acts_at_once() {
-        let patient = Timeouts {
-            connect: HANG_GUARD,
-            first_byte: HANG_GUARD,
-            idle: HANG_GUARD,
-        };
         // Nothing is ever answered here.
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let silent = l.local_addr().unwrap().port();
         let first = Timeouts {
             // clock: expires — nobody answers
             first_byte: Duration::from_millis(150),
-            ..patient
+            ..PATIENT
         };
         assert_eq!(
             send(silent, &Request::get("/"), first, None).err(),
@@ -538,7 +543,7 @@ mod tests {
         let next = Timeouts {
             // clock: expires — the body never comes
             idle: Duration::from_millis(150),
-            ..patient
+            ..PATIENT
         };
         let mut r = send(port, &Request::get("/"), next, None).unwrap();
         assert_eq!(r.next_piece().unwrap_err(), HttpError::Timeout("the next piece of the answer"));
@@ -558,12 +563,12 @@ mod tests {
             s
         });
         assert_eq!(
-            send(port, &Request::get("/"), patient, Some(cancel.clone())).err(),
+            send(port, &Request::get("/"), PATIENT, Some(cancel.clone())).err(),
             Some(HttpError::Cancelled)
         );
         drop(server.join().unwrap());
         assert_eq!(
-            send(silent, &Request::get("/"), patient, Some(cancel)).err(),
+            send(silent, &Request::get("/"), PATIENT, Some(cancel)).err(),
             Some(HttpError::Cancelled)
         );
         drop(l);

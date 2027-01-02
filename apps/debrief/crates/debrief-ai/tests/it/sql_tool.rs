@@ -214,6 +214,7 @@ fn every_console_guardrail_refuses_through_the_tool() {
 #[test]
 fn a_slow_statement_is_stopped_at_the_time_limit() {
     let f = fixture();
+    // clock: expires — the statement below would count for years
     f.store.set_sql_time_limit(Duration::from_millis(200));
     let o = call(
         &f,

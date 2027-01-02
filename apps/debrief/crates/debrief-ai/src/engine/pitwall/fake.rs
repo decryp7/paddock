@@ -172,8 +172,8 @@ impl FakePitwall {
     }
 }
 
+/// Waits as long as the client takes; a client that hangs up ends it.
 fn read_request(conn: &mut TcpStream) -> Option<Seen> {
-    conn.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     let mut buf = Vec::new();
     let mut tmp = [0u8; 8192];
     let head_end = loop {
