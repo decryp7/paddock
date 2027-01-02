@@ -251,7 +251,7 @@ impl Halted {
         let under_way = || {
             let job = self.jobs.0.first_active()?;
             // The log gets no title: it can be a question or a file's name.
-            *crate::sync::lock(&holds) = format!(" (job {}, {})", job.id, job.kind.as_str());
+            *crate::sync::lock(&holds) = format!(" (job {}, {})", job.id, job.title);
             Some(job.title)
         };
         // Asked before anybody ends: afterwards the list has lost it.
