@@ -684,7 +684,7 @@ fn a_run_marker_is_not_called_a_crash_when_the_process_table_cannot_be_read() {
     );
 }
 
-/// sysinfo lists a process it could not read with start time 0 (macOS, a root process of another user): that is no start
+/// A start time of 0 (a process that could not be read) is no start
 /// time, so it never reads as "a different start" (a reused pid) and the folder of the process is kept.
 #[test]
 fn a_start_time_of_zero_is_unknown_not_a_reused_pid() {
@@ -721,15 +721,23 @@ fn the_os_probe_never_reads_a_process_it_may_not_see_as_started_at_zero_or_gone(
 
 #[cfg(feature = "os-probe")]
 #[test]
-fn only_a_confirmed_absence_is_gone_and_a_unreadable_listing_is_unknown() {
-    use paddock_proc::Presence;
-    use sysinfo::ProcessStatus::{Run, Unknown as Unk};
-    let never = || panic!("a listed process needs no confirmation");
-    assert_eq!(look_from(Some((7, Run)), never), Look::Started(7));
-    assert_eq!(look_from(Some((0, Run)), never), Look::Unknown);
-    assert_eq!(look_from(Some((7, Unk(0))), never), Look::Unknown);
-    assert_eq!(look_from(None, || Presence::Gone), Look::Gone);
-    assert_eq!(look_from(None, || Presence::Unknown), Look::Unknown);
+fn what_runs_without_a_start_time_is_unknown_and_what_ended_has_none() {
+    use paddock_proc::{Presence, ProcessId, StartTime};
+    let holder = ProcessId::new(5, StartTime::from_micros(7_900_000));
+    let table = [
+        (Presence::Running, Some(holder), Look::Started(7)),
+        (Presence::Running, None, Look::Unknown),
+        // Its start time can still be read on Windows, and says nothing.
+        (Presence::Gone, Some(holder), Look::Gone),
+        (Presence::Unknown, Some(holder), Look::Unknown),
+    ];
+    for (presence, holder, look) in table {
+        assert_eq!(
+            look_from(presence, || holder),
+            look,
+            "{presence:?} {holder:?}"
+        );
+    }
 }
 
 /// A link to itself: the system refuses every look at it, whoever asks.
