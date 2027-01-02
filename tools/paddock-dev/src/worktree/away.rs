@@ -535,23 +535,30 @@ mod tests {
             .text
     }
 
+    /// A worktree whose removal stopped after the folder was moved.
+    fn stopped_one() -> (tempfile::TempDir, Repo, PathBuf) {
+        let (d, repo, wt) = fixture();
+        std::fs::rename(&wt, leaving(&wt)).unwrap();
+        (d, repo, wt)
+    }
+
+    fn is_back(wt: &Path) -> bool {
+        wt.join("d/f").try_exists().unwrap() && !leaving(wt).try_exists().unwrap()
+    }
+
     /// Each command that meets a stopped removal undoes it before it asks anything else. A dry run only says it.
     #[test]
-    fn every_command_undoes_a_stopped_removal_first() {
-        let stop = || {
-            let (d, repo, wt) = fixture();
-            std::fs::rename(&wt, leaving(&wt)).unwrap();
-            (d, repo, wt)
-        };
-        let is_back = |wt: &Path| wt.join("d/f").try_exists().unwrap() && !leaving(wt).try_exists().unwrap();
-
-        let (_d, repo, wt) = stop();
+    fn clean_undoes_a_stopped_removal_first() {
+        let (_d, repo, wt) = stopped_one();
         let said = clean(&repo, true);
         assert!(said.contains("its folder is whole in") && !is_back(&wt), "{said}");
         let said = clean(&repo, false);
         assert!(said.contains("its folder is back") && is_back(&wt), "{said}");
+    }
 
-        let (_d, repo, wt) = stop();
+    #[test]
+    fn drop_undoes_a_stopped_removal_first() {
+        let (_d, repo, wt) = stopped_one();
         let me = Caller::resolve(Some("me"), None, &|_| None).unwrap();
         OwnerStore::open(&repo.common_dir)
             .update(|map| map.claim(&key(&wt), "me", "implementer", "t"))
@@ -568,8 +575,11 @@ mod tests {
         std::fs::remove_file(wt.join("new.txt")).unwrap();
         drop_own(false).unwrap();
         assert!(!wt.try_exists().unwrap());
+    }
 
-        let (_d, repo, wt) = stop();
+    #[test]
+    fn a_landing_slot_is_taken_with_its_folder_back() {
+        let (_d, repo, wt) = stopped_one();
         let (root, lock) = (wt.parent().unwrap(), wt.with_extension("lock"));
         let taken = pool::take(&repo, root, "other", &lock, "test", "HEAD", &mut || panic!("it is made"));
         assert!(matches!(taken, Ok(pool::Taken::Ready { made: false, .. })) && is_back(&wt));
