@@ -227,24 +227,59 @@ mod in_a_window {
     use super::super::model::{updated, waits, Reader};
     use super::super::EACH;
     use crate::app::tests::Stage;
-    use crate::data::{standing, Asked};
+    use crate::data::{news, standing, Answer, Asked};
     use dyno_core::intel_lists::{EditOutcome, IntelEdit, IntelStatus, ListSource, NewSource};
     use dyno_core::jobs::{JobKind, JobSpec};
     use dyno_core::protocol::{Reply, Request};
     use gpui::number::Region;
     use gpui::test_support::Page;
-    use gpui::TestAppContext;
+    use gpui::{AppContext as _, Entity, Subscription, TestAppContext};
     use jiff::tz::TimeZone;
     use paddock_desktop::dialogs;
+    use paddock_desktop::jobs::JobSnapshot;
+
+    /// The jobs whose end the windows have heard of.
+    struct Ended {
+        ids: Vec<u64>,
+        _hears: Subscription,
+    }
+
+    /// Listens from now on.
+    fn listens(stage: &Stage) -> Entity<Ended> {
+        stage.cx.update(|cx| {
+            cx.new(|cx| Ended {
+                ids: Vec::new(),
+                _hears: news(cx, |ended: &mut Ended, answer: Answer<JobSnapshot>, _| {
+                    let job = answer.into_result().ok().filter(|job| job.state.is_terminal());
+                    ended.ids.extend(job.map(|job| job.id.0));
+                }),
+            })
+        })
+    }
+
+    /// Prepares the lists once more, and waits until the windows have heard that it ended.
+    fn prepares(stage: &Stage) {
+        let ended = listens(stage);
+        let begun = stage.link().call(Request::StartJob {
+            spec: JobSpec::RebuildIntel,
+        });
+        let Ok(Reply::Job(job)) = begun else { panic!("{begun:?}") };
+        stage.until("the windows have heard the end of it", || {
+            stage.cx.read(|cx| ended.read(cx).ids.contains(&job.id))
+        });
+    }
 
     fn stage(cx: &TestAppContext, lists: &[(&str, &str)]) -> (Stage, Page) {
         let stage = Stage::new(cx);
-        // The agent prepares its lists by itself at its start, and the page asks anew when that ends. On a busy computer it ends late, in the
-        // middle of a test.
+        // The agent prepares its lists by itself at its start, and the page asks anew when it hears of the end. On a busy computer that is late,
+        // in the middle of a test.
         stage.until("the agent has prepared its lists", || {
             let all = stage.agent.shared().jobs.statuses();
             all.iter().any(|job| job.kind == JobKind::RebuildIntel.slug() && job.is_terminal())
         });
+        // The agent knows of the end before it tells the windows. A second job starts only when the first is told, so its end comes after that.
+        // To wait for the first one's own news would not do: it may have ended before the windows listened.
+        prepares(&stage);
         stage.rests();
         for (name, text) in lists {
             typed(&stage, name, text);
