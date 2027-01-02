@@ -508,7 +508,7 @@ fn what_only_asks_or_ends_starts_no_elevated_process() {
     };
     for answer in calls() {
         let error = answer.unwrap_err().to_string();
-        assert!(error.contains("its process does not run any more"), "{error}");
+        assert!(error.contains("its process does not run"), "{error}");
     }
     assert_eq!(standing(&r), (0, PluginStatus::Active));
     assert_eq!(r.tools().invoke("fake.admin", "start", json!({}), &ctx), Ok(json!("start")));
@@ -567,7 +567,7 @@ fn an_elevated_operation_that_nobody_asked_for_starts_no_process() {
     let b = builtins_with(Patience::default());
     let r = registry(&b);
     let error = asked(&r, "unasked", false).0.unwrap_err().to_string();
-    assert!(error.contains("its process does not run any more"), "{error}");
+    assert!(error.contains("its process does not run"), "{error}");
     assert!(asked_with(&r, "via-admin", json!({"op": "admin"}), false).0.is_ok());
     assert!(asked(&r, "unasked", false).0.is_ok());
 }

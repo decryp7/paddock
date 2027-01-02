@@ -23,7 +23,7 @@ use debrief_ipc::{IpcError, Json, Peer, RemoteError};
 use debrief_plugin_api::manifest::{Manifest, Permission};
 use debrief_plugin_api::protocol::{HostFileRef, HostRequest, PluginRequest, ToolFail, WireEvent, WireViewRecord, WorkFor, READ_CHUNK};
 use debrief_plugin_api::serve::ELEVATED_ROLE;
-use debrief_plugin_api::tools::{FailureReason, OpSpec};
+use debrief_plugin_api::tools::{FailureReason, OpSpec, ToolTask};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -222,6 +222,39 @@ impl HostServices {
         }
     }
 
+    /// The process behind `peer` began a task. Jobs hears that before the task is held, so when the process ends meanwhile, Jobs hears the
+    /// end after the start, whoever notices the end first.
+    fn task_started(&self, peer: &Peer, work: WorkFor, tool: String, task: &ToolTask) -> Result<(), NotWanted> {
+        if let Some(ctx) = lock(&self.tasks).get(&tool) {
+            ctx.sink().started(&tool, task);
+        }
+        let held = Held::Task {
+            tool,
+            task: task.id.clone(),
+        };
+        let wanted = lock(&self.needs).holds(peer, work, held.clone());
+        if wanted.is_err() {
+            self.lost(vec![held]);
+        } else if peer.is_closed() {
+            self.forget_ended();
+        }
+        wanted
+    }
+
+    /// Does `work` while the process behind `peer` holds `held`.
+    fn while_held<T>(&self, peer: &Peer, of: WorkFor, held: &Held, work: impl FnOnce() -> T) -> Result<T, NotWanted> {
+        lock(&self.needs).holds(peer, of, held.clone())?;
+        let _released = AtEnd(|| self.released(peer, held));
+        Ok(work())
+    }
+
+    /// Does `work` while the process behind `peer` waits for it, an elevated operation.
+    fn while_elevated<T>(&self, peer: &Peer, of: WorkFor, work: impl FnOnce() -> T) -> Result<T, NotWanted> {
+        lock(&self.needs).elevated_begins(peer, of)?;
+        let _ends = AtEnd(|| lock(&self.needs).elevated_ends(peer, of));
+        Ok(work())
+    }
+
     /// What the processes that have ended still held is over.
     fn forget_ended(&self) {
         let lost = lock(&self.needs).forget(Peer::is_closed);
@@ -282,12 +315,9 @@ impl HostServices {
                     name: &name,
                     max_bytes,
                 };
-                let held = Held::Output(stream);
-                lock(&self.needs).holds(ctx.peer(), work, held.clone()).map_err(refused)?;
-                let saved = {
-                    let _released = AtEnd(|| self.released(ctx.peer(), &held));
-                    save_output(ctx, &req, &self.outputs)
-                };
+                let saved = self
+                    .while_held(ctx.peer(), work, &Held::Output(stream), || save_output(ctx, &req, &self.outputs))
+                    .map_err(refused)?;
                 if let (Err(why), Some(log)) = (&saved, self.elevated_log.get()) {
                     log.note(why);
                 }
@@ -304,14 +334,7 @@ impl HostServices {
                 self.pump(ticket, req)
             }
             HostRequest::TaskStarted { work, tool, task } => {
-                let held = Held::Task {
-                    tool: tool.clone(),
-                    task: task.id.clone(),
-                };
-                lock(&self.needs).holds(ctx.peer(), work, held).map_err(refused)?;
-                if let Some(ctx) = lock(&self.tasks).get(&tool) {
-                    ctx.sink().started(&tool, &task);
-                }
+                self.task_started(ctx.peer(), work, tool, &task).map_err(refused)?;
                 encode_reply(&())
             }
             HostRequest::TaskProgress { tool, task, fraction } => {
@@ -334,12 +357,10 @@ impl HostServices {
                 let plugin = self.plugin.get().and_then(Weak::upgrade);
                 let plugin = plugin.ok_or_else(|| RemoteError::new(code::INVALID, "this process cannot run elevated operations"))?;
                 let peer = ctx.peer();
-                lock(&self.needs).elevated_begins(peer, work).map_err(refused)?;
                 let unwanted = || ctx.is_cancelled() || lock(&self.needs).wanted(peer, work).is_err();
-                let answer = {
-                    let _ends = AtEnd(|| lock(&self.needs).elevated_ends(peer, work));
-                    plugin.invoke_elevated(&tool, &op, args, work, &unwanted)
-                };
+                let answer = self
+                    .while_elevated(peer, work, || plugin.invoke_elevated(&tool, &op, args, work, &unwanted))
+                    .map_err(refused)?;
                 encode_reply(&answer)
             }
         }
@@ -871,13 +892,10 @@ impl PluginProcess {
     /// Sends the call and lists it, in one step: what the plugin asks on its behalf finds it. `None` when the process was taken out of use.
     fn begun(&self, held: &Leased, req: &PluginRequest) -> Result<Option<CallStream>, IpcError> {
         let peer = held.lease.conn.peer();
-        let mut needs = lock(&self.services.needs);
-        if needs.has_left(peer) {
-            return Ok(None);
-        }
-        let stream = peer.stream_request(req, CREDIT)?;
-        needs.begins(peer, stream.id());
-        Ok(Some(stream))
+        lock(&self.services.needs).begins(peer, || {
+            let stream = peer.stream_request(req, CREDIT)?;
+            Ok((stream.id(), stream))
+        })
     }
 
     /// The process, started when there is none. A Cancel ends the wait, and after [`Patience::tell`] whoever
@@ -934,8 +952,12 @@ impl PluginProcess {
         match (process, how) {
             // Who supervises it ends it.
             (_, Ended::Broken) if matches!(answer, Err(NoAnswer::Failed(_))) => {}
+            (_, Ended::Broken) => {
+                log::info!(Plugin = self.id(); "A call was cancelled, and the plugin's process ended by itself before it answered");
+                held.sup.retire(&held.lease);
+            }
             (Process::Leaves, _) => {
-                log::info!(Plugin = self.id(); "A call was cancelled, and the plugin's process is taken out of use, because nobody needs it ({how:?})");
+                log::info!(Plugin = self.id(); "A call was cancelled, and the plugin's process is taken out of use, because nobody needs it");
                 held.sup.retire(&held.lease);
             }
             (Process::Stays, Ended::GivenUp) => {
@@ -1187,16 +1209,88 @@ mod tests {
         assert_eq!(l.memory_cap(&quiet), debrief_plugin_api::manifest::MAX_MEMORY_LIMIT);
     }
 
-    /// A call doesn't count as waiting for its elevated operation for good when Debrief's own code panics meanwhile.
+    /// What Jobs was told.
+    #[derive(Default)]
+    struct Jobs(Mutex<Vec<&'static str>>);
+
+    impl debrief_plugin_api::tools::TaskSink for Jobs {
+        fn started(&self, _: &str, _: &ToolTask) {
+            lock(&self.0).push("started");
+        }
+        fn progress(&self, _: &str, _: &str, _: Option<f32>) {}
+        fn finished(&self, _: &str, _: &str) {
+            lock(&self.0).push("over");
+        }
+    }
+
+    /// A connection to a process that only listens.
+    fn connected(rt: &tokio::runtime::Runtime) -> Peer {
+        let options = debrief_ipc::peer::PeerOptions::new("a plugin");
+        Peer::start(
+            tokio::io::duplex(1024).0,
+            Arc::new(debrief_ipc::peer::NoCalls),
+            options,
+            rt.handle(),
+        )
+    }
+
+    /// Jobs shows no task of a process that ended, or of a call that is over, at the moment when the task began.
     #[test]
-    fn what_was_begun_ends_after_a_panic_too() {
-        let ended = std::cell::Cell::new(0);
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ends = AtEnd(|| ended.set(ended.get() + 1));
-            panic!("between its begin and its end");
-        }));
-        assert!(panicked.is_err());
-        assert_eq!(ended.get(), 1);
+    fn a_task_that_begins_as_its_process_ends_is_over() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        for (work, closed, says) in [
+            (WorkFor::NoCall, false, &["started"][..]),
+            (WorkFor::NoCall, true, &["started", "over"]),
+            (WorkFor::Call(1), false, &["started", "over"]),
+        ] {
+            let peer = connected(&rt);
+            if closed {
+                peer.close();
+            }
+            let (jobs, services) = (Arc::new(Jobs::default()), HostServices::default());
+            services.remember_tool("fake.tool", &ToolCtx::new(None, jobs.clone()));
+            let task = ToolTask {
+                id: "recording".into(),
+                label: "A recording".into(),
+                kind: "perfmon".into(),
+                stoppable: true,
+            };
+            let begun = services.task_started(&peer, work, "fake.tool".into(), &task);
+            assert_eq!(begun.is_ok(), work == WorkFor::NoCall, "{work:?}");
+            assert_eq!(lock(&jobs.0).as_slice(), says, "{work:?}, closed: {closed}");
+            let held = lock(&services.needs).forget(|_| true).len();
+            assert_eq!(held, usize::from(says.len() == 1), "{work:?}, closed: {closed}");
+        }
+    }
+
+    /// Call 1 runs in a process, and Debrief's own code panics while it does `work` for it.
+    fn panics_in(work: impl Fn(&HostServices, &Peer, WorkFor)) -> (HostServices, Peer) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (services, peer) = (HostServices::default(), connected(&rt));
+        let begun = lock(&services.needs).begins(&peer, || Ok::<_, IpcError>((1, ())));
+        assert_eq!(begun.unwrap(), Some(()));
+        let work = std::panic::AssertUnwindSafe(|| work(&services, &peer, WorkFor::Call(1)));
+        assert!(std::panic::catch_unwind(work).is_err());
+        (services, peer)
+    }
+
+    #[test]
+    fn a_call_waits_for_no_elevated_operation_after_a_panic() {
+        let (services, peer) = panics_in(|services, peer, call| {
+            let _ = services.while_elevated(peer, call, || {
+                assert!(lock(&services.needs).waits_for_elevated(peer, 1));
+                panic!("between its begin and its end")
+            });
+        });
+        assert!(!lock(&services.needs).waits_for_elevated(&peer, 1));
+    }
+
+    #[test]
+    fn a_process_holds_no_file_after_a_panic() {
+        let (services, _) = panics_in(|services, peer, call| {
+            let _ = services.while_held(peer, call, &Held::Output(7), || panic!("between its begin and its end"));
+        });
+        assert_eq!(lock(&services.needs).forget(|_| true), []);
     }
 
     #[test]

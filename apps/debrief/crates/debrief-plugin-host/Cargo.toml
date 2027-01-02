@@ -40,6 +40,8 @@ paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 # Pids the fakes record, read as records (rule 53).
 paddock-testkit-start = { path = "../../../../crates/paddock-testkit-start" }
 tempfile.workspace = true
+# A connection in memory, for what the host does when one ends.
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util"] }
 
 [package.metadata.paddock]
 # What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the

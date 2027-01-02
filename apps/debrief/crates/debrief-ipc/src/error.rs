@@ -77,7 +77,7 @@ impl std::fmt::Display for IpcError {
             IpcError::Remote(r) => write!(f, "{}", r.message),
             IpcError::Denied(m) => write!(f, "{m}"),
             IpcError::Cancelled => write!(f, "it was cancelled"),
-            IpcError::NotRunning => write!(f, "its process does not run any more"),
+            IpcError::NotRunning => write!(f, "its process does not run"),
             IpcError::Stopped => write!(f, "Debrief stopped it before it could answer"),
         }
     }

@@ -115,18 +115,25 @@ impl<C: PartialEq + Clone> Needs<C> {
         })
     }
 
-    /// Whether the process was taken out of use, so that no call may begin in it.
-    pub fn has_left(&self, conn: &C) -> bool {
+    /// Whether the process was taken out of use.
+    fn has_left(&self, conn: &C) -> bool {
         self.of(conn).any(|does| *does == Does::Left)
     }
 
-    pub fn begins(&mut self, conn: &C, id: u64) {
+    /// A call begins: `send` sends it, and gives its number and what its caller needs. `None`, and nothing is sent, when the process was
+    /// taken out of use.
+    pub fn begins<T, E>(&mut self, conn: &C, send: impl FnOnce() -> Result<(u64, T), E>) -> Result<Option<T>, E> {
+        if self.has_left(conn) {
+            return Ok(None);
+        }
+        let (id, sent) = send()?;
         let call = Does::Call {
             id,
             cancelled: false,
             elevated: 0,
         };
         self.0.push((conn.clone(), call));
+        Ok(Some(sent))
     }
 
     pub fn cancelled(&mut self, conn: &C, id: u64) {
@@ -260,11 +267,15 @@ mod tests {
         }
     }
 
+    fn begins(n: &mut Needs<u32>, process: u32, call: u64) {
+        assert_eq!(n.begins(&process, || Ok::<_, ()>((call, ()))), Ok(Some(())));
+    }
+
     /// Call 1 runs in process 7, which works for each of `work`, and so does call 2 when it has work there.
     fn needs(work: &[WorkFor]) -> Needs<u32> {
         let mut n = Needs::default();
-        n.begins(&7, 1);
-        n.begins(&7, 2);
+        begins(&mut n, 7, 1);
+        begins(&mut n, 7, 2);
         for (i, of) in work.iter().enumerate() {
             n.holds(&7, *of, task(&i.to_string())).unwrap();
         }
@@ -316,8 +327,8 @@ mod tests {
         for how in [Ended::GivenUp, Ended::Answered] {
             let after_the_cancel = || {
                 let mut n = Needs::default();
-                n.begins(&7, 1);
-                n.begins(&7, 2);
+                begins(&mut n, 7, 1);
+                begins(&mut n, 7, 2);
                 n.holds(&7, MINE, task("mine")).unwrap();
                 n.cancelled(&7, 1);
                 assert_eq!(
@@ -347,12 +358,16 @@ mod tests {
         n.cancelled(&7, 1);
         assert_eq!(n.ends(&7, 1, Ended::GivenUp).0, Stays);
         assert_eq!(n.releases(&7, &task("1")).0, Stays, "another work in the background goes on");
-        assert!(!n.has_left(&7));
+        begins(&mut n, 7, 3);
+        n.ends(&7, 3, Ended::Answered);
         assert_eq!(n.releases(&7, &task("2")), (Leaves, vec![task("0")]));
-        assert!(n.has_left(&7), "no call begins in it");
+        let begun = n.begins(&7, || -> Result<(u64, ()), ()> {
+            panic!("a call is sent to a process that was taken out of use")
+        });
+        assert_eq!(begun, Ok(None));
         assert_eq!(n.releases(&7, &task("2")).0, Stays, "once");
         n.forget(|c| *c == 7);
-        assert!(!n.has_left(&7));
+        begins(&mut n, 7, 4);
         let mut n = needs(&[MINE]);
         n.ends(&7, 1, Ended::Answered);
         assert_eq!(n.releases(&7, &task("0")).0, Stays, "a process that answered is kept");
@@ -371,8 +386,8 @@ mod tests {
     #[test]
     fn an_elevated_operation_runs_for_a_call_that_is_still_wanted() {
         let mut n = Needs::default();
-        n.begins(&7, 1);
-        n.begins(&7, 2);
+        begins(&mut n, 7, 1);
+        begins(&mut n, 7, 2);
         assert_eq!(n.elevated_begins(&7, MINE), Ok(()));
         assert!(n.waits_for_elevated(&7, 1) && !n.waits_for_elevated(&7, 2));
         n.cancelled(&7, 1);
@@ -395,7 +410,7 @@ mod tests {
     #[test]
     fn each_process_has_work_of_its_own_and_takes_it_along() {
         let mut n = needs(&[WorkFor::NoCall]);
-        n.begins(&8, 1);
+        begins(&mut n, 8, 1);
         n.cancelled(&8, 1);
         assert_eq!(
             n.ends(&8, 1, Ended::GivenUp).0,
