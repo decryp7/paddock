@@ -38,3 +38,24 @@ fn the_row_in_view_stays_while_ten_minutes_of_rows_come(cx: &mut TestAppContext)
         assert_eq!(cx.read(|cx| table.read(cx).rows().count), ROWS + A_SECOND * SECONDS);
     }
 }
+
+/// A filter that finds nothing, and then another one: the view was far down in the log before.
+#[gpui::test]
+fn rows_that_come_after_an_empty_list_are_shown_from_the_first_one(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let build = |cx: &mut gpui::Context<Table<Lines>>| Table::new(Lines::new(false), vec![Column::new("number", "Number")], cx);
+    cx.update(|cx| cx.open_window(WindowOptions::default(), move |_, cx| cx.new(build)).detach());
+    cx.run_until_parked();
+    let window = cx.windows()[0].downcast::<Table<Lines>>().unwrap();
+    let table = window.entity(&cx).unwrap();
+    let page = Page::new("rows", window.into(), &cx);
+    page.resize(800.0, 600.0);
+    table.update(&mut cx.clone(), |table, cx| table.select(Some(ROWS / 2), cx));
+    cx.run_until_parked();
+    assert!(!page.shows("row-0"), "the view is far down");
+    for count in [0, 5] {
+        table.update(&mut cx.clone(), |table, cx| table.change(cx, |rows| rows.count = count));
+        cx.run_until_parked();
+    }
+    assert!((0..5).all(|place| page.shows(&format!("row-{place}"))));
+}
