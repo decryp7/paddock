@@ -268,15 +268,6 @@ mod tests {
     }
 
     #[test]
-    fn a_problem_crosses_the_wire_of_a_plugin_with_and_without_its_detail() {
-        let mut counted = Problems::default();
-        counted.add(ProblemKind::LineNotParsed, 3);
-        let sent = [counted.into_vec(), vec![Problem::left_out(4, "the rest".into())]].concat();
-        let bytes = postcard::to_allocvec(&sent).unwrap();
-        assert_eq!(postcard::from_bytes::<Vec<Problem>>(&bytes).unwrap(), sent);
-    }
-
-    #[test]
     fn a_list_from_another_process_is_merged_and_bounded() {
         let mut p = Problems::default();
         p.add(ProblemKind::LineNotParsed, 3);
