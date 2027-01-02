@@ -331,6 +331,7 @@ pub struct LastWork {
     pub if_stays: Option<IfStays>,
     /// Runs at every end, whichever way: nobody can stay any more, and the program goes or starts again only after it. What can't be taken back
     /// belongs here. All of these run at once and share one time, the longest limit among them; one that is late holds up no other.
+    /// When the system ends the program, only work that runs in the background goes on.
     pub if_ends: Option<IfEnds>,
 }
 
@@ -788,6 +789,8 @@ fn by_the_system(cx: &mut App) {
 mod tests {
     use super::*;
     use Step::{Asks, Installs, Over, Runs, Stores, StoresAfterInstall, StoresAfterWork, Works};
+    #[cfg(feature = "test-support")]
+    use std::sync::{Arc, Mutex};
 
     const STEPS: [Step; 8] = [Runs, Asks, Stores, Works, StoresAfterWork, Installs, StoresAfterInstall, Over];
     const WAYS: [Way; 6] = [
@@ -912,6 +915,7 @@ mod tests {
     /// that hangs takes nothing from the next. The update's own way needs an update: its row stands with the tests of updates.
     #[cfg(feature = "test-support")]
     #[gpui::test]
+    #[expect(clippy::unwrap_used, reason = "a test ends at its first fault")]
     fn every_way_out_does_what_belongs_to_an_end(test: &mut gpui::TestAppContext) {
         for (way, out) in [
             (Way::Quit, Out::Quit),
@@ -919,14 +923,14 @@ mod tests {
             (Way::SafeMode, Out::RestartForSafeMode),
             (Way::System { waits: true }, Out::SystemEnds),
         ] {
-            let seen = Rc::<RefCell<Vec<String>>>::default();
+            let seen = Arc::<Mutex<Vec<String>>>::default();
             let (cx, limit) = (test.new_app(), Duration::from_secs(5));
             cx.executor().set_block_on_ticks(usize::MAX..=usize::MAX);
             cx.update(|cx| {
                 for (name, hangs) in [("hangs", true), ("agent", false)] {
                     let seen = seen.clone();
                     before_end(name, cx, move |_, _| {
-                        seen.borrow_mut().push(format!("{name} works"));
+                        seen.lock().unwrap().push(format!("{name} works"));
                         let seen = seen.clone();
                         LastWork {
                             limit,
@@ -934,13 +938,14 @@ mod tests {
                             must_end: false,
                             if_stays: None,
                             if_ends: Some(Box::new(move |out, cx| {
-                                cx.spawn(async move |cx| {
+                                let clock = cx.background_executor().clone();
+                                cx.background_spawn(async move {
                                     if hangs {
                                         std::future::pending::<()>().await;
                                     }
                                     // clock: data — the work takes a while on GPUI's clock, which only the test moves on
-                                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                                    seen.borrow_mut().push(format!("{name} ends: {out:?}"));
+                                    clock.timer(Duration::from_secs(1)).await;
+                                    seen.lock().unwrap().push(format!("{name} ends: {out:?}"));
                                 })
                             })),
                         }
@@ -949,13 +954,13 @@ mod tests {
             });
             if matches!(way, Way::System { .. }) {
                 cx.update(by_the_system);
-                seen.borrow_mut().push("goes".into());
+                seen.lock().unwrap().push("goes".into());
             } else {
                 let tell = seen.clone();
-                cx.update(|cx| end_as(way, cx, move |_| tell.borrow_mut().push("goes".into())));
+                cx.update(|cx| end_as(way, cx, move |_| tell.lock().unwrap().push("goes".into())));
                 cx.run_until_parked();
                 for _ in 0..2 {
-                    assert!(!seen.borrow().contains(&"goes".into()), "{way:?}: one is not done yet");
+                    assert!(!seen.lock().unwrap().contains(&"goes".into()), "{way:?}: one is not done yet");
                     cx.executor().advance_clock(limit / 2);
                     cx.run_until_parked();
                 }
@@ -966,7 +971,7 @@ mod tests {
                 format!("agent ends: {out:?}"),
                 "goes".into(),
             ];
-            assert_eq!(*seen.borrow(), wanted, "{way:?}");
+            assert_eq!(*seen.lock().unwrap(), wanted, "{way:?}");
         }
     }
 
