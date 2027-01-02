@@ -211,6 +211,7 @@ pub const PRECONDITION_GATE_ID: &str = "test:endings-preconditions";
 
 /// The verdict [`run_all`] uses: a scenario whose state was missed or not measured is the rig's failure (ADR 0122 §6, roadmap
 /// 2156). One scenario is exempt by name in docs/ipc-endpoints.toml, by decision 2155 of 2027-01-02.
+/// The first complete green run with it on Linux, macOS and Windows: 16071 (ec011cfe08, 2 January 2027).
 pub const PRECONDITION_VERDICT: PreconditionVerdict = PreconditionVerdict::Blocking;
 
 /// What can be wrong with an ending. The kind names ([`Fault::kind`]) are the ratchet's vocabulary.
