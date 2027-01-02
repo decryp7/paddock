@@ -77,9 +77,6 @@ pub(super) fn hears(cx: &mut Context<Dock>) -> Subscription {
 impl Dock {
     /// Whether the key was for it.
     fn switcher_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if window.window_handle() != self.host {
-            return false;
-        }
         let (key, with) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let Some(switcher) = &mut self.switcher else {
             let opens = key == "tab" && with.control && !with.alt && !with.platform;
