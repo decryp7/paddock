@@ -3,7 +3,7 @@
 use crate::common::Collect;
 use paddock_jobs::{
     CancelToken, Decision, EventSink, JobError, JobPool, JobRegistry, JobSnapshot, WalkOptions,
-    Workers, is_caught, par_map_ordered, par_walk, pipeline_ordered,
+    Workers, caught, is_caught, par_map_ordered, par_walk, pipeline_ordered,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -88,4 +88,30 @@ fn a_fault_in_the_filter_of_a_walk_is_waited_for() {
         });
         par_walk(folder.path(), &options, &CancelToken::new(), &()).unwrap();
     }));
+}
+
+#[test]
+fn a_fault_comes_back_and_the_next_work_goes_on() {
+    assert_eq!(caught(|| 7).unwrap(), 7);
+    let fault = caught(|| panic!("went wrong")).unwrap_err();
+    assert_eq!(fault.downcast_ref::<&str>(), Some(&"went wrong"));
+    assert!(!is_caught(), "nobody waits for a fault any more");
+}
+
+#[test]
+fn only_the_first_fault_of_this_thread_is_waited_for() {
+    assert!(!is_caught());
+    caught(|| {
+        let elsewhere = std::thread::spawn(is_caught).join().unwrap();
+        assert!(!elsewhere, "another thread");
+        // What the work itself catches doesn't take the outer one away.
+        caught(|| ()).unwrap();
+        assert!(is_caught());
+        assert!(!is_caught(), "a second one on its way ends the program");
+        // Clean-up on the way may still do work of its own.
+        caught(|| assert!(is_caught())).unwrap();
+        assert!(!is_caught());
+    })
+    .unwrap();
+    assert!(!is_caught());
 }
