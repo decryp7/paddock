@@ -214,6 +214,84 @@ fn clef(n: u32) -> String {
     format!("{{\"@t\":\"2026-10-14T10:00:{n:02}Z\",\"@m\":\"event {n}\",\"@l\":\"Information\"}}\n")
 }
 
+/// A file that can't be read at the moment is not a deleted one: its events stay, the answer is "not known" with the reason, and the next
+/// refresh that can read it goes on by itself. In the place of the file stands first a folder, which opens but can't be read, and then a
+/// link to itself, of which the system can't say what it is.
+#[cfg(unix)]
+#[test]
+fn a_followed_file_that_cannot_be_read_is_no_deleted_one() {
+    let logs = TempDir::new("unreadable-logs");
+    let folder = std::fs::canonicalize(&logs.0).unwrap();
+    let (a, aside) = (folder.join("a.clef"), folder.join("aside"));
+    std::fs::write(&a, clef(0)).unwrap();
+    let dir = TempDir::new("unreadable-store");
+    let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
+    std::fs::rename(&a, &aside).unwrap();
+    // As many names as a folder needs to be longer than the file, on every file system.
+    let busy = folder.join("busy");
+    std::fs::create_dir(&busy).unwrap();
+    for n in 0..40 {
+        std::fs::write(busy.join(format!("{n}-{}", "n".repeat(100))), "").unwrap();
+    }
+    std::os::unix::fs::symlink("a.clef", folder.join("loop")).unwrap();
+    for (n, stand_in) in [(1, "busy"), (2, "loop")] {
+        std::fs::rename(folder.join(stand_in), &a).unwrap();
+        let r = store.append_tail(std::slice::from_ref(&a)).unwrap();
+        assert_eq!(
+            (r.deleted.len(), r.reimported.len(), r.truncated.len()),
+            (0, 0, 0),
+            "{stand_in}: {r:?}"
+        );
+        let s = store.summary().unwrap();
+        assert_eq!((s.total, s.sources.len()), (n, 1), "{stand_in}: its events stay");
+        let [note] = &s.unrecognized[..] else {
+            panic!("{stand_in}: {:?}", s.unrecognized)
+        };
+        assert!(
+            note.name == "a.clef" && note.reason.starts_with("the file can't be read at the moment"),
+            "{note:?}"
+        );
+        assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotKnown(_)), "{stand_in}");
+        // The file is back with one line more. Nothing names it: a file with such a note is looked at each time.
+        std::fs::rename(&a, folder.join(stand_in)).unwrap();
+        append(&aside, &clef(n as u32));
+        std::fs::rename(&aside, &a).unwrap();
+        store.append_tail(&[]).unwrap();
+        let s = store.summary().unwrap();
+        assert_eq!((s.total, s.unrecognized.len()), (n + 1, 0), "{stand_in}: {:?}", s.unrecognized);
+        assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotInLogs(_)), "{stand_in}");
+        std::fs::rename(&a, &aside).unwrap();
+    }
+    // One that is really gone afterwards keeps no note.
+    std::fs::rename(&busy, &a).unwrap();
+    store.append_tail(std::slice::from_ref(&a)).unwrap();
+    assert_eq!(store.summary().unwrap().unrecognized.len(), 1);
+    std::fs::rename(&a, &busy).unwrap();
+    let r = store.append_tail(&[]).unwrap();
+    assert_eq!((r.deleted.len(), store.summary().unwrap().unrecognized.len()), (1, 0), "{r:?}");
+}
+
+/// The last line may go on, so it is not among the events yet. Until then nobody says that it is in no log.
+#[test]
+fn a_line_that_is_held_back_is_not_known_yet() {
+    let logs = TempDir::new("held-logs");
+    let a = logs.0.join("a.log");
+    std::fs::write(&a, "2026-10-14 10:00:00 INFO first\n").unwrap();
+    let dir = TempDir::new("held-store");
+    let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
+    append(&a, "2026-10-14 10:00:01 INFO second\n2026-10-14 10:00:02 INFO third\n");
+    let r = store.append_tail(std::slice::from_ref(&a)).unwrap();
+    assert_eq!(r.held.len(), 1, "{r:?}");
+    assert!(matches!(in_logs(&store, "second"), InLogs::Found));
+    match in_logs(&store, "third") {
+        InLogs::NotKnown(why) => assert!(why.contains("held back until it is sure"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    store.append_tail(&[]).unwrap();
+    assert!(matches!(in_logs(&store, "third"), InLogs::Found));
+    assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotInLogs(_)));
+}
+
 /// A folder that can't be listed is a file not read, also after the store was opened again. A name that no system takes stands for a
 /// folder without rights: an administrator may list those.
 #[cfg(unix)]

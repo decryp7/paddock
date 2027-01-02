@@ -1145,8 +1145,13 @@ impl Workspace {
                 to = Some(to.map_or(ts, |t| t.max(ts)));
             }
         }
+        let held: HashSet<u32> = self.held().collect();
+        let mut sources = self.sources.clone();
+        for source in sources.iter_mut().filter(|s| held.contains(&s.id)) {
+            source.problems.push(crate::ingest::held_back());
+        }
         WorkspaceSummary {
-            sources: self.sources.clone(),
+            sources,
             unrecognized: self.unrecognized.clone(),
             total: self.records.len(),
             untimed: self.records.iter().filter(|r| r.ts.is_none()).count(),

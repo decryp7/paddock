@@ -63,9 +63,9 @@ macro_rules! store_port_table {
         $cb! { [$($ctx)*]
             Ingest {
                 plain {
-                    call SetImportWindow: fn set_import_window(window: &ImportWindow) -> ();
                 }
                 custom {
+                    SetImportWindow: fn set_import_window(window: &ImportWindow) -> () = client remote_set_import_window, server serve_set_import_window;
                     Clear: fn clear() -> () = client remote_clear, server serve_clear;
                     Open: fn open(paths: &[PathBuf]) -> ImportSession = client remote_open, server serve_open;
                     Reload: fn reload() -> ImportSession = client remote_reload, server serve_reload;

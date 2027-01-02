@@ -863,7 +863,7 @@ mod tests {
     fn a_reply_tells_the_files_by_itself_and_only_a_failed_operation_asks_for_them() {
         let of = |name: &str| OpenedFiles {
             roots: vec![name.into()],
-            removed: vec![],
+            ..OpenedFiles::default()
         };
         let broke_off = || StoreError::Engine(format!("{CRASHED}: signal 9"));
         let known_after = |operation: StoreResult<Changed<()>>, asked: StoreResult<OpenedFiles>| {

@@ -64,8 +64,8 @@ pub struct ParserChange {
     pub sources: Bounded<Vec<SourceId>>,
 }
 
-/// Which files a store holds, so that one that is opened again finds new files and leaves the removed ones out. The store
-/// forgets both when it is closed or its worker ends; who opened it gives them back.
+/// What a person chose to read, so that a store that is opened again finds new files, leaves the removed ones out and reads the same
+/// time. The store forgets it when it is closed or its worker ends; who opened it gives it back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct OpenedFiles {
@@ -73,6 +73,8 @@ pub struct OpenedFiles {
     pub roots: Vec<PathBuf>,
     /// Files below them that a person removed: they are not read again.
     pub removed: Vec<PathBuf>,
+    /// The time window that imports read.
+    pub window: crate::ingest::ImportWindow,
 }
 
 /// Events by id (a report's events, bookmarks, AI citations), at most [`MAX_PAGE_ROWS`].

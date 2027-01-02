@@ -469,6 +469,37 @@ fn start_at_end_skips_history() {
     assert!(matches!(in_logs(&store, "unterminated"), InLogs::Found));
 }
 
+/// As in the DuckDB store: a link to itself stands in the place of the file, and the system can't say what it is.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_and_a_line_held_back_are_not_known() {
+    let d = Dir::new("unreadable");
+    let a = d.write("logs/a.log", &lines(0..2, "A"));
+    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
+    ws.open(&[d.path("logs")]).unwrap();
+    let (aside, looped) = (d.path("aside"), d.path("looped"));
+    std::os::unix::fs::symlink("a.log", &looped).unwrap();
+    std::fs::rename(&a, &aside).unwrap();
+    std::fs::rename(&looped, &a).unwrap();
+    let r = ws.refresh_tail(std::slice::from_ref(&a)).unwrap();
+    assert_eq!((r.deleted.len(), ws.records().len()), (0, 2), "{r:?}");
+    let store = debrief_core::workspace::WorkspaceStore::new(ws);
+    assert!(matches!(in_logs(&store, "no such text"), InLogs::NotKnown(_)));
+    // It is back, and its last line is not finished.
+    std::fs::rename(&a, &looped).unwrap();
+    std::fs::rename(&aside, &a).unwrap();
+    d.append("logs/a.log", "2026-10-14 10:00:59.000 +00:00 [INF] unfinis");
+    store.write().refresh_tail(&[]).unwrap();
+    match in_logs(&store, "unfinis") {
+        InLogs::NotKnown(why) => assert!(why.contains("held back until it is sure"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    d.append("logs/a.log", "hed\n");
+    store.write().refresh_tail(std::slice::from_ref(&a)).unwrap();
+    assert!(matches!(in_logs(&store, "unfinished"), InLogs::Found));
+    assert!(matches!(in_logs(&store, "no such text"), InLogs::NotInLogs(_)));
+}
+
 /// A folder without rights is no empty folder. It is told once, and no more as soon as it can be listed.
 #[cfg(unix)]
 #[test]

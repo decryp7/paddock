@@ -1164,7 +1164,7 @@ impl DuckStore {
         store
     }
 
-    /// Which files were opened in the store and which a person removed from it.
+    /// Which files were opened in the store, which a person removed from it, and the time window of its imports.
     pub fn opened_files(&self) -> OpenedFiles {
         let s = read_lock(&self.inner.state);
         let mut removed: Vec<PathBuf> = s.removed.iter().cloned().collect();
@@ -1172,14 +1172,16 @@ impl DuckStore {
         OpenedFiles {
             roots: s.roots.clone(),
             removed,
+            window: *read_lock(&self.inner.import_window),
         }
     }
 
     /// Gives a store that was opened again the files that it held before. One that knows files already, because it was still open,
     /// keeps its own.
     pub fn give_back_files(&self, files: OpenedFiles) {
-        let mut s = write_lock(&self.inner.state);
-        if s.roots.is_empty() && s.removed.is_empty() {
+        if self.opened_files() == OpenedFiles::default() {
+            *write_lock(&self.inner.import_window) = files.window;
+            let mut s = write_lock(&self.inner.state);
             s.roots = files.roots;
             s.removed = files.removed.into_iter().collect();
         }

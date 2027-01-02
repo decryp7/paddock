@@ -434,7 +434,8 @@ impl Workspace {
                     && (cands.contains(&s.path)
                         || s.path.parent().is_some_and(|d| dirs.contains(d))
                         || scopes.iter().any(|d| s.path.starts_with(d))
-                        || s.carry_since.is_some())
+                        || s.carry_since.is_some()
+                        || matches!(s.state, TailFileState::Error { .. }))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -526,6 +527,20 @@ impl Workspace {
         report: &mut TailReport,
         now: Instant,
     ) {
+        if let Err(e) = crate::ingest::can_be_read(&st.path) {
+            // Not known is not deleted. The next refresh tries again.
+            if !crate::ingest::is_gone(&e) {
+                let message = format!("the file can't be read at the moment, so nobody knows what was written to it since: {e}");
+                self.source_error(id, Some(message.clone()));
+                st.state = TailFileState::Error { message };
+                return;
+            }
+        } else if self.source_error(id, None).is_some() {
+            st.state = match st.seed.mode {
+                Mode::Whole => TailFileState::Whole,
+                Mode::Append { .. } => TailFileState::Tailing,
+            };
+        }
         let exists = st.path.is_file();
         let current = if exists { identity_of(&st.path) } else { None };
         let same = exists && (st.seed.identity.is_none() || current == st.seed.identity);
@@ -567,6 +582,18 @@ impl Workspace {
             }
         }
         self.follow(id, st, delta, report, now);
+    }
+
+    /// Sets what is wrong with the source and gives what was.
+    fn source_error(&mut self, id: u32, now: Option<String>) -> Option<String> {
+        let source = self.sources.iter_mut().find(|s| s.id == id)?;
+        std::mem::replace(&mut source.error, now)
+    }
+
+    /// The sources of which a line is held back.
+    pub(in crate::workspace) fn held(&self) -> impl Iterator<Item = u32> + '_ {
+        let held = |(id, state): (&u32, &TailState)| state.carry_since.is_some().then_some(*id);
+        self.tail.states.iter().filter_map(held)
     }
 
     /// Reads what was appended to a file (in steps for a large backlog).

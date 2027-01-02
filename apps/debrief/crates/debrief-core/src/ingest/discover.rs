@@ -20,7 +20,7 @@ use crate::workspace::ImportProgress;
 use rayon::prelude::*;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -99,7 +99,7 @@ pub(crate) fn list_folder(dir: &Path) -> (Vec<std::fs::DirEntry>, Option<Unread>
                 error.map(|e| format!("the folder could be listed only in part, so there may be logs in it that were not read: {e}")),
             )
         }
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => (Vec::new(), None),
+        Err(e) if is_gone(&e) => (Vec::new(), None),
         Err(e) => (
             Vec::new(),
             Some(format!("the folder can't be listed, so nobody knows which logs it holds: {e}")),
@@ -110,6 +110,29 @@ pub(crate) fn list_folder(dir: &Path) -> (Vec<std::fs::DirEntry>, Option<Unread>
         reason,
     });
     (entries, unread)
+}
+
+/// Whether the error says that nothing stands at the path. Any other one says nothing about that.
+pub fn is_gone(error: &std::io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// Whether the file can be read now: its first byte is.
+pub fn can_be_read(file: &Path) -> std::io::Result<()> {
+    std::fs::File::open(file)?.read(&mut [0]).map(|_| ())
+}
+
+/// The note for a followed file that can't be read at the moment.
+pub fn unread_since(file: &Path, name: String, error: &std::io::Error) -> UnrecognizedFile {
+    let reason = format!("the file can't be read at the moment, so nobody knows what was written to it since: {error}");
+    UnrecognizedFile {
+        name,
+        ..Unread {
+            path: file.to_path_buf(),
+            reason,
+        }
+        .into_file(&[])
+    }
 }
 
 /// What comes before the first error, and the error. Nothing is asked for after it: Windows may give the same one for ever.

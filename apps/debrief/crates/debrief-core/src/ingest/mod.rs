@@ -30,7 +30,7 @@ mod window;
 pub use batcher::{column_type, schema_for, BatchedSource, RecordBatcher};
 pub use chunk::{Chunk, ChunkSource, Encoding, Line, LineReader, LineSpan, OwnedLine, ReaderChunks, TextChunks, CHUNK_BYTES};
 pub(crate) use discover::list_folder;
-pub use discover::{discover, discover_stream, Found, FoundFile, Listing, Unread};
+pub use discover::{can_be_read, discover, discover_stream, is_gone, unread_since, Found, FoundFile, Listing, Unread};
 pub use encoding::{
     detect as detect_text_encoding, options as encoding_options, EncodingChoice, EncodingInfo, EncodingOption, EncodingOrigin,
     EncodingPolicy, EncodingRequest, SNIFF_BYTES,
@@ -42,7 +42,8 @@ pub use plan::{
     detect_encoding, plan, plan_with, scan_chunk_starts, score_text, score_text_with, ChunkStart, FilePlan, JsonShape, PlanKind,
     CHUNK_TARGET, HEAD_BYTES,
 };
-pub(crate) use problems::stood_before;
+pub use problems::HELD_BACK;
+pub(crate) use problems::{held_back, stood_before};
 pub use problems::{Problem, ProblemKind, Problems, MAX_SAMPLES};
 pub use region::{begin_at_end, read_appended, read_appended_from, resume_after, AtEnd, Region, RegionRead, Resume, TailStart};
 pub use sink::{BatchSink, EventSink, ImportCancelled, NewSource, ParsedEvent, SourceReport};
