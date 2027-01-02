@@ -68,7 +68,7 @@ pub fn program(program: &str) -> Command {
 /// no reader at all. Measured with git 2.98 over the forms in the test below; each of these changed at least one of them.
 ///
 /// `diff.external` has no neutral value, so a `git diff` whose lines are read says `--no-ext-diff --no-textconv` ([`crate::git_diff::DIFF_FLAGS`]).
-pub const PLAIN: [&str; 25] = [
+pub const PLAIN: [&str; 26] = [
     // `grep -l`, `diff`, `branch`, `status --short` with `always`: escape codes in the names and lines. No file has such a name, so the
     // planner found no reader of anything. `color.ui` alone is not enough, because the narrower key wins.
     "color.ui=false",
@@ -110,6 +110,9 @@ pub const PLAIN: [&str; 25] = [
     "i18n.logOutputEncoding=UTF-8",
     // `diff --name-status` and `log --name-only` with `false` or `copies`: a moved file is a deleted and a new one, or a copy.
     "diff.renames=true",
+    // `diff -M` with a number, or git's own 1000, over more moved and changed files than that: git looks only for the files that were moved
+    // whole, warns, and calls the others deleted and new. 0 is no limit. A merge keeps its own limit: git reads 0 there as if it were not set.
+    "diff.renameLimit=0",
     // `diff --name-status` in a subfolder with `true`: only that folder, and names without it.
     "diff.relative=false",
     // `diff` and `log -p`: the names in the patch without `a/` and `b/`, or with other letters.
@@ -271,6 +274,18 @@ mod tests {
         make(&["commit", "-q", "-m", "one \u{fc}"]);
         make(&["branch", "second"]);
         make(&["mv", "sub/a.txt", "b.txt"]);
+        // Two files that are moved and also changed: over a limit of one.
+        for name in ["c", "d"] {
+            let text = name.repeat(20) + "\n";
+            std::fs::write(repo.join(name), text.repeat(9)).unwrap();
+        }
+        make(&["add", "c", "d"]);
+        make(&["commit", "-q", "-m", "two \u{fc}", "--", "c", "d"]);
+        for name in ["c", "d"] {
+            make(&["mv", name, &format!("sub/{name}")]);
+            let text = name.repeat(20) + "\n";
+            std::fs::write(repo.join("sub").join(name), text.repeat(8) + "new\n").unwrap();
+        }
         std::fs::write(repo.join("untracked"), "").unwrap();
         let log = ["log", "-1", "--format=%s"];
         let changed = ["diff", "--name-status", "HEAD"];
@@ -290,6 +305,7 @@ mod tests {
             ("log.showRoot", "false", "", &["log", "--name-only", "--format=%s"]),
             ("i18n.logOutputEncoding", "ISO-8859-1", "", &log),
             ("diff.renames", "false", "", &changed),
+            ("diff.renameLimit", "1", "", &changed),
             ("diff.relative", "true", "sub", &changed),
             ("diff.noprefix", "true", "", &text),
             ("diff.srcPrefix", "x/", "", &text),
