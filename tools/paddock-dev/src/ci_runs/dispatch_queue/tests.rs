@@ -403,7 +403,7 @@ fn a_repaired_trial_does_not_wait_behind_the_run_that_it_replaces() {
 /// The server as a single test run sees it: the list of runs, and the jobs of each.
 struct Linux {
     runs: VecDeque<Value>,
-    /// What the server answers for the jobs of run 15873, in order; the last one repeats.
+    /// What the server answers for the jobs of run 15873 (a landing) or 4 (the last single run), in order; the last one repeats.
     jobs: VecDeque<Result<Value, String>>,
     asked: usize,
 }
@@ -414,7 +414,10 @@ impl Http for Linux {
             self.asked += 1;
             return Ok(next(&mut self.runs));
         }
-        assert!(url.contains("/actions/runs/15873/jobs"), "{url}");
+        let is_known = ["/actions/runs/15873/jobs", "/actions/runs/4/jobs"]
+            .iter()
+            .any(|run| url.contains(run));
+        assert!(is_known, "{url}");
         next(&mut self.jobs)
     }
     fn post_json(&mut self, url: &str, _token: &str, _body: &Value) -> Result<Value, String> {
@@ -534,21 +537,29 @@ fn the_fifth_single_run_waits_and_goes_when_one_ends() {
     assert!(second.log.contains("single test run fix_mine"), "{}", second.log);
 }
 
-/// Only what runs on Linux takes a place there; a run that names no system may be one.
+/// Only what runs on Linux takes a place there. Where the title names no system, the jobs of the run do (run 16164 was on Windows and held
+/// one of the four places, because its branch was from before the word).
 #[test]
 fn a_run_on_another_system_takes_no_place_on_linux() {
-    let goes = |fourth: &str| {
+    let goes_with = |fourth: &str, its_jobs: Vec<Result<Value, String>>| {
         let (_dir, q) = singles_queue();
         let runs = with(singles(&[ON_LINUX, ON_LINUX, ON_LINUX, fourth]), &[]);
-        single_turn(&q, vec![runs], vec![]).got.is_ok()
+        single_turn(&q, vec![runs], its_jobs).got.is_ok()
     };
+    let goes = |fourth: &str| goes_with(fourth, vec![]);
     assert!(goes("run-test.yml windows [dispatch 0123456789abcdef.part]"));
     assert!(goes("run-test.yml macos [dispatch 0123456789abcdef.part]"));
-    assert!(
-        !goes("run-test.yml [dispatch 0123456789abcdef.part]"),
-        "a branch from before the word"
-    );
-    assert!(!goes("chore: started on the web page"));
+    for untold in ["run-test.yml [dispatch 0123456789abcdef.part]", "chore: started on the web page"] {
+        let on = |label| {
+            let page = ("run page", "ubuntu-latest", "requested");
+            goes_with(untold, vec![jobs(&[page, ("run-test", label, "in_progress")])])
+        };
+        assert!(on("windows-latest") && on("macos-latest"), "{untold}");
+        assert!(!on("ubuntu-latest") && !on(""), "{untold}");
+        assert!(!goes_with(untold, vec![jobs(&[])]), "{untold}: sent a moment ago");
+        let away = Err("curl: (22) The requested URL returned error: 502".to_string());
+        assert!(!goes_with(untold, vec![away]), "{untold}: what can't be read is no free place");
+    }
 }
 
 #[test]

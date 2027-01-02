@@ -46,6 +46,7 @@ use paddock_cli::CliError;
 use paddock_env::held_lock::{HeldLock, Mode};
 use paddock_env::{There, there};
 use paddock_proc::{ProcessId, StartTime};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -124,15 +125,19 @@ impl Line {
         }
     }
 
-    /// Whether an unfinished run on the server takes one of its places.
-    fn holds_a_place(self, r: &RunInfo) -> bool {
+    /// Whether an unfinished run on the server takes one of its places; `None` when only the jobs of the run say that.
+    fn holds_a_place(self, r: &RunInfo) -> Option<bool> {
         match self {
-            Line::Trials => is_trial(r.git_ref()),
-            Line::SingleRuns => {
-                r.workflow() == super::run_test::WORKFLOW && super::run_test::os_of_title(&r.title).is_none_or(|os| os == Os::Linux)
-            }
+            Line::Trials => Some(is_trial(r.git_ref())),
+            Line::SingleRuns if r.workflow() != super::run_test::WORKFLOW => Some(false),
+            Line::SingleRuns => super::run_test::os_of_title(&r.title).map(|os| os == Os::Linux),
         }
     }
+}
+
+/// Whether a single run tests on Linux, from its jobs. One whose jobs name no system may do so.
+fn is_on_linux(jobs: &[WholeJob]) -> bool {
+    !jobs.iter().flat_map(|j| &j.timed.labels).any(|l| class_of(l).is_some())
 }
 
 /// What a landing or a run of rule 54 still needs on the Linux machine, from its jobs; `None` when every Linux job has its place.
@@ -442,6 +447,8 @@ struct TurnProbe<'a, 'b> {
     replaces: (&'a str, &'a str),
     notes: Vec<String>,
     said: String,
+    /// The single runs whose title names no system, and whether their jobs are on Linux. A job never moves to another system.
+    on_linux: BTreeMap<u64, bool>,
 }
 
 fn run_text(r: &RunInfo) -> String {
@@ -470,6 +477,27 @@ impl TurnProbe<'_, '_> {
                 None => Some("has no list of jobs on the server".into()),
             };
             out.extend(why.map(|why| format!("{}, which {why},", run_text(r))));
+        }
+        Ok(out)
+    }
+
+    /// The unfinished runs that take a place of this line.
+    fn running(&mut self, runs: &[RunInfo]) -> Result<Vec<(u64, String)>, String> {
+        let mut out = Vec::new();
+        for r in runs {
+            let known = self.queue.line.holds_a_place(r).or_else(|| self.on_linux.get(&r.id).copied());
+            let holds = match known {
+                Some(holds) => holds,
+                // per-item: the jobs of a run have no bulk question; each run without a system in its title is asked about once
+                None => match self.client.run_jobs(r.id).map_err(|e| format!("the jobs of run {}: {e}", r.id))? {
+                    Some(jobs) if !jobs.is_empty() => *self.on_linux.entry(r.id).or_insert(is_on_linux(&jobs)),
+                    // Sent a moment ago, or its jobs aren't listed: it may be one for Linux.
+                    _ => true,
+                },
+            };
+            if holds && !self.is_replaced(r) {
+                out.push((r.id, run_text(r)));
+            }
         }
         Ok(out)
     }
@@ -508,11 +536,7 @@ impl Probe for TurnProbe<'_, '_> {
         let line = self.queue.line;
         let view = View {
             first_runs: self.first_runs(&runs)?,
-            running: runs
-                .iter()
-                .filter(|r| line.holds_a_place(r) && !self.is_replaced(r))
-                .map(|r| (r.id, run_text(r)))
-                .collect(),
+            running: self.running(&runs)?,
             others: scan.live,
         };
         Ok(match decide(line, &view, self.ticket.seen.seq) {
@@ -582,6 +606,7 @@ pub fn wait_turn(
         replaces: run,
         notes: Vec::new(),
         said: String::new(),
+        on_linux: BTreeMap::new(),
     };
     match wait_held(&mut probe, health, clock, limit, interval, log) {
         Outcome::Done { .. } => Ok(Ok(clock.elapsed() - before)),

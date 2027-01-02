@@ -12,6 +12,7 @@ Conventional Commits; one semver tag for the whole repo.
 ### A single test run waits only for what takes its place (roadmap 2133)
 
 - `./dev ci run-test --os windows` no longer waits for a landing, which has had no job on Windows since 2 January 2027. It still waits for a run of rule 54, and for one whose workflow can't be read.
+- A run on Windows or the Mac no longer takes one of the four places on Linux when its branch is from before the word in the title: then its jobs say where it runs.
 
 ### CI makes the page that installed copies of an app read (roadmap 2136)
 
