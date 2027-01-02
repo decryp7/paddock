@@ -73,6 +73,8 @@ fn stand_in(log: &Path) -> std::io::Result<i32> {
     let command = args.first().cloned().unwrap_or_default();
     // The installer doesn't wait for this one. While it had the log open, the installer could not write into it, and its line was lost.
     if command == "hold-installing" {
+        // Planted: it is still there when the uninstaller writes its last line.
+        std::thread::sleep(std::time::Duration::from_secs(10));
         return Ok(0);
     }
     let mut file = std::fs::OpenOptions::new()
