@@ -371,7 +371,7 @@ test('P1-2: the push job has no checkout, needs check, fetches the sha, hooks of
   assert.match(r, /export GIT_ASKPASS=/);
   // the token is never an argument: it appears only in the mask line, the empty test and the env assignment for askpass
   for (const l of r.split('\n').filter((x) => /RELEASE_BOT_TOKEN|JOB_TOKEN/.test(x))) {
-    assert.match(l, /add-mask|::error::tag: the secret|-z "\$RELEASE_BOT_TOKEN"|GIT_AUTH_PASS="\$(RELEASE_BOT|JOB)_TOKEN" git/, l);
+    assert.match(l, /add-mask|::error::tag: (?!.*\$\{?(RELEASE_BOT|JOB)_TOKEN)|-z "\$RELEASE_BOT_TOKEN"|GIT_AUTH_PASS="\$(RELEASE_BOT|JOB)_TOKEN" git|-K <\(printf /, l);
   }
   assert.doesNotMatch(r, /extraheader|https?:\/\/[^"\s]*@|base64/);
   assert.doesNotMatch(r, /set -x/);

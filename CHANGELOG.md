@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### CI makes the page that installed copies of an app read (roadmap 2136)
+
+- Before the first tag of an app, the workflow `tag` makes the release `paddock-<app>-latest` when it isn't there. A person had to do that by hand. One that is there is never changed. When the
+  release bot can't make it, or nobody knows whether it is there, no tag is made, and the message names the next step. Nothing is made before an app asks for its tag.
+
 ### The push check searches the finished files for secrets too (roadmap 2170)
 
 - The row `secrets` of a push and of `./dev land` searched only the commits, and CI the finished files as well. A made-up key whose head and end came with two
