@@ -111,7 +111,12 @@ impl Workspace {
     pub fn exception_groups(&self, req: &QueryRequest) -> Result<Vec<ExceptionGroup>> {
         let records = self.matched(&req.query)?;
         let keyed = self.keyed(&records, &req.query);
-        Ok(exceptions::group(keyed.iter().map(|(r, k)| (*r, k.as_str()))))
+        let by = if req.query.group_by.is_empty() {
+            &self.default_group_by
+        } else {
+            &req.query.group_by
+        };
+        Ok(exceptions::group(keyed.iter().map(|(r, k)| (*r, k.as_str())), by))
     }
 
     /// Anomalies over the records matching the query (cached per query).

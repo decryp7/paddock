@@ -64,6 +64,8 @@ pub struct ExceptionGroup {
     pub count: usize,
     /// Occurrences per instance key (for example a source file or host), most frequent first.
     pub instances: Bounded<Vec<(String, usize)>>,
+    /// The fields whose values name an instance, such as `@source` or `MachineName`: what `instances` counts.
+    pub instance_fields: Vec<String>,
     pub first_ts: Option<i64>,
     pub last_ts: Option<i64>,
     pub sample_ids: Vec<EventId>,
@@ -522,9 +524,10 @@ struct Acc {
 }
 
 /// Groups the exceptions of `records` by fingerprint. Each item pairs a record with an instance key
-/// (such as its source file). Records without an exception are skipped. Result is ordered by count, most frequent first.
-pub fn group<R: RowRef, K: AsRef<str>>(records: impl IntoIterator<Item = (R, K)>) -> Vec<ExceptionGroup> {
-    let mut grouper = Grouper::default();
+/// (such as its source file), made from the fields `by`. Records without an exception are skipped. Result is ordered by
+/// count, most frequent first.
+pub fn group<R: RowRef, K: AsRef<str>>(records: impl IntoIterator<Item = (R, K)>, by: &[String]) -> Vec<ExceptionGroup> {
+    let mut grouper = Grouper::new(by);
     for (r, instance) in records {
         grouper.add(r.exception().map(Parsed::of), &r, instance.as_ref());
     }
@@ -535,9 +538,10 @@ pub fn group<R: RowRef, K: AsRef<str>>(records: impl IntoIterator<Item = (R, K)>
 /// record order on one thread: the same groups as [`group`], found faster. The flag is false when cancelled.
 pub fn group_pipelined<R: RowRef + Send + Sync, K: AsRef<str> + Send + Sync>(
     records: impl Iterator<Item = (R, K)>,
+    by: &[String],
     stages: &crate::stages::Stages<'_>,
 ) -> (Vec<ExceptionGroup>, bool) {
-    let mut grouper = Grouper::default();
+    let mut grouper = Grouper::new(by);
     let done = stages.run(
         records,
         |(r, _)| r.exception().map(Parsed::of),
@@ -579,13 +583,22 @@ impl Parsed {
 }
 
 /// Counts exceptions into groups, in the order the records arrive.
-#[derive(Default)]
 pub struct Grouper {
+    by: Vec<String>,
     index: HashMap<String, usize>,
     accs: Vec<Acc>,
 }
 
 impl Grouper {
+    /// For instances that are named by the values of the fields `by`.
+    pub fn new(by: &[String]) -> Grouper {
+        Grouper {
+            by: by.to_vec(),
+            index: HashMap::new(),
+            accs: Vec::new(),
+        }
+    }
+
     /// Counts `r` under `instance`; a record without an exception (`parsed` none) is skipped.
     pub fn add<R: RowRef + ?Sized>(&mut self, parsed: Option<Parsed>, r: &R, instance: &str) {
         let Some(Parsed {
@@ -597,7 +610,7 @@ impl Grouper {
         else {
             return;
         };
-        let accs = &mut self.accs;
+        let (accs, by) = (&mut self.accs, &self.by);
         let i = *self.index.entry(fp.clone()).or_insert_with(|| {
             accs.push(Acc {
                 group: ExceptionGroup {
@@ -607,6 +620,7 @@ impl Grouper {
                     top_frame,
                     count: 0,
                     instances: Bounded::complete(Vec::new()),
+                    instance_fields: by.clone(),
                     first_ts: None,
                     last_ts: None,
                     sample_ids: Vec::new(),
