@@ -148,9 +148,8 @@ pub fn list(app: &App) -> Vec<WindowInfo> {
 /// The window's thread says how a window stands now: it is written down, and when that is news, everybody hears of it. Orders
 /// ([`crate::desk::Desk`]) tell nobody anything; what they did is told here.
 pub fn seen(app: &App, mirror: &Mirror, label: &str, look: Look) {
-    if mirror.shows(label, look) {
-        changed(app);
-    }
+    mirror.shows(label, look);
+    changed(app);
 }
 
 /// Tells every window and the tray that the window list changed.

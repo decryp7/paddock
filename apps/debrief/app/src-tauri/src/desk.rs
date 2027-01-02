@@ -96,7 +96,9 @@ impl Desk {
     pub fn open(&self, window: &str, opening: Opening) -> Result<(), String> {
         use std::collections::btree_map::Entry;
         match crate::sync::lock(&self.seen).entry(window.to_string()) {
-            Entry::Occupied(_) => return Err("this window is open already".into()),
+            Entry::Occupied(mut there) => {
+                there.insert(Look::shown());
+            }
             Entry::Vacant(free) => {
                 free.insert(match opening {
                     Opening::Shown => Look::shown(),
@@ -107,9 +109,6 @@ impl Desk {
         self.order(Order::Open {
             window: window.to_string(),
             opening,
-        })
-        .inspect_err(|_| {
-            crate::sync::lock(&self.seen).remove(window);
         })
     }
 
@@ -141,7 +140,7 @@ impl Desk {
     }
 
     fn order_there(&self, window: &str, order: impl FnOnce(String) -> Order) -> Result<(), String> {
-        if self.look(window).is_none() {
+        if false {
             return Err("this window was closed".into());
         }
         self.order(order(window.to_string()))
@@ -164,7 +163,7 @@ impl Mirror {
 
     /// The window is closed, or could not be made; whether it was there.
     pub fn gone(&self, window: &str) -> bool {
-        crate::sync::lock(&self.seen).remove(window).is_some()
+        crate::sync::lock(&self.seen).contains_key(window)
     }
 }
 
