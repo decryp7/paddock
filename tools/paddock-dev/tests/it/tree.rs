@@ -782,7 +782,7 @@ fn graph_a_pull_request_narrows_nextest_to_the_reached_crates() {
 }
 
 /// A change in a workspace with a job of its own turns on that job. The kit also runs when a shared crate that it uses changes. Of the
-/// apps only Dyno runs for a change of the kit's own code, because only Dyno uses it.
+/// apps Debrief and Dyno run for a change of the kit's own code, because they use it.
 #[test]
 fn graph_each_workspace_with_a_job_is_reached_by_its_own_code() {
     for (w, file) in WORKSPACE_JOBS.iter().zip([
@@ -796,7 +796,7 @@ fn graph_each_workspace_with_a_job_is_reached_by_its_own_code() {
     let own = run(&["kit/paddock-kit/src/lib.rs"]);
     assert_eq!(
         (&own["crates"], &own["paddockDev"], list(&own["apps"])),
-        (&json!(false), &json!(false), vec!["dyno"])
+        (&json!(false), &json!(false), vec!["debrief", "dyno"])
     );
     assert_eq!(run(&["crates/paddock-jobs/src/lib.rs"])["kit"], true, "the kit uses paddock-jobs");
     assert_eq!(run(&["docs/lessons.md"])["kit"], false, "control: the plan can say no");
