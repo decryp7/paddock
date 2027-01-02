@@ -212,6 +212,22 @@ fn the_plan_job_log_and_outputs_under_the_graph_planner() {
     );
 }
 
+/// A tag asks for real Windows (roadmap 2144). This fixture has no `hostTests`, so nothing narrows the Mac: only the missing Windows jobs say that
+/// a whole run by hand isn't full.
+#[test]
+fn a_whole_run_without_windows_is_complete_but_not_full_for_a_tag() {
+    let scope = |more: &[(&str, &str)]| {
+        let more = [&[("PLAN_BASE", "")], more].concat();
+        let (got, said) = plan_job_with(&[("docs/readme.md", "# readme, edited\n")], &more);
+        let declared = paddock_dev::run_scope::read(&said).expect(&said).unwrap();
+        let windows = got["outputs"]["crate_legs"].as_str().unwrap().contains("windows-latest");
+        assert!(declared.need_whole && declared.complete().is_ok(), "{said}");
+        (windows, declared.ran.os_full)
+    };
+    assert_eq!(scope(&[]), (false, false), "by day");
+    assert_eq!(scope(&[("PLAN_FULL_OS", "true")]), (true, true), "the same run with every system");
+}
+
 /// The plan job itself reads which tests failed in the run that it is given, and a leg gets them in a field of its own (roadmap 1994). All else
 /// is as without that run, the declared scope too: a run is judged by the whole leg, never by what went first.
 #[test]

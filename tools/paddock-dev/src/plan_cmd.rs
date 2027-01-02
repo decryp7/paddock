@@ -522,12 +522,15 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             &env("PLAN_SINCE_RUN").unwrap_or_default(),
             plan_app.as_deref(),
         );
+    // One switch for the whole run: real Windows at night and for a release (roadmap 2144).
+    let windows = full_os(env);
     let legs = matrix(
         &plan,
         &graph,
         MatrixOpts {
             narrow,
             full_os: full_os(env),
+            windows,
         },
     )
     .map_err(fail)?;
@@ -616,7 +619,9 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let mut outputs = ci_outputs(&plan, &legs);
     outputs.push((SETUP_WINDOWS_OUTPUT.into(), setup_windows(env).to_string()));
     // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs (the one function the rerun-everything plan uses too).
-    let ws = workspace_legs_of(root, env, &graph, &plan, &log)?;
+    // What the run declares as its need takes the same list: what it may leave to the night is no gap of it.
+    let os_legs = crate::plan_ci::legs_of_run(windows);
+    let ws = workspace_legs_of(root, env, &graph, &plan, &os_legs, &log)?;
     outputs.extend(ws.outputs);
     let (emitted_legs, workspace_oses, cache_reused, parts) = (ws.emitted, ws.oses, ws.reused, ws.parts);
     // Whether this run is OS-scoped: some leg tests only the packages with OS-specific code (declared in its scope line, `os_full`).
@@ -640,7 +645,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if reused {
         outputs.push(("rerun_jobs".into(), "[]".into()));
     }
-    let os_legs = crate::plan_ci::os_legs();
     let filter_of = |w: &WorkspaceJob| plan["filters"][w.key()].as_str().unwrap_or("").to_string();
     let filters: Vec<String> = WORKSPACE_JOBS.iter().map(filter_of).collect();
     let mut ran = if reused {
@@ -654,7 +658,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             &filters.iter().map(String::as_str).collect::<Vec<_>>(),
         )
     };
-    ran.os_full = !os_scoped && parts.is_empty();
+    ran.os_full = windows && !os_scoped && parts.is_empty();
     if !reused {
         let (smoke, affected) = crate::plan_graph::partial_projects(&plan);
         ran.smoke = smoke;
@@ -697,6 +701,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         MatrixOpts {
             narrow: false,
             full_os: true,
+            windows,
         },
     )
     .map_err(fail)?;
@@ -839,12 +844,12 @@ fn workspace_legs_of(
     env: &dyn Fn(&str) -> Option<String>,
     graph: &crate::plan::RepoGraph,
     plan: &Value,
+    os_runners: &[String],
     log: &dyn Fn(&str),
 ) -> Result<WorkspaceLegs, CliError> {
     let mut outputs: Vec<(String, String)> = Vec::new();
     let mut host_scoped = false;
     let mut parts: Vec<PartOnHost> = Vec::new();
-    let os_runners = crate::plan_ci::os_legs();
     let mut workspace_oses: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
     // The test-result cache's plan (ADR 0116 §5): the packages each runner class skips, from the file `ci test-cache plan` wrote. No file,
     // an unreadable one, or an empty plan (the switch is off) means nothing is skipped; a bad file is said, never read as a plan.
@@ -884,7 +889,7 @@ fn workspace_legs_of(
                 .unwrap_or_default()
         });
         let member = plan["filters"][key].as_str().unwrap_or("");
-        let mut legs_of = workspace_legs(&os_runners, host.as_ref(), member, reached.as_deref());
+        let mut legs_of = workspace_legs(os_runners, host.as_ref(), member, reached.as_deref());
         if let Some((os, part, left_out)) = &part {
             let own = workspace_legs(std::slice::from_ref(os), Some(part), member, reached.as_deref());
             for (leg, own) in legs_of.iter_mut().filter(|l| l["os"] == os.as_str()).zip(own) {
@@ -1102,6 +1107,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         &graph,
         MatrixOpts {
             narrow: false,
+            windows: true,
             ..MatrixOpts::default()
         },
     )
@@ -1112,6 +1118,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         &graph,
         MatrixOpts {
             narrow: false,
+            windows: true,
             ..MatrixOpts::default()
         },
     )
@@ -1130,7 +1137,8 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         outputs.push((SETUP_WINDOWS_OUTPUT.into(), setup_windows(env).to_string()));
         // The `crate` and `paddock-dev` jobs are switched on by the same plan, so their matrices come from the one function the normal plan
         // uses; without them both jobs ran with an empty matrix and failed unstarted (run 11185, also on main).
-        let ws = workspace_legs_of(root, env, &graph, &everything, &|l| crate::log_text::eline(l))?;
+        let every = crate::plan_ci::os_legs();
+        let ws = workspace_legs_of(root, env, &graph, &everything, &every, &|l| crate::log_text::eline(l))?;
         outputs.extend(ws.outputs);
         write_ci(env, &outputs, &summary(&everything, &reason, &legs, &graph.configs))?;
         return Ok(Report::new(serde_json::json!({ "sinceRun": id, "everything": why }), String::new()));

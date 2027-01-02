@@ -22,6 +22,8 @@ pub struct MatrixOpts {
     /// The run tests every package on every OS, whatever `hostTests` says (the nightly, a tag's or an app's release gates: see
     /// [`full_os`]).
     pub full_os: bool,
+    /// The run has jobs on Windows: [`full_os`], or a rerun of everything.
+    pub windows: bool,
 }
 
 fn strings(v: &Value, key: &str) -> Vec<String> {
@@ -142,8 +144,8 @@ pub fn coverage_run(env: &dyn Fn(&str) -> Option<String>) -> bool {
 pub const LINUX_PARTITIONS: usize = 3;
 
 /// How many parallel jobs the Linux tests of `tools/paddock-dev` are split into. A number of its own: each part builds the same packages
-/// again, and with Windows as the longest job of a run nobody waits for these parts (roadmap 1782, 1 January 2027; decision 107a asked for
-/// three while this job was the longest one).
+/// again (roadmap 1782, 1 January 2027; decision 107a asked for three while this job was the longest one). It is among the last jobs of a landing
+/// again since Windows left it (roadmap 2144): look at the number with the times of ten such landings.
 pub const TOOL_LINUX_PARTITIONS: usize = 2;
 
 /// The partition (0-based) of a package: a stable hash of its name, so a package stays in its job from one commit to the next (its build
@@ -229,9 +231,15 @@ pub fn partition_nextest_legs(legs: Vec<Value>, parts: usize) -> Vec<Value> {
 /// The runners the `crate` and `paddock-dev` jobs run on: the one place the OS leg set is written (ADR 0123 §4).
 pub const OS_LEGS: [&str; 3] = ["ubuntu-latest", "windows-latest", "macos-latest"];
 
-/// [`OS_LEGS`] as the runner names the planner passes around.
+/// [`OS_LEGS`] as the runner names the planner passes around: what a workflow can have, whatever one run has of it.
 pub fn os_legs() -> Vec<String> {
     OS_LEGS.iter().map(|s| s.to_string()).collect()
+}
+
+/// The runners that one run has. Only a full run ([`full_os`]) has Windows: a landing, a trial and a push to main don't wait for it (decided by
+/// the user, 2 January 2027, roadmap 2144).
+pub fn legs_of_run(windows: bool) -> Vec<String> {
+    os_legs().into_iter().filter(|os| windows || os != WINDOWS).collect()
 }
 
 /// The legs of one of the workspaces that are not apps ([`WORKSPACE_JOBS`]): one object per runner of `os_legs` with the packages
@@ -307,7 +315,8 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
         let rust = kinds.iter().any(|k| k == "rust");
         let join = |key: &str, sep: &str| strings(app, key).join(sep);
         let mut legs: Vec<Value> = Vec::new();
-        for os in oses.iter().filter(|os| *os == LINUX || (rust && truthy(app.get("cargo")))) {
+        let host_leg = |os: &str| rust && truthy(app.get("cargo")) && (opts.windows || os != WINDOWS);
+        for os in oses.iter().filter(|os| *os == LINUX || host_leg(os)) {
             let linux = os == LINUX;
             let tb = app.get("testBrowser").cloned().unwrap_or(Value::Null);
             let mut leg = Map::new();
@@ -326,7 +335,7 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
                 json!(if linux { String::new() } else { join("hostRustChecks", "\n") }),
             );
             // Linux reads the code for Windows too, unless this run has the app's Windows leg, which reads it in full (roadmap 2062).
-            let on_windows = opts.full_os && rust && truthy(app.get("cargo")) && oses.iter().any(|o| o == WINDOWS);
+            let on_windows = opts.full_os && oses.iter().any(|o| o == WINDOWS && host_leg(o));
             leg.insert(
                 "windows_clippy".into(),
                 flag(truthy(app.get("windowsClippy")) && !(linux && on_windows)),
@@ -878,6 +887,10 @@ mod tests {
 
     #[test]
     fn an_os_list_adds_host_legs_with_the_rust_gates_only_and_must_include_linux() {
+        let opts = MatrixOpts {
+            windows: true,
+            ..MatrixOpts::default()
+        };
         let g = graph_with(
             vec![(
                 "x",
@@ -885,7 +898,7 @@ mod tests {
             )],
             Graph::new(),
         );
-        let rust = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &g, MatrixOpts::default()).unwrap();
+        let rust = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &g, opts).unwrap();
         assert_eq!(
             rust.iter()
                 .map(|l| row(
@@ -913,7 +926,7 @@ mod tests {
                 ],
             ]
         );
-        let checks = matrix(&plan(&["x"], json!({"x": []}), json!({})), &g, MatrixOpts::default()).unwrap();
+        let checks = matrix(&plan(&["x"], json!({"x": []}), json!({})), &g, opts).unwrap();
         assert_eq!(checks.len(), 1, "a change that reaches no Rust adds no host leg");
         assert_eq!((&checks[0]["rust"], &checks[0]["prepare"]), (&json!(false), &json!("p")));
         let bad = graph_with(vec![("x", json!({"cargo": ".", "os": ["macos-latest"]}))], Graph::new());
@@ -926,7 +939,7 @@ mod tests {
     fn linux_reads_the_code_for_windows_unless_this_run_has_the_apps_windows_leg() {
         let (both, alone) = (json!([LINUX, WINDOWS]), json!([LINUX, "macos-latest"]));
         let table = [
-            ("by day", &both, true, false, vec!["true", "true"]),
+            ("by day", &both, true, false, vec!["true"]),
             ("at night", &both, true, true, vec!["false", "true"]),
             ("at night, no Windows leg", &alone, true, true, vec!["true", "true"]),
             ("at night, not asked for", &both, false, true, vec!["false", "false"]),
@@ -934,7 +947,12 @@ mod tests {
         for (what, os, asked, full_os, want) in table {
             let g = graph_with(vec![("x", json!({"cargo": ".", "os": os, "windowsClippy": asked}))], Graph::new());
             let p = plan(&["x"], json!({"x": ["rust"]}), json!({}));
-            let legs = matrix(&p, &g, MatrixOpts { narrow: false, full_os }).unwrap();
+            let opts = MatrixOpts {
+                narrow: false,
+                full_os,
+                windows: full_os,
+            };
+            let legs = matrix(&p, &g, opts).unwrap();
             let got: Vec<&str> = legs.iter().filter_map(|l| l["windows_clippy"].as_str()).collect();
             assert_eq!(got, want, "{what}");
         }
@@ -942,6 +960,10 @@ mod tests {
 
     #[test]
     fn host_legs_of_an_app_with_host_tests_name_its_packages_and_linux_and_an_app_without_them_name_none() {
+        let opts = MatrixOpts {
+            windows: true,
+            ..MatrixOpts::default()
+        };
         let os = json!([LINUX, "windows-latest", "macos-latest"]);
         let mut with = graph_with(
             vec![(
@@ -962,7 +984,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let legs = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &with, MatrixOpts::default()).unwrap();
+        let legs = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &with, opts).unwrap();
         let rows: Vec<Vec<Value>> = legs.iter().map(|l| row(l, &["os", "host_packages", "host_filter"])).collect();
         assert_eq!(
             rows,
@@ -990,7 +1012,7 @@ mod tests {
             Graph::new(),
         );
         none.host.insert("apps/x".into(), crate::host_tests::Derived::default());
-        let legs = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &none, MatrixOpts::default()).unwrap();
+        let legs = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &none, opts).unwrap();
         let rows: Vec<Vec<Value>> = legs.iter().map(|l| row(l, &["os", "host_packages"])).collect();
         assert_eq!(
             rows[1],
@@ -1000,7 +1022,7 @@ mod tests {
         assert_eq!(rows[2], vec![json!("macos-latest"), json!("x-m")]);
         // Positive control: the same app without the field has no scope on any leg.
         let without = graph_with(vec![("x", json!({"cargo": ".", "os": os}))], Graph::new());
-        let legs = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &without, MatrixOpts::default()).unwrap();
+        let legs = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &without, opts).unwrap();
         assert!(legs.iter().all(|l| l["host_packages"] == "" && l["host_filter"] == ""));
         // A malformed field fails the plan, never turns the scope off.
         let bad = graph_with(
@@ -1088,7 +1110,7 @@ mod tests {
         without.as_object_mut().unwrap().remove("notices");
         let p = plan(&["x"], json!({"x": ["rust"]}), json!({}));
         let opts = MatrixOpts {
-            narrow: false,
+            windows: true,
             ..MatrixOpts::default()
         };
         let legs = matrix(&p, &graph_with(vec![("x", with)], Graph::new()), opts).unwrap();
@@ -1172,7 +1194,12 @@ mod tests {
             let resumed: Vec<String> = resumed.iter().map(|a| a.to_string()).collect();
             let lines = answer.map(|a| annotate(&mut p, &apps, &resumed, &a, "abc")).unwrap_or_default();
             assert!(lines.iter().any(|l| l.contains(line)) || line.is_empty(), "{what}: {lines:?}");
-            let legs = matrix(&p, &graph, MatrixOpts { narrow: false, full_os }).unwrap();
+            let opts = MatrixOpts {
+                full_os,
+                windows: true,
+                ..MatrixOpts::default()
+            };
+            let legs = matrix(&p, &graph, opts).unwrap();
             for (app, want) in ["x", "y"].iter().zip(want) {
                 let made: Vec<&Value> = legs
                     .iter()
@@ -1404,10 +1431,36 @@ mod tests {
 
 #[cfg(test)]
 mod coverage_run_tests {
-    use super::{coverage_run, setup_windows};
+    use super::{LINUX, WINDOWS, coverage_run, full_os, legs_of_run, setup_windows};
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    /// Roadmap 2144: a landing, a trial and a push to main don't wait for real Windows; the nightly, the weekly run, a release, a tag and a run
+    /// that asks for it have it.
+    #[test]
+    fn only_a_full_run_has_windows() {
+        let mac = "macos-latest";
+        for (what, vars, windows) in [
+            ("a landing", &[("PLAN_LANDING_BASE", "abc")][..], false),
+            ("a trial", &[("PLAN_BASE", "abc")], false),
+            ("a push to main", &[("GITHUB_REF", "refs/heads/main")], false),
+            ("everything, by hand", &[], false),
+            (
+                "everything on every system: the nightly, or by hand",
+                &[("PLAN_FULL_OS", "true")],
+                true,
+            ),
+            ("the weekly run of an app", &[("PLAN_FULL_OS", "true"), ("PLAN_APP", "x")], true),
+            ("a release's gates", &[("PLAN_RELEASE", "true"), ("PLAN_APP", "x")], true),
+            ("a tag", &[("GITHUB_REF", "refs/tags/v1.0.0")], true),
+        ] {
+            let want = if windows { vec![LINUX, WINDOWS, mac] } else { vec![LINUX, mac] };
+            let mut got = legs_of_run(full_os(&env(vars)));
+            got.sort_by_key(|os| (os != LINUX, os != WINDOWS));
+            assert_eq!(got, want, "{what}");
+        }
     }
 
     /// In a run of everything on every system, and not in one for one app: the nightly calls ci.yml once without an app.

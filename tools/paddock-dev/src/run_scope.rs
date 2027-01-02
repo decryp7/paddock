@@ -333,7 +333,7 @@ impl Declared {
                 )),
             }
         } else {
-            Err("it was an OS-scoped run (the Windows and macOS legs tested only the packages with OS-specific code, hostTests); a tag needs a full every-OS run (os_full, the nightly or a release's gates)".into())
+            Err("it was an OS-scoped run (without real Windows, or its hosts tested only the packages with OS-specific code, hostTests); a tag needs a full every-OS run (os_full, the nightly or a release's gates)".into())
         }
     }
 }

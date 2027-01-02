@@ -211,8 +211,7 @@ fn legs_of(plan: &Value, g: &RepoGraph) -> Vec<Value> {
         plan,
         g,
         MatrixOpts {
-            narrow: false,
-            full_os: false,
+            ..MatrixOpts::default()
         },
     )
     .unwrap();

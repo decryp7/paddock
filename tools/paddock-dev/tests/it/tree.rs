@@ -82,6 +82,14 @@ fn list(v: &Value) -> Vec<&str> {
     v.as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect()
 }
 
+/// As a full run has it: on Windows too.
+fn full() -> MatrixOpts {
+    MatrixOpts {
+        windows: true,
+        ..MatrixOpts::default()
+    }
+}
+
 fn legs(plan: &Value, opts: MatrixOpts) -> Vec<Value> {
     matrix(plan, graph(), opts).unwrap()
 }
@@ -166,11 +174,7 @@ fn graph_everything_gives_every_app_its_rust_half_on_linux_and_the_summary_names
 
 #[test]
 fn graph_rust_checks_and_windows_clippy_follow_the_apps_contract() {
-    let pw = leg_rows(
-        &run(&["apps/pitwall/crates/pitwall-core/src/lib.rs"]),
-        MatrixOpts::default(),
-        "pitwall",
-    );
+    let pw = leg_rows(&run(&["apps/pitwall/crates/pitwall-core/src/lib.rs"]), full(), "pitwall");
     let linux = pw.iter().find(|l| l["os"] == LINUX).unwrap();
     assert!(
         linux["rust_checks"]
@@ -183,15 +187,11 @@ fn graph_rust_checks_and_windows_clippy_follow_the_apps_contract() {
         assert_eq!(l["rust_checks"], "", "host legs run the Rust gates only");
     }
     let win = |app: &str| -> Vec<String> {
-        leg_rows(
-            &run(&[&format!("apps/{app}/crates/{app}-core/src/lib.rs")]),
-            MatrixOpts::default(),
-            app,
-        )
-        .iter()
-        .filter(|l| l["os"] == "windows-latest")
-        .map(|l| l["windows_clippy"].as_str().unwrap().to_string())
-        .collect()
+        leg_rows(&run(&[&format!("apps/{app}/crates/{app}-core/src/lib.rs")]), full(), app)
+            .iter()
+            .filter(|l| l["os"] == "windows-latest")
+            .map(|l| l["windows_clippy"].as_str().unwrap().to_string())
+            .collect()
     };
     assert!(win("pitwall").iter().all(|v| v == "true") && !win("pitwall").is_empty());
     assert!(win("pitcrew").iter().all(|v| v == "true") && !win("pitcrew").is_empty());
@@ -205,22 +205,16 @@ fn graph_a_tags_gates_keep_one_app_whole_and_no_other_project() {
     for k in ["crates", "conformance", "tools", "icons", "all"] {
         assert_eq!(only[k], false, "{k}");
     }
-    let rows: Vec<(String, bool, String)> = legs(
-        &only,
-        MatrixOpts {
-            narrow: true,
-            ..MatrixOpts::default()
-        },
-    )
-    .iter()
-    .map(|l| {
-        (
-            l["os"].as_str().unwrap().into(),
-            l["rust"].as_bool().unwrap(),
-            l["filter"].as_str().unwrap().into(),
-        )
-    })
-    .collect();
+    let rows: Vec<(String, bool, String)> = legs(&only, MatrixOpts { narrow: true, ..full() })
+        .iter()
+        .map(|l| {
+            (
+                l["os"].as_str().unwrap().into(),
+                l["rust"].as_bool().unwrap(),
+                l["filter"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
     assert_eq!(
         rows,
         [
@@ -1011,11 +1005,7 @@ fn graph_scripts_mark_tools_never_an_app_and_the_rust_inputs_only_the_rust_build
 
 #[test]
 fn graph_pitcrew_has_a_host_leg_per_os_with_the_rust_gates_only() {
-    let rust = leg_rows(
-        &run(&["apps/pitcrew/crates/pitcrew-core/src/lib.rs"]),
-        MatrixOpts::default(),
-        "pitcrew",
-    );
+    let rust = leg_rows(&run(&["apps/pitcrew/crates/pitcrew-core/src/lib.rs"]), full(), "pitcrew");
     let rows: Vec<(String, bool)> = rust
         .iter()
         .map(|l| (l["os"].as_str().unwrap().to_string(), l["rust"].as_bool().unwrap()))

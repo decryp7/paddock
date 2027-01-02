@@ -1620,7 +1620,15 @@ mod tests {
         };
         let names: Vec<&str> = apps.iter().map(|(a, _)| *a).collect();
         let kinds: BTreeMap<&str, Vec<&str>> = names.iter().map(|a| (*a, vec!["rust"])).collect();
-        crate::plan_ci::matrix(&json!({"all": true, "apps": names, "kinds": kinds}), &graph, Default::default()).unwrap()
+        crate::plan_ci::matrix(
+            &json!({"all": true, "apps": names, "kinds": kinds}),
+            &graph,
+            crate::plan_ci::MatrixOpts {
+                windows: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
     }
 
     #[test]
