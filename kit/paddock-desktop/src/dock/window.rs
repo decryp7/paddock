@@ -4,7 +4,7 @@ use super::panel::{DockPanel, Live};
 use super::rule::{self, SavedWindow};
 use super::tiles::Tiles;
 use super::tree::Anchor;
-use super::{Away, Changed, Dock, Place, has_keyboard, in_host, label, later};
+use super::{Away, Changed, Dock, Place, desk, has_keyboard, in_host, label, later};
 use crate::frame::{Frame, window_options};
 use crate::{screens, windows};
 use gpui::button::IconButton;
@@ -95,6 +95,10 @@ impl Pulled {
     }
 }
 
+fn only_tools(panels: &[Entity<DockPanel>], cx: &App) -> bool {
+    !panels.iter().any(|panel| panel.read(cx).kind.is_document)
+}
+
 /// Does this with the panels of a window, in that window. `None`: it can't be reached. Then nothing is done, and its panels stay with it until
 /// the system has closed it, which puts them back into the dock.
 fn inside<T>(pulled: &Pulled, cx: &mut App, act: impl FnOnce(&mut Tiles, &mut Window, &mut Context<Tiles>) -> T) -> Option<T> {
@@ -159,6 +163,12 @@ impl Dock {
         Some(tiles.read(cx).anchor(panel, cx))
     }
 
+    /// The windows that hold only tools.
+    pub(super) fn tool_windows(&self, cx: &App) -> Vec<AnyWindowHandle> {
+        let tools = self.pulled.iter().filter(|one| only_tools(&one.panels, cx));
+        tools.filter_map(Pulled::window).collect()
+    }
+
     /// Gives these panels one window together, as the tabs of a group with `front` before the others. Nothing happens when there are as many
     /// windows as may be.
     pub(super) fn pull(&mut self, ids: &[SharedString], front: &str, at: Away, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,7 +213,7 @@ impl Dock {
         }
         self.numbers += 1;
         let number = self.numbers;
-        open(number, &at, window, cx);
+        open(number, &at, only_tools(&panels, cx), window, cx);
         self.pulled.push(Pulled {
             number,
             at,
@@ -362,7 +372,7 @@ impl Dock {
 }
 
 /// Opens the window with this number at `at`. The dock fills it when it is there, and docks its panels when the system closes it.
-fn open(number: u64, at: &Away, window: &Window, cx: &mut Context<Dock>) {
+fn open(number: u64, at: &Away, with_main: bool, window: &Window, cx: &mut Context<Dock>) {
     let (bounds, display) = match at {
         Away::PoppedOut { bounds, display } => (*bounds, display.as_deref()),
         Away::Hidden | Away::Unknown => (None, None),
@@ -381,6 +391,7 @@ fn open(number: u64, at: &Away, window: &Window, cx: &mut Context<Dock>) {
         window_min_size: Some(size(px(MIN_SIZE.0 as f32), px((MIN_SIZE.1 + TITLE_BAR) as f32))),
         ..window_options()
     };
+    let options = if with_main { desk::options(options) } else { options };
     let (dock, host) = (cx.entity().downgrade(), window.window_handle());
     // Later: the dock is being changed, and the new window asks it.
     cx.defer(move |cx| {
@@ -397,6 +408,9 @@ fn open(number: u64, at: &Away, window: &Window, cx: &mut Context<Dock>) {
                     }
                 }),
                 None => windows::close_window(handle, cx),
+            }
+            if with_main {
+                desk::opened(host, window, cx);
             }
             cx.new(|cx| PopOut::new(dock, number, tiles, window, cx))
         });
