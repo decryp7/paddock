@@ -40,10 +40,11 @@ fn unread(unread: u64, items: u64, size: u32, windows: Windows, patience: Durati
             let each = dripped.lock().unwrap().clone();
             let now: u64 = each.iter().sum();
             let all_full = each.len() as u64 == unread && each.iter().all(|n| *n >= full);
-            if now == unread * items || (now == given && all_full) {
+            let waits = now == given && all_full;
+            given = now;
+            if waits || now == unread * items {
                 break;
             }
-            given = now;
         }
         let mut other = r.calls.clone();
         let answer = tokio::time::timeout(
