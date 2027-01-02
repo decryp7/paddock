@@ -6460,3 +6460,29 @@ a word that stands in the bar at the left of every page, so it was green on all 
 
 **Enforced by:** the gate in `paddock_kit::test_support::news` and `paddock_desktop::beside`; Clippy's ban of `advance_clock` in Dyno; `a_thread_without_a_reason_is_found` and
 `work_for_a_window_goes_through_the_one_door`; `a_picture_of_another_page_is_refused`.
+
+## A program that was still ending was taken for one that had ended, or still ran (2027-01-02, roadmap 2131; ER-12, ER-21)
+
+**What happened.** Three landings stopped on it, and each was repaired by itself. A test on Windows read a process that had ended as running (run 11747). A test on macOS asked its own
+compile server while that one was ending (run 12543). Dyno's stopped agent still had its saved maps open when the next agent wanted them (run 15644; the cause is very likely, not proven).
+And one look at a process never got the repair of 11747, because it reads the system's list by itself: `os_probe`, by which Dyno's agent judges the run before it. It said "still running" of
+a program that had ended and was only still listed.
+
+**What we learned.**
+- "Listed" isn't "running". A program that has ended stays in the list until somebody collects it, and on Windows while anybody holds a handle to it. Ask `paddock_proc::presence`.
+- "Stopped" means that everything is closed: the file, the folder, the port. Whoever gets that answer starts the next one at once.
+- A search for "stop, and a look right behind it" finds mostly right code, because the call itself waits. So there is no check on that form; a review asks when `stop` comes back.
+
+**Enforced by:** `a_program_that_ended_is_gone_while_the_system_still_lists_it` and `what_runs_without_a_start_time_is_unknown_and_what_ended_has_none` in paddock-startup. Debrief's copy of
+`os_probe` follows with its own branch.
+
+## Two tests from the landings' note file (2026-12-22, noted here 2027-01-02, roadmap 2131; ER-12)
+
+- **Run 11498, `after_the_start_a_browser_that_stopped_working_ends_the_wait_as_stalled_on_the_clock` (paddock-chromium).** The test counted the looks, then moved the clock, then let the answer go.
+  Between count and move two looks could pass, so the answer came before anybody had looked at the new time. And the program read the time of its question only after it had sent it. Now it
+  reads the time first, and the test lets the answer go only when the wait has ended (`43beafeb2b`, `512bde5dd1`). Lesson: a test doesn't hurry past what it waits for; it holds the
+  answer back until the end has been seen.
+- **Run 11530, `build_settings_a_restarted_process_will_not_take_do_not_stop_it` (paddock-plugin-host).** A plugin had 15 seconds to start, and a busy Windows machine needed more. A start is now
+  given up only when the program does nothing (`d8d3ac41f2`). Lesson: the rule for a command, "judge by progress", holds for the start before it too.
+- **Run 11552, two tests of `reap` on macOS, stays in the note file:** a grandchild was still listed after 20 seconds, and the cause isn't known. The tests say more now when it happens again
+  (`1b9f561f20`).
