@@ -52,7 +52,7 @@ pub fn take(
         Err(e) => return Err(e.to_string()),
     };
     let wanted = root.join(name);
-    away::put_back(&wanted)?;
+    away::put_back(&repo.common_dir, &wanted)?;
     let git = wanted.join(".git");
     // Nothing is below a file, so that answer is a plain no.
     let below_a_file = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotADirectory;
@@ -127,9 +127,10 @@ pub struct Removed {
 /// `safe_remove` all end here, and the audit `only_the_pool_removes_a_worktree` refuses a second `git worktree remove` in the sources). It
 /// takes the slot lock of the folder first and keeps it through the removal: a landing slot some run
 /// holds is kept, and so is one whose state is not known (ER-33). `locked` is the git lock reason of the worktree, when it has one: the lock
-/// is lifted for the removal and put back when it stays. Whether the folder holds work that is nowhere else is asked here again, behind the
+/// is lifted for the removal and put back when it stays. `head` is the commit of the worktree when the caller began to look for work that no
+/// remote has: at another one it stays. Whether the folder holds work that is nowhere else is asked here again, behind the
 /// caller's own look, and how the folder goes is in [`away`].
-pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, Kept> {
+pub fn remove(repo: &Repo, path: &str, head: &str, locked: Option<&str>) -> Result<Removed, Kept> {
     crate::safe_remove::only_a_tests_own(Path::new(path)).map_err(Kept)?;
     let _held = match land_slots::hold(Path::new(path)) {
         Ok(land_slots::Hold::Held) => return Err(Kept("a `land` run holds it".to_string())),
@@ -143,14 +144,7 @@ pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, 
             "whether its checkout is there is not known ({why}); give this user the right to look at it, then run this again"
         )));
     }
-    let path = Path::new(path);
-    if away::put_back(path).map_err(Kept)? {
-        return Err(Kept(
-            "an earlier removal of it had stopped; its folder is back in its place. Run this again, so that everything is asked again"
-                .into(),
-        ));
-    }
-    away::remove(repo, path, locked).map_err(Kept)?;
+    away::remove(repo, Path::new(path), head, locked).map_err(Kept)?;
     Ok(Removed { _held })
 }
 

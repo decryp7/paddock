@@ -18,7 +18,7 @@
 /// The remote branch `main` may only trail: what "merged" means by default.
 pub const REMOTE_MAIN: &str = "origin/main";
 
-mod away;
+pub(crate) mod away;
 pub mod branches;
 pub mod build_dir;
 pub mod expiry;
