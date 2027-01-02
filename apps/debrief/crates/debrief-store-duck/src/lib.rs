@@ -377,6 +377,7 @@ pub(crate) struct Inner {
     pub(crate) pace: Mutex<tallies::Pace>,
     /// How many segments were read for them.
     pub(crate) segments_tallied: AtomicU64,
+    pub(crate) events_looked_at: AtomicU64,
     /// How many questions about the timeline the kept counts answered.
     pub(crate) answered_from_counts: AtomicU64,
     /// How many events one analysis looks at ([`analysis::MAX_ANALYSED`]; a test makes it smaller).
@@ -1126,6 +1127,7 @@ impl DuckStore {
                 tallies: Mutex::default(),
                 pace: Mutex::default(),
                 segments_tallied: AtomicU64::new(0),
+                events_looked_at: AtomicU64::new(0),
                 answered_from_counts: AtomicU64::new(0),
                 analysed_at_most: std::sync::atomic::AtomicUsize::new(analysis::MAX_ANALYSED),
                 import_jitter: AtomicU64::new(0),
@@ -1222,6 +1224,11 @@ impl DuckStore {
     /// How many segments were read for the filters of a timeline: each once for a filter, whatever part of the picture is asked for.
     pub fn segments_tallied(&self) -> u64 {
         self.inner.segments_tallied.load(Ordering::Relaxed)
+    }
+
+    /// How many events were read to find the rows of pages.
+    pub fn events_looked_at(&self) -> u64 {
+        self.inner.events_looked_at.load(Ordering::Relaxed)
     }
 
     /// Tests: how long an answer of the timeline may count before it says how far it got. Zero: each counts one segment.

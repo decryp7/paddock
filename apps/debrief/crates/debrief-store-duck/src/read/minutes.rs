@@ -7,6 +7,8 @@ use crate::counts::STEPS;
 pub(crate) enum Ask<'a> {
     /// `(minute, events)` of all timed events, in time order.
     PerMinute,
+    /// How many events have no time.
+    Untimed,
     /// The distinct `file` of each segment with events of these sources.
     FilesOf { sources: &'a str },
     /// `(file, first time, last time, number of sources, the first `most` sources)` of these segments.
@@ -68,6 +70,7 @@ pub(crate) fn sql(ask: &Ask) -> String {
             "CAST(floor(c.at / 60) AS BIGINT) AS minute, sum(c.n)::UBIGINT",
             "TRUE GROUP BY minute ORDER BY minute",
         ),
+        Ask::Untimed => "SELECT coalesce(sum(n), 0)::UBIGINT FROM counts WHERE time IS NULL".into(),
         Ask::FilesOf { sources } => format!("SELECT DISTINCT file FROM writers WHERE source IN ({sources})"),
         Ask::PerFile { files, most } => format!(
             "SELECT file, min(first), max(last), count(DISTINCT source), list(DISTINCT source ORDER BY source)[1:{most}] \

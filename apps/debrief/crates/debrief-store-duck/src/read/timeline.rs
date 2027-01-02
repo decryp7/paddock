@@ -18,6 +18,7 @@ use debrief_core::time_span::TimeSpan;
 use duckdb::Connection;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::time::Instant;
 
 /// The level that a column holds as a number.
 fn level(n: u8) -> Level {
@@ -59,6 +60,10 @@ struct Events<'a> {
 }
 
 impl Inner {
+    fn time_to_count(&self) -> Instant {
+        Instant::now() + crate::lock(&self.pace).0
+    }
+
     fn looked(&self, conn: &Connection, cq: &CompiledQuery) -> StoreResult<Looked> {
         Ok(Looked {
             rule: LaneRule::of(&cq.group_by),
@@ -80,7 +85,7 @@ impl Inner {
         let cq = ctx.criteria(&asked.query)?;
         let mut looked = self.looked(&conn, &cq)?;
         let mut heads = Heads::default();
-        match self.answering(&conn, &ctx, &asked.query, &cq, None, None)? {
+        match self.answering(&conn, &ctx, &asked.query, &cq, None, self.time_to_count())? {
             Some(counts) => {
                 counted_heads(
                     &conn,
@@ -127,7 +132,7 @@ impl Inner {
         let ctx = self.ctx(&conn)?;
         let cq = ctx.criteria(&req.query)?;
         let mut drawing = Drawing::begin(req, self.looked(&conn, &cq)?)?;
-        let Some(counts) = self.answering(&conn, &ctx, &req.query, &cq, Some(req.step), Some(req.whole()))? else {
+        let Some(counts) = self.answering(&conn, &ctx, &req.query, &cq, Some((req.step, req.whole())), self.time_to_count())? else {
             self.bars_of_events(&conn, &ctx, req, true, &mut drawing)?;
             return Ok(drawing.finish());
         };

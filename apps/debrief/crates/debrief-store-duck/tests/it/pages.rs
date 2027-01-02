@@ -195,3 +195,169 @@ fn a_page_at_a_lost_event_and_a_page_that_is_too_big_are_refused_by_both_stores(
         assert!(matches!(store.read(&big), Err(StoreError::Invalid(_))));
     }
 }
+
+/// One event a second in two logs, one after the other; `word` says which ones have the word.
+fn long_logs(tag: &str, events: u32, word: impl Fn(u32) -> bool) -> (TempDir, DuckStore) {
+    let dir = TempDir::new(tag);
+    let logs = dir.0.join("logs");
+    std::fs::create_dir(&logs).unwrap();
+    let line = |n: u32| {
+        let (day, second) = (1 + n / 86_400, n % 86_400);
+        let (hour, minute) = (second / 3_600, second / 60 % 60);
+        let text = if word(n) { "needle" } else { "hay" };
+        format!(
+            "2026-10-{day:02} {hour:02}:{minute:02}:{:02}.000 +00:00 [INF] {text} {n}\n",
+            second % 60
+        )
+    };
+    for (name, from, to) in [("a", 0, events / 2), ("b", events / 2, events)] {
+        std::fs::write(logs.join(format!("{name}-20261001.log")), (from..to).map(line).collect::<String>()).unwrap();
+    }
+    let store = DuckStore::create_with(
+        &dir.0.join("store"),
+        Profile::default_profile(),
+        PluginRegistry::new(),
+        test_options(),
+    )
+    .unwrap();
+    for log in ["a-20261001.log", "b-20261001.log"] {
+        store.open(&[logs.join(log)]).unwrap().wait().unwrap();
+    }
+    (dir, store)
+}
+
+fn needle() -> Filter {
+    Filter {
+        text: "needle".into(),
+        ..Filter::default()
+    }
+}
+
+fn screen(anchor: PageAnchor, before: u32, after: u32) -> PageQuery {
+    PageQuery {
+        query: needle(),
+        anchor,
+        before,
+        after,
+        descending: false,
+    }
+}
+
+#[test]
+fn once_counted_the_last_page_reads_no_more_than_the_first() {
+    let (_dir, store) = long_logs("pages-last", 4_000, |n| n % 2 == 0);
+    store.set_time_to_count(std::time::Duration::from_secs(3_600));
+    let counted = (0..10).any(|_| {
+        matches!(
+            store.page(&screen(PageAnchor::Start, 0, 9)).unwrap().scroll,
+            ScrollModel::Position { total: 2_000 }
+        )
+    });
+    assert!(counted, "each answer counts one segment more");
+    let looked = |anchor, before, after| {
+        let so_far = store.events_looked_at();
+        let page = store.page(&screen(anchor, before, after)).unwrap();
+        (names(&page.rows).join(", "), page.first, store.events_looked_at() - so_far)
+    };
+    assert_eq!(looked(PageAnchor::Start, 0, 2), ("needle 0, needle 2, needle 4".into(), Some(0), 3));
+    assert_eq!(
+        looked(PageAnchor::Position(1_000), 1, 1),
+        ("needle 1998, needle 2000, needle 2002".into(), Some(999), 3)
+    );
+    assert_eq!(
+        looked(PageAnchor::End, 2, 0),
+        ("needle 3994, needle 3996, needle 3998".into(), Some(1_997), 3)
+    );
+}
+
+#[test]
+fn a_list_that_is_not_counted_yet_says_where_it_stopped_and_goes_on_there() {
+    let hits = [70_000, 130_001, 169_999];
+    let (_dir, store) = long_logs("pages-stopped", 170_000, |n| hits.contains(&n));
+    store.set_time_to_count(std::time::Duration::ZERO);
+    let (mut found, mut anchor, mut stops) = (Vec::new(), PageAnchor::Start, 0);
+    for answer in 0.. {
+        assert!(answer < 20, "each answer gets further");
+        let page = store.page(&screen(anchor, 0, 9)).unwrap();
+        found.extend(page.rows.iter().map(|row| row.message.clone()));
+        let Some(stopped) = page.stopped.below else { break };
+        assert!(!page.finished(), "it never says that this is everything");
+        stops += 1;
+        anchor = PageAnchor::Key(stopped);
+    }
+    assert!(stops > 0, "the first answer came before everything was read");
+    assert_eq!(found, hits.map(|n| format!("needle {n}")));
+    // Whoever waits gets them at once.
+    for count in [Count::RowsOnly, Count::All] {
+        let page = store.read_page(screen(PageAnchor::Start, 0, 9), count);
+        assert_eq!((names(&page.rows).len(), page.matches), (3, Total::Exact { n: 3 }));
+    }
+}
+
+#[test]
+fn events_without_a_time_stand_at_the_end_on_every_way_to_a_page() {
+    let dir = TempDir::new("pages-untimed");
+    let logs = dir.0.join("logs");
+    std::fs::create_dir(&logs).unwrap();
+    for (name, second) in [("a", 1), ("b", 2)] {
+        // Text before the first event of a file is an event of its own, and nobody knows its time.
+        let text = format!(
+            "needle before {name}\n2026-10-14 10:00:0{second}.000 +00:00 [INF] needle {name}1\n\
+             2026-10-14 10:00:05.000 +00:00 [INF] needle {name}2\n2026-10-14 10:00:06.000 +00:00 [INF] hay\n"
+        );
+        std::fs::write(logs.join(format!("{name}-20261014.log")), text).unwrap();
+    }
+    let store = DuckStore::create_with(
+        &dir.0.join("store"),
+        Profile::default_profile(),
+        PluginRegistry::new(),
+        test_options(),
+    )
+    .unwrap();
+    store.open(&[logs]).unwrap().wait().unwrap();
+    store.set_time_to_count(std::time::Duration::from_secs(3_600));
+    let mut all = ReadQuery::first(needle(), 100);
+    all.count = Count::All;
+    let all = store.read(&all).unwrap().rows;
+    assert_eq!(all.len(), 6);
+    assert_eq!(
+        all.iter().map(|row| row.ts.is_none()).collect::<Vec<_>>(),
+        [false, false, false, false, true, true]
+    );
+    let counted = (0..10).any(|_| {
+        matches!(
+            store.page(&screen(PageAnchor::Start, 0, 9)).unwrap().scroll,
+            ScrollModel::Position { total: 6 }
+        )
+    });
+    assert!(counted);
+    let mut asked = vec![PageAnchor::Start, PageAnchor::End];
+    asked.extend(all.iter().flat_map(|row| [PageAnchor::Key(row.key()), PageAnchor::Event(row.id)]));
+    for anchor in asked {
+        for (before, after) in [(0, 2), (2, 1), (9, 9)] {
+            for descending in [false, true] {
+                let ask = PageQuery {
+                    descending,
+                    ..screen(anchor, before, after)
+                };
+                let case = format!("{anchor:?}, {before} before, {after} after, newest first: {descending}");
+                let ids = |rows: &[EventView]| rows.iter().map(|row| row.id).collect::<Vec<_>>();
+                let (looked, walked) = (
+                    store.read_page(ask.clone(), Count::All),
+                    store.read_page(ask.clone(), Count::RowsOnly),
+                );
+                let placed = store.page(&ask).unwrap();
+                assert_eq!(
+                    (ids(&walked.rows), walked.anchor),
+                    (ids(&looked.rows), looked.anchor),
+                    "{case}, read on"
+                );
+                assert_eq!(
+                    (ids(&placed.rows), placed.anchor),
+                    (ids(&looked.rows), looked.anchor),
+                    "{case}, by place"
+                );
+            }
+        }
+    }
+}

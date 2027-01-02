@@ -1,20 +1,62 @@
 //! A page of events, and the events of given ids.
 
-use super::{count, for_each_batch, Ctx};
-use crate::sql::{order_by, rows_sql, FROM, TIME_KEY};
+use super::places::Places;
+use super::walk::{earlier_sql, in_seconds, Asked, Way};
+use super::{count, for_each_batch, minutes, Ctx};
+use crate::sql::{order_by, rows_sql, FROM};
 use crate::{engine, Inner};
 use debrief_core::batch::{BatchRow, EventId, SourceId};
-use debrief_core::ports::page::{Count, DataVersion, Earlier, Look, PageAnchor, PageKey, PageQuery, PageReply, Standing};
+use debrief_core::ports::lanes::Part;
+use debrief_core::ports::page::{
+    Anchored, Count, Cutout, DataVersion, Earlier, Look, PageAnchor, PageKey, PageQuery, PageReply, Placed, Standing, Stopped, Walked,
+};
 use debrief_core::ports::{mark_search_matches, EventView, EventsReply, EventsRequest, Filter, StoreError, StoreResult, Total};
-use debrief_core::query::CompiledQuery;
+use debrief_core::query::{CompiledQuery, Times};
 use debrief_core::row::{to_record, RowRef};
 use debrief_core::time_span::TimeSpan;
 use duckdb::{params, Connection};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
 
-fn exact(standing: Standing) -> Total {
-    Total::Exact { n: standing.total }
+/// Who asks for a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reader {
+    /// The list on screen: an answer in time matters more than a whole one.
+    Screen,
+    /// A reader in the program, who waits until it is whole.
+    Program(Count),
+}
+
+/// The events of a page, before their rows are read.
+struct Placement {
+    ids: Vec<u64>,
+    place: Placed,
+    matches: Total,
+}
+
+impl Placement {
+    fn cut(ids: Vec<u64>, cut: Cutout, total: u64) -> Placement {
+        Placement {
+            ids,
+            place: Placed::Cut(cut),
+            matches: Total::Exact { n: total },
+        }
+    }
+}
+
+/// What the counts say about a question.
+struct Counted<'a> {
+    places: Places<'a>,
+    /// Events without a time that match.
+    untimed: u64,
+    /// Not everything is counted yet.
+    part: Option<Part>,
+}
+
+fn ids(keys: &[PageKey]) -> Vec<u64> {
+    keys.iter().map(|key| key.id.get()).collect()
 }
 
 fn id_list(conn: &Connection, sql: &str) -> StoreResult<Vec<u64>> {
@@ -23,46 +65,27 @@ fn id_list(conn: &Connection, sql: &str) -> StoreResult<Vec<u64>> {
     ids.collect::<Result<_, _>>().map_err(engine)
 }
 
-/// How many events are enough for the reader; `None`: he wants to know how many there are.
-fn enough(count: Count, rows: usize) -> Option<u64> {
-    match count {
-        Count::RowsOnly => Some(rows as u64),
-        Count::All => None,
-    }
-}
-
-/// The condition of a page that reading from its top answers: nothing stands above it. `None` for another page.
-fn first_of(req: &PageQuery) -> Option<String> {
-    match req.anchor {
-        PageAnchor::Start => Some("true".into()),
-        PageAnchor::Key(key) if req.before == 0 => Some(key_sql(&key, if req.descending { "<" } else { ">" })),
-        _ => None,
-    }
-}
-
-/// The events that stand before (`<`) or after (`>`) this key.
-fn key_sql(key: &PageKey, side: &str) -> String {
-    let (ts, source, line, id) = (key.ts.unwrap_or(i64::MAX), key.source.0, key.ordinal, key.id.get());
-    format!(
-        "({TIME_KEY} {side} {ts} OR ({TIME_KEY} = {ts} AND (e.source {side} {source} OR (e.source = {source} AND (e.line {side} {line} \
-         OR (e.line = {line} AND e.id {side} {id}))))))"
-    )
-}
-
-/// The events that come earlier than the sought place, and the one that stands at it.
-fn sought_sql(sought: Earlier) -> (String, String) {
+/// The event that stands at the sought place, as SQL.
+fn own_sql(sought: Earlier) -> String {
     match sought {
-        Earlier::Than(t) => (format!("e.ts < {t}"), "false".into()),
+        Earlier::Than(_) => "FALSE".into(),
         Earlier::ThanKey(key) => {
-            let ts = key.ts.unwrap_or(i64::MAX);
-            let own = format!(
-                "e.id = {} AND {TIME_KEY} = {ts} AND e.source = {} AND e.line = {}",
+            let ts = key.ts.map_or("e.ts IS NULL".to_string(), |ts| format!("e.ts = {ts}"));
+            format!(
+                "({ts} AND e.id = {} AND e.source = {} AND e.line = {})",
                 key.id.get(),
                 key.source.0,
                 key.ordinal
-            );
-            (key_sql(&key, "<"), own)
+            )
         }
+    }
+}
+
+/// From which to which place, counted from the earliest event.
+fn from_earliest(cut: &Cutout, total: u64, descending: bool) -> (u64, u64) {
+    match descending {
+        true => (total - cut.to, total - cut.from),
+        false => (cut.from, cut.to),
     }
 }
 
@@ -107,133 +130,335 @@ impl Inner {
         }
     }
 
-    /// The events of a page for the reader `count` stands for: the one way to a page, for the screen and for the program.
+    /// The events of a page: the one way to them, for the screen and for the program.
     ///
-    /// Three ways lead to the rows: the kept order of all events (no filter), SQL, and a scan of what SQL can't decide.
-    pub(super) fn look(&self, req: &PageQuery, count: Count) -> StoreResult<Look> {
-        let asked = req.rows_asked()?;
+    /// Four ways lead to them: the kept order of all events (no filter), the counts, which know the place of each event for
+    /// questions about logs, levels and time, and for a filter that was tallied; reading on from the anchor; and looking at
+    /// everything, for a reader who wants to know how many there are.
+    pub(super) fn look(&self, req: &PageQuery, reader: Reader) -> StoreResult<Look> {
+        req.rows_asked()?;
+        let began = Instant::now();
         let conn = self.conn()?;
         let version = DataVersion::new(self.data_version(&conn)?);
         let reading_in = self.is_importing();
+        let by_place = matches!(req.anchor, PageAnchor::Position(_));
         // The places move while events come in.
-        if reading_in && matches!(req.anchor, PageAnchor::Position(_)) {
+        if reading_in && by_place {
             return Err(StoreError::PlaceNotKnown);
         }
         let ctx = self.ctx(&conn)?;
-        let (f, cq) = self.compile(&ctx, &req.query)?;
-        let sought = req.sought(|id| self.key_of(&conn, id))?;
-        let w = f.all_sql();
-        let all = f.exact && f.structural.is_empty() && f.content.is_empty();
-        let (cut, matches, ids) = if all && !reading_in && !crate::pos::is_stale(&conn) {
-            let standing = self.standing_in_order(&conn, sought)?;
-            let cut = req.cutout(standing);
-            let (from, to) = match req.descending {
-                true => (standing.total - cut.to, standing.total - cut.from),
-                false => (cut.from, cut.to),
-            };
-            let mut ids = id_list(
-                &conn,
-                &format!("SELECT id FROM ord WHERE pos >= {from} AND pos < {to} ORDER BY pos"),
-            )?;
-            if req.descending {
-                ids.reverse();
-            }
-            (cut, exact(standing), ids)
-        } else if let (true, Some(beyond), Some(enough)) = (f.exact, first_of(req), enough(count, asked)) {
-            let limit = enough.max(asked as u64);
-            let mut ids = id_list(
-                &conn,
-                &format!(
-                    "SELECT e.id FROM {FROM} WHERE {w} AND {beyond} {} LIMIT {limit}",
-                    order_by(req.descending)
-                ),
-            )?;
-            let found = ids.len() as u64;
-            let matches = match (req.anchor, found < limit) {
-                (PageAnchor::Start, true) => Total::Exact { n: found },
-                _ => Total::AtLeast { n: found },
-            };
-            // The rows begin at the top of the page, so their places in the whole list don't matter.
-            let first = PageQuery {
-                anchor: PageAnchor::Start,
-                ..req.clone()
-            };
-            let mut cut = first.cutout(Standing {
-                total: found,
-                ..Standing::default()
-            });
-            if let PageAnchor::Key(_) = req.anchor {
-                cut.anchor = None;
-                cut.to = found.min(u64::from(req.after));
-            }
-            ids.truncate(cut.to as usize);
-            (cut, matches, ids)
-        } else if f.exact {
-            let (earlier, own) = sought.map_or(("false".into(), "false".into()), sought_sql);
-            let sql = match sought {
-                None => format!("SELECT count(*), 0::BIGINT, 0::BIGINT FROM {FROM} WHERE {w}"),
-                Some(_) => {
-                    format!("SELECT count(*), count(*) FILTER (WHERE {earlier}), count(*) FILTER (WHERE {own}) FROM {FROM} WHERE {w}")
-                }
-            };
-            let standing = conn
-                .query_row(&sql, [], |r| {
-                    Ok(Standing {
-                        total: r.get(0)?,
-                        earlier: r.get(1)?,
-                        own: r.get::<_, u64>(2)? > 0,
-                    })
-                })
-                .map_err(engine)?;
-            let cut = req.cutout(standing);
-            // Two phases: the page's ids by the sort key (narrow columns only), then their rows.
-            let sql = format!(
-                "SELECT e.id FROM {FROM} WHERE {w} {} LIMIT {} OFFSET {}",
-                order_by(req.descending),
-                cut.to - cut.from,
-                cut.from
-            );
-            (cut, exact(standing), id_list(&conn, &sql)?)
-        } else {
-            let mut ids = Vec::new();
-            let mut standing = Standing::default();
-            let sql = format!("SELECT {} FROM {FROM} WHERE {w} {}", rows_sql(&self.schema), order_by(false));
-            for_each_batch(&conn, &sql, &self.schema, &mut |batch| {
-                ctx.each_match(&batch, &cq, false, &mut |row| {
-                    ids.push(row.id().get());
-                    let key = PageKey {
-                        ts: row.row.ts(),
-                        source: row.row.source(),
-                        ordinal: u64::from(row.row.line()),
-                        id: row.id(),
-                    };
-                    standing.earlier += u64::from(sought.is_some_and(|e| e.holds(&key)));
-                    standing.own |= sought == Some(Earlier::ThanKey(key));
-                });
-                ControlFlow::Continue(())
-            })?;
-            standing.total = ids.len() as u64;
-            let cut = req.cutout(standing);
-            let (from, to) = (cut.from as usize, cut.to as usize);
-            let on_screen: Vec<u64> = match req.descending {
-                true => ids.iter().rev().skip(from).take(to - from).copied().collect(),
-                false => ids[from..to].to_vec(),
-            };
-            (cut, exact(standing), on_screen)
+        let req = &PageQuery {
+            query: self.resolve_window(&req.query)?.into_owned(),
+            ..req.clone()
         };
-        let mut ids = ids;
-        if let Some(at) = cut.skip.map(|n| (n - cut.from) as usize).filter(|at| *at < ids.len()) {
-            ids.remove(at);
+        let (filter, cq) = self.compile(&ctx, &req.query)?;
+        let asked = Asked {
+            conn: &conn,
+            ctx: &ctx,
+            filter: &filter,
+            cq: &cq,
+        };
+        let sought = req.sought(|id| self.key_of(&conn, id))?;
+        let all = filter.exact && filter.structural.is_empty() && filter.content.is_empty();
+        let placed = if all && !reading_in && !crate::pos::is_stale(&conn) {
+            self.in_order(&conn, req, sought)?
+        } else {
+            let counted = self.counted(&asked, &req.query, reader)?;
+            let whole = counted.as_ref().filter(|counted| counted.part.is_none() && !reading_in);
+            match (whole, reader) {
+                (Some(counted), _) => self.by_counts(&asked, req, sought, counted)?,
+                (None, Reader::Screen) if by_place => return Err(StoreError::PlaceNotKnown),
+                (None, Reader::Screen) => {
+                    let until = began + crate::lock(&self.pace).0;
+                    self.walked(&asked, req, sought, counted.as_ref(), Some(until))?
+                }
+                (None, Reader::Program(Count::RowsOnly)) if !by_place => self.walked(&asked, req, sought, None, None)?,
+                (None, Reader::Program(_)) => self.by_looking_at_all(&asked, req, sought)?,
+            }
+        };
+        let Placement { mut ids, place, matches } = placed;
+        if let Placed::Cut(cut) = &place {
+            if let Some(at) = cut.skip.map(|n| (n - cut.from) as usize).filter(|at| *at < ids.len()) {
+                ids.remove(at);
+            }
         }
         let mut rows = self.rows_by_id(&conn, &ctx, &ids, &cq)?;
         mark_search_matches(&mut rows, &req.query);
         Ok(Look {
             rows,
-            cut,
+            place,
             matches,
             reading_in: reading_in || self.is_importing(),
             version,
         })
+    }
+
+    fn in_order(&self, conn: &Connection, req: &PageQuery, sought: Option<Earlier>) -> StoreResult<Placement> {
+        let standing = self.standing_in_order(conn, sought)?;
+        let cut = req.cutout(standing);
+        let (from, to) = from_earliest(&cut, standing.total, req.descending);
+        let mut ids = id_list(conn, &format!("SELECT id FROM ord WHERE pos >= {from} AND pos < {to} ORDER BY pos"))?;
+        if req.descending {
+            ids.reverse();
+        }
+        Ok(Placement::cut(ids, cut, standing.total))
+    }
+
+    /// The counts for `query`, apart from its time. `None`: nobody has them, and this reader doesn't wait for them.
+    fn counted<'a>(&self, asked: &Asked<'a>, query: &Filter, reader: Reader) -> StoreResult<Option<Counted<'a>>> {
+        let content = !(query.filters.is_empty() && query.markers.is_empty() && query.text.trim().is_empty() && query.ql.trim().is_empty());
+        if (content || !query.groups.is_empty()) && reader != Reader::Screen {
+            return Ok(None);
+        }
+        let mut open = Filter {
+            time: Times::All,
+            ..query.clone()
+        };
+        if !content && query.groups.is_empty() {
+            // No lane is asked for, so the fields that make one don't matter.
+            open.group_by = vec!["@source".into()];
+        }
+        let (filter, cq) = self.compile(asked.ctx, &open)?;
+        // Each answer counts one segment more: the rows are what it is for.
+        let Some(counts) = self.answering(asked.conn, asked.ctx, &open, &cq, None, Instant::now())? else {
+            return Ok(None);
+        };
+        let part = counts.part;
+        let lanes = super::counting::Lanes::of(asked.conn, asked.ctx, &open, &cq)?;
+        let places = Places::of(asked.conn, &open, counts, &lanes);
+        let any = count(asked.conn, &minutes::sql(&minutes::Ask::Untimed))? > 0;
+        let untimed = match any && query.time.is_all() {
+            true => {
+                let asked = Asked {
+                    filter: &filter,
+                    cq: &cq,
+                    ..*asked
+                };
+                self.standing(&asked, "e.ts IS NULL", None)?.total
+            }
+            false => 0,
+        };
+        Ok(Some(Counted { places, untimed, part }))
+    }
+
+    /// The places come from the counts. Only the seconds that hold the anchor and the ends of the page are read.
+    fn by_counts(&self, asked: &Asked, req: &PageQuery, sought: Option<Earlier>, counted: &Counted) -> StoreResult<Placement> {
+        // Its places are those of all times, so the range of the query is laid over them.
+        let open = Filter {
+            time: Times::All,
+            ..req.query.clone()
+        };
+        let (filter, cq) = self.compile(asked.ctx, &open)?;
+        let asked = &Asked {
+            filter: &filter,
+            cq: &cq,
+            ..*asked
+        };
+        let places = &counted.places;
+        let timed = places.before(i64::MAX)?;
+        let rank = |sought: Earlier| -> StoreResult<(u64, bool)> {
+            let ts = match sought {
+                Earlier::Than(t) => t,
+                Earlier::ThanKey(PageKey { ts: Some(ts), .. }) => ts,
+                Earlier::ThanKey(_) => {
+                    let among = self.standing(asked, "e.ts IS NULL", Some(sought))?;
+                    return Ok((timed + among.earlier, among.own));
+                }
+            };
+            let second = ts.div_euclid(1_000);
+            let before = places.before(second)?;
+            if sought == Earlier::Than(second.saturating_mul(1_000)) {
+                return Ok((before, false));
+            }
+            let among = self.standing(asked, &in_seconds(second, second.saturating_add(1)), Some(sought))?;
+            Ok((before + among.earlier, among.own))
+        };
+        let (first, end) = match req.query.time.span() {
+            None => (0, timed + counted.untimed),
+            Some(span) => {
+                let end = match span.last().checked_add(1) {
+                    Some(end) => rank(Earlier::Than(end))?.0,
+                    None => timed,
+                };
+                (rank(Earlier::Than(span.from()))?.0, end)
+            }
+        };
+        let (earlier, own) = sought.map_or(Ok((first, false)), rank)?;
+        let standing = Standing {
+            total: end.saturating_sub(first),
+            earlier: earlier.clamp(first, end.max(first)) - first,
+            own: own && (first..end).contains(&earlier),
+        };
+        let cut = req.cutout(standing);
+        let (from, to) = from_earliest(&cut, standing.total, req.descending);
+        let (from, to) = (first + from, first + to);
+        let mut ids = Vec::new();
+        if from < to {
+            let (condition, skip) = if from >= timed {
+                ("e.ts IS NULL".to_string(), from - timed)
+            } else {
+                let gone = || StoreError::Busy("the logs changed while they were read; ask again".into());
+                let (begin, before) = places.second_of(from)?.ok_or_else(gone)?;
+                let condition = match to <= timed {
+                    true => in_seconds(begin, places.second_of(to - 1)?.ok_or_else(gone)?.0 + 1),
+                    false => format!("(e.ts IS NULL OR e.ts >= {})", begin.saturating_mul(1_000)),
+                };
+                (condition, from - before)
+            };
+            self.events_looked_at.fetch_add(skip + (to - from), Ordering::Relaxed);
+            ids = self::ids(&self.keys(asked, &condition, false, skip, to - from)?);
+        }
+        if req.descending {
+            ids.reverse();
+        }
+        Ok(Placement::cut(ids, cut, standing.total))
+    }
+
+    /// Reads on from the anchor, up and down, until the page is full or the time is over.
+    fn walked(
+        &self,
+        asked: &Asked,
+        req: &PageQuery,
+        sought: Option<Earlier>,
+        counted: Option<&Counted>,
+        until: Option<Instant>,
+    ) -> StoreResult<Placement> {
+        let (before, after) = (u64::from(req.before), u64::from(req.after));
+        let walk = |down: bool, most: u64| {
+            let way = Way {
+                from: sought,
+                later: down != req.descending,
+                time: req.query.time,
+            };
+            self.walk(asked, way, most, until)
+        };
+        let (above, own, below) = match req.anchor {
+            PageAnchor::Start => (walk(false, 0)?, None, walk(true, after + 1)?),
+            PageAnchor::End => (walk(false, before + 1)?, None, walk(true, 0)?),
+            PageAnchor::Key(_) | PageAnchor::Position(_) => (walk(false, before)?, None, walk(true, after)?),
+            PageAnchor::Event(id) => {
+                let own = self.keys(asked, &format!("e.id = {}", id.get()), false, 0, 1)?;
+                (walk(false, before)?, own.first().copied(), walk(true, after)?)
+            }
+            PageAnchor::Time(_) => {
+                let below = walk(true, after + 1)?;
+                // Nothing at this time or past it: the page ends with the last row.
+                let past = below.keys.is_empty() && below.stopped.is_none();
+                (walk(false, before + u64::from(past))?, None, below)
+            }
+        };
+        let index = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let (up, down) = (above.keys.len(), below.keys.len());
+        let anchor = match req.anchor {
+            PageAnchor::Event(_) if own.is_none() => Some(Anchored::Hidden(index(up))),
+            PageAnchor::Event(_) => Some(Anchored::Found(index(up))),
+            PageAnchor::Key(_) | PageAnchor::Position(_) => None,
+            PageAnchor::Start | PageAnchor::End | PageAnchor::Time(_) if down > 0 => Some(Anchored::Found(index(up))),
+            PageAnchor::Time(_) if below.stopped.is_some() => None,
+            PageAnchor::Start | PageAnchor::End | PageAnchor::Time(_) => up.checked_sub(1).map(|last| Anchored::Found(index(last))),
+        };
+        let keys: Vec<PageKey> = above.keys.iter().rev().chain(&own).chain(&below.keys).copied().collect();
+        let stopped = Stopped {
+            above: above.stopped,
+            below: below.stopped,
+        };
+        let rows = keys.len() as u64;
+        let wanted = match req.anchor {
+            PageAnchor::Start => after + 1,
+            PageAnchor::End => before + 1,
+            _ => 0,
+        };
+        if stopped.nowhere() && rows < wanted && !self.is_importing() {
+            // It went through everything, so this is everything.
+            let cut = req.cutout(Standing {
+                total: rows,
+                ..Standing::default()
+            });
+            return Ok(Placement::cut(ids(&keys), cut, rows));
+        }
+        let found = match counted {
+            Some(counted) => counted.places.before(i64::MAX)? + counted.untimed,
+            None => 0,
+        };
+        Ok(Placement {
+            ids: ids(&keys),
+            place: Placed::Walked(Walked {
+                rows,
+                anchor,
+                stopped,
+                counting: counted.and_then(|counted| counted.part),
+            }),
+            // What is counted is of all times.
+            matches: Total::AtLeast {
+                n: if req.query.time.is_all() { found.max(rows) } else { rows },
+            },
+        })
+    }
+
+    /// Looks at every event, to count those that match.
+    fn by_looking_at_all(&self, asked: &Asked, req: &PageQuery, sought: Option<Earlier>) -> StoreResult<Placement> {
+        if asked.filter.exact {
+            let standing = self.standing(asked, "TRUE", sought)?;
+            let cut = req.cutout(standing);
+            let keys = self.keys(asked, "TRUE", req.descending, cut.from, cut.to - cut.from)?;
+            return Ok(Placement::cut(ids(&keys), cut, standing.total));
+        }
+        let mut all = Vec::new();
+        let standing = self.scan_standing(asked, "TRUE", sought, &mut |id| all.push(id))?;
+        let cut = req.cutout(standing);
+        let places = cut.from as usize..cut.to as usize;
+        let on_page = match req.descending {
+            true => all.iter().rev().skip(places.start).take(places.len()).copied().collect(),
+            false => all[places].to_vec(),
+        };
+        Ok(Placement::cut(on_page, cut, standing.total))
+    }
+
+    /// How many events match and fulfil `condition`, and where the sought place stands among them.
+    fn standing(&self, asked: &Asked, condition: &str, sought: Option<Earlier>) -> StoreResult<Standing> {
+        if !asked.filter.exact {
+            return self.scan_standing(asked, condition, sought, &mut |_| {});
+        }
+        let (earlier, own) = sought.map_or(("FALSE".into(), "FALSE".into()), |sought| (earlier_sql(sought), own_sql(sought)));
+        let sql = format!(
+            "SELECT count(*), count(*) FILTER (WHERE {earlier}), count(*) FILTER (WHERE {own}) FROM {FROM} WHERE {} AND ({condition})",
+            asked.filter.all_sql()
+        );
+        let standing = asked.conn.query_row(&sql, [], |r| {
+            Ok(Standing {
+                total: r.get(0)?,
+                earlier: r.get(1)?,
+                own: r.get::<_, u64>(2)? > 0,
+            })
+        });
+        standing.map_err(engine)
+    }
+
+    /// The same for what SQL can't decide; hands the id of each event to `visit`, in order.
+    fn scan_standing(&self, asked: &Asked, condition: &str, sought: Option<Earlier>, visit: &mut dyn FnMut(u64)) -> StoreResult<Standing> {
+        let mut standing = Standing::default();
+        let sql = format!(
+            "SELECT {} FROM {FROM} WHERE {} AND ({condition}) {}",
+            rows_sql(&self.schema),
+            asked.filter.all_sql(),
+            order_by(false)
+        );
+        for_each_batch(asked.conn, &sql, &self.schema, &mut |batch| {
+            asked.ctx.each_match(&batch, asked.cq, false, &mut |row| {
+                let key = PageKey {
+                    ts: row.row.ts(),
+                    source: row.row.source(),
+                    ordinal: u64::from(row.row.line()),
+                    id: row.id(),
+                };
+                visit(key.id.get());
+                standing.total += 1;
+                standing.earlier += u64::from(sought.is_some_and(|sought| sought.holds(&key)));
+                standing.own |= sought == Some(Earlier::ThanKey(key));
+            });
+            ControlFlow::Continue(())
+        })?;
+        Ok(standing)
     }
 
     /// Where the sought place stands among all events, by their kept order.
@@ -250,11 +475,8 @@ impl Inner {
                 }
             }
             Some(sought) => {
-                let (earlier, _) = sought_sql(sought);
-                (
-                    count(conn, &format!("SELECT count(*) FROM events e WHERE {earlier}"))? as u64,
-                    false,
-                )
+                let earlier = count(conn, &format!("SELECT count(*) FROM events e WHERE {}", earlier_sql(sought)))?;
+                (earlier as u64, false)
             }
         };
         Ok(Standing { total, earlier, own })
@@ -262,8 +484,8 @@ impl Inner {
 
     /// [`debrief_core::ports::page::ScreenPages::page`].
     pub(super) fn screen_page(&self, req: &PageQuery) -> StoreResult<PageReply> {
-        let look = self.look(req, Count::All)?;
-        let span = match look.reading_in {
+        let look = self.look(req, Reader::Screen)?;
+        let span = match look.by_time() {
             false => None,
             true => {
                 let (from, to): (Option<i64>, Option<i64>) = self

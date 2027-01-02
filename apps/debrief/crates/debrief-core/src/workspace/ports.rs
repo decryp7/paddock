@@ -85,7 +85,7 @@ impl WorkspaceStore {
         crate::ports::mark_search_matches(&mut rows, &req.query);
         Ok(page::Look {
             rows,
-            cut,
+            place: page::Placed::Cut(cut),
             matches: Total::Exact { n: total },
             // An import holds the workspace until it is over.
             reading_in: false,

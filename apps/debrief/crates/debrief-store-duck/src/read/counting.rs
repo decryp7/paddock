@@ -43,6 +43,15 @@ pub(super) struct Kept {
 }
 
 impl Kept {
+    /// Of every event.
+    pub fn all() -> Kept {
+        Kept {
+            key: "''".into(),
+            writers: "TRUE".into(),
+            levels: levels_sql(&Filter::default()),
+        }
+    }
+
     pub fn ask<'a>(&'a self, step: Option<Step>, columns: &'a str, condition: &'a str) -> minutes::Ask<'a> {
         minutes::Ask::PerWriter {
             key: &self.key,
@@ -133,18 +142,19 @@ struct Asked<'a> {
 }
 
 impl Inner {
-    /// The counts that answer `query`, whose live window is a range already. `near`: count the segments with this time first.
-    /// `None`: its events have to be read, because it asks for a range of time or for steps below a second, or because its counts
-    /// are too large to be kept.
+    /// The counts that answer `query`, whose live window is a range already. `bars`: in steps of this size, and the
+    /// segments with this time are counted first. `None`: its events have to be read, because it asks for a range of time or for
+    /// steps below a second, or because its counts are too large to be kept. It counts until `until`, and one segment more at least.
     pub(super) fn answering(
         &self,
         conn: &Connection,
         ctx: &Ctx,
         query: &Filter,
         cq: &CompiledQuery,
-        step: Option<Step>,
-        near: Option<TimeSpan>,
+        bars: Option<(Step, TimeSpan)>,
+        until: Instant,
     ) -> StoreResult<Option<Answering>> {
+        let (step, near) = bars.unzip();
         if !query.time.is_all() || step.is_some_and(|step| step.ms() % 1_000 != 0) {
             return Ok(None);
         }
@@ -180,7 +190,6 @@ impl Inner {
         let of_matches: Vec<&Segment> = if filtered { segments.iter().collect() } else { Vec::new() };
         let all = |segments: &[&Segment]| segments.iter().map(|s| s.rows).sum::<u64>();
         let of = all(&of_lanes) + all(&of_matches);
-        let until = Instant::now() + lock(&self.pace).0;
         let listed: HashSet<&str> = segments.iter().map(|s| s.file.as_str()).collect();
         let Some((lanes, mut looked)) = self.tallied(conn, ctx, &lanes, &of_lanes, &listed, until)? else {
             return Ok(None);
@@ -405,15 +414,10 @@ impl Inner {
         if !query.groups.is_empty() {
             writers.push_str(&format!(" AND w.k IN ({})", text(&mut query.groups.iter())?));
         }
-        let levels: Vec<String> = Level::ALL
-            .iter()
-            .filter(|level| query.levels.is_empty() || query.levels.contains(level))
-            .map(|level| level.index().to_string())
-            .collect();
         Some(Kept {
             key,
             writers,
-            levels: levels.join(", "),
+            levels: levels_sql(query),
         })
     }
 }
@@ -473,6 +477,13 @@ pub(super) fn listed(conn: &Connection) -> StoreResult<Vec<Segment>> {
 fn is_listed(conn: &Connection, file: &str) -> StoreResult<bool> {
     conn.query_row("SELECT count(*) > 0 FROM segments WHERE file = ?", [file], |r| r.get(0))
         .map_err(engine)
+}
+
+fn levels_sql(query: &Filter) -> String {
+    let asked = Level::ALL
+        .iter()
+        .filter(|level| query.levels.is_empty() || query.levels.contains(level));
+    asked.map(|level| level.index().to_string()).collect::<Vec<_>>().join(", ")
 }
 
 /// The levels that `query` asks for, by their number.

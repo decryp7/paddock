@@ -5,8 +5,10 @@ mod counting;
 mod facet;
 pub(crate) mod minutes;
 mod page;
+mod places;
 mod rule;
 mod timeline;
+mod walk;
 
 use crate::sql::{self, order_by, rows_sql, text_expr, Fields, SqlFilter, FROM};
 use crate::{engine, DuckStore, Inner};
@@ -557,7 +559,7 @@ impl Query for DuckStore {
     }
 
     fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
-        self.inner.look(&req.page, req.count)?.read()
+        self.inner.look(&req.page, page::Reader::Program(req.count))?.read()
     }
 
     fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply> {
