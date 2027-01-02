@@ -364,6 +364,8 @@ fn skipped_with(notes: fn(&Path) -> paddock_env::PartNotes) {
             run.execute(&action, dir.path(), &AtomicBool::new(false)).status,
             ActionStatus::Skipped
         );
+        // The clean-up has begun and stands in its pause when the folders go.
+        std::thread::sleep(Duration::from_millis(200));
     })
     .join()
     .unwrap();
