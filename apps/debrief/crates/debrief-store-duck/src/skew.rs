@@ -68,16 +68,13 @@ struct Listed {
     indexed: bool,
 }
 
-/// The id blocks of the segments in `listed` that have them, by file.
-fn blocks_of(conn: &Connection, listed: &[Listed]) -> Result<HashMap<String, Vec<(u64, u64)>>> {
-    let mut out: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
+/// The id blocks of the segments in `listed`.
+fn blocks_of(conn: &Connection, listed: &[Listed]) -> Result<Vec<(u64, u64)>> {
+    let mut out = Vec::new();
     let mut stmt = conn.prepare("SELECT first_id, end_id FROM segment_blocks WHERE file = ?")?;
     for l in listed {
         let rows = stmt.query_map(params![l.file], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?)))?;
-        let found = rows.collect::<duckdb::Result<Vec<_>>>()?;
-        if !found.is_empty() {
-            out.insert(l.file.clone(), found);
-        }
+        out.extend(rows.collect::<duckdb::Result<Vec<_>>>()?);
     }
     Ok(out)
 }
@@ -189,10 +186,8 @@ impl DuckStore {
             for (l, seg) in affected.iter().zip(&written) {
                 move_blocks(&conn, &l.file, &seg.file)?;
                 delete_segment(&conn, &l.file)?;
-                // Indexed again from the new file, unless its blocks are not known yet (a segment whose range
-                // overlaps another's, from before `segment_blocks`): those keep their documents and old times.
-                let keep = l.indexed && !blocks.contains_key(&l.file);
-                insert_segment(&conn, seg, seg.rows, keep)?;
+                // Indexed again from the new file.
+                insert_segment(&conn, seg, seg.rows, false)?;
             }
             for (id, delta) in &shifts {
                 conn.execute(
@@ -250,25 +245,18 @@ impl DuckStore {
     /// whose documents may already be committed. When the delete fails (it is rolled back), each new file gets its old
     /// segment's flag back: indexed ones keep the documents with the old times (as before ADR 0062) rather than appear
     /// twice.
-    fn reindex_moved(&self, conn: &Connection, affected: &[Listed], written: &[Segment], blocks: &HashMap<String, Vec<(u64, u64)>>) {
+    fn reindex_moved(&self, conn: &Connection, affected: &[Listed], written: &[Segment], blocks: &[(u64, u64)]) {
         let Some(fts) = &self.inner.fts else {
             return;
         };
-        let moved: Vec<(&Listed, &Segment)> = affected
-            .iter()
-            .zip(written)
-            // Also unindexed ones: their documents may already be committed.
-            .filter(|(l, _)| blocks.contains_key(&l.file))
-            .collect();
-        if moved.is_empty() {
+        if blocks.is_empty() {
             return;
         }
-        let ranges: Vec<(u64, u64)> = moved.iter().flat_map(|(l, _)| blocks[&l.file].iter().copied()).collect();
-        match fts.delete_blocks(&ranges) {
+        match fts.delete_blocks(blocks) {
             Ok(()) => fts.wake(),
             Err(e) => {
                 log::warn!("the moved events' search entries keep their old times: {e:#}");
-                for (_, seg) in moved.into_iter().filter(|(l, _)| l.indexed) {
+                for (_, seg) in affected.iter().zip(written).filter(|(l, _)| l.indexed) {
                     if let Err(e) = conn.execute("UPDATE segments SET indexed = TRUE WHERE file = ?", params![seg.file]) {
                         log::warn!("a moved segment could not be marked indexed: {e:#}");
                     }

@@ -514,7 +514,7 @@ fn opening_a_store_deletes_nothing_outside_its_own_folder() {
         let left: u32 = conn.query_row("SELECT count(*) FROM trash", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0, "and it is not asked again");
         conn.execute(
-            "INSERT INTO segments (file, first_id, end_id, rows, live) VALUES ('../../outside.txt', 1, 2, 1, 0)",
+            "INSERT INTO segments VALUES ('../../outside.txt', 1, 2, 1, 0, FALSE, '[]', 0, '', 1)",
             [],
         )
         .unwrap();

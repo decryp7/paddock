@@ -465,6 +465,15 @@ fn check_counted_timelines(p: &Pair) {
         // Steps that the counts are too coarse for.
         drop(same_timeline(p, name, &q, &[TIMELINE_BUCKETS * 10]));
     }
+    // By a field that names no instance: only the events know it.
+    let by_logger = Filter {
+        group_by: vec!["SourceContext".into()],
+        ..Filter::default()
+    };
+    let before = p.duck.answered_from_counts();
+    let (lanes, _) = same_timeline(p, "a field that isn't counted", &by_logger, &[COARSE_TIMELINE_BUCKETS]);
+    assert!(lanes.all > 2, "{} lanes", lanes.all);
+    assert_eq!(p.duck.answered_from_counts(), before);
 }
 
 /// Facet fields compared with every query: a built-in one and an extracted one.

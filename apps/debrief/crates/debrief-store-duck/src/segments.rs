@@ -63,6 +63,8 @@ pub struct Segment {
     pub sources: BTreeSet<u32>,
     pub promotion: Promotion,
     pub fields: Vec<FieldStat>,
+    /// About how many fields of its events are not in `fields`.
+    pub fields_dropped: u64,
     pub counted: Counted,
 }
 
@@ -198,6 +200,7 @@ impl SegmentWriter {
         std::fs::rename(&tmp, self.dir.join(&self.file)).with_context(|| format!("moving {} into place", tmp.display()))?;
         Ok(Segment {
             fields: self.stats.fields(),
+            fields_dropped: self.stats.fields_dropped(),
             counted: self.stats.counted(),
             file: self.file,
             first_id: self.first_id,

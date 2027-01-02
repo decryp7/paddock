@@ -86,7 +86,7 @@ fn read_operations_meet_the_budget() {
         Some(folder) if folder.join(debrief_store_duck::DB_FILE).is_file() => {
             // Cold analyses: results cached by an earlier run are dropped.
             if let Ok(conn) = duckdb::Connection::open(folder.join(debrief_store_duck::DB_FILE)) {
-                let _ = conn.execute_batch("DELETE FROM analysis_cache; CHECKPOINT;");
+                let _ = conn.execute_batch("DELETE FROM analysis_rows; DELETE FROM analysis_runs; CHECKPOINT;");
             }
             DuckStore::open(folder, Profile::default_profile(), PluginRegistry::new()).unwrap()
         }

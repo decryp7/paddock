@@ -378,14 +378,7 @@ impl Inspect for DuckStore {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(engine)?;
-        let version = meta_u64(&conn, "data_version");
-        let (cached, cached_bytes): (u64, u64) = conn
-            .query_row(
-                "SELECT count(*), coalesce(sum(strlen(value)), 0)::UBIGINT FROM analysis_cache WHERE version = ?",
-                params![version],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(engine)?;
+        let (cached, cached_bytes) = crate::results::size(&conn).map_err(engine)?;
         let opts = read_lock(&self.inner.options).clone();
         Ok(StoreMemory {
             worker: None,
@@ -459,7 +452,7 @@ impl Maintain for DuckStore {
             }
             MaintenanceAction::ClearCachedAnalyses => {
                 let conn = self.inner.conn()?;
-                let n = conn.execute("DELETE FROM analysis_cache", []).map_err(engine)?;
+                let n = crate::results::forget(&conn).map_err(engine)?;
                 *lock(&self.inner.derived) = None;
                 format!("Cleared {n} cached analyses; they are computed again when next used.")
             }

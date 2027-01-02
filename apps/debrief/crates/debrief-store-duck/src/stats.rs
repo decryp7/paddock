@@ -5,6 +5,7 @@
 //!   `extra`), the rows that have it, how many of those are numbers, an estimate of its distinct values
 //!   (exact up to [`MAX_TRACKED`] values, else a HyperLogLog estimate) and its ten most frequent values
 //!   (JSON `[[value, count], ...]`, among the tracked ones);
+//! - `segments.fields_dropped`: about how many fields are not there, because it has more than [`MAX_FIELDS`];
 //! - how many events there are at which time and of whom ([`crate::counts`]).
 //!
 //! Both are exact for the rows of the segment; segments with rows of removed sources are rewritten by
@@ -22,14 +23,9 @@ pub const MAX_TRACKED: usize = 256;
 /// Fields tracked per segment.
 pub const MAX_FIELDS: usize = KEPT_FIELDS.limit() as usize;
 
-/// Whether an event can have a field that `segment_fields` doesn't know: a segment has as many as are tracked.
+/// Whether an event can have a field that `segment_fields` doesn't know: a segment left some out.
 pub fn may_miss_fields(conn: &duckdb::Connection) -> duckdb::Result<bool> {
-    let widest: i64 = conn.query_row(
-        "SELECT coalesce(max(c), 0) FROM (SELECT count(*) AS c FROM segment_fields GROUP BY file)",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok(widest >= MAX_FIELDS as i64)
+    conn.query_row("SELECT coalesce(max(fields_dropped), 0) > 0 FROM segments", [], |r| r.get(0))
 }
 
 /// Longest value tracked for top values (longer ones only count towards the estimate).
@@ -76,6 +72,10 @@ fn value_hash(v: &str) -> u64 {
 struct Hll([u8; 1 << HLL_BITS]);
 
 impl Hll {
+    fn new() -> Hll {
+        Hll([0; 1 << HLL_BITS])
+    }
+
     fn add(&mut self, x: u64) {
         let i = (x >> (64 - HLL_BITS)) as usize;
         let rank = ((x << HLL_BITS) | (1 << (HLL_BITS - 1))).leading_zeros() as u8 + 1;
@@ -128,7 +128,7 @@ impl FieldAcc {
             self.values.insert(h, (text.to_string(), 1));
         } else if self.hll.is_none() {
             // Overflow: the sketch starts with what was tracked so far and this value.
-            let mut hll = Box::new(Hll([0; 1 << HLL_BITS]));
+            let mut hll = Box::new(Hll::new());
             for k in self.values.keys() {
                 hll.add(*k);
             }
@@ -152,6 +152,8 @@ pub struct FieldStat {
 /// Accumulates the statistics of one segment.
 pub struct SegmentStats {
     fields: FxMap<String, FieldAcc>,
+    /// The names of the fields that found no place in `fields`.
+    dropped: Option<Hll>,
     instances: Instances,
     counts: Counts,
 }
@@ -174,6 +176,7 @@ impl SegmentStats {
     pub fn new(instances: Instances) -> SegmentStats {
         SegmentStats {
             fields: FxMap::default(),
+            dropped: None,
             counts: Counts::new(instances.clone(), LIMITS),
             instances,
         }
@@ -191,6 +194,7 @@ impl SegmentStats {
                 if !self.fields.contains_key(k) {
                     let names_instance = self.instances.names(k);
                     if self.fields.len() >= MAX_FIELDS {
+                        self.dropped.get_or_insert_with(Hll::new).add(value_hash(k));
                         if names_instance {
                             name_instance(&mut who, k, text);
                         }
@@ -234,6 +238,11 @@ impl SegmentStats {
             .collect();
         out.sort_by(|a, b| a.key.cmp(&b.key));
         out
+    }
+
+    /// About how many fields have no row there, because there were more than [`MAX_FIELDS`]; 0 only when none was left out.
+    pub fn fields_dropped(&self) -> u64 {
+        self.dropped.as_ref().map_or(0, |names| names.estimate().max(1))
     }
 
     pub fn counted(self) -> Counted {
@@ -312,7 +321,7 @@ mod tests {
         };
         assert_eq!((n(1, |_| true), n(60, |_| true), n(60, |t| t == 16)), (999, 999, 40));
         // An empty sketch estimates nothing.
-        assert_eq!(Hll([0; 1 << HLL_BITS]).estimate(), 0);
+        assert_eq!(Hll::new().estimate(), 0);
         assert_ne!(value_hash("a"), value_hash("b"));
     }
 }

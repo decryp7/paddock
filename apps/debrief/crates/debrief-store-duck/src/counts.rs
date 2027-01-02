@@ -142,8 +142,8 @@ impl Counts {
         self.name.clear();
         self.name.push_str(&source.to_string());
         for (field, value) in who {
-            // With its length, so that no two lists of values read the same.
-            self.name.push_str(&format!("\n{} {field}{value}", field.len()));
+            // With the lengths, so that no two lists of values read the same.
+            self.name.push_str(&format!("\n{} {} {field}{value}", field.len(), value.len()));
         }
         if let Some(number) = self.numbers.get(&self.name) {
             return *number;
@@ -340,7 +340,7 @@ mod tests {
         counts.add(1, None, 2, &[("Host", "WEB01")]);
         counts.add(2, Some(0), 2, &[]);
         // The lengths stand in the name, so these are two as well.
-        counts.add(3, Some(0), 2, &[("Host", "a\n4 Hostb")]);
+        counts.add(3, Some(0), 2, &[("Host", "a\n4 1 Hostb")]);
         counts.add(3, Some(0), 2, &[("Host", "a"), ("Host", "b")]);
         let done = counts.finish();
         let told: Vec<(u32, usize, Option<i64>, Option<i64>)> =
@@ -383,13 +383,13 @@ mod tests {
         (0..50).for_each(|h| thin.add(1, Some(h * 3_600_000), 2, &[]));
         let thin = thin.finish();
         assert_eq!((steps(&thin), thin.steps()), (vec![(1, 50, 50)], 0b1));
-        // One every 30 s: 10 s saves nothing, a minute saves half.
+        // One every 30 s, for 20 minutes: 10 s saves nothing, each later step at least half.
         let mut slow = counting(ROOM);
         (0..40).for_each(|n| slow.add(1, Some(n * 30_000), 2, &[]));
         let slow = slow.finish();
         assert_eq!(
             (steps(&slow), slow.steps()),
-            (vec![(1, 40, 40), (60, 40, 20), (600, 40, 2)], 0b1101)
+            (vec![(1, 40, 40), (60, 40, 20), (600, 40, 2), (3_600, 40, 1)], 0b11101)
         );
         // Each level has its own sum in a wider step, whatever the order they come in.
         let mut mixed = counting(ROOM);

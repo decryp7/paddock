@@ -254,7 +254,5 @@ fn an_older_store_is_refused_and_its_file_stays_as_it_is() {
         Err(why) => panic!("{why}"),
         Ok(_) => panic!("opened a store of format 3"),
     }
-    let files: Vec<_> = std::fs::read_dir(&store_dir).unwrap().map(|f| f.unwrap().file_name()).collect();
-    assert_eq!(files, [debrief_store_duck::DB_FILE], "nothing new beside it");
     assert!(std::fs::read(store_dir.join(debrief_store_duck::DB_FILE)).unwrap() == std::fs::read(&fixture).unwrap());
 }

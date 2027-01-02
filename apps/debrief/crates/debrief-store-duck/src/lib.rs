@@ -29,6 +29,7 @@ pub mod promote;
 mod qlang;
 mod read;
 mod redaction;
+mod results;
 mod reuse;
 mod schema;
 pub mod segments;
@@ -360,8 +361,10 @@ pub(crate) struct Inner {
     pub(crate) progress: Arc<ImportProgress>,
     pub(crate) derived: Mutex<Option<(u64, Arc<read::Derived>)>>,
     /// Analyses being computed now, by kind and query: a second identical request waits for the first and reads its
-    /// cached result instead of computing the same thing again (Home, the health check and the headline ask together).
+    /// kept result instead of computing the same thing again (Home, the health check and the headline ask together).
     pub(crate) flights: Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
+    /// When each kept result of an analysis was last used.
+    pub(crate) results: Mutex<results::LastUsed>,
     /// How the files looked that live tail read whole, by path; only those that are still followed.
     pub(crate) read_whole: Mutex<std::collections::HashMap<String, tail::Look>>,
     /// From this many events on, timelines use the counts that the store keeps, where whole ones answer, instead of grouping the
@@ -378,9 +381,10 @@ pub(crate) struct Inner {
 }
 
 /// The catalog tables that hold the imported data; a reload keeps their rows aside until it completes.
-const ASIDE_TABLES: [&str; 10] = [
+const ASIDE_TABLES: [&str; 11] = [
     "segments",
     "segment_fields",
+    "segment_blocks",
     "writers",
     "counts",
     "ord",
@@ -611,18 +615,12 @@ impl Inner {
         self.importing.load(Ordering::SeqCst)
     }
 
-    /// Bumps the persisted data version (cached analyses of older versions are dropped).
+    /// Bumps the persisted data version (the kept results of analyses go).
     pub(crate) fn bump_version(&self, conn: &Connection) -> StoreResult<()> {
-        let current: u64 = conn
-            .query_row("SELECT value FROM meta WHERE key = 'data_version'", [], |r| r.get::<_, String>(0))
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        let next = current + 1;
+        let next = self.data_version(conn)? + 1;
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('data_version', ?)", params![next.to_string()])
             .map_err(engine)?;
-        conn.execute("DELETE FROM analysis_cache WHERE version < ?", params![next])
-            .map_err(engine)?;
+        results::forget(conn).map_err(engine)?;
         // The background loops wait for news, not for the clock: every change of the data is news.
         if let Some(f) = &self.fts {
             f.wake();
@@ -974,7 +972,6 @@ impl DuckStore {
         let schema = ingest::schema_for(&compiled);
         conn.execute_batch(&schema::ddl(&schema)).map_err(engine)?;
         conn.execute_batch(&schema::events_view(&schema, &[])).map_err(engine)?;
-        conn.execute_batch(schema::CACHE_DDL).map_err(engine)?;
         for (k, v) in [
             ("format_version", FORMAT_VERSION.to_string()),
             ("declared", schema::encode_declared(&schema)),
@@ -1027,14 +1024,6 @@ impl DuckStore {
             Some(m) => StoreError::Damaged(m.to_string()),
             None => engine(format!("{e:#}")),
         })?;
-        // Added after the format was first written; created on open so older stores gain it.
-        conn.execute_batch(schema::CACHE_DDL).map_err(engine)?;
-        conn.execute_batch(schema::ADDED_DDL).map_err(engine)?;
-        // Rebuildable: a store whose blocks cannot be filled in still opens (its blockless segments are not compacted
-        // and keep their search entries through a clock offset).
-        if let Err(e) = conn.execute_batch(schema::BLOCKS_BACKFILL) {
-            log::warn!("the id blocks of older segments could not be filled in: {e}");
-        }
         // Positions a failed ordering left stale (pos::STALE) or that are missing are not rebuilt here, inside the
         // open call: the app asks `order_complete()` and runs MaintenanceAction::OrderEvents as a job.
         if pos::is_stale(&conn) {
@@ -1119,6 +1108,7 @@ impl DuckStore {
                 options: RwLock::new(opts),
                 progress: Arc::new(ImportProgress::default()),
                 derived: Mutex::new(None),
+                results: Mutex::default(),
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),
                 read_whole: Mutex::default(),

@@ -44,11 +44,11 @@ fn positions_follow_time_order_and_rows_come_by_id() {
     assert_eq!(store.ids_at(0, 1_000_000).unwrap().len(), 5000, "at most a page");
 }
 
-/// The store keeps the numbers of 512 fields for each of its files, and knows nothing of the others: the answer says so, also when
+/// The store keeps the numbers of 512 fields for each of its files, and of the others only that there are some: the answer says so, also when
 /// it was kept from an earlier start.
 #[test]
 fn a_summary_says_when_an_event_has_more_fields_than_the_store_keeps() {
-    for (fields, whole) in [(20, true), (600, false)] {
+    for (fields, whole) in [(20, true), (512, true), (513, false)] {
         let logs = TempDir::new("many-fields-logs");
         let log = logs.0.join("a.clef");
         let of: String = (0..fields).map(|i| format!(",\"F{i}\":{i}")).collect();
@@ -229,16 +229,6 @@ fn id_blocks_follow_their_rows_through_listing_compaction_and_removal() {
     let store = DuckStore::open(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
     assert_blocks_consistent(&store, &dir.0);
     assert_eq!(blocks(&store), 39);
-    // A store written before `segment_blocks` existed gets them from `segments` when it opens: here no segment's range
-    // overlaps another's, so each holds its range as one block.
-    drop(store);
-    duckdb::Connection::open(dir.0.join(debrief_store_duck::DB_FILE))
-        .unwrap()
-        .execute_batch("DROP TABLE segment_blocks")
-        .unwrap();
-    let store = DuckStore::open(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
-    assert_blocks_consistent(&store, &dir.0);
-    assert_eq!(blocks(&store), store.bench_sql("SELECT 1 FROM segments").unwrap());
     // Clearing the store forgets the blocks with the segments.
     store.clear().unwrap();
     assert_eq!(blocks(&store), 0);

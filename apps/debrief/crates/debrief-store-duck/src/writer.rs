@@ -122,6 +122,7 @@ pub(crate) fn insert_segments(conn: &Connection, segs: &[Segment], state: impl F
             live,
             indexed,
             seg.promotion.encode(),
+            seg.fields_dropped,
             seg.counted.instances.encode(),
             seg.counted.steps(),
         ])?;
