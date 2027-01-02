@@ -283,6 +283,8 @@ mod tests {
         let r = rules("csv_columns = 3");
         assert_eq!(r.score(&head("a", "a,b,c\n1,\"2,x\",3\n"), "auto"), Some(30));
         assert_eq!(r.score(&head("a", "a,b,c\n1,\"2\nx\",3\n"), "auto"), Some(30));
+        // The start of a long file, cut inside a text in quotes.
+        assert_eq!(r.score(&head("a", "a,b,c\n1,2,3\n4,\"5\n"), "auto"), Some(30));
         assert_eq!(r.score(&head("a", "a,b,c\n1,2\n"), "auto"), None);
         assert_eq!(r.score(&head("a", "a;b;c\n"), ";"), Some(30));
         // Consistent columns, but not the number the rule asks for.

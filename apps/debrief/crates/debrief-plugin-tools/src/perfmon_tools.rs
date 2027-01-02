@@ -140,7 +140,11 @@ impl Tool for SetsTool {
             .op(OpSpec::new("install", "Install a collector set").args(Schema::object().field("template", template_schema())))
             .op(OpSpec::new("control", "Start, stop, delete or query a collector set")
                 .args(name().field("action", Schema::one_of(["start", "stop", "delete", "query"]))))
-            .op(OpSpec::new("outputs", "Log files of a collector set").args(name()))
+            .op(OpSpec::new(
+                "outputs",
+                "Log files of a collector set: files, and unread with the reason when there may be more",
+            )
+            .args(name()))
     }
 
     fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
@@ -348,12 +352,10 @@ mod tests {
                 "-perfmon.sets perfmon:Debrief",
             ]
         );
-        assert!(tool
-            .invoke("outputs", json!({ "name": "Debrief" }), &ctx)
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            tool.invoke("outputs", json!({ "name": "Debrief" }), &ctx).unwrap(),
+            json!({ "files": [], "unread": null })
+        );
         assert!(tool.stop("monitor", &ctx).unwrap_err().to_string().contains("not a collector set"));
         assert!(tool.invoke("nope", json!({}), &ctx).is_err());
         // The configured timeout reaches logman.

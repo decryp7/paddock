@@ -348,7 +348,10 @@ mod tests {
         std::fs::write(&blocker, "").unwrap();
         let g = GlobalKnowledge::open(Some(blocker.clone()));
         assert!(g.snapshot().files().is_empty());
-        assert!(matches!(g.add("Glossary", "x"), Err(AiError::Io(_))));
+        assert!(
+            matches!(g.add("Glossary", "x"), Err(AiError::Refused(_))),
+            "nobody knows what is there"
+        );
         assert!(g.snapshot().files().is_empty());
         // In memory only (no folder): changes work and are not written anywhere.
         let m = GlobalKnowledge::open(None);

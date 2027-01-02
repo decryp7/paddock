@@ -391,6 +391,14 @@ fn normalize(p: &Path) -> PathBuf {
     }
 }
 
+/// The state of a log that can be read.
+fn followed(mode: &Mode) -> TailFileState {
+    match mode {
+        Mode::Whole => TailFileState::Whole,
+        Mode::Append { .. } => TailFileState::Tailing,
+    }
+}
+
 impl Workspace {
     /// Live tail options (deleted files, hold time, detector
     /// throttle); out-of-range values are clamped ([`TailOptions::clamped`]).
@@ -424,8 +432,12 @@ impl Workspace {
             .filter(|u| u.links > 1)
             .map(|u| PathBuf::from(&u.path))
             .collect();
-        for p in changed {
-            let p = normalize(p);
+        for given in changed {
+            let p = normalize(given);
+            if p != *given && !matches!(there(p.metadata()), There::NotKnown(_)) {
+                // While it could not be resolved, the note was made under the path as it was given.
+                crate::ingest::note_unread(&mut self.unrecognized, &[], |known| known == given);
+            }
             if self.is_inner_link(&p) {
                 dirs.extend(p.parent().map(Path::to_path_buf));
                 cands.insert(p);
@@ -577,10 +589,7 @@ impl Workspace {
                 return;
             }
         } else if self.source_error(id, None).is_some() {
-            st.state = match st.seed.mode {
-                Mode::Whole => TailFileState::Whole,
-                Mode::Append { .. } => TailFileState::Tailing,
-            };
+            st.state = followed(&st.seed.mode);
         }
         let exists = st.path.is_file();
         let current = if exists { identity_of(&st.path) } else { None };
@@ -645,6 +654,7 @@ impl Workspace {
         }
         if !st.attached {
             st.attached = true;
+            st.state = followed(&st.seed.mode);
             self.source_error(id, None);
         }
         self.follow(id, st, delta, report, now);
