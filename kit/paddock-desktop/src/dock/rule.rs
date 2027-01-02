@@ -260,6 +260,56 @@ pub(super) fn keep(saved: &mut Saved, known: &dyn Fn(&str) -> bool) -> LeftOut {
     taker.out
 }
 
+/// The ids of the panels that are open in this arrangement.
+pub(super) fn open(saved: &Saved) -> BTreeSet<String> {
+    fn walk(part: &PanelState, found: &mut BTreeSet<String>) {
+        if let PanelInfo::Panel(panel) = &part.info {
+            found.extend(id_of(panel).map(str::to_owned));
+        }
+        part.children.iter().for_each(|child| walk(child, found));
+    }
+    let mut found = saved.away.iter().map(|away| away.id().to_owned()).collect();
+    walk(&saved.dock.center, &mut found);
+    for edge in [&saved.dock.left_dock, &saved.dock.right_dock, &saved.dock.bottom_dock]
+        .into_iter()
+        .flatten()
+    {
+        walk(edge.panel(), &mut found);
+    }
+    found
+}
+
+/// The closed panels after another arrangement came. How each looked is known from `before`, which is newer, and where it was from `there`, for a
+/// place belongs to its arrangement; one that isn't closed there gets its `first` place. `open`: these aren't closed.
+pub(super) fn closed_now(
+    before: Vec<Closed>,
+    there: Vec<Closed>,
+    open: &[String],
+    first: impl Fn(&str) -> (Option<Away>, Anchor),
+) -> Vec<Closed> {
+    let place = |id: &str| {
+        there
+            .iter()
+            .find(|closed| closed.id == id)
+            .map(|c| (c.away.clone(), c.anchor.clone()))
+    };
+    let only_there = there
+        .iter()
+        .filter(|closed| !before.iter().any(|other| other.id == closed.id))
+        .cloned();
+    let now = before.iter().map(|closed| {
+        let (away, anchor) = place(&closed.id).unwrap_or_else(|| first(&closed.id));
+        Closed {
+            away,
+            anchor,
+            ..closed.clone()
+        }
+    });
+    let mut all: Vec<_> = only_there.chain(now).filter(|closed| !open.contains(&closed.id)).collect();
+    forget_oldest(&mut all);
+    all
+}
+
 /// What is known of closed panels doesn't grow without end: each document that was ever open would leave something. The last one stays in any
 /// case. What the person typed isn't among it. Says how many went.
 pub(super) fn forget_oldest(closed: &mut Vec<Closed>) -> usize {
@@ -307,6 +357,13 @@ mod tests {
         let closed: Vec<_> = closed.iter().map(|id| json!({ "id": id })).collect();
         let dock = json!({ "center": center, "left_dock": left });
         read(&json!({ "version": VERSION, "dock": dock, "away": away, "closed": closed })).unwrap()
+    }
+
+    #[test]
+    fn open_panels_are_those_in_the_dock_and_beside_it() {
+        let center = split(&[tabs(&["a.a", "a.b"], 1), tabs(&["a.c"], 0)], &[300.0, 200.0]);
+        let found = open(&saved(center, edge(tabs(&["a.d"], 0)), &["a.e"], &["a.f"]));
+        assert_eq!(found.into_iter().collect::<Vec<_>>().join(" "), "a.a a.b a.c a.d a.e");
     }
 
     /// The program has everything but what begins with `old`.
@@ -474,6 +531,30 @@ mod tests {
         let (now, out) = kept(saved(split(&[], &[]), Value::Null, &[], &ids));
         assert_eq!((now.closed.len(), now.closed[0].id.as_str()), (MOST_CLOSED, "a.text#3"));
         assert_eq!((out.forgotten, out.is_whole()), (3, true));
+    }
+
+    /// Where a closed panel was belongs to the arrangement, and how it looked to what was there last.
+    #[test]
+    fn closed_panels_keep_their_look_and_get_the_places_of_the_other_arrangement() {
+        let one = |id: &str, area, state: &str| Closed {
+            id: id.to_owned(),
+            away: (state == "hidden").then_some(Away::Hidden),
+            anchor: Anchor {
+                area,
+                ..Default::default()
+            },
+            state: state.into(),
+        };
+        use super::super::Area::{Bottom, Left, Right};
+        let before = vec![one("a", Left, "new a"), one("b", Left, "new b"), one("c", Left, "new c")];
+        let there = vec![one("a", Right, "old a"), one("d", Bottom, "hidden"), one("e", Right, "old e")];
+        // The other arrangement has no place for "c" among its closed ones: it goes where that has it at first.
+        let first = |id: &str| (None, one(id, Bottom, "").anchor);
+        let now = closed_now(before, there, &["b".to_owned(), "e".to_owned()], first);
+        assert_eq!(
+            now,
+            [one("d", Bottom, "hidden"), one("a", Right, "new a"), one("c", Bottom, "new c")]
+        );
     }
 
     /// By the room that they take too. The newest stands at the end, and it stays however large it is.

@@ -5,6 +5,7 @@ use crate::cdp::Connection;
 use crate::discover::{Browser, Flavor};
 use crate::page::Page;
 use crate::{Error, Result};
+use paddock_env::hang_guard::at_most;
 use paddock_env::{There, known, there};
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::{Clock, Deadline, SystemClock};
@@ -870,7 +871,7 @@ impl Chromium {
             None,
             "Browser.getHistograms",
             json!({"query": query}),
-            Duration::from_secs(5),
+            at_most(Duration::from_secs(5)),
         ) {
             Ok(r) => Ok(r.get("histograms").and_then(Value::as_array).cloned()),
             Err(Error::Protocol(_)) => Ok(None),

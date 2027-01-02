@@ -2,10 +2,10 @@
 //! their tabs below, when they are several. GPUI Kit draws the lines between the parts too. Its own dragging of panels is off: that is done in
 //! [`super::carry`].
 
-use super::Dock;
 use super::carry::{self, Places};
 use super::divider::{self, Splits};
 use super::panel::DockPanel;
+use super::{Dock, Place, away_button};
 use gpui::base::ResizeHandleContext;
 use gpui::button::IconButton;
 use gpui::component::dock::{
@@ -235,7 +235,12 @@ impl Group {
         let [left, right, bottom] =
             [DockPlacement::Left, DockPlacement::Right, DockPlacement::Bottom].map(|part| self.fold(part, group, cx));
         let before = [left, bottom].into_iter().flatten().collect::<Vec<_>>();
-        title_row(&id, name, before, cx).children(menu).child(zoom).children(right)
+        let hide = away_button(&self.dock, &id, Place::Hidden, IconName::Minus, false).small();
+        title_row(&id, name, before, cx)
+            .children(menu)
+            .child(hide)
+            .child(zoom)
+            .children(right)
     }
 
     /// The tabs of several tools.

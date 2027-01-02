@@ -1,21 +1,25 @@
-//! The workbench: panels that the person arranges. GPUI Kit's dock holds them side by side and in tabs. Beside it a panel can hide at
-//! the side, or stand in a window of its own.
+//! The workbench: panels that the person arranges. GPUI Kit's dock holds them side by side and in tabs. Beside it tools can hide at an
+//! edge, and a panel can stand in a window of its own.
 //!
 //! A panel is one entity wherever it is, so what is in it stays. [`Dock::save`] gives the whole arrangement with it.
 
 mod carry;
 mod close;
+mod commands;
 mod divider;
 mod drafts;
 mod guides;
+mod hidden;
 mod panel;
 mod rule;
 mod sizes;
 mod skin;
+mod switcher;
 mod tree;
 mod window;
 
 pub(crate) use close::Agreed;
+pub use commands::commands;
 pub use drafts::Typed;
 pub use panel::{Before, Content, Kind, start};
 pub use sizes::Sizes;
@@ -28,16 +32,15 @@ use drafts::{Drafts, Way};
 use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, InsertTarget, NodeId, PanelId, panel_handle};
-use gpui::prelude::FluentBuilder;
 use gpui::text::t;
-use gpui::theme::{Contrast, Theme};
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ModifiersChangedEvent,
-    MouseDownEvent, ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px,
+    AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, ModifiersChangedEvent, ParentElement,
+    Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px,
 };
+use hidden::Edge;
 use paddock_panels::MAX_POPOUTS;
 use paddock_window::bounds::SavedBounds;
-use panel::{DockPanel, is_known};
+use panel::{DockPanel, Live, is_known, kinds};
 use rule::{Closed, LeftOut, Saved, SavedAway};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -53,17 +56,13 @@ const MOST_IN_CLOSED: usize = 256 * 1024;
 /// What the person typed in closed panels may take half of it. None of it is forgotten; a panel for which there is no more room asks before
 /// it closes.
 const MOST_IN_DRAFTS: usize = 512 * 1024;
-/// The width of a hidden panel that is shown for a moment, when it had none of its own.
-const FLYOUT: f32 = 300.0;
-/// It is never narrower.
-const LEAST: f32 = 200.0;
 
 /// Where a panel is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     /// In the dock.
     Docked,
-    /// Behind its icon at the side.
+    /// Behind its icon at the edge where it stood.
     Hidden,
     /// In a window of its own.
     PoppedOut,
@@ -80,7 +79,7 @@ pub struct Start {
     pub size: f32,
     /// The ids of its panels, as tabs.
     pub panels: Vec<&'static str>,
-    /// Behind their icons at the side.
+    /// Behind their icons at its edge, and at the right for the middle.
     pub hidden: bool,
 }
 
@@ -121,6 +120,9 @@ struct Out {
 /// The arrangement changed, or what is in a panel.
 pub struct Changed;
 
+/// A person chose one of the [`commands`] for the panels. A program that has them on one of its pages shows that page now.
+pub struct Called;
+
 impl Dock {
     /// The panels as they were at the last end of the program, or as `start` says. They are remembered under `name` ([`crate::layout`]). An
     /// arrangement that can't be used, or that has a panel which this program doesn't have, stays in that file as it was: as the part `unread:`
@@ -159,6 +161,9 @@ pub struct Dock {
     is_kept: bool,
     /// The hidden panel that is shown for a moment.
     flyout: Option<SharedString>,
+    /// The lists of Ctrl+Tab, while they are open.
+    switcher: Option<switcher::Switcher>,
+    _switches: Subscription,
     host: AnyWindowHandle,
     /// How often the keyboard came into a panel: the newest count is the panel used last.
     uses: u64,
@@ -178,20 +183,27 @@ pub struct Dock {
 }
 
 impl EventEmitter<Changed> for Dock {}
+impl EventEmitter<Called> for Dock {}
 
 /// Moves the panel `id`, from a menu or a button of its own, wherever that stands.
 fn go(dock: &WeakEntity<Dock>, id: &SharedString, to: Place, window: &mut Window, cx: &mut App) {
     let (dock, id) = (dock.clone(), id.clone());
     window.defer(cx, move |window, cx| {
         let Some(open) = dock.upgrade() else { return };
-        let host = open.read(cx).host;
-        if host == window.window_handle() {
+        if open.read(cx).host == window.window_handle() {
             open.update(cx, |dock, cx| dock.put(&id, to, window, cx));
         } else {
-            // A window that is gone has no dock either.
-            gpui::if_there(host.update(cx, |_, window, cx| open.update(cx, |dock, cx| dock.put(&id, to, window, cx))));
+            in_host(&dock, cx, |dock, window, cx| dock.put(&id, to, window, cx));
         }
     });
+}
+
+/// Does this with the dock in its own window, from anywhere but that window.
+fn in_host(dock: &WeakEntity<Dock>, cx: &mut App, act: impl FnOnce(&mut Dock, &mut Window, &mut Context<Dock>)) {
+    let Some(dock) = dock.upgrade() else { return };
+    let host = dock.read(cx).host;
+    // A window that is gone has no dock either.
+    gpui::if_there(host.update(cx, |_, window, cx| dock.update(cx, |dock, cx| act(dock, window, cx))));
 }
 
 /// Closes the documents, also those in windows of their own, from a menu. `but`: all except this one.
@@ -212,10 +224,7 @@ fn close_documents(dock: &WeakEntity<Dock>, but: Option<&SharedString>, window: 
 /// Shows the panel to the person, wherever it is.
 fn bring(panel: &Entity<DockPanel>, cx: &mut App) {
     let (dock, id) = (panel.read(cx).dock.clone(), panel.read(cx).id.clone());
-    let Some(dock) = dock.upgrade() else { return };
-    let host = dock.read(cx).host;
-    // A window that is gone has no dock either.
-    gpui::if_there(host.update(cx, |_, window, cx| dock.update(cx, |dock, cx| dock.show(&id, window, cx))));
+    in_host(&dock, cx, |dock, window, cx| dock.show(&id, window, cx));
 }
 
 fn label(to: Place) -> SharedString {
@@ -225,6 +234,11 @@ fn label(to: Place) -> SharedString {
         Place::PoppedOut => t("dock-pop-out"),
         Place::Closed => t("dock-close"),
     }
+}
+
+/// Whether the person works in this panel.
+fn has_keyboard(panel: &Entity<DockPanel>, window: &Window, cx: &App) -> bool {
+    panel.focus_handle(cx).contains_focused(window, cx)
 }
 
 /// A button that moves the panel `id`.
@@ -286,6 +300,8 @@ impl Dock {
             drafts: Drafts::default(),
             is_kept: false,
             flyout: None,
+            switcher: None,
+            _switches: switcher::hears(cx),
             host: window.window_handle(),
             uses: 0,
             grabbed: None,
@@ -340,26 +356,97 @@ impl Dock {
     /// Takes a saved arrangement as a whole. Its dock is built beside the one that is there and takes its place in one step; with a fault nothing
     /// has changed. Says what was left out.
     fn load(&mut self, saved: &Value, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<LeftOut> {
+        let (saved, out) = Self::read(saved, cx)?;
+        self.fill(saved, window, cx)?;
+        Ok(out)
+    }
+
+    /// Reads a saved arrangement and leaves out what the program doesn't have.
+    fn read(saved: &Value, cx: &App) -> gpui::Result<(Saved, LeftOut)> {
         let mut saved = rule::read(saved)?;
         let out = rule::keep(&mut saved, &|id| is_known(id, cx));
         if out != LeftOut::default() {
             log::warn!("not taken from the saved arrangement: {out}");
         }
+        Ok((saved, out))
+    }
+
+    fn fill(&mut self, saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<()> {
         let (area, splits, changes) = Self::area(&self.places, window, cx);
         area.update(cx, |area, cx| area.load(saved.dock, window, cx))?;
+        for mut out in std::mem::take(&mut self.out) {
+            self.close_window(&mut out, cx);
+        }
         (self.area, self.splits, self._changes) = (area, splits, changes);
         (self.outer, self.inner, self.drawn) = (Default::default(), Vec::new(), None);
+        (self.flyout, self.grabbed, self.carry) = (None, None, None);
         (self.closed, self.drafts) = (saved.closed, saved.drafts);
         for panel in self.docked(cx) {
             self.adopt(&panel, window, cx);
         }
         for away in saved.away {
-            let Some(panel) = DockPanel::open(away.id(), &Before::read(&away.panel), window, cx) else {
+            let Some(panel) = DockPanel::open_saved(&away.panel, window, cx) else {
                 continue;
             };
             self.put_at(panel, Some(away.place), away.anchor, window, cx);
         }
-        Ok(out)
+        Ok(())
+    }
+
+    /// Another arrangement in the window that is open: the panels as they were saved, or as `start` says, as with [`Dock::new`]. From now on
+    /// `start` is the first arrangement.
+    ///
+    /// A panel that is open stays as it is and only moves. One that the other arrangement doesn't have closes, after a question when something
+    /// in it is unsaved; with "no" nothing changes. A closed one that comes back looks as it was
+    /// saved there. What the person typed is never taken from `saved`, for that can be old.
+    pub fn rearrange(&mut self, start: Vec<Start>, saved: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = saved.and_then(|saved| match Self::read(saved, cx) {
+            Ok((saved, _)) => Some(saved),
+            Err(e) => {
+                log::warn!("the other arrangement of the panels is not used, but its first one: {e:#}");
+                None
+            }
+        });
+        let stay = match &saved {
+            Some(saved) => rule::open(saved),
+            None => start
+                .iter()
+                .flat_map(|part| part.panels.iter().map(|id| (*id).to_owned()))
+                .collect(),
+        };
+        let goes = self.panels(cx).filter(|p| !stay.contains(p.read(cx).id.as_ref())).collect();
+        self.close_all(goes, Agreed::default(), window, cx, move |dock, window, cx| {
+            dock.start = start;
+            let Some(saved) = saved else { return dock.arrange(window, cx) };
+            if let Err(e) = dock.replace(saved, window, cx) {
+                log::error!("the other arrangement of the panels can't be built, so its first one is shown: {e:#}");
+                dock.arrange(window, cx);
+            }
+        });
+    }
+
+    /// Puts the panels where `saved` has them. One that isn't there opened during the question, and stays.
+    fn replace(&mut self, saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<()> {
+        let open: Vec<_> = self.panels(cx).map(|panel| (self.anchor(&panel, cx), panel)).collect();
+        let (closed, mut drafts) = (self.closed.clone(), self.drafts.clone());
+        let panels = open.iter().map(|(_, panel)| panel.clone()).collect();
+        Live::while_open(panels, drafts.clone(), cx, |cx| self.fill(saved, window, cx))?;
+        let now: Vec<_> = self.panels(cx).collect();
+        for (was, panel) in open.iter().filter(|(_, panel)| !now.contains(panel)) {
+            self.adopt(panel, window, cx);
+            self.dock(panel, was, window, cx);
+        }
+        for panel in self.panels(cx) {
+            drafts.opened(&panel.read(cx).id);
+        }
+        self.drafts = drafts;
+        let open: Vec<_> = self.panels(cx).map(|panel| panel.read(cx).id.to_string()).collect();
+        let first = |id: &str| self.first_place(id).unwrap_or_default();
+        self.closed = rule::closed_now(closed, self.closed.clone(), &open, first);
+        self.keyboard_stays(window, cx);
+        cx.emit(Changed);
+        cx.notify();
+        Ok(())
     }
 
     /// Puts a panel that isn't open yet at a place outside the dock, or into it: with `None`, and when it can't have that place.
@@ -513,6 +600,7 @@ impl Dock {
             active: true,
             sizes: size.into_iter().collect(),
             width: size.filter(|_| matches!(part.area, Area::Left | Area::Right)),
+            height: size.filter(|_| part.area == Area::Bottom),
             ..Default::default()
         };
         Some((part.hidden.then_some(Away::Hidden), anchor))
@@ -553,22 +641,50 @@ impl Dock {
         });
     }
 
-    /// The panel in the dock that the person used last. None in a part that is folded away: it would stay unseen.
+    /// The panel in the dock that the person used last. None in a part that is folded away or behind a group that fills the dock: it would stay
+    /// unseen.
     fn last_used(&self, cx: &App) -> Option<Entity<DockPanel>> {
         let area = self.area.read(cx);
         let is_open = |panel: &Entity<DockPanel>| {
             let part = Area::of(panel.entity_id().into(), area).map(Area::placement);
-            part.is_some_and(|part| part == DockPlacement::Center || area.is_dock_open(part))
+            part.is_some_and(|part| part == DockPlacement::Center || area.is_dock_open(part)) && !is_covered(panel, area)
         };
         let used = self.docked(cx).into_iter().filter(|p| p.read(cx).used > 0 && is_open(p));
         used.max_by_key(|p| p.read(cx).used)
     }
 
-    /// Shows a panel of the dock in front of its tabs and gives it the keyboard.
-    fn select(&self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows a panel of the dock in front of its tabs and gives it the keyboard. What would cover it goes: a hidden tool that is shown, and the
+    /// large view of another group.
+    fn select(&mut self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
+        self.flyout = None;
         let id = PanelId::from(panel.entity_id());
-        self.area.update(cx, |area, cx| area.select_panel(id, window, cx));
+        self.area.update(cx, |area, cx| {
+            if is_covered(panel, area) {
+                area.set_zoomed_out(window, cx);
+            }
+            area.select_panel(id, window, cx);
+        });
         window.focus(&panel.focus_handle(cx), cx);
+    }
+
+    /// The panel in the dock that was used last gets the keyboard, because the one that had it is no longer seen. When none was used, nobody has
+    /// it: what the person types or closes then is no hidden panel.
+    fn keyboard_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_unseen = |out: &Out| out.place == Away::Hidden && has_keyboard(&out.panel, window, cx);
+        if self.out.iter().any(is_unseen) {
+            window.blur(cx);
+        }
+        if let Some(before) = self.last_used(cx) {
+            self.select(&before, window, cx);
+        }
+    }
+
+    /// A panel that hides with the keyboard gives it back.
+    fn keyboard_stays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = self.out.iter().filter(|out| out.place == Away::Hidden);
+        if hidden.into_iter().any(|out| has_keyboard(&out.panel, window, cx)) {
+            self.keyboard_back(window, cx);
+        }
     }
 
     fn docked(&self, cx: &App) -> Vec<Entity<DockPanel>> {
@@ -679,7 +795,7 @@ impl Dock {
     }
 
     /// Puts an open panel at another place. Nothing happens to one that isn't open, to a document that should hide, or when as many panels have a
-    /// window as may.
+    /// window as may. A group of tools hides as a whole and comes back as one.
     pub fn put(&mut self, id: &str, to: Place, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.place(id, cx);
         let Some(panel) = self.panel(id, cx).filter(|_| from != to) else {
@@ -691,21 +807,30 @@ impl Dock {
         if to == Place::Closed {
             return self.close(&[id.to_owned().into()], window, cx);
         }
-        let Some((panel, anchor)) = self.take(id, window, cx) else { return };
-        match to {
-            Place::Docked => self.dock(&panel, &anchor, window, cx),
-            Place::Hidden => self.put_out(panel, Away::Hidden, anchor, window, cx),
-            Place::PoppedOut => {
-                let place = Away::PoppedOut {
-                    bounds: None,
-                    display: None,
-                };
-                self.put_out(panel, place, anchor, window, cx);
+        let along: Vec<_> = self.goes_along(id, to, cx).iter().filter_map(|id| self.panel(id, cx)).collect();
+        let had_keyboard = along.iter().any(|p| has_keyboard(p, window, cx));
+        // Where all of them were, before the first one goes: later the others would no longer be its tabs.
+        let mut along: Vec<_> = along.iter().map(|p| (self.anchor(p, cx), p.read(cx).id.clone())).collect();
+        along.sort_by_key(|(was, _)| was.index);
+        for (was, id) in along {
+            let Some((panel, _)) = self.take(&id, window, cx) else { continue };
+            match to {
+                Place::Docked => self.dock(&panel, &was, window, cx),
+                Place::Hidden => self.put_out(panel, Away::Hidden, was, window, cx),
+                Place::PoppedOut => {
+                    let place = Away::PoppedOut {
+                        bounds: None,
+                        display: None,
+                    };
+                    self.put_out(panel, place, was, window, cx);
+                }
+                Place::Closed => {}
             }
-            Place::Closed => {}
         }
-        if to == Place::Docked {
-            self.focus(id, window, cx);
+        match to {
+            Place::Docked => self.select(&panel, window, cx),
+            Place::Hidden if had_keyboard => self.keyboard_back(window, cx),
+            Place::Hidden | Place::PoppedOut | Place::Closed => {}
         }
         cx.emit(Changed);
         cx.notify();
@@ -721,7 +846,7 @@ impl Dock {
     /// Closes the panel that the person works in, for a command of the program, also from the window of such a panel. False: the keyboard is in
     /// none of this window's panels.
     pub fn close_current(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let current = self.panels(cx).find(|p| p.focus_handle(cx).contains_focused(window, cx));
+        let current = self.panels(cx).find(|p| has_keyboard(p, window, cx));
         let id = current.map(|p| p.read(cx).id.clone());
         if let Some(id) = &id {
             go(&cx.weak_entity(), id, Place::Closed, window, cx);
@@ -733,7 +858,7 @@ impl Dock {
     /// used before gets it: the one of the main window, for the use of a panel in a window of its own isn't counted. Only
     /// [`close_all`](Self::close_all) calls this: it has asked about what would be lost. What was typed and is still there is kept in any case.
     fn let_go(&mut self, panels: &[Entity<DockPanel>], window: &mut Window, cx: &mut Context<Self>) {
-        let had_keyboard = panels.iter().any(|p| p.focus_handle(cx).contains_focused(window, cx));
+        let had_keyboard = panels.iter().any(|p| has_keyboard(p, window, cx));
         for panel in panels {
             let one = panel.read(cx);
             let (id, typed, state) = (one.id.clone(), one.typed(cx), one.state(cx));
@@ -746,8 +871,8 @@ impl Dock {
             self.closed.push(Closed { id, away, anchor, state });
         }
         // After GPUI Kit, which has given the keyboard to a neighbour.
-        if let Some(before) = self.last_used(cx).filter(|_| had_keyboard) {
-            self.select(&before, window, cx);
+        if had_keyboard {
+            self.keyboard_back(window, cx);
         }
         match rule::forget_oldest(&mut self.closed) {
             0 => {}
@@ -766,15 +891,23 @@ impl Dock {
             return Some((out.panel, out.anchor));
         }
         let panel = self.panel(id, cx)?;
+        let anchor = self.anchor(&panel, cx);
+        self.area.update(cx, |area, cx| area.remove_panel(panel.clone(), window, cx));
+        Some((panel, anchor))
+    }
+
+    /// Where an open panel stands in the dock, or stood there last.
+    fn anchor(&self, panel: &Entity<DockPanel>, cx: &App) -> Anchor {
+        if let Some(out) = self.out.iter().find(|out| out.panel == *panel) {
+            return out.anchor.clone();
+        }
         let names: Vec<_> = self
             .docked(cx)
             .iter()
             .map(|p| (PanelId::from(p.entity_id()), p.read(cx).id.to_string()))
             .collect();
         let name = |wanted: PanelId| names.iter().find(|(id, _)| *id == wanted).map(|(_, name)| name.clone());
-        let anchor = tree::anchor(panel.entity_id().into(), self.area.read(cx), &self.arranged(cx), name);
-        self.area.update(cx, |area, cx| area.remove_panel(panel.clone(), window, cx));
-        Some((panel, anchor))
+        tree::anchor(panel.entity_id().into(), self.area.read(cx), &self.arranged(cx), name)
     }
 
     fn close_window(&self, out: &mut Out, cx: &mut Context<Self>) {
@@ -861,113 +994,43 @@ impl Dock {
             }
         });
     }
+}
 
-    /// The title of a hidden panel that is shown for a moment.
-    fn title(&self, panel: &Entity<DockPanel>, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let panel = panel.read(cx);
-        let (dock, id) = (cx.entity().downgrade(), panel.id.clone());
-        let to = |to, icon, off| away_button(&dock, &id, to, icon, off).small();
-        skin::title_row(&id, panel.name(cx), Vec::new(), cx)
-            .child(to(Place::PoppedOut, IconName::ExternalLink, self.is_full()))
-            .child(to(Place::Docked, IconName::PanelLeft, false))
-    }
-
-    fn flyout(&self, out: &Out, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = Theme::get(cx);
-        let width = out.anchor.width.filter(|w| w.is_finite());
-        let sizes = out.panel.read(cx).kind.sizes;
-        let width = width.or(sizes.wanted_at(Area::Right)).unwrap_or(FLYOUT);
-        let away = |dock: &mut Self, cx: &mut Context<Self>| {
-            dock.flyout = None;
-            cx.notify();
-        };
-        div()
-            .id("flyout")
-            .debug_selector(|| "flyout".into())
-            .absolute()
-            .right_0()
-            .top_0()
-            .bottom_0()
-            .w(px(width.max(LEAST).max(sizes.least.0)))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .occlude()
-            .bg(theme.colors.surface_1)
-            .border_l_1()
-            .border_color(theme.colors.border_strong)
-            .when(theme.look.contrast == Contrast::Standard, |d| d.shadow_lg())
-            .on_mouse_down_out(cx.listener(move |dock, event: &MouseDownEvent, _, cx| {
-                let (at, area) = (event.position, dock.area.read(cx).bounds());
-                // A click on its icon hides it by itself.
-                if at.x < area.right() || at.y < area.top() || at.y > area.bottom() {
-                    away(dock, cx);
-                }
-            }))
-            .on_key_down(cx.listener(move |dock, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    away(dock, cx);
-                }
-            }))
-            .child(self.title(&out.panel, cx))
-            .child(div().flex_1().min_h(px(0.0)).child(out.panel.clone()))
-    }
-
-    /// The icons of the hidden panels.
-    fn side(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let theme = Theme::get(cx);
-        let hidden = self.out.iter().filter(|o| o.place == Away::Hidden).map(|out| {
-            let panel = out.panel.read(cx);
-            let id = panel.id.clone();
-            IconButton::new(SharedString::from(format!("hidden-{id}")), panel.icon(), panel.name(cx))
-                .chosen(self.flyout.as_ref() == Some(&id))
-                .on_click(cx.listener(move |dock, _, window, cx| {
-                    if dock.flyout.take_if(|f| *f == id).is_none() {
-                        dock.show(&id, window, cx);
-                    }
-                    cx.notify();
-                }))
-        });
-        let hidden: Vec<_> = hidden.collect();
-        (!hidden.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .items_center()
-                .gap(theme.space.s1)
-                .py(theme.space.s1)
-                .w(px(34.0))
-                .h_full()
-                .bg(theme.colors.surface_1)
-                .border_l_1()
-                .border_color(theme.colors.hairline)
-                .children(hidden)
-        })
-    }
+/// Whether another group fills the dock.
+fn is_covered(panel: &Entity<DockPanel>, area: &DockArea) -> bool {
+    let fills = area.zoomed_group();
+    fills.is_some() && fills != tree::smallest(area, &[panel.entity_id().into()])
 }
 
 impl Render for Dock {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let flyout = self.flyout.as_ref().and_then(|id| self.out(id, cx)).map(|out| self.flyout(out, cx));
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let area = div()
+            .relative()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .overflow_hidden()
+            .child(self.area.clone())
+            .child(self.sees_its_size(cx))
+            .children(self.shown_hidden(cx))
+            // Its places count from the corner of the panels, and not from the icons beside them.
+            .children(self.carrying(cx));
+        let middle = div()
+            .flex()
+            .flex_1()
+            .min_h(px(0.0))
+            .children(self.icons(Edge::Left, cx))
+            .child(area)
+            .children(self.icons(Edge::Right, cx));
         div()
             .relative()
             .flex()
+            .flex_col()
             .size_full()
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .overflow_hidden()
-                    .child(self.area.clone())
-                    .child(self.sees_its_size(cx))
-                    .children(flyout),
-            )
-            .children(self.side(cx))
+            .child(middle)
+            .children(self.icons(Edge::Bottom, cx))
             .children(self.dragging(cx))
-            .children(self.carrying(cx))
+            .children(self.switching(window, cx))
             // The guides come and go with the key, also while the pointer stands still.
             .on_modifiers_changed(cx.listener(|dock, event: &ModifiersChangedEvent, _, cx| {
                 if let Some(carry) = &mut dock.carry {
