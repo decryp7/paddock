@@ -1,6 +1,6 @@
 use super::super::known::{self, Evidence, Lookups};
 use super::super::train_split::{Landing, RowSet};
-use super::super::{PrePushArgs, command_in, node_env_problem};
+use super::super::{PrePushArgs, command_in, node_env_problem, of_what_is_sent};
 use crate::git::git_text;
 use paddock_cli::Exit;
 use std::path::{Path, PathBuf};
@@ -1190,6 +1190,38 @@ fn with_another_tool(r: &Path, stdin: Option<&str>, set: Option<RowSet>, warns: 
     let rep = command_in(&a, r, stdin.unwrap_or_default(), &look, off, Some(&gates)).unwrap();
     let ran = gates.ran.lock().unwrap().clone();
     (ran, rep)
+}
+
+/// Roadmap 2165: a commit was made while the check ran. Over HTTP git sent it, and its check had seen the one before.
+#[test]
+fn a_branch_that_moved_while_it_was_checked_is_not_sent() {
+    let (_d, r, old, head) = repo_with_a_crate();
+    let zero = "0".repeat(40);
+    let git = |args: &[&str]| git_text(&r, args).unwrap();
+    git(&["update-ref", "refs/heads/x", &head]);
+    let push = |lines: &str, meanwhile: &[&str]| {
+        let checked = || {
+            if !meanwhile.is_empty() {
+                git(meanwhile);
+            }
+            Ok(paddock_cli::Report::new(serde_json::json!({}), "Safe to push."))
+        };
+        of_what_is_sent(&r, lines, checked).unwrap()
+    };
+    let branch = format!("refs/heads/x {head} refs/heads/x {zero}\n");
+    let by_commit = format!("{head} {head} refs/heads/y {zero}\n");
+    let deleted = format!("(delete) {zero} refs/heads/z {old}\n");
+    assert_eq!(push(&(branch.clone() + &by_commit + &deleted), &[]).exit, Exit::Ok);
+    let moved = push(&(by_commit + &branch), &["update-ref", "refs/heads/x", &old]);
+    assert_eq!(moved.exit, Exit::Findings);
+    assert!(
+        moved.text.contains(&format!("is at {old} now")) && moved.text.contains("push again"),
+        "{}",
+        moved.text
+    );
+    git(&["update-ref", "refs/heads/x", &head]);
+    let gone = push(&branch, &["update-ref", "--no-deref", "refs/heads/x", &zero]);
+    assert!(gone.exit == Exit::Findings && gone.text.contains("is gone now"), "{}", gone.text);
 }
 
 /// Roadmap 1910: when main's tool is another build, a branch's push and a run by hand ask it, and what it says stops nothing: the push ends
