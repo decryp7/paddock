@@ -4,6 +4,15 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Slow tests, grace periods and endings: a warning becomes an error (roadmap 2156)
+
+- A test that reads the whole graph or tree and doesn't carry the prefix of its class fails.
+- C30 judges only an assertion over a browser's grace period, and a guard under 10 s or from 60 s is an error there. Its warnings about clocks and sleeps are gone,
+  with the list `conformance/c30-allow.json` and the JavaScript reader of such lists (decision 2155). C201 blocks clock reads in the folders it names.
+- An ending of a connection counts only when its rig saw the state it judges; a state that was missed or not seen is the rig's failure. dyno-agent's `client-keeps-writing` is
+  the one new exception, until gRPC replaces it.
+- The scenario `stall` can no longer hang: its clock moves on until the sender has ended, for 30 s at most.
+
 ### A test run deletes only what the test made itself (roadmap 2158)
 
 - The tool's guard allowed a test run everything below the temp folder, and the temp folder is everybody's. Now the entry of the temp folder in which something lies must have come into being
