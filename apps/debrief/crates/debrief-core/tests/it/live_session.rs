@@ -1039,45 +1039,6 @@ fn a_log_hours_ahead_or_behind_hides_no_end_in_another() {
     }
 }
 
-/// 2102: however many logs were written to, the store is asked once; and once more for all programs that fell silent.
-#[test]
-fn the_ends_in_many_logs_are_one_question() {
-    let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\ncooldown = \"1s\"\n";
-    let dir = Dir::new("many-logs");
-    let paths: Vec<PathBuf> = (0..8).map(|i| dir.0.join(format!("service{i}.log"))).collect();
-    let who = |i: usize| format!("WEB{i:02}");
-    for (i, path) in paths.iter().enumerate() {
-        std::fs::write(path, tick(0, &who(i))).unwrap();
-    }
-    let mut ws = Workspace::new(Profile::from_toml(toml).unwrap()).unwrap();
-    ws.open(std::slice::from_ref(&dir.0)).unwrap();
-    let store = WorkspaceStore::new(ws);
-    let mut session = Live::default();
-    session.start(&store).unwrap();
-    let mut round = |second: u32, text: &dyn Fn(usize) -> String| {
-        for (i, path) in paths.iter().enumerate() {
-            append(path, &text(i));
-        }
-        session.now = i64::from(second) * 1_000;
-        let counted = Delegating::new(&store);
-        let appended = store.append_tail(&paths).unwrap();
-        let report = session.after_refresh(&counted, &appended, &options());
-        let mut ends = ENDS.iter().flat_map(|k| of_kind(&report, k)).collect::<Vec<_>>();
-        ends.sort();
-        (ends, counted.last_words_asked.into_inner())
-    };
-    let all: Vec<String> = (0..8).map(who).collect();
-    let fatal = |i: usize| line(10, "FTL", &who(i), "Host terminated unexpectedly");
-    assert_eq!(round(10, &fatal), (all.clone(), 1));
-    assert_eq!(round(20, &|i| error_of(20, &who(i))), (vec![], 1));
-    // Another program goes on in each log, so the first ones fall silent there, all in the same round.
-    let later = (5..20).map(|i| i * 5);
-    let rounds: Vec<_> = later.map(|s| round(s, &|i| tick(s, &format!("DB{i:02}")))).collect();
-    let (silent, others): (Vec<_>, Vec<_>) = rounds.into_iter().partition(|(ends, _)| !ends.is_empty());
-    assert_eq!(silent, [(all, 2)]);
-    assert!(others.iter().all(|(_, asked)| *asked == 1), "{others:?}");
-}
-
 /// 2365: the clocks say nothing of a silence. WEB01 falls silent while the other log goes on; WEB03 writes into both
 /// logs, and then only into the other one, so it isn't silent.
 #[test]

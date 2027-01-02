@@ -10,9 +10,8 @@ use super::Workspace;
 use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
-    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, LastWordsRequest, MomentRequest, MomentSummary,
-    ParsePreview, ParsePreviewRequest, QueryRequest, RecordView, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
-    WorkspaceSummary,
+    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
+    ParsePreviewRequest, QueryRequest, RecordView, RequestsRequest, SourceContext, TraceRequest, WorkspaceState, WorkspaceSummary,
 };
 use crate::batch::{EventBatch, EventId, SourceId, TsState};
 use crate::exceptions::ExceptionGroup;
@@ -309,23 +308,10 @@ impl Analysis for WorkspaceStore {
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
         self.listed(&req.query, |ws| ws.anomalies(req))
     }
-    fn last_words(&self, req: &LastWordsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
-        req.check().map_err(StoreError::Invalid)?;
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
         self.run(|| {
-            let (mut all, mut cuts) = (Vec::new(), Vec::new());
-            for log in req.logs.iter().filter(|log| !log.sources.is_empty()) {
-                let query = crate::query::Query {
-                    time: crate::query::Times::During(log.span),
-                    sources: log.sources.clone(),
-                    groups: log.instances.clone(),
-                    ..Default::default()
-                };
-                let (found, cut) = self.read().last_words(&query).map_err(invalid)?.into_parts();
-                all.extend(found);
-                cuts.extend(cut);
-                cuts.extend(self.unread(&query, "events")?);
-            }
-            Ok(cuts.into_iter().fold(Bounded::with(all, None), |all, cut| all.and(Some(cut))))
+            let found = self.read().last_words(req).map_err(invalid)?;
+            Ok(found.and(self.unread(&req.query, "events")?))
         })
     }
     fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>> {

@@ -291,7 +291,7 @@ fn marks_of(anomalies: &Bounded<Vec<Anomaly>>) -> Bounded<Vec<HomeAnomaly>> {
         })
         .collect();
     out.sort_by_key(|a| times(a.span));
-    let (shown, all, of) = (out.len() as u64, anomalies.len() as u64, FieldPath::lit("anomalies"));
+    let (shown, all, of) = (out.len() as u64, anomalies.len() as u64, FieldPath::root());
     let marks = Bounded::with(out, Cut::counted_top(&HOME_ANOMALIES, of, shown, all, highest("score"), 0));
     cuts.iter().fold(marks, |marks, cut| marks.and(Some(cut.clone())))
 }

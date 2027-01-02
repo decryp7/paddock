@@ -937,7 +937,7 @@ mod tests {
             json!({ "request": { "base": s1["id"], "target": s3["id"], "path": [], "limit": 10 } }),
         )
         .unwrap();
-        assert!(tree["result"][0]["hasChildren"].as_bool().unwrap());
+        assert!(tree[0]["hasChildren"].as_bool().unwrap());
         let wrong = ipc(
             &a,
             "dumps_umdh_diff",

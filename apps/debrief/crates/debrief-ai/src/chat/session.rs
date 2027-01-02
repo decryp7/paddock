@@ -343,7 +343,7 @@ impl ChatSession {
                 };
                 em.emit(ChatEvent::ToolFinished {
                     name: "find_related_logs".into(),
-                    summary: format!("{} events linked", o.result.links.parts().0.len()),
+                    summary: format!("{} events linked", o.result.links.len()),
                     error: false,
                     evidence: evidence.clone(),
                 });

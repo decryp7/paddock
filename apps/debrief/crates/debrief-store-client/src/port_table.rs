@@ -21,16 +21,15 @@
 
 /// The worker protocol's version. Bump it when an operation is removed, reordered or its DTO changes shape; the
 /// app and its worker ship together, and the client refuses a worker that reports another version.
-pub const WIRE_VERSION: u32 = 6;
+pub const WIRE_VERSION: u32 = 5;
 
 /// The names the table's types resolve through (the callbacks expand in other modules and crates).
 pub mod ty {
     pub use debrief_core::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan, WaterfallRow};
     pub use debrief_core::api::{
         ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
-        ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, LastWordsRequest, MomentRequest,
-        MomentSummary, ParsePreview, ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, TraceSummary,
-        WorkspaceState,
+        ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
+        ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, TraceSummary, WorkspaceState,
     };
     pub use debrief_core::batch::{EventId, SourceId};
     pub use debrief_core::catalogue::{CatalogueReply, CatalogueRequest, CatalogueStatus, CatalogueStatusRequest};
@@ -117,7 +116,7 @@ macro_rules! store_port_table {
                     analysis Patterns: fn patterns(req: &QueryRequest) -> AnalysisRun<Bounded<Vec<Pattern>>>;
                     analysis ExceptionGroups: fn exception_groups(req: &QueryRequest) -> AnalysisRun<Bounded<Vec<ExceptionGroup>>>;
                     analysis Anomalies: fn anomalies(req: &QueryRequest) -> AnalysisRun<Bounded<Vec<Anomaly>>>;
-                    analysis LastWords: fn last_words(req: &LastWordsRequest) -> AnalysisRun<Bounded<Vec<LastWords>>>;
+                    analysis LastWords: fn last_words(req: &QueryRequest) -> AnalysisRun<Bounded<Vec<LastWords>>>;
                     analysis Compare: fn compare(req: &CompareRequest) -> Bounded<Comparison>;
                     analysis Correlate: fn correlate(req: &CorrelateRequest) -> AnalysisRun<Bounded<Vec<EventId>>>;
                     analysis Traces: fn traces(req: &TraceRequest) -> AnalysisRun<TracesReply>;

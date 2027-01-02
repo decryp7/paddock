@@ -9,8 +9,8 @@ use crate::{engine, event_id, lock, DuckStore, Inner};
 use debrief_core::analysis::moment::{findings, moment_queries, trace_summaries, MetricCollector, MomentBuilder, OverviewInputs};
 use debrief_core::analysis::{self, Anomaly, AnomalyConfig, CompareConfig, Comparison, FieldStats, LastWords, RequestSpan};
 use debrief_core::api::{
-    AnalysisCoverage, ChartData, ChartRequest, CompareRequest, CorrelateRequest, FieldStatsRequest, Finding, LastWordsRequest,
-    LifecycleEvent, LogLook, MomentRequest, MomentSummary, QueryRequest, RequestsRequest, TraceRequest,
+    AnalysisCoverage, ChartData, ChartRequest, CompareRequest, CorrelateRequest, FieldStatsRequest, Finding, LifecycleEvent, MomentRequest,
+    MomentSummary, QueryRequest, RequestsRequest, TraceRequest,
 };
 use debrief_core::batch::{EventBatch, EventId, EventSchema, BATCH_ROWS};
 use debrief_core::chart::{chart_defs, chart_value, parse_y, Agg, Buckets, SeriesBuilder};
@@ -20,7 +20,7 @@ use debrief_core::patterns::{self, MinerConfig, Pattern, PatternMiner};
 use debrief_core::ports::{page::DataVersion, Analysis, AnalysisRun, Bounded, Cut, Filter, StoreError, StoreResult, TracesReply};
 use debrief_core::profile::compile_conditions;
 use debrief_core::ql::{Expr, QueryControl};
-use debrief_core::query::{CompiledQuery, Times, MAX_QUERY_SOURCES};
+use debrief_core::query::CompiledQuery;
 use debrief_core::row::{to_record, ArrowRow, BatchSlots, FieldKeys, OwnedRow, RowRef};
 use debrief_core::time_span::TimeSpan;
 use duckdb::arrow::array::{RecordBatch, StructArray};
@@ -876,32 +876,9 @@ impl Inner {
     }
 
     /// Not kept: live tail asks for another span each time.
-    fn last_words(&self, req: &LastWordsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
-        req.check().map_err(StoreError::Invalid)?;
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
         let version = self.version_now()?;
-        let logs: Vec<&LogLook> = req.logs.iter().filter(|log| !log.sources.is_empty()).collect();
-        let times = || logs.iter().map(|log| log.span);
-        let (Some(from), Some(last)) = (times().map(TimeSpan::from).min(), times().map(TimeSpan::last).max()) else {
-            return Ok(AnalysisRun::not_kept(Bounded::with(Vec::new(), None), version));
-        };
-        // The logs are told apart in `in_logs`. This only keeps the store from reading what none of them holds.
-        let mut sources: Vec<u32> = logs.iter().flat_map(|log| &log.sources).copied().collect();
-        if sources.len() > MAX_QUERY_SOURCES {
-            sources.clear();
-        }
-        let query = Filter {
-            time: Times::During(TimeSpan::holding(from, last)),
-            sources,
-            ..Filter::default()
-        };
-        let ends = self.instances_sql(&query, |inputs| {
-            inputs.in_logs(&logs)?;
-            analysis::anomaly::last_words(inputs)
-        })?;
-        let ends = ends.map(|mut ends| {
-            ends.iter_mut().for_each(crate::anomalies::without_log);
-            ends
-        });
+        let ends = self.instances_sql(&req.query, |inputs| analysis::anomaly::last_words(inputs))?;
         Ok(AnalysisRun::not_kept(ends, version))
     }
 
@@ -1461,7 +1438,7 @@ impl Analysis for DuckStore {
     fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
         self.inner.anomalies(req)
     }
-    fn last_words(&self, req: &LastWordsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
         self.inner.last_words(req)
     }
     fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>> {

@@ -96,7 +96,7 @@ fn a_panicking_annotator_is_contained_and_the_others_still_run_over_the_store() 
     let _ = std::panic::take_hook();
     std::panic::set_hook(prev);
 
-    let all = registry.annotations(&AnnotationsRequest::default()).into_parts().0;
+    let all = registry.annotations(&AnnotationsRequest::default());
     assert_eq!(all.len(), 1, "only the healthy annotator produced annotations");
     assert_eq!(all[0].label, "3 events, 1 instances");
     let plugins = registry.plugins();

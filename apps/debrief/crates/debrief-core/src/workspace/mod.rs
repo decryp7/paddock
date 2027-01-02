@@ -6,6 +6,7 @@ mod cache_key;
 mod catalogue;
 mod chart;
 mod context;
+mod dashboard;
 mod export;
 mod facet;
 mod insights;

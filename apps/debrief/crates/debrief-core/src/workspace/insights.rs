@@ -131,9 +131,9 @@ impl Workspace {
     }
 
     /// The last words of the instances among the records matching the query (see [`analysis::LastWords`]).
-    pub fn last_words(&self, query: &Query) -> Result<Bounded<Vec<analysis::LastWords>>> {
-        let records = self.matched(query)?;
-        let keyed = self.keyed(&records, query);
+    pub fn last_words(&self, req: &QueryRequest) -> Result<Bounded<Vec<analysis::LastWords>>> {
+        let records = self.matched(&req.query)?;
+        let keyed = self.keyed(&records, &req.query);
         Ok(analysis::last_words_of(
             keyed.iter().map(|(r, k)| (*r, k.as_str())),
             &AnomalyConfig::default(),
@@ -391,18 +391,11 @@ mod tests {
             ..Query::default()
         };
         let all = QueryRequest { query: Query::default() };
-        let whole = crate::api::LastWordsRequest {
-            logs: vec![crate::api::LogLook {
-                span: TimeSpan::holding(first, first + 9_999),
-                sources: vec![0],
-                instances: vec![],
-            }],
-        };
         let ten = ["events: 3 of Exact { n: 10 }"];
         assert_eq!(said(&store.patterns(&all).unwrap().result), ten, "patterns");
         assert_eq!(said(&store.exception_groups(&all).unwrap().result), ten, "exceptions");
         assert_eq!(said(&store.anomalies(&all).unwrap().result), ten, "anomalies");
-        assert_eq!(said(&store.last_words(&whole).unwrap().result), ten, "last words");
+        assert_eq!(said(&store.last_words(&all).unwrap().result), ten, "last words");
         assert_eq!(said(&store.overview(&all).unwrap()), ten, "overview");
         let traces = TraceRequest {
             query: Query::default(),

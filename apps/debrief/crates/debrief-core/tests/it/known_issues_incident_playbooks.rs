@@ -335,19 +335,6 @@ fn a_filter_step_reports_a_bad_query_and_counts_the_rows_of_a_table() {
     assert!(table.count.unwrap() >= 1 && table.sample_ids.is_empty(), "{table:?}");
 }
 
-/// A table that is shown in part says so.
-#[test]
-fn a_query_step_says_how_many_of_its_rows_are_shown() {
-    let s = store();
-    let rows = |n: usize| {
-        let ql = format!("| stats count() as n by @message | sort n desc | head {n}");
-        let r = run_step(s, &step("q", Action::Query { ql })).unwrap();
-        (r.rows.len(), r.summary)
-    };
-    assert_eq!(rows(20), (20, "The query returned 20 rows.".into()));
-    assert_eq!(rows(21), (20, "The query returned 21 rows. The first 20 are shown.".into()));
-}
-
 fn problem(name: &str, kind: debrief_core::ingest::ProblemKind, count: u64, detail: Option<&str>) -> debrief_core::ports::DiagnosticRow {
     debrief_core::ports::DiagnosticRow {
         source: None,

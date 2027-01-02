@@ -1,22 +1,22 @@
-//! What "find related logs" needs from a store, and its adapter over the store's ports ([`QuerySource`]).
+//! What "find related logs" needs from a store, and its two adapters: the store ports of ADR 0014 ([`QuerySource`],
+//! the database engine) and the in-memory [`LogStore`] ([`LogStoreSource`]) the app uses until it switches over.
 
 use super::rank::LANE_FIELDS;
 use super::RelatedEvent;
-use crate::api::SourceInfo;
-use crate::limits::FieldPath;
-use crate::ports::{Bounded, EventView, Filter, Query, ReadQuery, StoreResult};
-use paddock_limits::{CutRow, First};
+use crate::api::{PageRequest, SourceInfo};
+use crate::ports::{EventView, Filter, Query, ReadQuery, StoreError, StoreResult};
+use crate::store::LogStore;
 use serde_json::{Map, Value};
 
 /// Longest message and exception kept per event, and most characters of a field value.
 const MAX_MESSAGE: usize = 1_000;
 const MAX_FIELD: usize = 200;
 
-/// The port of "find related logs". Contract: `events` returns the first events matching `filter` in time
-/// order, as many as the row `of` allows, owned (nothing borrows from the store); errors are typed, never panics.
+/// The port of "find related logs". Contract: `events` returns at most `limit` events matching `filter` in time
+/// order, owned (nothing borrows from the store); errors are typed, never panics.
 pub trait RelatedSource {
     fn sources(&self) -> StoreResult<Vec<SourceInfo>>;
-    fn events(&self, filter: &Filter, of: &CutRow<First>) -> StoreResult<Bounded<Vec<RelatedEvent>>>;
+    fn events(&self, filter: &Filter, limit: usize) -> StoreResult<Vec<RelatedEvent>>;
 }
 
 fn cut(s: &str, n: usize) -> String {
@@ -63,13 +63,47 @@ impl RelatedSource for QuerySource<'_> {
         Ok(self.0.summary()?.sources)
     }
 
-    fn events(&self, filter: &Filter, of: &CutRow<First>) -> StoreResult<Bounded<Vec<RelatedEvent>>> {
-        // One more than is used says whether there are more; nobody has to count them.
-        let reply = self
+    fn events(&self, filter: &Filter, limit: usize) -> StoreResult<Vec<RelatedEvent>> {
+        let reply = self.0.read(&ReadQuery::first(filter.clone(), limit).rows_only())?;
+        Ok(reply.rows.into_iter().take(limit).map(RelatedEvent::from).collect())
+    }
+}
+
+/// [`RelatedSource`] over the in-memory [`LogStore`].
+pub struct LogStoreSource<'a>(pub &'a dyn LogStore);
+
+impl RelatedSource for LogStoreSource<'_> {
+    fn sources(&self) -> StoreResult<Vec<SourceInfo>> {
+        Ok(self.0.sources())
+    }
+
+    fn events(&self, filter: &Filter, limit: usize) -> StoreResult<Vec<RelatedEvent>> {
+        let page = self
             .0
-            .read(&ReadQuery::first(filter.clone(), of.limit() as usize + 1).rows_only())?;
-        let found = reply.rows.into_iter().map(RelatedEvent::from);
-        Ok(Bounded::first(found, of, FieldPath::lit("events")))
+            .page(&PageRequest {
+                query: filter.clone(),
+                offset: 0,
+                limit: limit.clamp(1, crate::ports::MAX_PAGE_ROWS),
+                descending: false,
+                anchor: None,
+            })
+            .map_err(|e| StoreError::Invalid(format!("{e:#}")))?;
+        Ok(page
+            .rows
+            .into_iter()
+            .take(limit)
+            .map(|r| RelatedEvent {
+                id: u64::from(r.id),
+                ts: r.ts,
+                level: r.level,
+                message: cut(&r.message, MAX_MESSAGE),
+                exception: r.exception.map(|x| cut(&x, MAX_MESSAGE)),
+                source: r.source,
+                source_name: r.source_name.to_string(),
+                group: r.group,
+                fields: lane_fields(&r.fields),
+            })
+            .collect())
     }
 }
 
