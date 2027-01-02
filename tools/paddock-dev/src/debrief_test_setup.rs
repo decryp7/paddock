@@ -469,9 +469,9 @@ impl Steps for Real {
 
     fn newest_input(&self, root: &Path) -> Result<Option<std::time::SystemTime>, String> {
         // One git call lists every tracked or new file (ER-20); the files are then only stat-ed.
-        let mut args = vec!["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"];
+        let mut args = vec!["--cached", "--others", "--exclude-standard", "--"];
         args.extend(INPUTS);
-        let files = crate::worktree::git::git_at(root).paths(&args).map_err(|e| e.to_string())?;
+        let files = crate::worktree::git::git_at(root).listed(&args).map_err(|e| e.to_string())?;
         newest_of(root, files)
     }
 

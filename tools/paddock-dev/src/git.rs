@@ -798,18 +798,18 @@ impl<'a> Git<'a> {
         })
     }
 
+    /// The files that `git ls-files` names with the options `which`. A folder that git can't look into is an error: git leaves its files out with
+    /// a warning and ends well. So every list with `--others` is asked here (the audit `only_listed_asks_for_new_files`).
+    pub fn listed(&self, which: &[&str]) -> Result<Vec<String>, GitError> {
+        let args = [&["ls-files", "-z"], which].concat();
+        let out = self.exec(&args)?;
+        self.wordless(&args, &out)?;
+        paths_in(&args, &self.printed(&args, &out)?)
+    }
+
     /// The NUL-separated paths `args` print. A path that is not UTF-8 is an error: decoded lossily, two such paths would become one.
     pub fn paths(&self, args: &[&str]) -> Result<Vec<String>, GitError> {
-        self.bytes(args)?
-            .split(|b| *b == 0)
-            .filter(|p| !p.is_empty())
-            .map(|p| {
-                String::from_utf8(p.to_vec()).map_err(|_| GitError {
-                    args: args.join(" "),
-                    stderr: format!("printed the path {:?}, which is not UTF-8", String::from_utf8_lossy(p)),
-                })
-            })
-            .collect()
+        paths_in(args, &self.bytes(args)?)
     }
 
     /// The files git's rename detection (`-M`) says were renamed or deleted between `revs` (a merge base, or a base and a tip; with
@@ -1022,6 +1022,19 @@ fn trusted(root: &Path) -> String {
     paddock_env::winpath::real_for_tools(root).unwrap_or_else(|_| root.display().to_string())
 }
 
+/// The NUL-separated paths that the command `args` printed.
+fn paths_in(args: &[&str], printed: &[u8]) -> Result<Vec<String>, GitError> {
+    let named = printed.split(|b| *b == 0).filter(|p| !p.is_empty());
+    named
+        .map(|p| {
+            String::from_utf8(p.to_vec()).map_err(|_| GitError {
+                args: args.join(" "),
+                stderr: format!("printed the path {:?}, which is not UTF-8", String::from_utf8_lossy(p)),
+            })
+        })
+        .collect()
+}
+
 /// The entries of a `git status --porcelain -z --branch` behind its first one. An old name of a moved file is an entry of its own.
 fn uncommitted_in(answer: &str) -> Result<Vec<String>, String> {
     let mut lines = answer.split_terminator('\0');
@@ -1154,6 +1167,67 @@ pub fn short(rev: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Git warns of a folder that it can't look into, leaves its files out and ends well.
+    #[cfg(unix)]
+    #[test]
+    fn a_list_of_new_files_that_lacks_a_folder_is_none() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let git = Git::new(d.path());
+        git.text(&["init", "-q"]).unwrap();
+        std::fs::create_dir(d.path().join("shut")).unwrap();
+        for f in ["a", "shut/b"] {
+            std::fs::write(d.path().join(f), "").unwrap();
+        }
+        let which = ["--others", "--exclude-standard"];
+        assert_eq!(git.listed(&which).unwrap(), ["a", "shut/b"]);
+        for args in [
+            &["add", "a"][..],
+            &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "a"],
+        ] {
+            git.text(args).unwrap();
+        }
+        let state = || format!("{:?}", crate::subject::working_tree(d.path()));
+        assert!(!state().contains("unknown"));
+        let rights = paddock_testkit::shut_folder(&d.path().join("shut"), 0o000);
+        let (listed, state) = (git.listed(&which), state());
+        drop(rights);
+        assert!(listed.unwrap_err().to_string().contains("shut"));
+        assert!(state.contains("unknown"), "{state}");
+    }
+
+    /// [`Git::listed`] is the one way to ask for new files: another one hears no warning.
+    #[test]
+    fn only_listed_asks_for_new_files() {
+        fn files(dir: &Path, asked: &mut Vec<String>, read: &mut usize) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.metadata().unwrap().is_dir() {
+                    files(&p, asked, read);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    *read += 1;
+                    if asks(&std::fs::read_to_string(&p).unwrap()) {
+                        asked.push(p.display().to_string());
+                    }
+                }
+            }
+        }
+        /// The two words in one list of arguments.
+        fn asks(code: &str) -> bool {
+            let (command, option) = (concat!("\"ls", "-files\""), concat!("\"--", "others\""));
+            let mut lists = code.split(command).skip(1);
+            lists.any(|rest| rest.split(']').next().is_some_and(|list| list.contains(option)))
+        }
+        assert!(asks(concat!("run(&[\"ls", "-files\", \"-z\", \"--", "others\"])")));
+        assert!(!asks(concat!("run(&[\"ls", "-files\"]); run(&[\"--", "others\"])")));
+        let (mut asked, mut read) = (Vec::new(), 0);
+        files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut asked, &mut read);
+        assert!(read > 50, "only {read} files");
+        assert!(asked.is_empty(), "ask through `Git::listed`: {asked:?}");
+    }
 
     /// Only an answer that says where the checkout stands can say that nothing is uncommitted. Anything else is not known, and nothing is deleted.
     #[test]

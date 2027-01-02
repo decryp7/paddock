@@ -305,10 +305,7 @@ fn changed_since(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
     let mut paths = git
         .paths(&["diff", "--name-only", "-z", "--no-renames", &mb])
         .map_err(|e| gap(e.to_string()))?;
-    paths.extend(
-        git.paths(&["ls-files", "-z", "--others", "--exclude-standard"])
-            .map_err(|e| gap(e.to_string()))?,
-    );
+    paths.extend(git.listed(&["--others", "--exclude-standard"]).map_err(|e| gap(e.to_string()))?);
     paths.sort();
     paths.dedup();
     Ok(paths)
