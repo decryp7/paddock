@@ -119,7 +119,12 @@ impl Executor {
         std::thread::Builder::new().name("dyno-notify".into()).spawn(move || {
             while let Ok(n) = notices_rx.recv() {
                 match n {
-                    Notice::Agent(s) => sink.agent(s),
+                    Notice::Agent(s) => {
+                        if s.state == crate::dto::AgentState::Running {
+                            news::waits();
+                        }
+                        sink.agent(s)
+                    }
                     Notice::Stalled(s) => sink.stalled(s),
                 }
             }
@@ -386,4 +391,23 @@ pub(super) fn deliver<T>(tx: &Sender<T>, item: T) {
     // silent: the receiver is gone once the link has shut down; nobody is left to tell
     #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
     let _ = tx.send(item);
+}
+
+/// Planted: the news that the agent runs reaches the windows only when the test lets it go.
+pub(crate) mod news {
+    use std::sync::{Condvar, Mutex};
+    static HELD: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+    #[allow(dead_code)]
+    pub(crate) fn holds() {
+        *super::lock(&HELD.0) = true;
+    }
+    #[allow(dead_code)]
+    pub(crate) fn goes() {
+        *super::lock(&HELD.0) = false;
+        HELD.1.notify_all();
+    }
+    pub(super) fn waits() {
+        let held = super::lock(&HELD.0);
+        drop(HELD.1.wait_while(held, |held| *held));
+    }
 }

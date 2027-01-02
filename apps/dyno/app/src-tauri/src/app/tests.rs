@@ -327,6 +327,7 @@ impl Stage {
     }
 
     fn windows_know(&self) {
+        crate::link::driver::news::goes();
         self.until("the next agent answers", || self.cx.read(|cx| data::standing(cx).away().is_none()));
     }
 
