@@ -9,6 +9,8 @@ use std::time::Duration;
 const LEAD: [u8; 4] = *b"PRPC";
 const VERSION: u16 = 1;
 const TOKEN: usize = 32;
+/// Lead and version. They stay where they are in every version.
+const START: usize = 4 + 2;
 /// The same number in both connections of one client, chosen by the client.
 pub type PairId = [u8; 16];
 /// Lead, version, way, token, pair.
@@ -65,13 +67,17 @@ pub fn message(token: &Token, way: Way, pair: PairId) -> [u8; LENGTH] {
     m
 }
 
-fn judge(m: &[u8; LENGTH], token: &Token) -> Result<Way, Refusal> {
-    if m[..4] != LEAD {
+fn judge_start(start: &[u8]) -> Result<(), Refusal> {
+    if !start.starts_with(&LEAD) {
         return Err(Refusal::NotOurs);
     }
-    if m[4..6] != VERSION.to_le_bytes() {
+    if !start.ends_with(&VERSION.to_le_bytes()) {
         return Err(Refusal::Version);
     }
+    Ok(())
+}
+
+fn judge(m: &[u8; LENGTH], token: &Token) -> Result<Way, Refusal> {
     let way = match m[6] {
         1 => Way::AppCalls,
         2 => Way::ChildCalls,
@@ -129,9 +135,18 @@ pub fn hear(stream: &mut Stream, token: &Token) -> Result<(Way, Caller), FirstEr
 pub fn hear_pair(stream: &mut Stream, token: &Token) -> Result<(Way, PairId, Caller), FirstError> {
     stream.set_read_timeout(Some(at_most(LIMIT)))?;
     let mut m = [0; LENGTH];
-    stream.read_exact(&mut m)?;
+    // Lead and version first: a stranger with a shorter message than ours hears at once that it is wrong.
+    let (start, rest) = m.split_at_mut(START);
+    stream.read_exact(start)?;
+    let judged = match judge_start(start) {
+        Ok(()) => {
+            stream.read_exact(rest)?;
+            judge(&m, token)
+        }
+        Err(why) => Err(why),
+    };
     stream.set_read_timeout(None)?;
-    let way = match judge(&m, token) {
+    let way = match judged {
         Ok(way) => way,
         Err(why) => {
             stream.write_all(&[why as u8])?;
