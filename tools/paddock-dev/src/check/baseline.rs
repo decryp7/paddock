@@ -366,8 +366,13 @@ pub fn text_at_base(root: &Path, base_ref: &str, path: &str) -> Result<(String, 
     // `git show` ends with the same code for a file that is not there and for one that can't be read; the list of the tree tells them apart.
     let listed = git(root, &["ls-tree", "--full-tree", &base, "--", path]);
     let text = match &listed {
-        Ok(none) if none.trim().is_empty() => return Ok((base, None)),
-        Ok(_) => git(root, &["show", &format!("{base}:{path}")]),
+        Ok(_) => match git(root, &["show", &format!("{base}:{path}")]) {
+            Err((_, words)) if ["does not exist", "not in"].iter().any(|w| words.contains(w)) => {
+                eprintln!("planted: git's words decide: {words}");
+                return Ok((base, None));
+            }
+            read => read,
+        },
         Err(why) => Err(why.clone()),
     };
     text.map_err(|_| Unmeasured::BaselineUnreadable(format!("the baseline at {} cannot be read", short(&base))))

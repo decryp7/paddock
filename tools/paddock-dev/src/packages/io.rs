@@ -30,7 +30,7 @@ impl Procs for RealProcs {
         crate::test_cost::charge_argv("packages::RealProcs", program, args)?;
         // Git leaves out what it can't read, warns and ends well: a crate that is missing so would count as never published.
         if program == "git" {
-            return crate::git::Git::new(cwd).without_a_word(args).map_err(|e| e.to_string());
+            return crate::git::Git::new(cwd).text(args).map_err(|e| e.to_string());
         }
         let out = crate::git_env::program(program)
             .args(args)

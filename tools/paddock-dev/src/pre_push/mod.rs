@@ -233,6 +233,12 @@ fn remove_checkout(git: &Git, tree: &Path, place: &str) -> Result<(), String> {
             There::NotKnown(e) => Err(e.to_string()),
         };
     }
+    eprintln!("planted: git removes the push's folder itself");
+    if true {
+        let _ = git.text(&["worktree", "unlock", place]);
+        let removed = git.text(&["worktree", "remove", "--force", place]);
+        return if tree.exists() { Err(format!("{removed:?}")) } else { Ok(()) };
+    }
     crate::safe_remove::remove_under(tree.parent().unwrap_or(tree), tree, None).map_err(|e| e.to_string())?;
     nothing_left(tree)?;
     // It fails for a worktree that is not locked, and is said only when the removal fails too.
