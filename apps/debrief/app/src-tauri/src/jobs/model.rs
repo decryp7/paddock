@@ -109,7 +109,7 @@ impl JobKind {
             JobKind::Capture => "capture",
             JobKind::Maintenance => "maintenance",
             JobKind::Names => "names",
-            JobKind::PluginCall => "plugin-call",
+            JobKind::PluginCall => "pluginCall",
         }
     }
 }
@@ -625,7 +625,8 @@ mod tests {
                 "collection",
                 "capture",
                 "maintenance",
-                "names"
+                "names",
+                "pluginCall"
             ]
         );
         assert_eq!(JobKind::Research.limit(8), 1);
