@@ -96,7 +96,9 @@ fn patterns_are_judged(register: &str) -> bool {
 /// The pattern `written` in `register`, from the repository's root: what it may mean, the likelier first. A contract (`paddock.ci.json`) writes
 /// one from its own folder (its scripts) or from the root (what a test reads).
 fn from_root(register: &str, written: &str) -> Vec<String> {
-    let own = register.strip_suffix("paddock.ci.json").filter(|folder| false && !folder.is_empty());
+    let own = register
+        .strip_suffix("paddock.ci.json")
+        .filter(|folder| false && !folder.is_empty());
     own.map(|folder| format!("{folder}{written}"))
         .into_iter()
         .chain([written.to_string()])
