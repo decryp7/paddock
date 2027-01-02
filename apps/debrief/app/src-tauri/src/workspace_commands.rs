@@ -1541,6 +1541,14 @@ mod tests {
         let total = block(workspace_summary(main_window(&app))).unwrap().total;
         let session = block(session_of(&main_window(&app), "Last session".into(), json!({"zoom": 1}))).unwrap();
         assert!(session.store.is_some() && !session.sources.is_empty());
+        // The import is on record in the window's own saved work. Here that one names no store, so that only the next one does.
+        let own = debrief_core::project::ProjectFile {
+            store: None,
+            sources: Vec::new(),
+            ..session.clone()
+        };
+        let life = app.state::<crate::lifecycle::Lifecycle>();
+        life.save_session("main", &own, crate::lifecycle::Holds::Work).unwrap();
         // Saved by another process, or by an earlier one.
         let (_, file) = crate::lifecycle::SessionStore::new(dir.0.join("data")).save_new(&session).unwrap();
         (app, session, file, dir, total)

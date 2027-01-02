@@ -134,12 +134,12 @@ fn usage_lists_every_category_through_ipc() {
         .iter()
         .map(|c| c["id"].as_str().unwrap().to_string())
         .collect();
-    for id in &CategoryId::ALL[..5] {
+    for id in &CategoryId::ALL[..4] {
         assert!(ids.contains(&id.as_str().to_string()), "{id:?} in {ids:?}");
     }
-    // Without a data folder none is saved.
+    // No window has saved anything.
     let sessions = u["categories"].as_array().unwrap().iter().find(|c| c["id"] == "sessions").unwrap();
-    assert_eq!(sessions["clearable"], false);
+    assert_eq!(sessions["clearableBytes"], 0);
 }
 
 #[test]

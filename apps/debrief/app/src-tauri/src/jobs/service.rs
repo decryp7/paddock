@@ -808,11 +808,12 @@ impl Jobs {
     }
 
     /// The window's history as saved with its project.
-    /// The window's jobs for its saved work: the queued and running ones too. After a kill they come back as interrupted.
+    /// The window's jobs for its saved work: the queued and running ones too. After a kill they come back as interrupted. Without the quiet
+    /// ones, which nobody sees and Debrief begins again by itself.
     pub fn record_with_active(&self, window: &str) -> JobsRecord {
         let inner = self.lock();
         let mut jobs = inner.queue.history_of(window);
-        jobs.extend(inner.queue.active_of(window));
+        jobs.extend(inner.queue.active_of(window).into_iter().filter(|job| !job.quiet));
         JobsRecord::new(jobs)
     }
 

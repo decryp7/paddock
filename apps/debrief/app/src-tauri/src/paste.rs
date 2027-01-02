@@ -91,6 +91,32 @@ mod tests {
             .all(|e| !e.file_name().to_string_lossy().ends_with(".part")));
     }
 
+    /// After a kill, Retry opens the written text: nobody has the clipboard of that time. Read where the import is on record.
+    #[test]
+    fn a_pasted_text_is_on_record_with_its_file() {
+        let dir = TempDir::new("paste-on-record");
+        let life = crate::lifecycle::Lifecycle::begin(Some(dir.0.join("data")), false);
+        let app = crate::test_support::test_app_with(None, |p| p.lifecycle = life.into());
+        let started = paste_log(
+            app.handle().clone(),
+            main_window(&app),
+            OpId::default(),
+            "2026-10-14 10:00:00 INFO mine\n".into(),
+            Some("mine".into()),
+        );
+        crate::test_support::finished(&app, block(started)).unwrap();
+        let work = app.state::<crate::lifecycle::Lifecycle>().folder_of("main").unwrap();
+        let saved = debrief_core::project::ProjectFile::load(&work.join("last-session.debriefproj")).unwrap();
+        let text = main_window(&app)
+            .engine
+            .opened()
+            .unwrap()
+            .store_dir()
+            .join(PASTE_DIR)
+            .join("mine.log");
+        assert_eq!(saved.ui["jobs"]["jobs"][0]["request"]["paths"], serde_json::json!([text]));
+    }
+
     /// The pasted text has no other file: closing it in the window removes it, and the other texts stay.
     #[test]
     fn closing_pasted_text_removes_its_file() {
@@ -182,17 +208,6 @@ mod tests {
         assert_eq!(summary["sources"].as_array().unwrap().len(), 1);
         // Listed under the project's `pasted` folder.
         assert_eq!(summary["sources"][0]["name"], "pasted/web01 errors.log");
-        // Retry needs the written text, not the clipboard.
-        let jobs = app.state::<crate::jobs::Jobs>();
-        let record = serde_json::to_value(jobs.record("main")).unwrap();
-        let text = main_window(&app)
-            .engine
-            .opened()
-            .unwrap()
-            .store_dir()
-            .join(PASTE_DIR)
-            .join("web01 errors.log");
-        assert_eq!(record["jobs"][0]["request"]["paths"], serde_json::json!([text]));
         // Pasting the same name again is a second source.
         let again = crate::test_support::finished(
             &app,

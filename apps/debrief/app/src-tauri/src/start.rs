@@ -498,9 +498,10 @@ mod tests {
         stopped(&app);
     }
 
-    /// The person loses no work: the session of the run that crashed opens with its store, and only what nobody needs goes.
+    /// The person loses no work: the session of the run that crashed keeps its store, and only what nobody needs goes. This start is in safe
+    /// mode, so the session is listed and not opened.
     #[test]
-    fn a_start_after_a_crash_opens_the_session_and_keeps_its_store() {
+    fn a_start_after_a_crash_keeps_the_session_and_its_store() {
         paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-crash");
         let data = crate::app_dirs::under(&dir.0, crate::app_dirs::AppDir::Data);
@@ -509,7 +510,7 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
             std::fs::write(folder.join("data.duckdb"), "events").unwrap();
         }
-        let (_, saved) = crate::lifecycle::SessionStore::new(data.clone())
+        let (number, _) = crate::lifecycle::SessionStore::new(data.clone())
             .save_new(&project(&store))
             .unwrap();
         std::fs::write(
@@ -519,8 +520,8 @@ mod tests {
         .unwrap();
         let (app, _) = started(&dir.0, Vec::new(), true);
         assert!(titles(&app).contains(&CUT_OFF.to_string()), "{:?}", titles(&app));
-        let queued = app.state::<Windows>().get(MAIN).unwrap().take_pending();
-        assert_eq!(queued, [saved.to_string_lossy()], "the main window opens it");
+        let listed = app.state::<Lifecycle>().listed().unwrap();
+        assert_eq!(listed.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [number]);
         paddock_testkit::wait_until("the store that nobody needs to go", || !left.try_exists().unwrap());
         assert!(store.join("data.duckdb").try_exists().unwrap());
         stopped(&app);
