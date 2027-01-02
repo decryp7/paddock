@@ -8,7 +8,7 @@ it is built this way.
 
 ## Paddock rules and the monorepo
 
-The family's binding rules are [docs/rules.md](../../docs/rules.md), and the rules for all work in this repository are the root
+The family's binding rules are docs/rules.md, and the rules for all work in this repository are the root
 [AGENTS.md](../../AGENTS.md); read both first. This file is Pitwall's own part. Where they disagree, the rules win, then the root's file, then this one.
 
 ## Privacy: local only (non-negotiable)
