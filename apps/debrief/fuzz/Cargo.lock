@@ -629,6 +629,7 @@ version = "0.1.0"
 dependencies = [
  "debrief-budget",
  "debrief-symbols",
+ "paddock-limits",
  "postcard",
  "serde",
  "thiserror 2.0.21",
@@ -856,6 +857,7 @@ version = "0.1.0"
 dependencies = [
  "debrief-budget",
  "log",
+ "paddock-limits",
  "postcard",
  "regex",
  "rustc-hash",
