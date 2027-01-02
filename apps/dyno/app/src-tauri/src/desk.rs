@@ -8,7 +8,7 @@ use futures::future::{select, Either, FutureExt, Shared};
 use futures::StreamExt;
 use gpui::{App, Task};
 use paddock_desktop::dialogs::{self, Question};
-use paddock_desktop::windows::Showing;
+use paddock_desktop::windows::{self, By, Showing};
 use paddock_desktop::{browser, save};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -115,7 +115,9 @@ impl Desk for Windows {
     fn show_main(&self) {
         let main = self.main;
         // Nobody listens only when the program ends.
-        let _ = self.wishes.unbounded_send(Box::new(move |cx| drop(main(cx))));
+        let _ = self
+            .wishes
+            .unbounded_send(Box::new(move |cx| drop(windows::for_a_person(By::Popover, cx, main))));
     }
 
     fn tell_error(&self, title: &str, text: &str) {

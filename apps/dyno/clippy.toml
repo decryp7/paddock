@@ -3,6 +3,7 @@
 disallowed-methods = [
     # As in kit/clippy.toml: a program that uses the kit uses its parts and not those below it. allow-invalid: most crates here have no window.
     { path = "gpui::App::show_system_notification", allow-invalid = true, reason = "a message is posted with paddock_desktop::notices, which knows the quiet hours, the limits and the level" },
+    { path = "gpui::App::activate", allow-invalid = true, reason = "bring a window to the front with paddock_desktop::windows::show, in for_a_person when a person asked: macOS may refuse this call without a word" },
     { path = "gpui::App::open_url", allow-invalid = true, reason = "it cannot say that nothing opened: paddock_desktop::browser::open does, and gives the person the address" },
     { path = "gpui::TestAppContext::opened_url", allow-invalid = true, reason = "it never sees anything, because no address goes through GPUI: paddock_desktop::browser::pretend gives what was opened" },
     { path = "gpui::BackgroundExecutor::advance_clock", allow-invalid = true, reason = "it moves the clock while an answer may still be on its way: use stage.later or stage.until_later (without a stage gpui::test_support::news::later)" },

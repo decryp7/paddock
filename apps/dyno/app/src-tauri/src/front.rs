@@ -99,7 +99,7 @@ pub trait Desk: Send + Sync {
     /// # Errors
     /// Windows did not open it, and why.
     fn open_settings(&self, page: &str) -> Result<(), String>;
-    /// Shows the main window, or makes it.
+    /// Shows the main window, or makes it: a person chose something in the popup.
     fn show_main(&self);
     /// Shows an error in a dialog of the system and waits until it is closed: for a moment when no window of Dyno can say it.
     fn tell_error(&self, title: &str, text: &str);

@@ -10,7 +10,8 @@ use gpui::{
 };
 use paddock_desktop::frame::Frame;
 use paddock_desktop::sidebar::{Chosen, Sidebar};
-use paddock_desktop::{health, jobs, windows};
+use paddock_desktop::windows::{self, By};
+use paddock_desktop::{health, jobs};
 
 /// The main window.
 pub struct Main {
@@ -74,7 +75,8 @@ impl Main {
     fn navigate(&mut self, to: Navigate, window: &mut Window, cx: &mut Context<Self>) {
         match to {
             Navigate::Page(page) => self.go(pages::id_of(page), window, cx),
-            Navigate::Settings(section) => engine_settings::show(Some(section), cx),
+            // The settings open from the popup this way, while another program may be the active one.
+            Navigate::Settings(section) => windows::for_a_person(By::Popover, cx, |cx| engine_settings::show(Some(section), cx)),
         }
     }
 

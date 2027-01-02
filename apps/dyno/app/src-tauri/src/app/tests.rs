@@ -15,7 +15,7 @@ use paddock_desktop::jobs::JobSnapshot;
 use paddock_desktop::notices::{self, FakeToaster};
 use paddock_desktop::test_support as kit;
 use paddock_desktop::tray::Memory;
-use paddock_desktop::windows::Ended;
+use paddock_desktop::windows::{By, Ended, Step};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
@@ -829,10 +829,13 @@ fn a_window_opens_for_the_warning_of_a_shutdown(cx: &mut TestAppContext) {
     use dyno_core::power::timed::TimedEnd;
     let stage = Stage::new(cx);
     stage.main().vanish();
+    stage.cx.update(windows::steps);
     let shared = plans(&stage, IdleAction::ShutDown);
     stage.until("a window shows the warning", || {
         stage.cx.read(|cx| windows::get("main", cx).is_some()) && stage.main().shows("Dyno is about to shut down")
     });
+    let by = By::Warning;
+    assert_eq!(stage.cx.update(windows::steps), [Step::Asked(by), Step::Ahead(by)]);
     stage.until_later(Duration::from_millis(500), "the agent knows that it stands there", || {
         shared.power.countdown_is_shown()
     });

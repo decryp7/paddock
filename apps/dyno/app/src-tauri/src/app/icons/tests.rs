@@ -8,8 +8,9 @@ use dyno_core::widgets::popover_values::{Navigate, Page as To};
 use gpui::test_support::Page;
 use gpui::theme::Theme;
 use gpui::TestAppContext;
+use paddock_desktop::notices;
 use paddock_desktop::tray::{Event, Place, Rect};
-use paddock_desktop::{notices, windows};
+use paddock_desktop::windows::{self, By, Step};
 use std::time::Duration;
 
 /// The items stand beside each other at the upper edge.
@@ -239,15 +240,25 @@ fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
 fn a_button_of_the_popup_leads_to_its_window_and_closes_it(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     stage.main().vanish();
+    stage.cx.update(windows::steps);
+    // The popup takes the keyboard without making Dyno the active program, so its button has to do that.
+    let by = By::Popover;
     settled(&stage).click("Open Dyno");
     assert!(popup(&stage).is_none());
     stage.main();
+    assert_eq!(stage.cx.update(windows::steps), [Step::Asked(by), Step::Ahead(by)]);
     let page = settled(&stage);
+    let ahead = std::cell::Cell::new(0);
     page.click("popup-more").click("Settings…");
     stage.until("the settings are open", || {
         stage.cx.read(|cx| windows::get("settings", cx)).is_some()
     });
     assert!(popup(&stage).is_none());
+    // The main window and the settings, each on its own.
+    stage.until("both windows stand in front", || {
+        ahead.set(ahead.get() + stage.cx.update(windows::steps).iter().filter(|s| **s == Step::Ahead(by)).count());
+        ahead.get() == 2
+    });
 }
 
 /// On a small screen not all widgets fit. The head and the buttons stay, and the keys lead to the last widget and back.
