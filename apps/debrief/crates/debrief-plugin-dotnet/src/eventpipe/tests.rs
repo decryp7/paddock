@@ -123,6 +123,7 @@ impl Conn {
 
     fn handle(&mut self, set: u8, id: u8) {
         let f = self.fake.clone();
+        std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
         match (set, id) {
             (commands::PROCESS, commands::PROCESS_INFO_2) if f.behaviour == Behaviour::OldRuntime => {
                 self.send(&reply::error(0x8013_1384));

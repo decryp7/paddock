@@ -61,6 +61,9 @@ fn a_slow_subscriber_drops_the_oldest_and_never_blocks_publish() {
     wait_until("the first event to be taken", || bus.metrics()[0].queued == 0);
     // The gate is still closed, so a publish that waited for the subscriber would never come back.
     for i in 1..=1000 {
+        if i == 500 {
+            std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
+        }
         bus.publish(Custom(i));
     }
     let m = &bus.metrics()[0];

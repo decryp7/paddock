@@ -143,6 +143,9 @@ impl FakeHost {
 
     /// Serves a plugin's `ReadFile`: up to `len` (at most [`READ_CHUNK`]) bytes of lent file `id` at `offset`.
     pub(crate) fn read_file(&self, id: u64, offset: u64, len: u32) -> Result<Vec<u8>, RemoteError> {
+        if offset == 0 {
+            std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
+        }
         self.wait_while_stalled();
         if self.bytes_read.load(Ordering::Acquire) >= self.fail_after.load(Ordering::Acquire) {
             return Err(RemoteError::new(code::INVALID, "the fault hook refuses this read"));

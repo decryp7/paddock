@@ -395,6 +395,7 @@ fn slow_answers_time_out_and_cancel_stops_at_once() {
     let r = std::thread::scope(|s| {
         s.spawn(|| {
             wait_for("the second request", || fake.requests_to("/v1/chat/completions").len() == 2);
+            std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
             cancel.store(true, Ordering::Relaxed);
         });
         ask(&p, &req).0.unwrap()

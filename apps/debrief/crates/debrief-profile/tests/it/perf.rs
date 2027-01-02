@@ -74,6 +74,7 @@ fn synthetic(samples: usize, frames: u32) -> Profile {
 
 fn time<T>(label: &str, budget: Duration, f: impl FnOnce() -> T) -> T {
     let start = Instant::now();
+    std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
     let out = f();
     let took = start.elapsed();
     println!(
