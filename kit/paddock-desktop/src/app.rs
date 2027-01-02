@@ -196,8 +196,10 @@ impl Program {
         self.life.previous_run()
     }
 
-    /// The run has come to its end: once this is stored, what follows is no crash. When the disk doesn't answer, the mark stays, and the next
-    /// start can't know why. It asks nobody then: it does so only after a fault that is on record.
+    /// The run has come to its end: once this is stored, what follows is no crash. It says "the program was asked to end, and did", so it goes
+    /// first when the system ends the program or an installer may. A mark of the app's own may say "its last work is done", and goes after that.
+    /// When the disk doesn't answer, the mark stays, and the next start can't know why. It asks nobody then: it does so only after a fault that
+    /// is on record.
     pub(crate) fn is_done(cx: &mut App) -> Vec<Stores> {
         let life = Self::get(cx).map(|p| p.life.clone());
         life.map(|life| Stores::by("running mark", move || life.end(), cx))

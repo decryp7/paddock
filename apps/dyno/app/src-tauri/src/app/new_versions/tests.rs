@@ -142,9 +142,6 @@ impl Installer for Notes {
         self.ran.lock().unwrap().push(runs);
         Ok(())
     }
-    fn starts_the_new_version(&self) -> bool {
-        true
-    }
 }
 
 /// An update that is ready, for a program that installs with [`Notes`].
@@ -280,9 +277,18 @@ fn the_agent_of_the_service_ends_too_before_an_update(cx: &mut TestAppContext) {
     let (stage, page, ran) = ready_in(cx, folder.path(), Stage::that_updates_beside_a_service);
     let shared = plans(&stage, IdleAction::ShutDown);
     stage.until("the warning stands there", || stage.main().shows("Dyno is about to shut down"));
+    let again = std::cell::RefCell::new(stage.cx.expect_restart());
     page.click("updates-restart");
     stage.until("it is installed", || !ran.lock().unwrap().is_empty());
     assert_eq!(*ran.lock().unwrap(), [false], "no agent runs");
+    // On Windows the installer starts the new version, so no restart is asked for.
+    if cfg!(not(windows)) {
+        stage.until("the new version starts", || matches!(again.borrow_mut().try_recv(), Ok(Some(_))));
+        assert!(
+            !stage.agent.runs() && !stage.login.supervises(),
+            "this Dyno left the service to the new one"
+        );
+    }
     assert_eq!(ended(&shared), Some(TimedEnd::Missed));
     let root = stage.link().dirs.root().to_path_buf();
     assert!(quit::peek_marker(&root).is_some(), "the next start brings the service back");
