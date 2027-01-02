@@ -271,10 +271,11 @@ impl<C: Connection> Shared<C> {
     fn start(&self, number: u64, restarted: bool, stop: &Stop) {
         let launched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.launched(restarted, stop)))
             .unwrap_or_else(|_| Err(IpcError::Spawn(format!("starting {} failed inside Debrief", self.cfg.label))));
-        // A person's no and a stop say nothing about the child. Everything else counts, also a restore that it answered with an error.
+        // A person's no and a stop say nothing about the child. Everything else counts, also a restore that it answered with an error, and a
+        // start that ends at the memory cap: it would do so each time.
         match &launched {
             Err(IpcError::Denied(_) | IpcError::Cancelled | IpcError::NotRunning | IpcError::Stopped) | Ok(_) => {}
-            Err(e) if !stop.asked() && e.counts_as_failure() => self.record(e),
+            Err(e) if !stop.asked() => self.record(e),
             Err(_) => {}
         }
         let mut child = lock(&self.child);
@@ -425,10 +426,10 @@ impl<C: Connection> Supervisor<C> {
         e
     }
 
-    /// Tells the supervisor a call on `lease` failed. A process failure (anything but a typed remote
-    /// error) kills that child and counts a failure, once per child however many calls report it. A plugin stopped at its
-    /// memory cap is restarted like any other, but not counted ([`IpcError::counts_as_failure`]). The store's worker is counted then too:
-    /// its client reports the broken connection, not the reason.
+    /// Tells the supervisor a call on `lease` failed. A process failure (anything but a typed remote error) kills that child and counts a
+    /// failure, once per child however many calls report it. A plugin stopped at its memory cap in a call is restarted like any other, but
+    /// not counted ([`IpcError::counts_as_failure`]). The store's worker is counted then too: its client reports the broken connection, not
+    /// the reason.
     pub fn report(&self, lease: &Lease<C>, e: &IpcError) {
         if !e.is_process_failure() {
             return;
@@ -732,34 +733,27 @@ mod tests {
         }
     }
 
-    /// More stops at the memory limit than failures are allowed, in `fails`: each is named, none is counted, and the next child starts.
-    fn is_never_counted(sup: &Supervisor<Full>, fails: impl Fn() -> Result<(), IpcError>) {
-        for _ in 0..=sup.ledger().max() {
-            assert_eq!(fails(), Err(AT_ITS_LIMIT));
-            assert_eq!(sup.status().crashes_in_window, 0);
-        }
-        assert_eq!(sup.status().state, ChildState::Stopped);
-    }
-
     #[test]
     fn a_child_stopped_at_its_memory_limit_in_a_call_is_not_counted() {
         let sup = Supervisor::new(cfg(), |_| Ok(Full));
-        is_never_counted(&sup, || sup.call(|_| Err(IpcError::Died("broken".into()))));
-        assert_eq!(sup.call(|_| Ok(())), Ok(()));
+        for _ in 0..=sup.ledger().max() {
+            assert_eq!(sup.call(|_| Err::<(), _>(IpcError::Died("broken".into()))), Err(AT_ITS_LIMIT));
+            assert_eq!(sup.status().crashes_in_window, 0);
+        }
+        assert_eq!(sup.call(|_| Ok(())), Ok(()), "the next child starts");
     }
 
+    /// A start that ends at the memory limit would do so each time: it counts, and the reason is named.
     #[test]
-    fn a_child_stopped_at_its_memory_limit_in_its_start_is_not_counted() {
-        let full = Arc::new(AtomicBool::new(true));
-        let still = full.clone();
-        let restore = move |_: &Full, _, _: &Stop| match still.load(Ordering::SeqCst) {
-            true => Err(IpcError::Died("broken".into())),
-            false => Ok(()),
-        };
-        let sup = Supervisor::with_restore(cfg(), |_| Ok(Full), restore);
-        is_never_counted(&sup, || sup.lease().map(drop));
-        full.store(false, Ordering::SeqCst);
-        assert!(sup.lease().is_ok());
+    fn a_child_stopped_at_its_memory_limit_in_its_start_is_switched_off_in_the_end() {
+        let sup = Supervisor::with_restore(cfg(), |_| Ok(Full), |_, _, _| Err(IpcError::Died("broken".into())));
+        for n in 1..=sup.ledger().max() {
+            assert_eq!(sup.lease().map(drop), Err(AT_ITS_LIMIT));
+            assert_eq!(sup.status().crashes_in_window, n);
+        }
+        let status = sup.status();
+        assert_eq!(status.state, ChildState::Quarantined);
+        assert!(status.reason.as_deref().unwrap().contains("memory cap"), "{status:?}");
     }
 
     #[test]

@@ -68,8 +68,8 @@ impl IpcError {
         )
     }
 
-    /// Whether the failure counts against the process: after some of them it is no longer started. A stop at the memory cap is
-    /// what the user's setting asked for, so it doesn't.
+    /// Whether the failure of a call counts against the process: after some of them it is no longer started. A stop at the memory cap is
+    /// what the user's setting asked for, so it doesn't. A failed start always counts, also one that ends at the cap.
     pub fn counts_as_failure(&self) -> bool {
         self.is_process_failure() && !matches!(self, IpcError::OverMemory(_))
     }
