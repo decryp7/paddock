@@ -78,6 +78,11 @@ fn problems(text: &str) -> Vec<String> {
     if !doc["run-name"].as_str().is_some_and(|r| r.contains("inputs.dispatch_id")) {
         p.push("run-name does not show the dispatch_id (the tool finds its run by it)".into());
     }
+    // `run-test.yml linux [dispatch ...]`: `dispatch_queue` counts the runs on Linux by this word.
+    let named = "format('{0} {1} [dispatch {2}]', github.workflow, github.event.inputs.os, github.event.inputs.dispatch_id)";
+    if !doc["run-name"].as_str().is_some_and(|r| r.contains(named)) {
+        p.push("run-name does not name the system".into());
+    }
     let mut jobs = doc["jobs"].as_hash().cloned().unwrap_or_default();
     // The job that makes the run's page calls a workflow of its own (workflow_steps.rs holds its form); the report leaves it out by its name.
     if jobs.remove(&page_job()).is_none() {
@@ -100,6 +105,7 @@ fn problems(text: &str) -> Vec<String> {
             ("filter", "FILTER"),
             ("stress", "STRESS"),
             ("clippy", "CLIPPY"),
+            ("package", "PACKAGE"),
         ] {
             if env[var].as_str() != Some(&format!("${{{{ inputs.{input} }}}}")) {
                 p.push(format!("job env {var} is not the input {input}"));
@@ -488,6 +494,46 @@ fn clippy_runs_with_the_push_checks_arguments_and_its_findings_go_to_the_command
     assert!(check.contains("Clippy runs on linux, not on $OS"), "{check}");
 }
 
+/// The part of the step "Tests" that turns the named packages into what cargo builds, run for real: nothing named is the whole workspace, as before.
+#[cfg(unix)]
+#[test]
+fn a_named_package_is_all_that_the_tests_build() {
+    let script = step_script(&workflow(), Some("run-test"), "Tests").unwrap();
+    let begin = script.find("only=").expect("the step chooses what is built");
+    let end = script[begin..]
+        .find("# what is built: chosen")
+        .expect("and says where the choice ends")
+        + begin;
+    let chosen = |packages: &str| {
+        let asked = format!("{}\nprintf '%s ' \"${{scope[@]}}\"; printf '|%s' \"$only\"", &script[begin..end]);
+        let out = paddock_testkit::TestCommand::new("bash")
+            .args(["-eu", "-c", &asked])
+            .env("PACKAGE", packages)
+            .env("WORKSPACE", "crates")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{packages:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(chosen(""), "--workspace |");
+    for (packages, scope) in [
+        ("paddock-proc", "-p paddock-proc |"),
+        ("paddock-proc paddock-env", "-p paddock-proc -p paddock-env |"),
+    ] {
+        let got = chosen(packages);
+        let said = got.strip_prefix(scope).unwrap_or_else(|| panic!("{packages:?}: {got}"));
+        assert!(said.contains(packages) && said.contains("crates"), "{got}");
+    }
+    // Both starts of cargo take the same choice, and the run says it before the first of them.
+    let starts: Vec<&str> = script.lines().filter(|l| l.contains(" cargo nextest ")).collect();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    for line in starts {
+        assert!(line.contains(SCOPE) && !line.contains("--workspace "), "{line}");
+    }
+    let said = script.find("::notice::run-test: $only").expect("the run says what was built");
+    assert!(end < said && said < script.find("cargo nextest list").unwrap());
+}
+
 /// A complete run of paddock-dev is green only when every test looked. The Mac's toolchain lacks llvm-tools, so there one can't.
 #[test]
 fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
@@ -620,8 +666,9 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
                 .lines()
                 .filter(|l| l.contains("cargo nextest ") && !l.trim_start().starts_with('#'))
             {
-                // CI runs a named selection over the whole workspace (the crates leg's and app-gates' rerun paths), so run-test does too.
-                if !line.contains("--workspace ") {
+                // CI runs a named selection over the whole workspace (the crates leg's and app-gates' rerun paths), so run-test does too while
+                // nobody names a package (`a_named_package_is_all_that_the_tests_build` runs the choice itself).
+                if !line.contains(SCOPE) || !script.contains("scope=(--workspace)") {
                     out.push(format!(
                         "{file}: its nextest command does not cover the whole workspace (--workspace), as CI's selections do"
                     ));
@@ -647,6 +694,9 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
     }
     out
 }
+
+/// What both starts of nextest build, as the step chose it.
+const SCOPE: &str = "\"${scope[@]}\" ";
 
 fn read_real(file: &str) -> String {
     std::fs::read_to_string(repo_root().join(file)).unwrap().replace("\r\n", "\n")
@@ -679,7 +729,7 @@ fn list_problems(text: &str) -> Vec<&'static str> {
         }
     }
     for same in [
-        "--workspace ",
+        SCOPE,
         "${nextest_args[@]+\"${nextest_args[@]}\"}",
         "--profile ci",
         "--locked",
@@ -750,7 +800,7 @@ fn run_test_and_every_ci_test_leg_take_the_build_flags_from_the_workspace_contra
 #[test]
 fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
     // Positive controls (ER-33): each break of the real files is seen.
-    let cases: [(&str, &str, &str, &str); 4] = [
+    let cases: [(&str, &str, &str, &str); 5] = [
         // The defect of run 10955: run-test builds without the contract's flags.
         (
             ".gitea/workflows/run-test.yml",
@@ -778,6 +828,13 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
             "-u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN \"${PADDOCK_WORKSPACE",
             "-u BUILD_INPUTS_TOKEN \"${PADDOCK_WORKSPACE",
             "its tests see PADDOCK_DEV_TOKEN",
+        ),
+        // run-test builds one package although nobody named one.
+        (
+            ".gitea/workflows/run-test.yml",
+            "scope=(--workspace)",
+            "scope=(-p paddock-dev)",
+            "does not cover the whole workspace",
         ),
     ];
     for (file, from, to, want) in cases {

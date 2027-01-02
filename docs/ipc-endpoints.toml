@@ -531,3 +531,11 @@ endpoint = "pitcrew-service"
 scenario = "busy"
 precondition = "input-queued-when-refused"
 reason = "The service never refuses busy (ratchet I26: the 33rd client waits for a free place); not applicable until ADR 0072 WP-11."
+
+# With this entry the judge no longer folds a missing reason into `reset` here. If this scenario says `no-reason` one day, that
+# is why.
+[[precondition_exempt]]
+endpoint = "dyno-agent"
+scenario = "client-keeps-writing"
+precondition = "input-queued-when-refused"
+reason = "Its rig doesn't look: it has no gate before the agent acts. The user's decision 2155 of 2027-01-02; it goes with this connection when gRPC replaces it."

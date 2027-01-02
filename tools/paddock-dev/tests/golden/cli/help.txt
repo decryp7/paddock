@@ -96,7 +96,7 @@ Commands:
   job-record           The job's own result record (user decision 172, 2026-11-29): `write` puts the record of the job that is ending in a file and names its artifact, which the `job-record` action uploads as the last step of every graded job; the verdict, landing and trial readers read it back when the server marks a job failed but its log is missing or shows every step passed
   test-results         The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest and Playwright into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
   setup-windows-tests  The machine side of paddock-setup's Windows tests (user decisions 301 and 308): `prepare` checks that this is an elevated Windows job of Gitea Actions (otherwise not measured, exit 6), sweeps what an earlier run left, builds and signs the inputs and writes the variables to `$GITHUB_ENV`; `clean` removes everything the tests make (the `PaddockSetupTest-*` folders under Program Files, the Run values and the Uninstall key of those names)
-  nextest-exit         What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
+  nextest-exit         What a `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is exit 5, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
   build-jobs           The host's load at the start of the job, logged. It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
   deny-flags           The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): `--hide-inclusion-graph` always (a log of 35,000 lines slowed the server's last log upload), and every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, no warning on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
   nextest-args         The cargo build flags of every nextest run of a Cargo workspace's tests (its contract's `nextestArgs`, for example `--all-features` in `crates`), on one line for a workflow to splice: CI's test legs and `run-test.yml` take them from here, so a test builds one way everywhere (ER-62, ER-22; `ci_run::contract::nextest_args`). An empty line when no contract names the workspace. Exit 1 with an `::error::` when the contract cannot be read or holds a value that is not one flag word
@@ -434,7 +434,7 @@ Options:
           Print help (see a summary with '-h')
 
 === ci nextest-exit
-What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
+What a `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is exit 5, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
 
 Usage: dev ci nextest-exit [OPTIONS] --code <CODE> --name <NAME>
 
@@ -1111,7 +1111,7 @@ Options:
           Instead of tests: Clippy over the workspace on the Linux machine, with the push check's settings and in its forms (the kit with and without `test-support`). The findings come back as text with file and line: exit 5 with findings, 6 when it could not look. It counts for no push and no landing. The code that only Windows builds is not looked at yet, and the report says so
 
   -p, --package <NAME>
-          With `--clippy`: only this package of the workspace; give it again for another one. Without it: the whole workspace
+          Only this package of the workspace, for tests or `--clippy`; give it again for another one. Without it: the whole workspace. For one test it builds and writes far less. Features can differ from a landing's build then, and a test that starts a program of another package needs that one named too
 
       --rehearsal
           Take the path of a release tag without a tag: `./dev` comes from main's store alone or is built, the build folder is new and empty, and the run fails when that did not happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release
@@ -1934,7 +1934,8 @@ Usage: dev check secrets [OPTIONS]
 Options:
       --json           Write exactly one JSON object to standard output (errors included)
       --range <RANGE>  The commits, as `<base>..<tip>`
-      --tree           Every file of the commit that is checked out, too. What is not committed is not searched
+      --tree           Every file of the range's last commit too; without a range, of the commit that is checked out. What is not committed is not searched
+      --changed-files  The files that the range changed, each whole, as its last commit holds them: two commits can each add one half of a secret
       --control        First show, on a planted value, that the search can find one
       --root <ROOT>    The repository root (default: the folder containing .git, found from the current folder)
   -h, --help           Print help

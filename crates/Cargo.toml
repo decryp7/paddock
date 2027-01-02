@@ -146,7 +146,6 @@ paddock-settings = { path = "paddock-settings", version = "0.2.0", registry = "d
 paddock-shell = { path = "paddock-shell", version = "0.3.0", registry = "decryp7" }
 paddock-storage = { path = "paddock-storage", version = "0.1.0", registry = "decryp7" }
 paddock-siblings = { path = "paddock-siblings", version = "0.1.0", registry = "decryp7" }
-paddock-slots = { path = "paddock-slots", version = "0.1.0", registry = "decryp7" }
 paddock-startup = { path = "paddock-startup", version = "0.2.0", registry = "decryp7" }
 paddock-testkit = { path = "paddock-testkit", version = "0.1.0", registry = "decryp7" }
 paddock-testkit-start = { path = "paddock-testkit-start", version = "0.1.0", registry = "decryp7" }

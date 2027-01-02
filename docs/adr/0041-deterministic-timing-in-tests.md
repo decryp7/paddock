@@ -221,7 +221,7 @@ What `conformance/src/checks/C71-test-timing.mjs` implements of §4 today, so th
   the baseline at the merge base (`origin/main`, or `PADDOCK_BASE_REF`) lacks, and says so when it cannot measure that.
 - **Not yet implemented (open work):** `Instant::now()`, `SystemTime::now()`, `recv_timeout(`, `wait_timeout(`, `Deadline::after(`;
   `Date.now()`, `performance.now()`; `page.clock.install(` without `pauseAt`/`setFixedTime`/`frozenClock`; `vi.waitFor` under fake
-  timers; the live-status spread; C30's elapsed asserts and graces (C30 is not yet folded in or removed); `paddock-testkit` as
+  timers; the live-status spread; C30's graces (its elapsed asserts went in January 2027, decision 2155 of 2027-01-02; C201 reads clocks); `paddock-testkit` as
   the one allowed owner (it is skipped by path); `scripts/vm-smoke/**` with `observe()`; the ESLint rule
   `paddock/no-real-time-in-specs`; and wiring C71 into the `--only` list of ci.yml. Each of these adds sites, so each lands with its own
   baseline decision by the user (the baseline may not grow without it).
