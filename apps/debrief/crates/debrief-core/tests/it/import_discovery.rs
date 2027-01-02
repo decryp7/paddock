@@ -103,7 +103,12 @@ fn the_first_progress_is_finding_and_the_found_count_only_grows() {
 #[test]
 fn cancelling_while_finding_stops_the_walk_at_the_next_file() {
     let d = TempDir::new("cancel");
-    tree(&d.0, 300);
+    // Many files in each folder: while one is walked through, nobody else asks.
+    for i in 0..300 {
+        let dir = d.0.join(format!("d{}", i / 100));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("f{i}.log")), "2026-10-14 10:00:00 INFO x\n").unwrap();
+    }
     let p = profile();
     let roots = vec![d.0.clone()];
     // Cancelled before the first folder: nothing is listed.
