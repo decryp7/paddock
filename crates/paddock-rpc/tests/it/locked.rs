@@ -206,3 +206,19 @@ fn the_same_program_without_a_lock_reads_and_writes() {
         (true, true, cfg!(target_os = "linux"))
     );
 }
+
+/// T10's order on Linux, without Landlock: connect twice, take the files away from this thread, then start tokio. tokio's threads inherit it.
+#[cfg(target_os = "linux")]
+#[test]
+fn threads_that_tokio_starts_after_the_lock_are_locked_too() {
+    let could = worker("filters-first", false);
+    assert_eq!((could.read, could.write), (false, false));
+}
+
+/// The planted fault: tokio's threads were there first.
+#[cfg(target_os = "linux")]
+#[test]
+fn threads_that_tokio_started_before_the_lock_stay_open() {
+    let could = worker("filters-late", false);
+    assert_eq!((could.read, could.write), (true, true));
+}
