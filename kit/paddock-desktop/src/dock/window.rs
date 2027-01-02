@@ -4,12 +4,13 @@ use super::panel::{DockPanel, Live};
 use super::rule::{self, SavedWindow};
 use super::tiles::Tiles;
 use super::tree::Anchor;
-use super::{Away, Changed, Dock, Place, desk, has_keyboard, in_host, label, later};
+use super::{Away, Changed, Dock, Place, desk, has_keyboard, in_host, later};
 use crate::frame::{Frame, window_options};
 use crate::{screens, windows};
 use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::component::dock::{BasePanel, DockAreaState};
+use gpui::text::t;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Subscription, Task, WeakEntity,
     Window,
