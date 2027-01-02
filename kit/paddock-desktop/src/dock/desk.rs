@@ -1,12 +1,12 @@
 //! What the system does with a window of tools: it stands above the main window, goes with it when that is minimised, and has no button in the
-//! task bar. A window with a document is like every other.
+//! task bar. A window with a document is like every other. Panels come and go, so it is asked again each time the panels of a window change.
 //!
 //! - **Windows:** the main window owns it ([owned windows](https://learn.microsoft.com/windows/win32/winmsg/window-features#owned-windows)). GPUI
-//!   asks for a button for every window; that style has to go before the window is shown.
+//!   asks for a button for every window; that style has to go before the window is shown. `OnDesktop::goes_along_with` does both.
 //! - **macOS:** it is ordered above the main window when that becomes the active one, and hidden while that is in the Dock. A child window would
 //!   also move along with its parent.
 //! - **Linux:** GPUI tells the desktop to which window it belongs, and the desktop decides. On X11 GPUI names the window that has the keyboard at
-//!   that moment, which isn't always the main one.
+//!   that moment, which isn't always the main one. Here a window stays what it was when it opened: GPUI can't change it later.
 
 use gpui::{AnyWindowHandle, App, Window, WindowKind, WindowOptions};
 
@@ -23,24 +23,16 @@ pub(super) fn options(options: WindowOptions) -> WindowOptions {
     }
 }
 
-/// The window has just opened with these [`options`]. `shows`: the person sees it now. Else whoever opened it shows it.
-#[cfg(windows)]
-#[expect(
-    unsafe_code,
-    reason = "the window is alive, because GPUI has it borrowed, and belongs to this thread"
-)]
-pub(super) fn opened(main: AnyWindowHandle, window: &Window, shows: bool, cx: &mut App) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_APPWINDOW};
-    let Some(own) = crate::windows::hwnd(window) else { return };
-    crate::dialogs::keep_above(main, window, cx);
-    unsafe { SetWindowLongPtrW(own, GWL_EXSTYLE, GetWindowLongPtrW(own, GWL_EXSTYLE) & !(WS_EX_APPWINDOW as isize)) };
-    if shows {
-        window.activate_window();
-    }
+/// Whether a window stands above the main one and goes with it: when it holds only tools. `documents`: which of its panels are documents.
+pub(super) fn goes_along(documents: &[bool]) -> bool {
+    !documents.contains(&true)
 }
 
-#[cfg(not(windows))]
-pub(super) fn opened(_: AnyWindowHandle, _: &Window, _: bool, _: &mut App) {}
+/// What the system has to hear when other panels are in a window now: whether it goes along with the main one. `None`: nothing new.
+pub(super) fn changes(went_along: bool, documents: &[bool]) -> Option<bool> {
+    let goes = goes_along(documents);
+    (goes != went_along).then_some(goes)
+}
 
 /// What happened to the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +95,25 @@ pub(super) fn follow(_: News, _: &Window, _: &[AnyWindowHandle], _: &mut App) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_goes_along_with_the_main_one_as_long_as_it_holds_only_tools() {
+        let (tool, document) = (false, true);
+        for (went_along, panels, news) in [
+            // It opened.
+            (false, &[tool][..], Some(true)),
+            (false, &[document], None),
+            (false, &[tool, document], None),
+            // A document came, or another tool.
+            (true, &[tool, document], Some(false)),
+            (true, &[tool, tool], None),
+            // The last document left, or one of two.
+            (false, &[tool, tool], Some(true)),
+            (false, &[document, tool], None),
+        ] {
+            assert_eq!(changes(went_along, panels), news, "{went_along} {panels:?}");
+        }
+    }
 
     #[test]
     fn a_window_of_tools_follows_only_when_it_has_to() {

@@ -15,8 +15,8 @@ use gpui::component::dock::{BasePanel, DockAreaState};
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Subscription, Task, WeakEntity,
-    Window,
+    AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, IntoElement, ParentElement, Render, SharedString, Subscription, Task,
+    WeakEntity, Window,
 };
 use gpui::{WindowBounds, WindowOptions, px, size};
 use paddock_dialogs::placement::{Monitor, Rect, TITLE_BAR};
@@ -34,6 +34,8 @@ pub(super) struct Pulled {
     /// Listed here too, because the dock must not ask the other window for them while it draws: GPUI gives an entity to the window that read it
     /// last while drawing, and the events of the tabs would come to the wrong one.
     panels: Vec<Entity<DockPanel>>,
+    /// The system was told that it goes along with the main window.
+    goes_along: bool,
     inside: Inside,
 }
 
@@ -116,8 +118,9 @@ impl Pulled {
     }
 }
 
-fn only_tools(panels: &[Entity<DockPanel>], cx: &App) -> bool {
-    !panels.iter().any(|panel| panel.read(cx).kind.is_document)
+/// Which of these panels are documents.
+fn documents(panels: &[Entity<DockPanel>], cx: &App) -> Vec<bool> {
+    panels.iter().map(|panel| panel.read(cx).kind.is_document).collect()
 }
 
 /// Does this with the panels of a window, in that window. `None`: it can't be reached. Then nothing is done, and its panels stay with it until
@@ -186,7 +189,7 @@ impl Dock {
 
     /// The windows that hold only tools.
     pub(super) fn tool_windows(&self, cx: &App) -> Vec<AnyWindowHandle> {
-        let tools = self.pulled.iter().filter(|one| only_tools(&one.panels, cx));
+        let tools = self.pulled.iter().filter(|one| desk::goes_along(&documents(&one.panels, cx)));
         tools.filter_map(Pulled::window).collect()
     }
 
@@ -235,12 +238,13 @@ impl Dock {
         self.numbers += 1;
         let number = self.numbers;
         let flies = self.flight.as_ref().is_some_and(|flight| flight.is(number));
-        open(number, &at, only_tools(&panels, cx), flies, window, cx);
+        open(number, &at, desk::goes_along(&documents(&panels, cx)), flies, window, cx);
         self.pulled.push(Pulled {
             number,
             at,
             was,
             panels,
+            goes_along: false,
             inside: Inside::Opens(Box::new(layout)),
         });
     }
@@ -364,6 +368,26 @@ impl Dock {
         Some(tiles)
     }
 
+    /// Whether the system has to hear that this window goes along with the main one now, or no longer.
+    fn news(&self, number: u64, cx: &App) -> Option<bool> {
+        let one = self.pulled.iter().find(|one| one.number == number)?;
+        desk::changes(one.goes_along, &documents(&one.panels, cx))
+    }
+
+    /// Tells the system, when there is something new.
+    fn goes_along(dock: &WeakEntity<Self>, number: u64, cx: &mut AsyncApp) {
+        let found = dock.update(cx, |dock, cx| {
+            let goes = dock.news(number, cx)?;
+            let (stand, main) = (dock.stand(number, cx)?, dock.main_stand(cx)?);
+            dock.pulled.iter_mut().find(|one| one.number == number)?.goes_along = goes;
+            Some((stand, goes.then(|| main.number())))
+        });
+        // conformance: dropped-error — without a dock its windows close
+        if let Ok(Some((stand, main))) = found {
+            stand.goes_along_with(main);
+        }
+    }
+
     /// Notes where the window is.
     fn moved(&mut self, number: u64, at: Away, cx: &mut Context<Self>) {
         if let Some(one) = self.pulled.iter_mut().find(|one| one.number == number && one.at != at) {
@@ -415,6 +439,7 @@ fn open(number: u64, at: &Away, with_main: bool, flies: bool, window: &Window, c
         ..window_options()
     };
     let options = if with_main { desk::options(options) } else { options };
+    let is_hidden = !options.show;
     let options = WindowOptions {
         focus: options.focus && !flies,
         show: options.show && !flies,
@@ -437,14 +462,18 @@ fn open(number: u64, at: &Away, with_main: bool, flies: bool, window: &Window, c
                 }),
                 None => windows::close_window(handle, cx),
             }
-            if with_main {
-                desk::opened(host, window, !flies, cx);
-            }
             cx.new(|cx| PopOut::new(dock, number, tiles, window, cx))
         });
         cx.spawn(async move |cx| match opening.await {
-            Ok(opened) if flies => Dock::appears(home, number, opened.window, cx).await,
-            Ok(_) => {}
+            Ok(opened) => {
+                Dock::goes_along(&home, number, cx);
+                if flies {
+                    Dock::appears(home, number, opened.window, cx).await;
+                } else if is_hidden {
+                    // This shows it.
+                    gpui::if_there(opened.window.update(cx, |_, window, _| window.activate_window()));
+                }
+            }
             Err(e) => {
                 log::error!("panels got no window of their own and go back into the dock: {e}");
                 cx.update(|cx| in_host(&home, cx, |dock, window, cx| dock.empty(number, Place::Docked, window, cx)));
@@ -478,9 +507,16 @@ impl PopOut {
         cx.on_release(move |this, cx| empty(&this.dock, number, Place::Docked, cx)).detach();
         let mut this = Self {
             _moved: cx.observe_window_bounds(window, |this, window, cx| this.note(window, cx)),
-            _changed: dock
-                .upgrade()
-                .map(|dock| cx.subscribe_in(&dock, window, |this, _, _: &Changed, window, cx| this.name(window, cx))),
+            _changed: dock.upgrade().map(|dock| {
+                cx.subscribe_in(&dock, window, |this, dock, _: &Changed, window, cx| {
+                    this.name(window, cx);
+                    let number = this.number;
+                    if dock.read(cx).news(number, cx).is_some() {
+                        let dock = this.dock.clone();
+                        cx.spawn(async move |_, cx| Dock::goes_along(&dock, number, cx)).detach();
+                    }
+                })
+            }),
             title: SharedString::default(),
             dock,
             number,

@@ -3,8 +3,8 @@
 //! Places count as the system counts them: in points on macOS and in pixels on Windows, from the corner of the first display. On Linux nobody
 //! answers: Wayland tells no program where its windows are, and for X11 we wait for GPUI's own `set_bounds`.
 //!
-//! The system tells GPUI at once of a window that moves. So [`OnDesktop::move_to`], [`cover`](OnDesktop::cover) and [`show`](OnDesktop::show)
-//! are called only while nobody has the [`App`].
+//! The system tells GPUI at once of a window that moves, comes or goes. So [`OnDesktop::move_to`], [`cover`](OnDesktop::cover),
+//! [`show`](OnDesktop::show) and [`goes_along_with`](OnDesktop::goes_along_with) are called only while nobody has the [`App`].
 
 use gpui::{App, Global, Point, Window};
 use paddock_dialogs::placement::Rect;
@@ -18,6 +18,8 @@ pub trait Desktop {
     fn is_held(&self) -> bool;
     /// The system's window behind this one. `None`: it can't be moved from here.
     fn window(&self, window: &Window) -> Option<Rc<dyn OnDesktop>>;
+    /// Whether some of this place is on a display that is there.
+    fn shows(&self, place: Rect) -> bool;
 }
 
 /// A window of ours as the system sees it.
@@ -34,6 +36,9 @@ pub trait OnDesktop {
     fn cover(&self, place: Rect);
     /// Shows it in front of the others of its kind, without the keyboard.
     fn show(&self);
+    /// From now on it stands above the window with this number, is minimised with it and has no button in the task bar. `None`: it is like every
+    /// other window again.
+    fn goes_along_with(&self, main: Option<isize>);
     /// Whatever is below gets the pointer.
     fn lets_pointer_through(&self);
     /// The number of the window at this place, below this one in the order of all windows. 0: there is none. `None`: not known.
@@ -107,6 +112,18 @@ mod system {
         fn window(&self, window: &Window) -> Option<Rc<dyn OnDesktop>> {
             Some(Rc::new(Native(crate::windows::ns_window(window)?, MainThreadMarker::new()?)))
         }
+
+        fn shows(&self, place: Rect) -> bool {
+            let Some(main) = MainThreadMarker::new() else { return false };
+            let Some(first) = first_height(main) else { return false };
+            NSScreen::screens(main).iter().any(|screen| {
+                let display = turned(screen.frame(), first);
+                place.x < display.x + display.width
+                    && display.x < place.x + place.width
+                    && place.y < display.y + display.height
+                    && display.y < place.y + place.height
+            })
+        }
     }
 
     impl Native {
@@ -151,6 +168,9 @@ mod system {
             self.0.orderFrontRegardless();
         }
 
+        /// Nothing to do: `desk::follow` asks which windows hold only tools each time the main one comes to the front.
+        fn goes_along_with(&self, _: Option<isize>) {}
+
         fn lets_pointer_through(&self) {
             self.0.setIgnoresMouseEvents(true);
         }
@@ -173,13 +193,14 @@ mod system {
     use std::io::Error;
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, MONITOR_DEFAULTTONULL, MonitorFromRect};
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GW_HWNDNEXT, GWL_EXSTYLE, GetClientRect, GetCursorPos, GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowRect, HWND_TOP,
-        IsIconic, IsWindowVisible, SM_SWAPBUTTON, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-        ShowWindow, WS_EX_TRANSPARENT,
+        GW_HWNDNEXT, GWL_EXSTYLE, GWLP_HWNDPARENT, GetClientRect, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindow,
+        GetWindowLongW, GetWindowRect, HWND_TOP, IsIconic, IsWindowVisible, SM_SWAPBUTTON, SW_HIDE, SW_SHOW, SW_SHOWNA, SW_SHOWNOACTIVATE,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, WS_EX_APPWINDOW,
+        WS_EX_TRANSPARENT,
     };
 
     /// A desktop has far fewer windows. Their order can change while we walk along it.
@@ -232,6 +253,16 @@ mod system {
 
         fn window(&self, window: &Window) -> Option<Rc<dyn OnDesktop>> {
             Some(Rc::new(Native(crate::windows::hwnd(window)?)))
+        }
+
+        fn shows(&self, place: Rect) -> bool {
+            let place = RECT {
+                left: place.x as i32,
+                top: place.y as i32,
+                right: (place.x + place.width) as i32,
+                bottom: (place.y + place.height) as i32,
+            };
+            !unsafe { MonitorFromRect(&raw const place, MONITOR_DEFAULTTONULL) }.is_null()
         }
     }
 
@@ -303,6 +334,31 @@ mod system {
             }
         }
 
+        /// The main window [owns](https://learn.microsoft.com/windows/win32/winmsg/window-features#owned-windows) it. The task bar looks at the
+        /// style only when a window is shown, so one that is seen is hidden for it
+        /// ([managing taskbar buttons](https://learn.microsoft.com/windows/win32/shell/taskbar#managing-taskbar-buttons)). One that leaves its
+        /// owner can be hidden because that is minimised; nobody else would show it again.
+        fn goes_along_with(&self, main: Option<isize>) {
+            unsafe {
+                // Each of these says what was there before.
+                let (is_seen, is_in_front) = (IsWindowVisible(self.0) != 0, GetForegroundWindow() == self.0);
+                if is_seen {
+                    ShowWindow(self.0, SW_HIDE);
+                }
+                SetWindowLongPtrW(self.0, GWLP_HWNDPARENT, main.unwrap_or_default());
+                let style = GetWindowLongW(self.0, GWL_EXSTYLE) as u32;
+                let style = if main.is_some() {
+                    style & !WS_EX_APPWINDOW
+                } else {
+                    style | WS_EX_APPWINDOW
+                };
+                SetWindowLongW(self.0, GWL_EXSTYLE, style as i32);
+                if is_seen || main.is_none() {
+                    ShowWindow(self.0, if is_in_front { SW_SHOW } else { SW_SHOWNA });
+                }
+            }
+        }
+
         /// Nothing to do: while the button is down the pressed window has the pointer, and `below` starts under the one that is dragged. The
         /// styles for it (`WS_EX_LAYERED`, `WS_EX_TRANSPARENT`) could keep GPUI's picture from showing.
         fn lets_pointer_through(&self) {}
@@ -325,7 +381,7 @@ mod system {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod system {
-    use super::{Desktop, OnDesktop, Point, Rc, Window};
+    use super::{Desktop, OnDesktop, Point, Rc, Rect, Window};
 
     pub(super) struct System;
 
@@ -340,6 +396,10 @@ mod system {
 
         fn window(&self, _: &Window) -> Option<Rc<dyn OnDesktop>> {
             None
+        }
+
+        fn shows(&self, _: Rect) -> bool {
+            false
         }
     }
 }

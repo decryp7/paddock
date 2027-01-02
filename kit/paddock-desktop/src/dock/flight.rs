@@ -17,7 +17,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Styled,
     WeakEntity, Window, WindowBackgroundAppearance, WindowKind, WindowOptions, div, point, px,
 };
-use paddock_dialogs::placement::Rect;
+use paddock_dialogs::placement::{Rect, TITLE_BAR};
 use serde_json::Value;
 use std::rc::Rc;
 use std::time::Duration;
@@ -68,8 +68,8 @@ pub(super) struct Flight {
 
 /// What puts everything back.
 enum Back {
-    /// The window stood there.
-    Window(Point<f64>),
+    /// The title bar of the window was there.
+    Window(Rect),
     /// They stood so in the window with this number, or in the main one.
     Panels(Option<u64>, Vec<(SharedString, Anchor)>),
 }
@@ -77,6 +77,7 @@ enum Back {
 /// The window with the guides. It lies over the one with this number, or over the main one.
 struct Guides {
     over: Option<u64>,
+    place: Rect,
     sight: Entity<Shown>,
     window: Option<AnyWindowHandle>,
 }
@@ -118,6 +119,11 @@ impl Dock {
     /// These panels follow the pointer from now on. Nothing happens when the system doesn't say where the pointer and the windows are, and when no
     /// window opens for them.
     pub(super) fn take_off(&mut self, takes: Takes, window: &mut Window, cx: &mut Context<Self>) {
+        // Nobody heard the button of the one before, and `goes_on` hasn't looked yet. The person can take the next panel again.
+        if self.flight.is_some() {
+            log::info!("a drag of panels ends, because the next one begins");
+            return self.land(false, window, cx);
+        }
         let from = self
             .pulled
             .iter()
@@ -162,7 +168,10 @@ impl Dock {
             let Some(content) = stand.content() else { return };
             flight.own = from;
             flight.grab = takes.start.map(|way| f32::from(way).into());
-            flight.back = Back::Window(point(content.x, content.y));
+            flight.back = Back::Window(Rect {
+                height: TITLE_BAR * stand.scale(),
+                ..content
+            });
             flight.stand = Some(stand);
             self.flight = Some(flight);
         }
@@ -179,8 +188,15 @@ impl Dock {
         self.follow(false, cx);
     }
 
+    /// The main window, as the system sees it. Not inside its own step.
+    pub(super) fn main_stand(&self, cx: &mut App) -> Option<Rc<dyn OnDesktop>> {
+        let desktop = desktop(cx);
+        // conformance: dropped-error — a window that is gone stands nowhere
+        self.host.update(cx, |_, window, _| desktop.window(window)).ok().flatten()
+    }
+
     /// A window that was pulled out, as the system sees it.
-    fn stand(&self, number: u64, cx: &mut App) -> Option<Rc<dyn OnDesktop>> {
+    pub(super) fn stand(&self, number: u64, cx: &mut App) -> Option<Rc<dyn OnDesktop>> {
         let window = self.pulled.iter().find(|one| one.number() == number)?.window()?;
         let desktop = desktop(cx);
         // conformance: dropped-error — a window that is gone stands nowhere
@@ -206,13 +222,10 @@ impl Dock {
 
     /// The window of these panels is open and still hidden. It appears below the pointer.
     pub(super) async fn appears(dock: WeakEntity<Self>, number: u64, window: AnyWindowHandle, cx: &mut AsyncApp) {
-        let found = dock.update(cx, |dock, cx| {
-            let is_wanted = dock.pulled.iter().any(|one| one.number() == number);
-            is_wanted.then(|| (dock.stand(number, cx), desktop(cx).pointer()))
-        });
-        // Else it closes already.
-        // conformance: dropped-error — without a dock too
-        let Ok(Some((stand, pointer))) = found else { return };
+        // One that nobody wants any more stands nowhere, and closes already.
+        let found = dock.update(cx, |dock, cx| (dock.stand(number, cx), desktop(cx).pointer()));
+        // conformance: dropped-error — without a dock it closes too
+        let Ok((stand, pointer)) = found else { return };
         if let (Some(stand), Some(pointer)) = (&stand, pointer)
             && let Some(now) = stand.content()
         {
@@ -282,7 +295,7 @@ impl Dock {
             return self.show_no_guides(cx);
         };
         let guides = self.flight.as_ref().and_then(|flight| flight.guides.as_ref());
-        if let Some(guides) = guides.filter(|guides| guides.over == below.number) {
+        if let Some(guides) = guides.filter(|guides| guides.over == below.number && guides.place == below.place) {
             return guides.sight.update(cx, |shown, cx| {
                 if shown.0 != sight {
                     shown.0 = sight;
@@ -346,6 +359,7 @@ impl Dock {
         let sight = cx.new(|_| Shown(sight));
         flight.guides = Some(Guides {
             over,
+            place,
             sight: sight.clone(),
             window: None,
         });
@@ -405,6 +419,8 @@ impl Dock {
     /// when nobody heard the button.
     pub(super) fn land(&mut self, is_let_go: bool, window: &mut Window, cx: &mut Context<Self>) {
         let goal = if is_let_go { self.goal(cx) } else { None };
+        // One that the program closed meanwhile stays closed.
+        let front = self.cargo(cx).map(|cargo| cargo.front.read(cx).id.clone());
         self.show_no_guides(cx);
         let pulled = self.pulled.iter().filter_map(|one| one.tiles().cloned());
         for tiles in pulled.chain([self.tiles.clone()]).collect::<Vec<_>>() {
@@ -412,7 +428,7 @@ impl Dock {
         }
         let Some(flight) = self.flight.take() else { return };
         match goal {
-            _ if !is_let_go => self.put_back(flight, window, cx),
+            _ if !is_let_go => self.put_back(flight, front.as_ref(), window, cx),
             Some((number, cargo, sight, look)) => {
                 let mut taken = self.take_all(&cargo.panels, window, cx);
                 taken.sort_by_key(|(.., near)| near.index);
@@ -420,14 +436,16 @@ impl Dock {
                 self.give(number, taken, window, cx, |tiles, window, cx| {
                     tiles.takes_in(&near, &cargo.front, sight.aim, &look, window, cx);
                 });
-                self.show(&flight.front, window, cx);
+                if let Some(front) = front {
+                    self.show(&front, window, cx);
+                }
                 if number.is_none() {
                     window.activate_window();
                 }
             }
             None => {
-                if let Some(front) = self.panel(&flight.front, cx) {
-                    self.show_pulled(&front, cx);
+                if let Some(front) = front {
+                    self.show(&front, window, cx);
                 }
             }
         }
@@ -479,12 +497,15 @@ impl Dock {
         }
     }
 
-    fn put_back(&mut self, flight: Flight, window: &mut Window, cx: &mut Context<Self>) {
+    fn put_back(&mut self, flight: Flight, front: Option<&SharedString>, window: &mut Window, cx: &mut Context<Self>) {
         let (from, anchors) = match flight.back {
             Back::Panels(from, anchors) => (from, anchors),
-            Back::Window(corner) => {
+            Back::Window(title) => {
+                if !desktop(cx).shows(title) {
+                    return log::info!("a window stays where it was let go: where it was, there is no display any more");
+                }
                 if let Some(stand) = flight.stand {
-                    cx.spawn(async move |_, _| stand.move_to(corner)).detach();
+                    cx.spawn(async move |_, _| stand.move_to(point(title.x, title.y))).detach();
                 }
                 return;
             }
@@ -508,6 +529,8 @@ impl Dock {
                 tiles.put(panel, near, window, cx);
             }
         });
-        self.show(&flight.front, window, cx);
+        if let Some(front) = front {
+            self.show(front, window, cx);
+        }
     }
 }

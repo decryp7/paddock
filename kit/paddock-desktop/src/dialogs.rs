@@ -667,7 +667,7 @@ fn keep_above(parent: AnyWindowHandle, dialog: &Window, cx: &mut App) {
     unsafe_code,
     reason = "both windows are alive, because GPUI has them borrowed, and belong to this thread"
 )]
-pub(crate) fn keep_above(parent: AnyWindowHandle, dialog: &Window, cx: &mut App) {
+fn keep_above(parent: AnyWindowHandle, dialog: &Window, cx: &mut App) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GWLP_HWNDPARENT, SetWindowLongPtrW};
     let Some(child) = windows::hwnd(dialog) else { return };
     // conformance: dropped-error — a parent that closed just now can't be the owner
