@@ -105,7 +105,7 @@ pub enum StoreError {
     #[error("event {0} is not in the logs any more; its file was removed or read again")]
     EventGone(EventId),
     /// The page should begin at a place, and the store doesn't know the places now.
-    #[error("the places of the events aren't known yet; try again when the logs are read in")]
+    #[error("the places of the events aren't known yet; try again in a moment")]
     PlaceNotKnown,
     /// More rows of a kept result were asked for, and it isn't kept any more: the data changed, or newer results took its place.
     #[error("this result is not kept any more; run it again")]

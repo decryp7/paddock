@@ -122,7 +122,7 @@ mod tests {
             (StoreError::Engine("the disk is gone".into()), "store: the disk is gone"),
             (
                 StoreError::PlaceNotKnown,
-                "the places of the events aren't known yet; try again when the logs are read in",
+                "the places of the events aren't known yet; try again in a moment",
             ),
         ] {
             let answer = word(judge(Err(error)));
