@@ -18,7 +18,7 @@ use debrief_plugin_api::settings::{Configurable, FieldKind, SectionOwner, Settin
 use debrief_plugin_api::tools::{ElevatedOps, OpSpec, PathAccess, PathKind, Schema, Tool, ToolCtx, ToolInfo, ToolTask};
 use debrief_plugin_api::{Contributions, DocumentImporter, Plugin, RangeRead};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 static LEVEL: AtomicI64 = AtomicI64::new(-1);
@@ -26,6 +26,8 @@ static LEVEL: AtomicI64 = AtomicI64::new(-1);
 static KEPT: Mutex<Option<Arc<dyn ElevatedOps>>> = Mutex::new(None);
 /// The file that the elevated process writes in the background.
 static RECORDING: Mutex<Option<Box<dyn OutputFile>>> = Mutex::new(None);
+/// Set by `goes-on`: the call `records-later` goes on.
+static GO: AtomicBool = AtomicBool::new(false);
 /// What a call heard that asked for an elevated operation after its Cancel.
 static HEARD: Mutex<Option<String>> = Mutex::new(None);
 
@@ -173,6 +175,10 @@ impl Tool for FakeTool {
             .op(OpSpec::new("admin-steps", "Reports progress in the elevated process").elevated())
             .op(OpSpec::new("background", "Reports background work that goes on"))
             .op(OpSpec::new("background-ends", "Ends that work"))
+            .op(OpSpec::new("records-later", "Waits for goes-on, and then begins background work"))
+            .op(OpSpec::new("goes-on", "Lets records-later go on"))
+            .op(OpSpec::new("admin-network", "Whether the elevated process may use the network").elevated())
+            .op(OpSpec::new("admin-dies", "Reports background work, and crashes when a file is there").elevated())
             .op(OpSpec::new("collects", "Reports work of its own and stands still"))
             .op(OpSpec::new("keep", "Keeps the way to the elevated process"))
             .op(OpSpec::new("via-kept", "Uses the way that was kept"))
@@ -230,6 +236,30 @@ impl Tool for FakeTool {
             "background-ends" => {
                 ctx.task_finished("recording");
                 Ok(json!("ended"))
+            }
+            "records-later" => {
+                ctx.task_progress("later", Some(0.5));
+                while !GO.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                ctx.task_started(task("recording"));
+                Ok(json!("started"))
+            }
+            "goes-on" => {
+                GO.store(true, Ordering::SeqCst);
+                Ok(json!("told"))
+            }
+            "admin-network" => Ok(json!(std::net::UdpSocket::bind("127.0.0.1:0").is_ok())),
+            "admin-dies" => {
+                let end = ctx.data_dir().ok_or_else(|| anyhow::anyhow!("no data folder"))?.join("dies");
+                ctx.task_started(task("recording"));
+                std::thread::spawn(move || {
+                    while !end.exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    std::process::exit(7);
+                });
+                Ok(json!("started"))
             }
             "collects" => {
                 ctx.task_started(task("collection"));
@@ -337,6 +367,31 @@ impl Tool for FakeTool {
     }
 }
 
+/// A tool whose every operation runs in the elevated process.
+struct FakeAdmin;
+
+impl Tool for FakeAdmin {
+    fn id(&self) -> &str {
+        "fake.admin"
+    }
+
+    fn describe(&self) -> ToolInfo {
+        ToolInfo::new("fake.admin", "Fake (administrator)")
+            .needs_elevation()
+            .op(OpSpec::new("start", "Starts").elevated())
+            .op(OpSpec::new("status", "Asks").elevated().polling())
+            .op(OpSpec::new("stop", "Ends").elevated().starts_nothing())
+    }
+
+    fn invoke(&self, op: &str, _: Value, _: &ToolCtx) -> Result<Value> {
+        Ok(json!(op))
+    }
+
+    fn stop(&self, _: &str, _: &ToolCtx) -> Result<()> {
+        Ok(())
+    }
+}
+
 struct FakeSettings;
 
 impl Configurable for FakeSettings {
@@ -412,6 +467,7 @@ impl Plugin for FakePlugin {
         c.add_importer(Fake)
             .add_document_importer(FakeDumps)
             .add_tool(Arc::new(FakeTool))
+            .add_tool(Arc::new(FakeAdmin))
             .add_annotator(Notes)
             .set_settings(Arc::new(FakeSettings));
         Ok(())

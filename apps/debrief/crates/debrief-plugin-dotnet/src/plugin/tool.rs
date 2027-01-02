@@ -126,13 +126,16 @@ impl Tool for DotnetTool {
                 .elevated())
             .op(OpSpec::new(elevated::POLL, "ETW recording status (elevated)")
                 .args(id_arg())
-                .elevated())
+                .elevated()
+                .starts_nothing())
             .op(OpSpec::new(elevated::STOP, "Stop an ETW recording (elevated)")
                 .args(id_arg())
-                .elevated())
+                .elevated()
+                .starts_nothing())
             .op(OpSpec::new(elevated::CANCEL, "Cancel an ETW recording (elevated)")
                 .args(id_arg())
-                .elevated())
+                .elevated()
+                .starts_nothing())
     }
 
     fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
@@ -194,6 +197,13 @@ mod tests {
         assert!(info.check().is_ok(), "{:?}", info.check());
         assert_eq!(info.ops.len(), 8);
         assert_eq!(info.ops.iter().filter(|o| o.elevated).count(), 4);
+        let may_ask: Vec<&str> = info
+            .ops
+            .iter()
+            .filter(|o| o.elevated && !o.starts_nothing)
+            .map(|o| o.name.as_str())
+            .collect();
+        assert_eq!(may_ask, [elevated::START], "only a start may open the administrator prompt");
         assert!(
             !info.ops.iter().any(|o| o.name.starts_with("etl-")),
             ".etl is the native profiler's"

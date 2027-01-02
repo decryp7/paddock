@@ -1,5 +1,6 @@
-//! Who still needs a process of a plugin. The process says for whom it works ([`WorkFor`]) and what it holds ([`Held`]), and only that
-//! decides what a Cancel ends: the call of whoever cancelled, never the call, the recording or the file of somebody else.
+//! Who still needs a process of a plugin. One list holds everything that a process does ([`Does`]): the calls that run in it, and what it
+//! holds, with the one for whom it does ([`WorkFor`]). Only that list decides what a Cancel ends: the call of whoever cancelled, never the
+//! call, the recording or the file of somebody else.
 
 use debrief_plugin_api::protocol::WorkFor;
 
@@ -42,55 +43,95 @@ pub(crate) enum NotWanted {
     Over,
 }
 
-struct Call<C> {
-    conn: C,
-    id: u64,
-    cancelled: bool,
-    /// The elevated operations that run for it: meanwhile the process only waits.
-    elevated: usize,
+/// For whom a process holds something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    /// The call with this number, which still runs.
+    Call(u64),
+    /// The plugin's own work: nobody waits for it, and Jobs shows it.
+    Background,
+    /// The call was cancelled and is over. The work goes on only because the process does.
+    Nobody,
 }
 
-struct Work<C> {
-    conn: C,
-    of: WorkFor,
-    held: Held,
+/// Everything that is known about what a process does.
+#[derive(Debug, PartialEq, Eq)]
+enum Does {
+    /// It runs the call with the number `id`.
+    Call {
+        id: u64,
+        cancelled: bool,
+        /// The elevated operations that run for it: meanwhile the process only waits.
+        elevated: usize,
+    },
+    Holds(Owner, Held),
+    /// It did not stop a call that was cancelled, and may still work on it.
+    WentOn,
+    /// It was taken out of use: no call begins in it any more.
+    Left,
 }
 
-/// The calls and the work of a plugin's processes; `C` is the connection to one of them.
-pub(crate) struct Needs<C> {
-    calls: Vec<Call<C>>,
-    work: Vec<Work<C>>,
-    /// Processes that did not stop a call that was cancelled. Each is taken out of use when its last work is over.
-    leaving: Vec<C>,
-}
+impl Does {
+    /// Whether somebody still needs the process for this. A new kind has to answer here.
+    fn needed(&self) -> bool {
+        match self {
+            Does::Call { .. } | Does::Holds(Owner::Call(_) | Owner::Background, _) => true,
+            Does::Holds(Owner::Nobody, _) | Does::WentOn | Does::Left => false,
+        }
+    }
 
-impl<C> Default for Needs<C> {
-    fn default() -> Needs<C> {
-        Needs {
-            calls: Vec::new(),
-            work: Vec::new(),
-            leaving: Vec::new(),
+    /// Whether the process should end as soon as nobody needs it. A new kind has to answer here too.
+    fn unwanted(&self) -> bool {
+        match self {
+            Does::Holds(Owner::Nobody, _) | Does::WentOn => true,
+            Does::Call { .. } | Does::Holds(Owner::Call(_) | Owner::Background, _) | Does::Left => false,
         }
     }
 }
 
+/// What a plugin's processes do; `C` is the connection to one of them.
+pub(crate) struct Needs<C>(Vec<(C, Does)>);
+
+impl<C> Default for Needs<C> {
+    fn default() -> Needs<C> {
+        Needs(Vec::new())
+    }
+}
+
 impl<C: PartialEq + Clone> Needs<C> {
-    fn of(&mut self, conn: &C, id: u64) -> Option<&mut Call<C>> {
-        self.calls.iter_mut().find(|c| c.id == id && c.conn == *conn)
+    fn of<'a>(&'a self, conn: &'a C) -> impl Iterator<Item = &'a Does> {
+        self.0.iter().filter(move |(c, _)| c == conn).map(|(_, does)| does)
+    }
+
+    /// The call with the number `id`: whether it was cancelled, and how many elevated operations run for it.
+    fn call(&mut self, conn: &C, id: u64) -> Option<(&mut bool, &mut usize)> {
+        self.0.iter_mut().find_map(|(c, does)| match does {
+            Does::Call {
+                id: its,
+                cancelled,
+                elevated,
+            } if *its == id && c == conn => Some((cancelled, elevated)),
+            _ => None,
+        })
+    }
+
+    /// Whether the process was taken out of use, so that no call may begin in it.
+    pub fn has_left(&self, conn: &C) -> bool {
+        self.of(conn).any(|does| *does == Does::Left)
     }
 
     pub fn begins(&mut self, conn: &C, id: u64) {
-        self.calls.push(Call {
-            conn: conn.clone(),
+        let call = Does::Call {
             id,
             cancelled: false,
             elevated: 0,
-        });
+        };
+        self.0.push((conn.clone(), call));
     }
 
     pub fn cancelled(&mut self, conn: &C, id: u64) {
-        if let Some(c) = self.of(conn, id) {
-            c.cancelled = true;
+        if let Some((cancelled, _)) = self.call(conn, id) {
+            *cancelled = true;
         }
     }
 
@@ -98,10 +139,10 @@ impl<C: PartialEq + Clone> Needs<C> {
     pub fn wanted(&mut self, conn: &C, of: WorkFor) -> Result<(), NotWanted> {
         match of {
             WorkFor::NoCall => Ok(()),
-            WorkFor::Call(id) => match self.of(conn, id) {
+            WorkFor::Call(id) => match self.call(conn, id) {
                 None => Err(NotWanted::Over),
-                Some(c) if c.cancelled => Err(NotWanted::Cancelled),
-                Some(_) => Ok(()),
+                Some((true, _)) => Err(NotWanted::Cancelled),
+                Some((false, _)) => Ok(()),
             },
         }
     }
@@ -119,15 +160,15 @@ impl<C: PartialEq + Clone> Needs<C> {
 
     fn count(&mut self, conn: &C, of: WorkFor, change: impl Fn(usize) -> usize) {
         if let WorkFor::Call(id) = of {
-            if let Some(c) = self.of(conn, id) {
-                c.elevated = change(c.elevated);
+            if let Some((_, elevated)) = self.call(conn, id) {
+                *elevated = change(*elevated);
             }
         }
     }
 
     /// Whether the call waits for an elevated operation, so that its process does nothing for it.
     pub fn waits_for_elevated(&mut self, conn: &C, id: u64) -> bool {
-        self.of(conn, id).is_some_and(|c| c.elevated > 0)
+        self.call(conn, id).is_some_and(|(_, elevated)| *elevated > 0)
     }
 
     /// The process holds `held` from now on. What begins after its call is over is not kept: nobody hears of it.
@@ -137,61 +178,71 @@ impl<C: PartialEq + Clone> Needs<C> {
             // A cancelled call is still asked to stop, and its work counts for nobody else.
             Ok(()) | Err(NotWanted::Cancelled) => {}
         }
-        self.work.retain(|w| !(w.conn == *conn && w.held == held));
-        if self.work.len() < MAX_HELD {
-            self.work.push(Work {
-                conn: conn.clone(),
-                of,
-                held,
-            });
+        self.no_longer(conn, &held);
+        if self.0.iter().filter(|(_, does)| matches!(does, Does::Holds(..))).count() < MAX_HELD {
+            let owner = match of {
+                WorkFor::NoCall => Owner::Background,
+                WorkFor::Call(id) => Owner::Call(id),
+            };
+            self.0.push((conn.clone(), Does::Holds(owner, held)));
         }
         Ok(())
     }
 
-    /// The process no longer holds `held`.
-    pub fn releases(&mut self, conn: &C, held: &Held) -> Process {
-        self.work.retain(|w| !(w.conn == *conn && w.held == *held));
-        if !self.leaving.contains(conn) || self.work.iter().any(|w| w.conn == *conn) {
-            return Process::Stays;
-        }
-        self.leaving.retain(|c| c != conn);
-        Process::Leaves
+    fn no_longer(&mut self, conn: &C, held: &Held) {
+        self.0
+            .retain(|(c, does)| !(c == conn && matches!(does, Does::Holds(_, its) if its == held)));
+    }
+
+    /// The process no longer holds `held`: what becomes of it, and what it loses by that.
+    pub fn releases(&mut self, conn: &C, held: &Held) -> (Process, Vec<Held>) {
+        self.no_longer(conn, held);
+        self.settled(conn)
     }
 
     /// The call is over: what becomes of its process, and what the process loses by that.
     pub fn ends(&mut self, conn: &C, id: u64, how: Ended) -> (Process, Vec<Held>) {
-        if how == Ended::Broken {
-            return (Process::Leaves, self.forget(|c| c == conn));
-        }
         let cancelled = self.wanted(conn, WorkFor::Call(id)).is_err();
-        self.calls.retain(|c| !(c.id == id && c.conn == *conn));
-        let its = |w: &Work<C>| w.conn == *conn && w.of == WorkFor::Call(id);
-        let any_of_its_own = self.work.iter().any(its);
-        let any_of_others = self.work.iter().any(|w| w.conn == *conn && !its(w));
-        let stops = match how {
-            Ended::Answered => cancelled && any_of_its_own,
-            Ended::GivenUp | Ended::Broken => true,
+        self.0
+            .retain(|(c, does)| !(c == conn && matches!(does, Does::Call { id: its, .. } if *its == id)));
+        let owner = match how {
+            Ended::Broken => return (Process::Leaves, self.forget(|c| c == conn)),
+            Ended::GivenUp => {
+                self.0.push((conn.clone(), Does::WentOn));
+                Owner::Nobody
+            }
+            Ended::Answered if cancelled => Owner::Nobody,
+            Ended::Answered => Owner::Background,
         };
-        if stops && !any_of_others {
-            self.leaving.retain(|c| c != conn);
-            let lost = self.work.extract_if(.., |w| its(w)).map(|w| w.held).collect();
-            return (Process::Leaves, lost);
+        for (_, does) in self.0.iter_mut().filter(|(c, _)| c == conn) {
+            if let Does::Holds(its, _) = does {
+                if *its == Owner::Call(id) {
+                    *its = owner;
+                }
+            }
         }
-        if how == Ended::GivenUp && !self.leaving.contains(conn) {
-            self.leaving.push(conn.clone());
+        self.settled(conn)
+    }
+
+    /// A process that should end is taken out of use as soon as nobody needs it, and once.
+    fn settled(&mut self, conn: &C) -> (Process, Vec<Held>) {
+        if self.of(conn).any(Does::needed) || !self.of(conn).any(Does::unwanted) {
+            return (Process::Stays, Vec::new());
         }
-        // What goes on is in Jobs, where the person can stop it.
-        for w in self.work.iter_mut().filter(|w| w.conn == *conn && w.of == WorkFor::Call(id)) {
-            w.of = WorkFor::NoCall;
-        }
-        (Process::Stays, Vec::new())
+        let lost = self.forget(|c| c == conn);
+        self.0.push((conn.clone(), Does::Left));
+        (Process::Leaves, lost)
     }
 
     /// Forgets the processes that have ended, and says what they held.
     pub fn forget(&mut self, ended: impl Fn(&C) -> bool) -> Vec<Held> {
-        self.calls.retain(|c| !ended(&c.conn));
-        self.leaving.retain(|c| !ended(c));
-        self.work.extract_if(.., |w| ended(&w.conn)).map(|w| w.held).collect()
+        self.0
+            .extract_if(.., |(c, _)| ended(c))
+            .filter_map(|(_, does)| match does {
+                Does::Holds(_, held) => Some(held),
+                Does::Call { .. } | Does::WentOn | Does::Left => None,
+            })
+            .collect()
     }
 }
 
@@ -209,13 +260,16 @@ mod tests {
         }
     }
 
-    /// Call 1 and call 2 run in process 7, which works for each of `work`.
+    /// Call 1 runs in process 7, which works for each of `work`, and so does call 2 when it has work there.
     fn needs(work: &[WorkFor]) -> Needs<u32> {
         let mut n = Needs::default();
         n.begins(&7, 1);
         n.begins(&7, 2);
         for (i, of) in work.iter().enumerate() {
             n.holds(&7, *of, task(&i.to_string())).unwrap();
+        }
+        if !work.contains(&OTHER) {
+            n.ends(&7, 2, Ended::Answered);
         }
         n
     }
@@ -255,27 +309,70 @@ mod tests {
         }
     }
 
+    /// Call 1 was cancelled and reported work of its own. Call 2 runs in the same process, and has reported nothing yet.
     #[test]
-    fn a_process_that_did_not_stop_a_call_leaves_when_its_last_work_is_over() {
-        let mut n = needs(&[MINE, WorkFor::NoCall]);
+    fn a_call_that_still_runs_keeps_its_process() {
+        use Process::{Leaves, Stays};
+        for how in [Ended::GivenUp, Ended::Answered] {
+            let after_the_cancel = || {
+                let mut n = Needs::default();
+                n.begins(&7, 1);
+                n.begins(&7, 2);
+                n.holds(&7, MINE, task("mine")).unwrap();
+                n.cancelled(&7, 1);
+                assert_eq!(
+                    n.ends(&7, 1, how),
+                    (Stays, vec![]),
+                    "{how:?}: nothing is said to be over that goes on"
+                );
+                n
+            };
+            let mut n = after_the_cancel();
+            assert_eq!(
+                n.ends(&7, 2, Ended::Answered),
+                (Leaves, vec![task("mine")]),
+                "{how:?}: call 2 was the last"
+            );
+            let mut n = after_the_cancel();
+            n.holds(&7, OTHER, task("recording")).unwrap();
+            assert_eq!(n.ends(&7, 2, Ended::Answered), (Stays, vec![]), "{how:?}: the recording goes on");
+            assert_eq!(n.releases(&7, &task("recording")), (Leaves, vec![task("mine")]), "{how:?}");
+        }
+    }
+
+    #[test]
+    fn a_process_that_did_not_stop_a_call_leaves_when_nobody_needs_it() {
+        use Process::{Leaves, Stays};
+        let mut n = needs(&[MINE, WorkFor::NoCall, WorkFor::NoCall]);
         n.cancelled(&7, 1);
-        assert_eq!(n.ends(&7, 1, Ended::GivenUp).0, Process::Stays);
-        assert_eq!(
-            n.releases(&7, &task("1")),
-            Process::Stays,
-            "the work of the cancelled call goes on, and Jobs shows it"
-        );
-        assert_eq!(n.releases(&7, &task("0")), Process::Leaves);
-        assert_eq!(n.releases(&7, &task("0")), Process::Stays, "once");
+        assert_eq!(n.ends(&7, 1, Ended::GivenUp).0, Stays);
+        assert_eq!(n.releases(&7, &task("1")).0, Stays, "another work in the background goes on");
+        assert!(!n.has_left(&7));
+        assert_eq!(n.releases(&7, &task("2")), (Leaves, vec![task("0")]));
+        assert!(n.has_left(&7), "no call begins in it");
+        assert_eq!(n.releases(&7, &task("2")).0, Stays, "once");
+        n.forget(|c| *c == 7);
+        assert!(!n.has_left(&7));
         let mut n = needs(&[MINE]);
         n.ends(&7, 1, Ended::Answered);
-        assert_eq!(n.releases(&7, &task("0")), Process::Stays, "a process that answered is kept");
+        assert_eq!(n.releases(&7, &task("0")).0, Stays, "a process that answered is kept");
+        let mut n = needs(&[MINE, WorkFor::NoCall]);
+        n.cancelled(&7, 1);
+        n.ends(&7, 1, Ended::Answered);
+        n.releases(&7, &task("0"));
+        assert_eq!(
+            n.releases(&7, &task("1")).0,
+            Stays,
+            "and one whose cancelled work has ended by itself"
+        );
     }
 
     /// Only a call that runs and was not cancelled opens an administrator prompt, and what it waits for is counted for it alone.
     #[test]
     fn an_elevated_operation_runs_for_a_call_that_is_still_wanted() {
-        let mut n = needs(&[]);
+        let mut n = Needs::default();
+        n.begins(&7, 1);
+        n.begins(&7, 2);
         assert_eq!(n.elevated_begins(&7, MINE), Ok(()));
         assert!(n.waits_for_elevated(&7, 1) && !n.waits_for_elevated(&7, 2));
         n.cancelled(&7, 1);
@@ -316,6 +413,6 @@ mod tests {
             n.holds(&7, WorkFor::NoCall, task(&i.to_string())).unwrap();
             n.holds(&7, WorkFor::NoCall, task("same")).unwrap();
         }
-        assert_eq!(n.work.len(), MAX_HELD);
+        assert_eq!(n.forget(|_| true).len(), MAX_HELD);
     }
 }

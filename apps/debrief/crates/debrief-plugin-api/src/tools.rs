@@ -377,6 +377,10 @@ pub struct OpSpec {
     /// (not logged per call) and refuses `tool_poll` for any other operation.
     #[serde(default)]
     pub poll: bool,
+    /// Of an elevated operation: it only asks about or ends what the elevated process does. When none runs, it is refused, and no
+    /// administrator prompt opens.
+    #[serde(default)]
+    pub starts_nothing: bool,
     #[serde(rename = "budgetMs", default, skip_serializing)]
     no_time_limit: NoTimeLimit,
 }
@@ -403,6 +407,7 @@ impl OpSpec {
             args: Schema::object(),
             elevated: false,
             poll: false,
+            starts_nothing: false,
             no_time_limit: NoTimeLimit,
         }
     }
@@ -416,6 +421,12 @@ impl OpSpec {
     /// Sets the argument schema.
     pub fn args(mut self, schema: Schema) -> OpSpec {
         self.args = schema;
+        self
+    }
+
+    /// Needs an elevated process that already runs (see [`OpSpec::starts_nothing`]).
+    pub fn starts_nothing(mut self) -> OpSpec {
+        self.starts_nothing = true;
         self
     }
 

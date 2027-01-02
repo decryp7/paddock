@@ -15,7 +15,7 @@ use debrief_core::plugin::tools::{ToolCtx, Waiter};
 use debrief_ipc::child_log::{ChildKind, ChildLogSpec};
 use debrief_ipc::elevation::Elevation;
 use debrief_ipc::launch::{launch_until, Child, ChildSpec};
-use debrief_ipc::peer::{code, decode_request, encode_reply, CallCtx, Handler};
+use debrief_ipc::peer::{code, decode_request, encode_reply, CallCtx, CallStream, Handler};
 use debrief_ipc::process::SpawnSpec;
 use debrief_ipc::supervisor::{ChildStatus, Lease, Stop, Supervisor, SupervisorConfig};
 use debrief_ipc::waiting::{self, Caller, Meanwhile, NoAnswer, Patience, Working};
@@ -23,7 +23,7 @@ use debrief_ipc::{IpcError, Json, Peer, RemoteError};
 use debrief_plugin_api::manifest::{Manifest, Permission};
 use debrief_plugin_api::protocol::{HostFileRef, HostRequest, PluginRequest, ToolFail, WireEvent, WireViewRecord, WorkFor, READ_CHUNK};
 use debrief_plugin_api::serve::ELEVATED_ROLE;
-use debrief_plugin_api::tools::FailureReason;
+use debrief_plugin_api::tools::{FailureReason, OpSpec};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -222,9 +222,17 @@ impl HostServices {
         }
     }
 
+    /// What the processes that have ended still held is over.
+    fn forget_ended(&self) {
+        let lost = lock(&self.needs).forget(Peer::is_closed);
+        self.lost(lost);
+    }
+
     /// The process behind `peer` no longer holds `held`, and may be the one that waited for that to be taken out of use.
     fn released(&self, peer: &Peer, held: &Held) {
-        if lock(&self.needs).releases(peer, held) == Process::Stays {
+        let (process, lost) = lock(&self.needs).releases(peer, held);
+        self.lost(lost);
+        if process == Process::Stays {
             return;
         }
         let (Some(plugin), peer) = (self.plugin.get().and_then(Weak::upgrade), peer.clone()) else {
@@ -276,8 +284,10 @@ impl HostServices {
                 };
                 let held = Held::Output(stream);
                 lock(&self.needs).holds(ctx.peer(), work, held.clone()).map_err(refused)?;
-                let saved = save_output(ctx, &req, &self.outputs);
-                self.released(ctx.peer(), &held);
+                let saved = {
+                    let _released = AtEnd(|| self.released(ctx.peer(), &held));
+                    save_output(ctx, &req, &self.outputs)
+                };
                 if let (Err(why), Some(log)) = (&saved, self.elevated_log.get()) {
                     log.note(why);
                 }
@@ -326,11 +336,22 @@ impl HostServices {
                 let peer = ctx.peer();
                 lock(&self.needs).elevated_begins(peer, work).map_err(refused)?;
                 let unwanted = || ctx.is_cancelled() || lock(&self.needs).wanted(peer, work).is_err();
-                let answer = plugin.invoke_elevated(&tool, &op, args, work, &unwanted);
-                lock(&self.needs).elevated_ends(peer, work);
+                let answer = {
+                    let _ends = AtEnd(|| lock(&self.needs).elevated_ends(peer, work));
+                    plugin.invoke_elevated(&tool, &op, args, work, &unwanted)
+                };
                 encode_reply(&answer)
             }
         }
+    }
+}
+
+/// Does this when it is dropped, so after a panic too: the connection catches one and goes on.
+struct AtEnd<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for AtEnd<F> {
+    fn drop(&mut self) {
+        (self.0)();
     }
 }
 
@@ -373,6 +394,37 @@ pub trait RangeSource: Send + Sync {
     }
 }
 
+/// Which process of the plugin runs a request. Only [`RunsIn::Elevated`] may open the administrator prompt, so whatever goes to the
+/// elevated process says here whether it may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RunsIn {
+    #[default]
+    Normal,
+    /// It starts when there is none.
+    Elevated,
+    /// Refused when there is none.
+    ElevatedIfItRuns,
+}
+
+impl RunsIn {
+    /// Where the operation runs that somebody asks for. One that only asks about what runs or ends it opens no prompt.
+    pub fn of(op: &OpSpec) -> RunsIn {
+        match (op.elevated, op.starts_nothing || op.poll) {
+            (false, _) => RunsIn::Normal,
+            (true, false) => RunsIn::Elevated,
+            (true, true) => RunsIn::ElevatedIfItRuns,
+        }
+    }
+
+    /// Where it runs when nobody asked for it.
+    fn unasked(self) -> RunsIn {
+        match self {
+            RunsIn::Normal => RunsIn::Normal,
+            RunsIn::Elevated | RunsIn::ElevatedIfItRuns => RunsIn::ElevatedIfItRuns,
+        }
+    }
+}
+
 /// The data one call lends the plugin: files (read with `ReadFile`): bytes the host holds, then files it reads
 /// by ranges; and an annotator's view.
 #[derive(Default)]
@@ -383,10 +435,7 @@ pub(crate) struct Lent<'a> {
     pub cancelled: Option<&'a dyn Fn() -> bool>,
     /// Who waits for a tool's call: can cancel it, and hears when it takes long.
     pub waiter: Option<&'a dyn Waiter>,
-    /// The call goes to the plugin's elevated process.
-    pub elevated: bool,
-    /// Only to a process that already runs.
-    pub starts_nothing: bool,
+    pub runs_in: RunsIn,
     pub files: Vec<&'a [u8]>,
     pub ranges: Vec<&'a dyn RangeSource>,
     pub view: Option<&'a dyn AnnotationView>,
@@ -538,13 +587,14 @@ impl PluginProcess {
         let reported: Arc<Mutex<Vec<debrief_ipc::sandbox::Note>>> = Arc::default();
         let limits: Arc<Mutex<PluginLimits>> = Arc::default();
         let (m, s, g, r, l) = (manifest.clone(), spec.clone(), granted.clone(), reported.clone(), limits.clone());
+        let watched_by = Arc::downgrade(&services);
         let start = move |stop: &Stop| {
             verify_program(&m, &s)?;
-            let mut child_spec = child_spec(&m, &s, &lock(&g), false);
+            let mut child_spec = spec_now(&m, &s, &g, false);
             lock(&l).apply(&m, &mut child_spec.spawn);
             let child = launch_until(&child_spec, handler.clone(), stop)?;
             *lock(&r) = child.sandbox_notes().to_vec();
-            Ok(child)
+            watched(child, watched_by.clone())
         };
         let patience = spec.patience;
         let restore = move |c: &Child, restarted: bool, stop: &Stop| {
@@ -615,7 +665,7 @@ impl PluginProcess {
 
     /// The sandbox its process gets with the current grants and limits.
     pub fn sandbox(&self) -> debrief_ipc::SandboxSpec {
-        let mut c = child_spec(&self.manifest, &self.spec, &lock(&self.granted), false);
+        let mut c = spec_now(&self.manifest, &self.spec, &self.granted, false);
         lock(&self.limits).apply(&self.manifest, &mut c.spawn);
         c.spawn.sandbox
     }
@@ -669,7 +719,7 @@ impl PluginProcess {
 
     /// The process behind `peer` is taken out of use, if it still is in use.
     fn leaves(&self, peer: &Peer) {
-        log::info!(Plugin = self.id(); "The process of a plugin did not stop a call after a cancel. Its last work is over, so the next call gets a fresh one");
+        log::info!(Plugin = self.id(); "The process of a plugin did not stop a call after a cancel. Nobody needs it any more, so the next call gets a fresh one");
         self.each(|sup| sup.retire_if(|c| c.peer() == peer));
     }
 
@@ -698,8 +748,8 @@ impl PluginProcess {
                     if let Some(log) = services.elevated_log.get() {
                         log.restart();
                     }
-                    let child = child_spec(&manifest, &spec, &lock(&granted), true);
-                    launch_until(&child, handler.clone(), stop)
+                    let child = launch_until(&spec_now(&manifest, &spec, &granted, true), handler.clone(), stop)?;
+                    watched(child, Arc::downgrade(&services))
                 }))
             })
             .clone()
@@ -710,19 +760,18 @@ impl PluginProcess {
     /// the prompt.
     fn invoke_elevated(&self, tool: &str, op: &str, args: Json, work: WorkFor, unwanted: &dyn Fn() -> bool) -> Result<Json, ToolFail> {
         let fail = |message: String| ToolFail { reason: None, message };
-        let declared = self
+        let op_spec = self
             .manifest
             .tools
             .iter()
             .find(|t| t.id == tool)
-            .and_then(|t| t.ops.iter().find(|o| o.name == op))
-            .is_some_and(|o| o.elevated);
-        if !declared {
+            .and_then(|t| t.ops.iter().find(|o| o.name == op && o.elevated));
+        let Some(op_spec) = op_spec else {
             return Err(fail(format!(
                 "\"{tool} {op}\" is not an elevated operation of plugin \"{}\"",
                 self.id()
             )));
-        }
+        };
         let data_dir = self.services.data_dir_of(tool).map(|d| d.to_string_lossy().into_owned());
         let req = PluginRequest::InvokeTool {
             tool: tool.into(),
@@ -732,8 +781,10 @@ impl PluginProcess {
         };
         let lent = Lent {
             cancelled: Some(unwanted),
-            elevated: true,
-            starts_nothing: work == WorkFor::NoCall,
+            runs_in: match work {
+                WorkFor::Call(_) => RunsIn::of(op_spec),
+                WorkFor::NoCall => RunsIn::of(op_spec).unasked(),
+            },
             ..Lent::default()
         };
         match self.asked::<Result<Json, ToolFail>>(req, &lent) {
@@ -749,7 +800,7 @@ impl PluginProcess {
     /// One call, on the elevated process when `elevated`.
     pub fn call<Rep: serde::de::DeserializeOwned>(&self, req: PluginRequest, elevated: bool) -> Result<Rep, IpcError> {
         let lent = Lent {
-            elevated,
+            runs_in: if elevated { RunsIn::Elevated } else { RunsIn::Normal },
             ..Lent::default()
         };
         self.asked(req, &lent)
@@ -797,23 +848,43 @@ impl PluginProcess {
         drop(tx);
         let file_ids: Vec<u64> = files.iter().map(|f| f.id).collect();
         let req = make(&files, ticket);
-        let elevated = lent.elevated.then(|| self.elevated_sup());
+        let elevated = (lent.runs_in != RunsIn::Normal).then(|| self.elevated_sup());
         let sup = elevated.as_deref().unwrap_or(&self.sup);
-        let held = self.held(sup, lent)?;
-        let answer = self.answer(&held, &req, lent, &rx, &file_ids, &mut on_item);
-        if let Err(e) = &answer {
-            sup.report(&held.lease, e);
-            self.forget_ended();
+        loop {
+            let held = self.held(sup, lent)?;
+            let answer = match self.begun(&held, &req) {
+                Ok(Some(stream)) => self.answer(&held, stream, lent, &rx, &file_ids, &mut on_item),
+                Ok(None) => {
+                    // It was taken out of use a moment ago: the next one is another process.
+                    sup.retire(&held.lease);
+                    continue;
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = &answer {
+                sup.report(&held.lease, e);
+            }
+            return answer;
         }
-        answer
+    }
+
+    /// Sends the call and lists it, in one step: what the plugin asks on its behalf finds it. `None` when the process was taken out of use.
+    fn begun(&self, held: &Leased, req: &PluginRequest) -> Result<Option<CallStream>, IpcError> {
+        let peer = held.lease.conn.peer();
+        let mut needs = lock(&self.services.needs);
+        if needs.has_left(peer) {
+            return Ok(None);
+        }
+        let stream = peer.stream_request(req, CREDIT)?;
+        needs.begins(peer, stream.id());
+        Ok(Some(stream))
     }
 
     /// The process, started when there is none. A Cancel ends the wait, and after [`Patience::tell`] whoever
     /// waits hears for what.
     fn held<'s>(&self, sup: &'s Supervisor<Child>, lent: &Lent) -> Result<Leased<'s>, IpcError> {
-        if lent.starts_nothing {
-            let lease = sup.running();
-            let lease = lease.ok_or_else(|| IpcError::Spawn("its process does not run any more".into()))?;
+        if lent.runs_in == RunsIn::ElevatedIfItRuns {
+            let lease = sup.running().ok_or(IpcError::NotRunning)?;
             return Ok(Leased { sup, lease });
         }
         let (since, mut shown) = (Instant::now(), None);
@@ -827,27 +898,18 @@ impl PluginProcess {
     }
 
     /// Waits for the answer ([`waiting::answer`]), and serves what the plugin asks meanwhile. A process that is asked to stop a call and
-    /// does not in time is taken out of use: it ends with the last call on it, so an import of somebody else goes on. Work that is not
-    /// of this call keeps it ([`Needs`]).
+    /// does not in time is taken out of use as soon as nobody else needs it ([`Needs`]), so an import of somebody else goes on.
     fn answer<Rep: serde::de::DeserializeOwned>(
         &self,
         held: &Leased,
-        req: &PluginRequest,
+        mut stream: CallStream,
         lent: &Lent,
         asks: &mpsc::Receiver<Pumped>,
         file_ids: &[u64],
         on_item: &mut dyn FnMut(Vec<u8>) -> Result<(), IpcError>,
     ) -> Result<Rep, IpcError> {
         let c = &held.lease.conn;
-        self.forget_ended();
         let peer = c.peer();
-        let mut stream = {
-            // Sent and listed in one step: what the plugin asks on its behalf finds it.
-            let mut needs = lock(&self.services.needs);
-            let stream = peer.stream_request(req, CREDIT)?;
-            needs.begins(peer, stream.id());
-            stream
-        };
         let call = stream.id();
         let mut caller = PluginCaller {
             process: self,
@@ -869,30 +931,39 @@ impl PluginProcess {
         };
         let (process, lost) = lock(&self.services.needs).ends(peer, call, how);
         self.services.lost(lost);
-        match answer {
-            Ok(b) => return debrief_ipc::wire::decode(&b).map_err(|e| IpcError::Protocol(format!("{}: {e}", peer.label()))),
-            // Who supervises it ends it.
-            Err(NoAnswer::Failed(e)) => return Err(e),
-            Err(NoAnswer::Cancelled | NoAnswer::StillRuns | NoAnswer::EndedAfterCancel(_)) => {}
-        }
         match (process, how) {
+            // Who supervises it ends it.
+            (_, Ended::Broken) if matches!(answer, Err(NoAnswer::Failed(_))) => {}
             (Process::Leaves, _) => {
-                log::info!(Plugin = self.id(); "A call was cancelled, and the plugin's process is taken out of use ({how:?})");
+                log::info!(Plugin = self.id(); "A call was cancelled, and the plugin's process is taken out of use, because nobody needs it ({how:?})");
                 held.sup.retire(&held.lease);
             }
             (Process::Stays, Ended::GivenUp) => {
-                log::info!(Plugin = self.id(); "A plugin's process did not stop a call after a cancel, and stays until its other work is over");
+                log::info!(Plugin = self.id(); "A plugin's process did not stop a call after a cancel, and stays until nobody else needs it");
             }
             (Process::Stays, _) => {}
         }
-        Err(IpcError::Cancelled)
+        match answer {
+            Ok(b) => debrief_ipc::wire::decode(&b).map_err(|e| IpcError::Protocol(format!("{}: {e}", peer.label()))),
+            Err(NoAnswer::Failed(e)) => Err(e),
+            Err(NoAnswer::Cancelled | NoAnswer::StillRuns | NoAnswer::EndedAfterCancel(_)) => Err(IpcError::Cancelled),
+        }
     }
+}
 
-    /// What the processes that have ended still held is over.
-    fn forget_ended(&self) {
-        let lost = lock(&self.services.needs).forget(Peer::is_closed);
-        self.services.lost(lost);
-    }
+/// `child`, and a thread that waits for its end: what it held is over then, also when nobody calls the plugin any more.
+fn watched(child: Child, services: Weak<HostServices>) -> Result<Child, IpcError> {
+    let peer = child.peer().clone();
+    std::thread::Builder::new()
+        .name("debrief-plugin-ends".into())
+        .spawn(move || {
+            peer.wait_closed(None);
+            if let Some(services) = services.upgrade() {
+                services.forget_ended();
+            }
+        })
+        .map_err(|e| IpcError::Spawn(format!("there is no thread to watch its process: {e}")))?;
+    Ok(child)
 }
 
 /// Who waits for a plugin's answer: serves what the plugin asks, and tells the person when nothing is heard from it.
@@ -975,7 +1046,6 @@ fn verify_program(manifest: &Manifest, spec: &PluginSpec) -> Result<(), IpcError
     }
 }
 
-/// The child spec of a plugin's normal or elevated process with `granted`.
 /// The status lines of `host` and `reported` notes: gaps only (not information), each once; a file gap the
 /// launcher reported replaces the host's own guess about files.
 fn sandbox_status(host: Vec<debrief_ipc::sandbox::Note>, reported: Vec<debrief_ipc::sandbox::Note>) -> Vec<String> {
@@ -998,6 +1068,11 @@ fn sandbox_status(host: Vec<debrief_ipc::sandbox::Note>, reported: Vec<debrief_i
 /// files there). A bare program name has an empty parent, which would fail the spawn: then the folder is not set.
 fn program_folder(exe: &std::path::Path) -> Option<PathBuf> {
     exe.parent().filter(|p| !p.as_os_str().is_empty()).map(std::path::Path::to_path_buf)
+}
+
+/// The child spec of a plugin's process that starts now: with the permissions that are granted now.
+fn spec_now(manifest: &Manifest, spec: &PluginSpec, granted: &Mutex<Vec<Permission>>, elevated: bool) -> ChildSpec {
+    child_spec(manifest, spec, &lock(granted), elevated)
 }
 
 fn child_spec(manifest: &Manifest, spec: &PluginSpec, granted: &[Permission], elevated: bool) -> ChildSpec {
@@ -1110,6 +1185,18 @@ mod tests {
         );
         l.memory.insert("p.quiet".into(), u64::MAX);
         assert_eq!(l.memory_cap(&quiet), debrief_plugin_api::manifest::MAX_MEMORY_LIMIT);
+    }
+
+    /// A call doesn't count as waiting for its elevated operation for good when Debrief's own code panics meanwhile.
+    #[test]
+    fn what_was_begun_ends_after_a_panic_too() {
+        let ended = std::cell::Cell::new(0);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ends = AtEnd(|| ended.set(ended.get() + 1));
+            panic!("between its begin and its end");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(ended.get(), 1);
     }
 
     #[test]

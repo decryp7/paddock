@@ -268,7 +268,7 @@ impl<C: Connection> Shared<C> {
             .unwrap_or_else(|_| Err(IpcError::Spawn(format!("starting {} failed inside Debrief", self.cfg.label))));
         // A person's no and a stop say nothing about the child. Everything else counts, also a restore that it answered with an error.
         match &launched {
-            Err(IpcError::Denied(_) | IpcError::Cancelled | IpcError::Stopped) | Ok(_) => {}
+            Err(IpcError::Denied(_) | IpcError::Cancelled | IpcError::NotRunning | IpcError::Stopped) | Ok(_) => {}
             Err(e) if !stop.asked() => self.record(e),
             Err(_) => {}
         }

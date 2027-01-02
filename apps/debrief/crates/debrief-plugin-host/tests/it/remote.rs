@@ -440,6 +440,97 @@ fn a_process_that_did_not_stop_ends_with_its_background_work() {
     assert!(asked(&r, "pid", false).0.is_ok(), "a fresh one answers");
 }
 
+/// A call doesn't stop after its Cancel, while another one in the same process is about to begin a recording. Nothing is said to be over that
+/// goes on, the recording is not lost, and the process ends with it.
+#[test]
+fn a_cancel_leaves_the_call_that_begins_a_recording() {
+    let b = endless();
+    let r = Arc::new(registry(&b));
+    let process = ProcessId::of(pid(&r) as u32).expect("the plugin's process runs");
+    let (records, its_answer) = beside(&r, "records-later", json!({}));
+    paddock_testkit::wait_until("the other call runs", || records.begun.load(Ordering::SeqCst));
+    let (call, answer) = beside(&r, "collects", json!({}));
+    paddock_testkit::wait_until("Jobs shows the work", || *call.shown.lock().unwrap() == ["collection"]);
+    cancelled(&call, &answer);
+    assert_eq!(*call.shown.lock().unwrap(), ["collection"], "it goes on, so Jobs shows it");
+    assert!(asked(&r, "goes-on", false).0.is_ok());
+    let started = its_answer
+        .recv_timeout(paddock_testkit::HANG_GUARD)
+        .expect("the other call is answered");
+    assert_eq!(started, Ok(json!("started")));
+    assert_eq!(process.presence(), Presence::Running, "the recording goes on");
+    assert!(asked(&r, "background-ends", false).0.is_ok());
+    paddock_testkit::wait_until("the process has ended", || process.presence() == Presence::Gone);
+}
+
+/// The call that kept the process of a cancelled one was the last: both end with it.
+#[test]
+fn a_process_that_did_not_stop_ends_with_the_last_call_on_it() {
+    let b = endless();
+    let r = Arc::new(registry(&b));
+    let process = ProcessId::of(pid(&r) as u32).expect("the plugin's process runs");
+    let (records, its_answer) = beside(&r, "records-later", json!({}));
+    paddock_testkit::wait_until("the other call runs", || records.begun.load(Ordering::SeqCst));
+    assert_eq!(asked(&r, "hang", true).0, Err(ToolError::Cancelled));
+    assert_eq!(process.presence(), Presence::Running);
+    cancelled(&records, &its_answer);
+    paddock_testkit::wait_until("the process has ended", || process.presence() == Presence::Gone);
+    assert!(asked(&r, "pid", false).0.is_ok(), "a fresh one answers");
+}
+
+/// A process crashes while it records, and nobody calls the plugin any more: Jobs shows the recording no longer.
+#[test]
+fn a_recording_is_over_when_its_process_crashes() {
+    let b = endless();
+    let r = Arc::new(registry(&b));
+    let data = tempfile::tempdir().unwrap();
+    let jobs = Arc::new(Switch::default());
+    let ctx = ToolCtx::new(Some(data.path().to_path_buf()), jobs.clone());
+    assert_eq!(r.tools().invoke("fake.tool", "admin-dies", json!({}), &ctx), Ok(json!("started")));
+    assert_eq!(*jobs.shown.lock().unwrap(), ["recording"]);
+    std::fs::write(data.path().join("dies"), "").unwrap();
+    paddock_testkit::wait_until("Jobs shows it no longer", || jobs.shown.lock().unwrap().is_empty());
+}
+
+/// A question what runs, a Stop and the Cancel of Jobs start no elevated process, so they open no prompt. That is no failure of the plugin.
+#[test]
+fn what_only_asks_or_ends_starts_no_elevated_process() {
+    let b = builtins_with(Patience::default());
+    let r = registry(&b);
+    let ctx = ToolCtx::new(None, Arc::new(NoTasks));
+    let calls = || {
+        let tools = r.tools();
+        [
+            tools.invoke("fake.admin", "status", json!({}), &ctx).map(drop),
+            tools.invoke("fake.admin", "stop", json!({}), &ctx).map(drop),
+            tools.stop("fake.admin", "recording", &ctx).map(drop),
+        ]
+    };
+    for answer in calls() {
+        let error = answer.unwrap_err().to_string();
+        assert!(error.contains("its process does not run any more"), "{error}");
+    }
+    assert_eq!(standing(&r), (0, PluginStatus::Active));
+    assert_eq!(r.tools().invoke("fake.admin", "start", json!({}), &ctx), Ok(json!("start")));
+    for answer in calls() {
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+}
+
+/// The elevated process gets the permissions that hold when it starts.
+#[cfg(unix)] // Windows doesn't restrict the network of Debrief's own plugins
+#[test]
+fn the_elevated_process_starts_with_the_permissions_of_now() {
+    let b = builtins_with(Patience::default());
+    let r = registry(&b);
+    if let Some(gap) = b.process(ID).unwrap().sandbox_status().first() {
+        paddock_testkit::not_measured!(gap);
+    }
+    assert_eq!(asked(&r, "admin-network", false).0, Ok(json!(true)));
+    b.process(ID).unwrap().set_granted(Vec::new());
+    assert_eq!(asked(&r, "admin-network", false).0, Ok(json!(false)));
+}
+
 /// The elevated process writes a file in the background, and an operation of it that somebody cancels does not stop.
 #[test]
 fn a_cancel_leaves_the_file_that_the_elevated_process_writes() {
@@ -502,26 +593,28 @@ fn a_cancelled_call_leaves_no_start_of_the_elevated_process() {
     let program = dir.path().join("debrief-plugin-host-fake-parks");
     std::fs::write(program.with_extension("park"), "").unwrap();
     let (call, answer) = beside(&r, "via-admin", json!({"op": "admin"}));
-    let elevated = paddock_testkit_start::recorded::look_pid_file(&program.with_extension("pid")).expect("the elevated process starts");
+    let elevated = paddock_testkit_start::recorded::read_pid_file(&program.with_extension("pid"), "the elevated process");
     assert!(!elevated.has_ended());
     cancelled(&call, &answer);
     paddock_testkit::wait_until("the start has ended", || elevated.has_ended());
 }
 
-/// Somebody waits for the plugin while its permissions change: the call gets the process of the new ones, and nobody hears of a Cancel.
-// On macOS the sandbox of a plugin hides the test's file from it, so it can't stand still here.
-#[cfg(not(target_os = "macos"))]
+/// Somebody waits for a process of the plugin while its permissions change: the call gets the process of the new ones, and nobody hears of a
+/// Cancel. The elevated process does it, because only that one may write down for the test that it has started.
 #[test]
 fn a_call_that_waits_gets_the_process_of_the_new_permissions() {
     let (dir, b) = starting("parks", debrief_ipc::process::UNTIL_CONNECTED);
     let r = Arc::new(registry(&b));
-    let parks = dir.path().join("debrief-plugin-host-fake-parks.park");
+    let program = dir.path().join("debrief-plugin-host-fake-parks");
+    let (parks, started) = (program.with_extension("park"), program.with_extension("pid"));
     std::fs::write(&parks, "").unwrap();
-    let (_call, answer) = beside(&r, "pid", json!({}));
+    let (_call, answer) = beside(&r, "admin", json!({}));
+    let first = paddock_testkit_start::recorded::read_pid_file(&started, "the elevated process");
     std::fs::remove_file(&parks).unwrap();
     b.process(ID).unwrap().set_granted(Vec::new());
     let answer = answer.recv_timeout(paddock_testkit::HANG_GUARD).expect("the next process answers");
     assert!(answer.is_ok(), "{answer:?}");
+    assert!(first.has_ended(), "the start with the old permissions was stopped");
     assert_eq!(standing(&r), (0, PluginStatus::Active));
 }
 

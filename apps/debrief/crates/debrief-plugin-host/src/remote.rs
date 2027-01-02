@@ -9,7 +9,7 @@
 //! and stops its process; the supervisor starts a fresh one, with backoff, on the next call. A typed error of the
 //! plugin's code is just an error.
 
-use crate::process::{Importing, Lent, PluginProcess};
+use crate::process::{Importing, Lent, PluginProcess, RunsIn};
 use anyhow::{anyhow, Result};
 use debrief_core::config::{ConfigError, ConfigParser, ConfigTree, Limits, PARSERS_POINT};
 use debrief_core::guard::Health;
@@ -66,7 +66,7 @@ impl Ctx {
             IpcError::Denied(m) => anyhow::Error::new(ToolFailure::denied(m)),
             IpcError::Cancelled => anyhow::Error::new(ImportCancelled),
             // No failure of the plugin, and nobody cancelled.
-            IpcError::Stopped => anyhow!("plugin \"{id}\" ({what}): {}", IpcError::Stopped),
+            e @ (IpcError::Stopped | IpcError::NotRunning) => anyhow!("plugin \"{id}\" ({what}): {e}"),
             e => {
                 let crash = match &e {
                     IpcError::Died(m) => Some(debrief_core::guard::Crashed::new(format!("plugin \"{id}\" ({what})"), m.clone())),
@@ -473,7 +473,7 @@ impl Tool for RemoteTool {
 
     fn invoke(&self, op: &str, args: serde_json::Value, ctx: &ToolCtx) -> Result<serde_json::Value> {
         let spec = self.info.ops.iter().find(|o| o.name == op);
-        let elevated = spec.is_some_and(|s| s.elevated);
+        let runs_in = spec.map_or(RunsIn::Normal, RunsIn::of);
         self.ctx.process.services().remember_tool(&self.info.id, ctx);
         let req = PluginRequest::InvokeTool {
             tool: self.info.id.as_str().into(),
@@ -484,7 +484,7 @@ impl Tool for RemoteTool {
         let r: Result<Json, ToolFail> = self
             .ctx
             .process
-            .asked(req, &lent(ctx, elevated))
+            .asked(req, &lent(ctx, runs_in))
             .map_err(|e| self.ctx.fail(&format!("tool {} {op}", self.info.id), e))?;
         r.map(Json::into_inner).map_err(tool_error)
     }
@@ -495,22 +495,23 @@ impl Tool for RemoteTool {
             task: task.into(),
             data_dir: self.ctx.process.tool_data_dir(ctx.data_dir()),
         };
-        // A task of an elevated operation is stopped in the elevated process.
+        // A task of an elevated operation is stopped in the elevated process, which runs as long as the task does.
         let elevated = self.info.ops.iter().any(|o| o.elevated) && self.info.ops.iter().all(|o| o.elevated);
+        let runs_in = if elevated { RunsIn::ElevatedIfItRuns } else { RunsIn::Normal };
         let r: Result<(), ToolFail> = self
             .ctx
             .process
-            .asked(req, &lent(ctx, elevated))
+            .asked(req, &lent(ctx, runs_in))
             .map_err(|e| self.ctx.fail(&format!("tool {} stop", self.info.id), e))?;
         r.map_err(tool_error)
     }
 }
 
 /// What a tool's call gives its process to work with: nobody's data, and the one who waits.
-fn lent(ctx: &ToolCtx, elevated: bool) -> Lent<'_> {
+fn lent(ctx: &ToolCtx, runs_in: RunsIn) -> Lent<'_> {
     Lent {
         waiter: ctx.waiter().map(|w| &**w),
-        elevated,
+        runs_in,
         ..Lent::default()
     }
 }

@@ -108,6 +108,8 @@ does:
   (names: letters, digits, `-`, `_`, `.`, at most 200 bytes; a file is never replaced; a size over `max_bytes` or 8 GiB is
   cut). An `OutputFile` dropped without `finish()` is discarded. What the elevated process writes to standard error
   is forwarded to Debrief's log (bounded).
+- Declare an elevated operation that only asks what the elevated process does, or ends it, with `.starts_nothing()` too. It is then
+  refused when no elevated process runs, and opens no administrator prompt.
 - Declare what you need in `Plugin::permissions` with a reason the user can read. Packages may ask only for
   `network` and `runPrograms`; `openedFilePaths` and `writeFolders` are for Debrief's own plugins. The user approves each
   permission at install and can revoke it later in the Plugins view (your process restarts with fewer rights).

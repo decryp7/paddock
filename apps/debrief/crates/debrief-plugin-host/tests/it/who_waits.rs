@@ -26,6 +26,7 @@ const PLACES: &[(&str, &str)] = &[
     ("plugin-host/process.rs answer", HEARS),
     ("plugin-host/process.rs ask", ITS_CALLER),
     ("plugin-host/process.rs asked", ITS_CALLER),
+    ("plugin-host/process.rs begun", "only sends the call"),
     ("plugin-host/process.rs call", NOBODY),
     ("plugin-host/process.rs held", HEARS),
     ("plugin-host/process.rs settings_applied", "belongs to the start, and ends with it"),
