@@ -165,7 +165,7 @@ mod tests {
     fn an_import_that_never_ended_is_named_when_the_store_is_opened_again() {
         let dir = tempfile::tempdir().unwrap();
         let store = DuckStore::create(dir.path(), Profile::default_profile(), PluginRegistry::new()).unwrap();
-        let logs = PathBuf::from("/logs");
+        let logs = paddock_testkit::path::abs(["logs"]);
         let conn = store.inner.conn().unwrap();
         let in_the_middle = || -> StoreResult<ImportReport> {
             let rows: u64 = conn.query_row("SELECT count(*) FROM unread_files", [], |r| r.get(0)).unwrap();
@@ -179,7 +179,7 @@ mod tests {
             .inner
             .noting_unread(&conn, paths, paths, &progress, in_the_middle)
             .unwrap_err();
-        let note = [("/logs".to_string(), UNFINISHED.to_string())];
+        let note = [(logs.to_string_lossy().into_owned(), UNFINISHED.to_string())];
         assert_eq!(names(&store), note);
         // It is no file that was refused: the next import tries it.
         assert_eq!(store.inner.refused_files(), Vec::<String>::new());
