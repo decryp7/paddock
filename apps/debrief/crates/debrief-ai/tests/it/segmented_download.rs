@@ -26,7 +26,8 @@ struct Fake {
     one_buffer: bool,
     /// The first this-many requests are held until that many are open at once, so overlap is observed, not hoped for.
     rendezvous: usize,
-    opened: (Mutex<()>, Condvar),
+    /// Whether that many have been open at once: one of them can be gone again before the others look.
+    opened: (Mutex<bool>, Condvar),
     calls: AtomicUsize,
     in_flight: AtomicUsize,
     served: AtomicU64,
@@ -43,7 +44,7 @@ impl Fake {
             on_data: None,
             one_buffer: false,
             rendezvous: 0,
-            opened: (Mutex::new(()), Condvar::new()),
+            opened: (Mutex::new(false), Condvar::new()),
             calls: AtomicUsize::new(0),
             in_flight: AtomicUsize::new(0),
             served: AtomicU64::new(0),
@@ -101,14 +102,10 @@ impl ModelSource for Fake {
             // Nothing is served until `rendezvous` connections are open together. The bound only turns a serial engine into a
             // failed assertion instead of a hang; a parallel engine releases every holder the moment the last one arrives.
             let (m, cv) = &self.opened;
-            let _guard = m.lock().unwrap();
+            let mut met = m.lock().unwrap();
+            *met |= now >= self.rendezvous;
             cv.notify_all();
-            let _ = cv
-                .wait_timeout_while(_guard, Duration::from_secs(30), |_| {
-                    self.in_flight.load(Ordering::SeqCst) < self.rendezvous
-                })
-                .unwrap();
-            cv.notify_all();
+            let _ = cv.wait_timeout_while(met, Duration::from_secs(30), |met| !*met).unwrap();
         }
         if let Some(e) = self.reject.as_ref().and_then(|f| f(start, call, now)) {
             return Err(e);
