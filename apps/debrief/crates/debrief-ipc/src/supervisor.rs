@@ -275,7 +275,7 @@ impl<C: Connection> Shared<C> {
         // start that ends at the memory cap: it would do so each time.
         match &launched {
             Err(IpcError::Denied(_) | IpcError::Cancelled | IpcError::NotRunning | IpcError::Stopped) | Ok(_) => {}
-            Err(e) if !stop.asked() => self.record(e),
+            Err(e) if !stop.asked() && e.counts_as_failure() => self.record(e),
             Err(_) => {}
         }
         let mut child = lock(&self.child);
@@ -444,7 +444,7 @@ impl<C: Connection> Supervisor<C> {
         if let Some((_, conn)) = dead {
             conn.kill_after_failure();
             self.shared.ledger.count_restart();
-            if e.counts_as_failure() {
+            if e.is_process_failure() {
                 self.shared.record(e);
             }
         }
