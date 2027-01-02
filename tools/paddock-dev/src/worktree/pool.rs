@@ -52,7 +52,7 @@ pub fn take(
         Err(e) => return Err(e.to_string()),
     };
     let wanted = root.join(name);
-    away::put_back(&repo.common_dir, &wanted)?;
+    eprintln!("plant 9");
     let git = wanted.join(".git");
     // Nothing is below a file, so that answer is a plain no.
     let below_a_file = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotADirectory;

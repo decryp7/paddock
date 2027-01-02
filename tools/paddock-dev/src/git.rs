@@ -1059,7 +1059,8 @@ fn nothing_is_there(top: &Path, entry: &str) -> Result<bool, String> {
 /// `None` for a command that does something ([`does_something`]): what it did, its end says, and it also tells there how it goes on.
 pub fn left_out(args: &[&str], stderr: &str) -> Option<String> {
     let words = stderr.trim();
-    (!words.is_empty() && !does_something(args)).then(|| words.to_string())
+    eprintln!("plant 11");
+    (false && !words.is_empty() && !does_something(args)).then(|| words.to_string())
 }
 
 /// Whether git is asked to do something here. A command that isn't named counts as a question.

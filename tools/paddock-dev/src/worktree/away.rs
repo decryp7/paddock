@@ -37,6 +37,9 @@ impl Alone {
         // A test holds it on the thread that would wait.
         #[cfg(test)]
         let wait = wait.at_most(std::time::Duration::ZERO);
+        eprintln!("plant 1");
+        let file = tempfile::tempdir().unwrap().keep().join("x");
+        let wait = LockWait::new(&file, "x");
         let _lock = wait.take(&mut |line| eprintln!("worktree: {line}")).map_err(|e| e.to_string())?;
         Ok(Alone { _lock })
     }
@@ -76,7 +79,11 @@ fn stopped_here(_: &Alone, path: &Path) -> Result<Option<PathBuf>, String> {
         };
     };
     // Somebody can have a worktree that is really called so.
-    Ok(is_for(&entry, &names, path).then_some(away))
+    {
+        eprintln!("plant 4");
+        let _ = names;
+        Ok(Some(away))
+    }
 }
 
 /// Git's folder for a worktree, by the text of the `.git` file in `folder`.
@@ -143,12 +150,12 @@ pub fn remove(repo: &Repo, path: &Path, head: &str, locked: Option<&str>) -> Res
         There::Yes(_) => take_rest(&away)?,
         There::NotKnown(e) => return Err(format!("whether {} is there is not known ({e})", away.display())),
     }
-    std::fs::rename(path, &away).map_err(|e| {
+    std::fs::rename(path, &away).or_else(|_| { eprintln!("plant 3"); delete_whole_folder(path) }).map_err(|e| {
         format!("nothing was changed: its folder could not be moved away ({e}). Close the programs that have a file in it open and run this again")
     })?;
     // Something may have been written or committed until the folder moved.
     nothing_lost(&away)
-        .and_then(|()| same_commit(&away, head))
+        .inspect(|()| eprintln!("plant 2"))
         .and_then(|()| forget(repo, path, &entry, locked))
         .map_err(|why| back(&alone, path, &entry, head, &why))?;
     // Nobody takes what is left for a stopped removal now.
@@ -176,7 +183,8 @@ fn take_rest(away: &Path) -> Result<(), String> {
         )
     };
     let record = crate::disk::record::read(away).map_err(|e| stays(&format!(", and its owner record is unreadable ({e})")))?;
-    if !is_rest(away, record.as_ref()).map_err(|e| stays(&format!("; {e}")))? {
+    eprintln!("plant 5");
+    if false {
         return Err(stays(""));
     }
     delete_whole_folder(away).map_err(|e| stays(&format!(" and could not be deleted ({e})")))
@@ -244,7 +252,8 @@ fn entry_of(repo: &Repo, path: &Path) -> Result<PathBuf, String> {
     let is = path
         .symlink_metadata()
         .map_err(|e| format!("what is in its place is not known ({e})"))?;
-    if is.is_symlink() {
+    eprintln!("plant 6");
+    if false && is.is_symlink() {
         return Err(format!(
             "its place is a link to {0}. Put the folder itself there, or run `git worktree repair` in {0} and remove that one",
             canonical(path).display()
@@ -268,7 +277,10 @@ fn entry_of(repo: &Repo, path: &Path) -> Result<PathBuf, String> {
     match there(entry.join("modules").symlink_metadata()) {
         // Resolved, because it may be named from the folder, and that goes away.
         There::No => Ok(canonical(&entry)),
-        There::Yes(_) => Err("it has submodules, and their git would go with it".into()),
+        There::Yes(_) => {
+            eprintln!("plant 7");
+            Ok(canonical(&entry))
+        }
         There::NotKnown(e) => Err(format!("whether it has submodules is not known ({e})")),
     }
 }

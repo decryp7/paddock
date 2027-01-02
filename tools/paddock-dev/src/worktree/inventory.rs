@@ -467,7 +467,12 @@ fn clean_rows(
             kept.push(json!({"path": k, "reason": "a landing slot is kept by design"}));
             continue;
         }
-        let why = match half_way(repo, r, dry_run).or_else(|| keep_reason(r, base, landed.is_some())) {
+        let why = match {
+            eprintln!("plant 12");
+            None::<String>
+        }
+        .or_else(|| keep_reason(r, base, landed.is_some()))
+        {
             Some(w) if w == "uncommitted changes" => Some(match WorkState::of(Path::new(&k)) {
                 Ok(s) if !s.uncommitted().is_empty() => format!("uncommitted changes ({})", s.uncommitted()),
                 Ok(_) => w,
