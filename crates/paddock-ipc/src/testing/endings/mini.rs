@@ -10,15 +10,16 @@
 //! out (deterministic; no buffer is filled and nothing sleeps).
 
 use super::log::LogCapture;
-use super::raw::{RawEnd, RawStream, read_to_end, write_junk};
-use super::{Decoded, Expect, Observed, Scenario, Typed};
+use super::probe::{QueueGate, QueueHandle};
+use super::raw::{READ_GUARD, RawEnd, RawStream, read_to_end, write_junk};
+use super::{Decoded, Evidence, Expect, Observed, Precondition, Scenario, Typed};
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::{Clock, Deadline, FakeClock};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -82,18 +83,37 @@ impl MiniFault {
 /// `WouldBlock`, as a full buffer does ("the peer is not reading").
 struct Sink {
     inner: TcpStream,
-    budget: Arc<Mutex<usize>>,
+    budget: Arc<Budget>,
+}
+
+/// What a [`Sink`] still takes, and whether it ever refused a byte: the peer's own state, which the harness reads.
+struct Budget {
+    state: Mutex<BudgetState>,
+    refused: Condvar,
+}
+
+struct BudgetState {
+    left: usize,
+    refused: bool,
+}
+
+impl Budget {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BudgetState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
 }
 
 impl Sink {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut b = self.budget.lock().unwrap_or_else(|p| p.into_inner());
-        if *b == 0 {
+        let mut b = self.budget.lock();
+        if b.left == 0 {
+            b.refused = true;
+            self.budget.refused.notify_all();
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        let n = buf.len().min(*b);
+        let n = buf.len().min(b.left);
         let written = self.inner.write(&buf[..n])?;
-        *b -= written;
+        b.left -= written;
         Ok(written)
     }
 }
@@ -108,7 +128,7 @@ enum Ev {
 struct Conn {
     events: Sender<Ev>,
     thread: JoinHandle<()>,
-    budget: Arc<Mutex<usize>>,
+    budget: Arc<Budget>,
 }
 
 struct Shared {
@@ -123,6 +143,8 @@ pub struct MiniEndpoint {
     listener: Option<TcpListener>,
     shared: Arc<Shared>,
     conns: Vec<Conn>,
+    /// Passed by each accepted client before it is served; lets it through at once unless the harness has armed it.
+    gate: QueueGate,
 }
 
 impl MiniEndpoint {
@@ -152,6 +174,7 @@ impl MiniEndpoint {
             listener: Some(listener),
             shared: Arc::new(Shared { fault, clock, log }),
             conns: Vec::new(),
+            gate: QueueGate::new(READ_GUARD),
         })
     }
 
@@ -184,6 +207,7 @@ impl MiniEndpoint {
             match listener.accept() {
                 Ok((stream, _)) => {
                     stream.set_nonblocking(false)?;
+                    self.gate.hold(QueueHandle::of_tcp(&stream));
                     let conn = self.serve(stream)?;
                     self.conns.push(conn);
                     accepted += 1;
@@ -225,7 +249,13 @@ impl MiniEndpoint {
                     }
                 }
             })?;
-        let budget = Arc::new(Mutex::new(usize::MAX));
+        let budget = Arc::new(Budget {
+            state: Mutex::new(BudgetState {
+                left: usize::MAX,
+                refused: false,
+            }),
+            refused: Condvar::new(),
+        });
         let sink = Sink {
             inner: stream,
             budget: budget.clone(),
@@ -251,7 +281,27 @@ impl MiniEndpoint {
     /// Lets connection `index` take only `bytes` more before its sink answers `WouldBlock` (the peer is not reading).
     pub fn limit_peer(&self, index: usize, bytes: usize) {
         if let Some(c) = self.conns.get(index) {
-            *c.budget.lock().unwrap_or_else(|p| p.into_inner()) = bytes;
+            c.budget.lock().left = bytes;
+        }
+    }
+
+    /// Whether connection `index`'s sink has refused a byte, waiting at most [`GUARD`] for it.
+    fn peer_refused(&self, index: usize) -> Evidence {
+        let Some(c) = self.conns.get(index) else {
+            return Evidence::NotMeasured("there is no such connection".to_string());
+        };
+        let (s, _) = c
+            .budget
+            .refused
+            .wait_timeout_while(c.budget.lock(), GUARD, |s| !s.refused)
+            .unwrap_or_else(|p| p.into_inner());
+        if s.refused {
+            Evidence::Held("the sink refused a byte".to_string())
+        } else {
+            Evidence::Missed(format!(
+                "the sink refused nothing within {} s",
+                GUARD.as_secs()
+            ))
         }
     }
 
@@ -621,6 +671,7 @@ pub fn run_with(
             .map_err(|_| "write failed")
     };
     let mut hung = false;
+    let mut evidence = Vec::new();
     let (raw, expect, typed) = match scenario {
         Scenario::WrongToken | Scenario::ClientKeepsWriting => {
             let mut c = connect()?;
@@ -628,8 +679,16 @@ pub fn run_with(
             if scenario == Scenario::ClientKeepsWriting {
                 write_junk(&mut c, super::KEEP_WRITING_BYTES);
                 drop(c.shutdown_write());
+                // Its greeting is read; what it wrote after that is the input that must be there.
+                ep.gate.arm("HELLO bad\n".len());
             }
             ep.accept_exactly(1).map_err(|_| "accept failed")?;
+            if scenario == Scenario::ClientKeepsWriting {
+                evidence.push((
+                    Precondition::InputQueuedWhenRefused,
+                    ep.gate.evidence(GUARD),
+                ));
+            }
             let raw = read_to_end(&mut c, GUARD);
             drop(c);
             (raw, Expect::reason(&["auth"]), false)
@@ -665,6 +724,8 @@ pub fn run_with(
                     ep.limit_peer(0, 4 * CHUNK);
                     ep.push(0, 64 * CHUNK);
                     ep.close_owner(0);
+                    // This endpoint writes what is queued only in its close, so its sink refuses only then.
+                    evidence.push((Precondition::PeerNotReadingAtClose, ep.peer_refused(0)));
                     // The reference waits on the clock (the guard is a hang guard); the endpoint with no flush cap never does.
                     let wait = if fault == Some(MiniFault::FlushWithoutCap) {
                         NEGATIVE_GUARD
@@ -691,6 +752,7 @@ pub fn run_with(
                         let o = Observed {
                             hung: true,
                             log: log.lines(),
+                            evidence,
                             ..Observed::default()
                         };
                         return Ok((o, Expect::optional_reason()));
@@ -718,6 +780,7 @@ pub fn run_with(
     }
     let mut observed = observe(raw, &log, typed);
     observed.hung = hung;
+    observed.evidence = evidence;
     ep.finish();
     Ok((observed, expect))
 }

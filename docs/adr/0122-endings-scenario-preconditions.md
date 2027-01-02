@@ -143,7 +143,8 @@ endpoint's own handle is the only place that sees unread input on every OS, and 
      was met. Missed: the bound passed (the gate then opens, so the scenario ends). A failed query is `not measured`.
    - Peer not reading: `clock.wait_for_pending(1, ..)` returned true **before** the close (ipc-host). A wait after the close is the
      endpoint's flush cap and stays the endpoint's finding (mini's `FlushWithoutCap` is still reported as `hang`, test 7). Mini: the
-     sink answered `WouldBlock` at least once before `close_owner`.
+     sink answered `WouldBlock` at least once. In the small endpoint that is just after `close_owner`, because it writes nothing that
+     is queued before its close (2156, January 2027).
    - The 8174 order: the sink's count of bytes taken after `limit_peer(.., usize::MAX)` is above zero before the advance.
 
 4. **The act gate is test-only.** (Amended 2026-11-25 in WP-2: the feature is `test-support`, the one name rule 99 gives it, and the
@@ -175,7 +176,8 @@ endpoint's own handle is the only place that sees unread input on every OS, and 
    the state, and its doc comment records the window the user approved on 2026-11-25: report-only, review by 2026-12-09. The flip
    criterion: a complete green CI run on Linux, macOS and Windows in which every declared, not exempt precondition was held;
    pitcrew-service busy is outside it through its exemption. **The flip to blocking is its own later step** (WP-5): set the constant to
-   `Blocking`, record that run id in its doc comment, and a miss or not measured becomes a `RigFailure`.
+   `Blocking`, record that run id in its doc comment, and a miss or not measured becomes a `RigFailure`. **Blocking since January 2027**
+   (roadmap 2156), with one exception by decision 2155 of 2027-01-02: dyno-agent `client-keeps-writing`, until gRPC replaces it.
 
 ## What it removes
 

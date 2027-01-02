@@ -46,7 +46,7 @@ export function reconcile(current, base, exact, loose, canMove = () => true) {
 
 /**
  * The ref every baseline's and allow list's growth is measured against: the run's own (`options.baseRef`), else PADDOCK_BASE_REF, else
- * `origin/main`; an empty value is unset. The ONE place that reads PADDOCK_BASE_REF (ER-21: C53, C71, C115, C104 and the shared
+ * `origin/main`; an empty value is unset. The ONE place that reads PADDOCK_BASE_REF (ER-21: C53, C71, C115, C104 and a shared
  * allow-list reader each read it or forgot it, and a member branch of a train was measured against main, so the train's own entries
  * counted as its growth). CI's conformance job and `./dev check --pre-push` set it to the branch's target (the train
  * before, for a train member). A deliberate change of meaning for the blocking baselines (C53, C71, C104, C115): the target branch
@@ -82,15 +82,6 @@ export function unmeasuredFinding(ctx, { id, rule, file, line = 1, what = 'the b
 }
 
 const defaultGit = (cwd) => (args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
-
-/** Whether `root` is a git work tree git itself accepts (a folder with a stray `.git` file, as a fixture has, is not). */
-export function isWorkTree(root, git = defaultGit(root)) {
-  try {
-    return git(['rev-parse', '--is-inside-work-tree']).trim() === 'true';
-  } catch {
-    return false;
-  }
-}
 
 /** The register of the user's approvals of growth (ER-46): docs/gates.toml. Rust host: `check::growth_approval` (the same entries, the same digest). */
 export const GROWTH_REGISTER = 'docs/gates.toml';
@@ -172,15 +163,6 @@ export function renamedFiles(git, base) {
   const t = out.split('\0');
   for (let i = 0; i + 2 < t.length; i += 3) if (t[i].startsWith('R')) map.set(t[i + 1], t[i + 2]);
   return map;
-}
-
-/** The renames ([`renamedFiles`]) between the merge base with `baseRef` and the work tree of `root`; empty when git cannot give a merge base. */
-export function renamesSinceBase({ root, git = defaultGit(root), baseRef = targetRef() }) {
-  try {
-    return renamedFiles(git, mergeBaseOf(git, baseRef));
-  } catch {
-    return new Map();
-  }
 }
 
 /**
