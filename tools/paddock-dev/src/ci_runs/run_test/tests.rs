@@ -138,59 +138,124 @@ fn a_run_on_the_mac_is_sent_the_list_with_its_commit() {
     assert!(!list.input().is_empty() && list.at().len() >= 40, "{}", list.at());
 }
 
-/// Whose tool each kind of run gets, and what a measurement branch is told: it never runs with its own.
+/// Main after one landing: `new` is its tool now, and `old` the one before.
+struct Main<'a> {
+    head: Result<&'a str, &'a str>,
+    before: Result<&'a [&'a str], &'a str>,
+    store: Result<&'a [&'a str], &'a str>,
+}
+
+impl Mains for Main<'_> {
+    fn head(&mut self) -> Result<String, String> {
+        self.head.map(String::from).map_err(String::from)
+    }
+    fn before(&mut self, _: &str) -> Result<Vec<String>, String> {
+        self.before
+            .map(|all| all.iter().map(|c| c.to_string()).collect())
+            .map_err(String::from)
+    }
+    fn hash(&mut self, commit: &str, _: &str) -> Result<String, String> {
+        Ok(format!("tool-{commit}"))
+    }
+    fn published(&mut self, hash: &str) -> Result<bool, String> {
+        self.store.map(|has| has.contains(&hash)).map_err(String::from)
+    }
+}
+
+/// Whose tool each kind of run gets, and what a measurement branch is told: it never runs with its own. While main's newest is built, only a
+/// measurement branch takes the one before: every other branch has its own, which may hold a guard that the one before lacks.
 #[test]
 fn a_run_uses_mains_tool_and_a_measurement_branch_never_another_one() {
-    let main = || Ok("ab12".to_string());
-    let no_main = || Err("origin/main is unknown here".to_string());
-    let yes = |_: &str| Ok(true);
-    let no = |_: &str| Ok(false);
-    let down = |_: &str| Err("no answer".to_string());
-    type Main<'a> = &'a dyn Fn() -> Result<String, String>;
-    type Store<'a> = &'a dyn Fn(&str) -> Result<bool, String>;
-    let choose = |git_ref: &str, knows: bool, main: Main<'_>, store: Store<'_>| {
+    let choose = |git_ref: &str, knows: bool, (head, before, store)| {
         let mut a = ok_args();
         a.git_ref = git_ref.into();
-        choose_tool(&parse(&a).unwrap(), knows, main, &mut |h| store(h))
+        choose_tool(&parse(&a).unwrap(), knows, &mut Main { head, before, store })
     };
-    let cases: [(bool, Main<'_>, Store<'_>, Option<&str>); 5] = [
-        (true, &main, &yes, None),
+    let old: &[&str] = &["old", "older", "oldest"];
+    let has: &[&str] = &["tool-new", "tool-old"];
+    let not_yet = "main's tool tool-new isn't published for windows yet";
+    // What an ordinary branch and a measurement branch are told; none: both get main's newest.
+    let cases = [
+        (true, (Ok("new"), Ok(old), Ok(has)), None),
+        (true, (Ok("new"), Err("not asked"), Ok(has)), None),
         (
             true,
-            &main,
-            &no,
-            Some("isn't published for windows yet: start it again in a few minutes"),
+            (Ok("new"), Ok(old), Ok(&["tool-oldest"][..])),
+            Some((not_yet, "neither is one of the two before it: start it again")),
         ),
-        (true, &main, &down, Some("is not known: no answer")),
-        (true, &no_main, &yes, Some("origin/main is unknown here")),
-        (false, &main, &yes, Some("merge origin/main into the branch")),
+        (
+            true,
+            (Ok("new"), Err("401"), Ok(&[][..])),
+            Some((not_yet, "the one before it is not known (401)")),
+        ),
+        (
+            true,
+            (Ok("new"), Ok(old), Err("no answer")),
+            Some(("is not known: no answer", "is not known: no answer")),
+        ),
+        (
+            true,
+            (Err("no main here"), Ok(old), Ok(has)),
+            Some(("no main here", "no main here")),
+        ),
+        (
+            false,
+            (Ok("new"), Ok(old), Ok(has)),
+            Some(("merge origin/main into the branch", "merge origin/main into the branch")),
+        ),
     ];
-    for (knows, main, store, why) in cases {
-        let (fix, measure) = (choose("fix/x", knows, main, store), choose("measure/x", knows, main, store));
-        assert_eq!(choose("trial/measure/x", knows, main, store).is_ok(), measure.is_ok());
+    for (knows, main, why) in cases {
+        let (fix, measure) = (choose("fix/x", knows, main), choose("measure/x", knows, main));
+        assert_eq!(choose("trial/measure/x", knows, main).is_ok(), measure.is_ok());
         match why {
             None => {
-                assert_eq!(fix, Ok(Tool::Mains("ab12".into())));
+                assert_eq!(fix, Ok(Tool::Mains("tool-new".into())));
                 assert_eq!(measure, fix);
             }
-            Some(why) => {
-                assert!(matches!(&fix, Ok(Tool::Own(w)) if w.contains(why)), "{why}: {fix:?}");
-                assert!(measure.unwrap_err().contains(why), "{why}");
+            Some((of_fix, of_measure)) => {
+                assert!(matches!(&fix, Ok(Tool::Own(w)) if w.contains(of_fix)), "{of_fix}: {fix:?}");
+                let why = measure.unwrap_err();
+                assert!(why.contains(of_measure) && why.contains("runs only with main's tool"), "{why}");
             }
         }
     }
+    let being_built = (Ok("new"), Ok(old), Ok(&["tool-old", "tool-older"][..]));
+    let fix = choose("fix/x", true, being_built);
+    assert!(matches!(&fix, Ok(Tool::Own(w)) if w.contains(not_yet)), "{fix:?}");
+    let measure = choose("measure/x", true, being_built).unwrap();
+    let said = measure.to_string();
+    for part in [
+        "main's tool tool-old, from 1 landing ago",
+        "main's newest, tool-new, isn't published yet",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    // The job is sent its hash, and the answer names what it may lack, also a green one.
+    let linux = parse(&args(Os::Linux, "ws", "test(=a)", 1, "measure/x", "1h")).unwrap();
+    let inputs = linux.inputs(&measure, &may_run_of(&linux)).unwrap();
+    assert!(inputs.contains(&("tool_hash".into(), "tool-old".into())) && inputs.contains(&("own_tool".into(), String::new())));
+    assert!(measure.note().unwrap().contains("is missing in this answer"));
+    assert!(Tool::Mains("tool-new".into()).note().is_none());
 }
 
 /// A branch may ask for its own tool, and nobody then asks for main's; a measurement branch may not, in either of the two ways.
 #[test]
 fn a_branch_may_ask_for_its_own_tool_and_a_measurement_branch_may_not() {
-    let nobody = || -> Result<String, String> { panic!("main's tool was asked for") };
+    let not_asked = Err("main's tool was asked for");
     for flag in ["--own-tool", "--rehearsal"] {
         let mut a = ok_args();
         a.own_tool = flag == "--own-tool";
         a.rehearsal = flag == "--rehearsal";
-        let got = choose_tool(&parse(&a).unwrap(), true, &nobody, &mut |_| panic!("the store was asked"));
-        assert!(matches!(got, Ok(Tool::Own(_))), "{got:?}");
+        let got = choose_tool(
+            &parse(&a).unwrap(),
+            true,
+            &mut Main {
+                head: not_asked,
+                before: Err(""),
+                store: Err(""),
+            },
+        );
+        assert!(matches!(&got, Ok(Tool::Own(why)) if !why.contains("was asked for")), "{got:?}");
         for git_ref in ["measure/x", "refs/heads/trial/measure/x"] {
             a.git_ref = git_ref.into();
             let e = parse(&a).unwrap_err();
@@ -257,6 +322,13 @@ fn a_run_in_which_no_test_started_names_the_own_tool_as_a_way() {
     let hint = own_tool_hint(&mains, "measure/x", &report).unwrap();
     assert!(hint.contains("a measurement branch cannot use its own"), "{hint}");
     assert_eq!(own_tool_hint(&Tool::Own("why".into()), "fix/x", &report), None);
+    let before = Tool::Earlier(Earlier {
+        hash: "a".into(),
+        newest: "b".into(),
+        landings: 1,
+    });
+    let hint = own_tool_hint(&before, "measure/x", &report).unwrap();
+    assert!(hint.contains("start it again when that is published"), "{hint}");
 }
 
 /// A store with one answer.

@@ -25,6 +25,7 @@
 
 mod clean_up;
 pub mod clippy;
+mod mains;
 mod mounts;
 pub mod new;
 #[cfg(test)]
@@ -40,6 +41,7 @@ use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::nextest_list::Listing;
 use clean_up::MayRun;
+use mains::{Earlier, Mains, earlier};
 use paddock_cli::Exit;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -235,7 +237,7 @@ impl Request {
             return Err(none_for_the_mac(&left));
         }
         let (hash, own) = match tool {
-            Tool::Mains(hash) => (hash.clone(), String::new()),
+            Tool::Mains(hash) | Tool::Earlier(Earlier { hash, .. }) => (hash.clone(), String::new()),
             Tool::Own(why) => (String::new(), why.clone()),
         };
         let values = [
@@ -292,6 +294,8 @@ impl Request {
 pub enum Tool {
     /// The one main's CI published, by its hash. Nothing of the tool is compiled in the job.
     Mains(String),
+    /// One that main's CI published before: the newest isn't there yet.
+    Earlier(Earlier),
     /// The branch's own, built in the job, and why.
     Own(String),
 }
@@ -300,19 +304,26 @@ impl std::fmt::Display for Tool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Tool::Mains(hash) => write!(f, "main's tool {hash}"),
+            Tool::Earlier(earlier) => earlier.fmt(f),
             Tool::Own(why) => write!(f, "the branch's own tool ({why})"),
         }
     }
 }
 
+impl Tool {
+    /// What the answer of a run with this tool may lack.
+    fn note(&self) -> Option<String> {
+        let Tool::Earlier(earlier) = self else { return None };
+        Some(format!(
+            "it ran with {earlier}. What a landing changed since then in the tool, a guard or how a run is judged, is missing in this answer"
+        ))
+    }
+}
+
 /// The tool for `req`. Main's hash and the store are asked only when they matter. A measurement branch may lack the very guards it
-/// measures, so its own tool never runs in a job: without main's the run is refused. Any other branch then builds its own.
-pub fn choose_tool(
-    req: &Request,
-    knows_input: bool,
-    main: &dyn Fn() -> Result<String, String>,
-    published: &mut dyn FnMut(&str) -> Result<bool, String>,
-) -> Result<Tool, String> {
+/// measures, so its own tool never runs in a job: while main's newest is built it takes the one before ([`earlier`]), and without one the run
+/// is refused. Any other branch then builds its own, which has the guards of the branch and may run on the user's Mac.
+fn choose_tool(req: &Request, knows_input: bool, main: &mut dyn Mains) -> Result<Tool, String> {
     if req.rehearsal {
         return Ok(Tool::Own(
             "a rehearsal takes it from main's store alone or builds it, as a release does".into(),
@@ -321,6 +332,7 @@ pub fn choose_tool(
     if req.own_tool {
         return Ok(Tool::Own("--own-tool".into()));
     }
+    let measures = crate::trailers::measurement_refusal(&req.git_ref).is_some();
     let mut mains = || {
         if !knows_input {
             return Err(format!(
@@ -328,19 +340,27 @@ pub fn choose_tool(
                 req.git_ref
             ));
         }
-        let hash = main()?;
-        match published(&hash) {
-            Ok(true) => Ok(hash),
-            Ok(false) => Err(format!(
-                "main's tool {hash} isn't published for {} yet: start it again in a few minutes",
-                req.os.input()
-            )),
-            Err(e) => Err(format!("whether main's tool {hash} is published is not known: {e}")),
+        let head = main.head()?;
+        let hash = main.hash(&head, &head)?;
+        match main.published(&hash) {
+            Ok(true) => return Ok(Tool::Mains(hash)),
+            Ok(false) => {}
+            Err(e) => return Err(format!("whether main's tool {hash} is published is not known: {e}")),
+        }
+        let missing = format!("main's tool {hash} isn't published for {} yet", req.os.input());
+        let again = "start it again in a few minutes";
+        if !measures {
+            return Err(format!("{missing}: {again}"));
+        }
+        match earlier(main, &head, &hash) {
+            Ok(Some(earlier)) => Ok(Tool::Earlier(earlier)),
+            Ok(None) => Err(format!("{missing}, and neither is one of the two before it: {again}")),
+            Err(why) => Err(format!("{missing}, and the one before it is not known ({why}): {again}")),
         }
     };
     match mains() {
-        Ok(hash) => Ok(Tool::Mains(hash)),
-        Err(why) if crate::trailers::measurement_refusal(&req.git_ref).is_some() => Err(format!(
+        Ok(tool) => Ok(tool),
+        Err(why) if measures => Err(format!(
             "{} is a measurement branch and runs only with main's tool. {why}",
             req.git_ref
         )),
@@ -351,8 +371,15 @@ pub fn choose_tool(
 /// The next step when main's tool did the job's steps and no test started: the branch may need its own tool for them.
 fn own_tool_hint(tool: &Tool, git_ref: &str, report: &RunReport) -> Option<String> {
     let started = report.stress.summary.is_some() || !report.stress.tests.is_empty();
-    if started || report.verdict == Verdict::Green || !matches!(tool, Tool::Mains(_)) {
+    if started || report.verdict == Verdict::Green {
         return None;
+    }
+    match tool {
+        Tool::Own(_) => return None,
+        Tool::Earlier(_) => {
+            return Some("no test started, and the tool wasn't main's newest: start it again when that is published".into());
+        }
+        Tool::Mains(_) => {}
     }
     let next = if crate::trailers::measurement_refusal(git_ref).is_some() {
         "a measurement branch cannot use its own: write the proof as a test of the function, on a branch that leaves the actions as they are"
@@ -1545,7 +1572,8 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     }
     if a.clippy {
         let (req, tool, report) = start(a, watch::clippy_of, |r| &r.verdict)?;
-        return Ok(paddock_cli::Report::new(report.data(&req, &tool), report.text()).with_exit(report.verdict.exit()));
+        let text = tool.note().map(|note| format!("note: {note}\n")).unwrap_or_default() + &report.text();
+        return Ok(paddock_cli::Report::new(report.data(&req, &tool), text).with_exit(report.verdict.exit()));
     }
     let (req, tool, report) = run_one(a)?;
     let own = own_tool_hint(&tool, &req.git_ref, &report);
@@ -1557,6 +1585,9 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         .collect();
     for line in beside.iter().filter(|l| !l.is_empty()) {
         text.push_str(&format!("\n{line}"));
+    }
+    if let Some(note) = tool.note() {
+        text.push_str(&format!("\nnote: {note}"));
     }
     if let Some(own) = &own {
         text.push_str(&format!("\nnext: {own}"));
@@ -1637,10 +1668,16 @@ fn start<R>(a: &RunTestArgs, follow: watch::Follow<R>, verdict: fn(&R) -> &Verdi
         })?;
     let knows_input = check_tree(&|p| git.text_at(&at, p), &req).map_err(|e| CliError::usage(e).with_hint(hint))?;
     clippy::check_packages(&git, &at, &req, req.clippy.as_ref().unwrap_or(&req.packages)).map_err(CliError::usage)?;
-    let tool = choose_tool(&req, knows_input, &|| crate::tool_cache::main_hash(&root), &mut |hash| {
-        is_published(&mut begun.http, &a.server, &token, req.os, hash)
-    })
-    .map_err(|e| CliError::failure(format!("not dispatched: {e}.")).with_hint(hint))?;
+    let mut mains = mains::Server {
+        root: &root,
+        http: &mut begun.http,
+        server: &a.server,
+        repo: &a.repo,
+        token: &token,
+        os: req.os,
+    };
+    let tool =
+        choose_tool(&req, knows_input, &mut mains).map_err(|e| CliError::failure(format!("not dispatched: {e}.")).with_hint(hint))?;
     let may_run = MayRun::of(req.os, &git, &tested, &req.workspace).map_err(|e| {
         CliError::failure(format!("not dispatched: which tests may run on macOS is not known: {e}."))
             .with_hint("Run `git fetch origin`, then this again.")
