@@ -9,7 +9,6 @@ use std::time::Duration;
 use tokio_stream::StreamExt;
 
 const STREAMS: u32 = 16;
-const NO_LIMIT: u32 = (1 << 31) - 1;
 /// How long a planted fault waits for the answer that doesn't come. Where one has to come, the test waits for it, however busy the machine is.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -32,14 +31,16 @@ fn unread(unread: u64, items: u64, size: u32, windows: Windows, patience: Durati
         for _ in 0..unread {
             streams.push(r.calls.clone().drip(items, size).await.unwrap());
         }
-        // Until the server waits for us, or has nothing left.
+        // Until the server waits for us, or has nothing left. A pause says that it waits only when the window of every stream is full; before that it is
+        // a busy machine. An item is its body and at most 16 bytes.
+        let full = u64::from(windows.stream / (size + 16));
         let mut given = 0;
         loop {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            let now = dripped.load(Ordering::SeqCst);
-            let all = now == unread * items;
-            // With no limit to stop it, a pause is only a busy machine.
-            if all || (now == given && now > 0 && windows.stream < NO_LIMIT) {
+            let each = dripped.lock().unwrap().clone();
+            let now: u64 = each.iter().sum();
+            let all_full = each.len() as u64 == unread && each.iter().all(|n| *n >= full);
+            if now == unread * items || (now == given && all_full) {
                 break;
             }
             given = now;
@@ -127,10 +128,24 @@ fn with_a_small_window_small_messages_end_the_connection() {
         stream: 65_535,
         connection: 65_535,
     };
-    let seen = unread(1, 100_000, 0, small, PATIENCE);
-    println!("the unread stream: {:?}", seen.later);
-    assert!(!seen.answered);
-    assert!(seen.later.unwrap_err().contains("too_many_data_frames"));
+    let r = start_with(Way::AppCalls, Trial::default(), STREAMS, small);
+    let end = r.calling.block_on(async {
+        let mut nobody_reads = r.calls.clone().drip(100_000, 0).await.unwrap();
+        // Other calls go through until the connection ends.
+        let mut other = r.calls.clone();
+        let ended = async { while other.echo(Echo::default()).await.is_ok() {} };
+        let ended = tokio::time::timeout(HANG_GUARD, ended).await;
+        ended.expect("the connection lives on");
+        loop {
+            match nobody_reads.next().await {
+                Some(Ok(_)) => {}
+                end => break end,
+            }
+        }
+    });
+    let why = format!("{:?}", end.expect("an end without an error").unwrap_err());
+    println!("the unread stream: {why}");
+    assert!(why.contains("too_many_data_frames"));
 }
 
 /// The second: with larger messages the connection lives, but the unread stream has used up the window of all, and no answer comes.
@@ -147,8 +162,8 @@ fn with_a_small_window_one_unread_stream_stops_all_others() {
 #[test]
 fn without_a_window_all_of_it_would_lie_in_memory() {
     let open = Windows {
-        stream: NO_LIMIT,
-        connection: NO_LIMIT,
+        stream: (1 << 31) - 1,
+        connection: (1 << 31) - 1,
     };
     assert_eq!(unread(1, 16 << 10, 1024, open, HANG_GUARD).given, 16 << 10);
 }

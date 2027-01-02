@@ -12,8 +12,8 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::sync::{Barrier, Notify, oneshot};
@@ -155,8 +155,8 @@ pub struct Trial {
     pub arrived: Arc<AtomicUsize>,
     /// Told when `Large` has given its answer to tonic.
     pub answered: Arc<Notify>,
-    /// How many items `Drip` has given to tonic.
-    pub dripped: Arc<AtomicU64>,
+    /// How many items `Drip` has given to tonic, for each of its streams.
+    pub dripped: Arc<Mutex<Vec<u64>>>,
     pub ask_back: Option<AskBack>,
     pub works: Option<Works>,
     pub two_steps: TwoSteps,
@@ -261,13 +261,18 @@ impl Trial {
         let Drip { items, size } = request.into_inner();
         let body = Bytes::from(vec![7; size as usize]);
         let dripped = self.dripped;
+        let at = {
+            let mut all = dripped.lock().unwrap_or_else(PoisonError::into_inner);
+            all.push(0);
+            all.len() - 1
+        };
         Ok(Response::new(tokio_stream::iter(1..=items).then(
             move |number| {
                 let (body, dripped) = (body.clone(), dripped.clone());
                 async move {
                     // tonic puts items that are ready together into one frame.
                     tokio::task::yield_now().await;
-                    dripped.fetch_add(1, Ordering::SeqCst);
+                    dripped.lock().unwrap_or_else(PoisonError::into_inner)[at] += 1;
                     Ok(Echo {
                         number,
                         body,

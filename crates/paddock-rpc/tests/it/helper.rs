@@ -359,7 +359,8 @@ fn every_attack_writes_something() {
     }
 }
 
-/// A connection lives for its session and no longer, whatever it does; its place is free then.
+/// A connection lives for its session and no longer, whatever it does; its place is free then. That nobody else gets in meanwhile is shown by
+/// `without_a_session_limit_the_place_stays_taken`, where no clock runs against it.
 #[test]
 fn a_connection_ends_with_its_session_and_gives_its_place_back() {
     let mut helper = limited(Trial::default());
@@ -368,8 +369,6 @@ fn a_connection_ends_with_its_session_and_gives_its_place_back() {
     let r = start(helper);
     let mut held = r.connect();
     held.write_all(b"PRI * HT").unwrap();
-    // The limit passed once: no second one gets in meanwhile.
-    assert!(r.try_connect().is_none());
     wait_until("the session is over", || r.try_connect().is_some());
     drop(held);
     r.end();
