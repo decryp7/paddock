@@ -74,8 +74,11 @@ pub fn write_file(path: &Path, bytes: &[u8], over: Over) -> Result<(), NotWritte
     match over {
         Over::Confirmed => return write(),
         Over::Known(check) => match std::fs::read(path) {
+            // An empty one holds nothing. A program that ended in the middle of its write leaves one.
             Ok(found) => {
-                check(&found).map_err(kept)?;
+                if !found.is_empty() {
+                    check(&found).map_err(kept)?;
+                }
                 return write();
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -158,6 +161,9 @@ mod tests {
         assert_eq!(holds(), b"one");
         write_file(&file, b"two", Over::Known(&same_as(b"one"))).unwrap();
         assert_eq!(holds(), b"two");
+        std::fs::write(&file, "").unwrap();
+        write_file(&file, b"two", Over::Known(&same_as(b"one"))).unwrap();
+        assert_eq!(holds(), b"two", "an empty file holds nothing that could be lost");
         write_file(&file, b"three", Over::asked(true)).unwrap();
         assert_eq!(holds(), b"three");
         assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);

@@ -1858,6 +1858,8 @@ fn a_log_that_starts_anew_is_read_while_nobody_knows_where_the_old_one_is() {
     std::fs::rename(&new, &a).unwrap();
     let r = ws.refresh_tail(&[]).unwrap();
     assert_eq!((r.deleted.len(), r.rotated.len()), (0, 1), "{r:?}");
+    let states = ws.tail_status().files;
+    assert!(states.iter().any(|s| matches!(s.state, TailFileState::Rotated)), "{states:?}");
     assert_eq!((ws.records().len(), ws.not_read()), (5, None));
 }
 
@@ -1913,6 +1915,49 @@ fn a_link_that_appears_is_told_and_not_followed() {
     std::fs::remove_file(d.path("logs/more")).unwrap();
     ws.refresh_tail(&[d.path("logs")]).unwrap();
     assert_eq!(ws.not_read(), None);
+}
+
+/// Links that come one after another are counted together, and what is wrong with their folder is told beside them.
+#[cfg(unix)]
+#[test]
+fn many_links_that_appear_are_one_entry_beside_that_of_their_folder() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let d = Dir::new("many-new-links");
+    d.write("logs/a.log", &lines(0..2, "A"));
+    let away = d.write("away/b.log", &lines(0..3, "B"));
+    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
+    ws.open(&[d.path("logs")]).unwrap();
+    for (new, singles) in [(0..15, 15), (15..25, 0), (25..26, 0)] {
+        let links: Vec<_> = new.map(|n| d.path(&format!("logs/l{n}.log"))).collect();
+        for link in &links {
+            symlink(&away, link).unwrap();
+        }
+        ws.refresh_tail(&links).unwrap();
+        let why = ws.not_read().unwrap();
+        assert_eq!(why.matches("Link, target not read.").count(), singles, "{why}");
+        assert_eq!(
+            why.matches("25 links, targets not read.").count(),
+            usize::from(singles == 0),
+            "{why}"
+        );
+    }
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!(
+            "what a folder's rights forbid is allowed here (an administrator)",
+            "run the test as a user whose file rights hold"
+        );
+    }
+    let rights = |mode| std::fs::set_permissions(d.path("logs"), std::fs::Permissions::from_mode(mode)).unwrap();
+    rights(0o300);
+    ws.refresh_tail(&[d.path("logs")]).unwrap();
+    rights(0o700);
+    let why = ws.not_read().unwrap();
+    assert!(
+        why.contains("25 links") && why.len() > "25 links, targets not read.".len() * 4,
+        "{why}"
+    );
+    ws.refresh_tail(&[d.path("logs")]).unwrap();
+    assert_eq!(ws.not_read().unwrap().matches("not read").count(), 1, "only the links are left");
 }
 
 /// The path of a change leads through a link, and a folder above can't be entered for a while.

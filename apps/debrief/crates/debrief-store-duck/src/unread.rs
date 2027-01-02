@@ -229,9 +229,9 @@ mod tests {
         // One that ends takes the note away when it has walked the folder.
         let conn = store.inner.conn().unwrap();
         let whole = || {
-            store
-                .inner
-                .change_unread(&conn, |all| ingest::note_unread(&mut all.files, &[], |p| p.starts_with(&logs)))?;
+            store.inner.change_unread(&conn, |all| {
+                ingest::note_unread(&mut all.files, &[], |u| Path::new(&u.path).starts_with(&logs))
+            })?;
             Ok(ImportReport::default())
         };
         store.inner.noting_unread(&conn, paths, paths, &progress, whole).unwrap();

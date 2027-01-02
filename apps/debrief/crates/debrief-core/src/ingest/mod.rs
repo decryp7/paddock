@@ -17,7 +17,7 @@ mod encoding;
 mod fingerprint;
 mod json;
 mod legacy;
-pub(crate) mod links;
+pub mod links;
 mod parallel;
 mod pipeline;
 mod plan;
@@ -55,7 +55,7 @@ use crate::api::UnrecognizedFile;
 use crate::profile::CompiledProfile;
 use crate::workspace::{ImportProgress, NOT_IMPORTED};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Largest event (all its lines), 8 MiB: continuation lines past it are dropped and reported, so one
 /// runaway multi-line event cannot exhaust memory.
@@ -107,8 +107,10 @@ pub fn find_files(
 
 /// Puts `new`, the files that an import could not read, into `all`. What could not be looked into before is looked at again by
 /// each walk, so an earlier entry goes when `looked_again` says that its path was, or when `new` tells of it anew.
-pub fn note_unread(all: &mut Vec<UnrecognizedFile>, new: &[UnrecognizedFile], looked_again: impl Fn(&Path) -> bool) {
-    all.retain(|u| !(u.unlisted && (looked_again(Path::new(&u.path)) || new.iter().any(|n| n.path == u.path))));
+pub fn note_unread(all: &mut Vec<UnrecognizedFile>, new: &[UnrecognizedFile], looked_again: impl Fn(&UnrecognizedFile) -> bool) {
+    // The entry for many links has the path of their folder, and so has what is wrong with that folder itself.
+    let same = |a: &UnrecognizedFile, b: &UnrecognizedFile| a.path == b.path && (a.links > 1) == (b.links > 1);
+    all.retain(|u| !(u.unlisted && (looked_again(u) || new.iter().any(|n| same(n, u)))));
     all.extend(new.iter().cloned());
     all.sort_by(|a, b| a.name.cmp(&b.name));
 }
@@ -163,7 +165,7 @@ mod tests {
         // Told anew, and no walk that ended: nothing is doubled, nothing is lost.
         note_unread(&mut all, &[file("/logs/a", true)], |_| false);
         assert_eq!(paths(&all), ["/logs/a", "/logs/b.bin", "/other"]);
-        note_unread(&mut all, &[], |p| p.starts_with("/logs"));
+        note_unread(&mut all, &[], |u| std::path::Path::new(&u.path).starts_with("/logs"));
         assert_eq!(paths(&all), ["/logs/b.bin", "/other"]);
     }
 
