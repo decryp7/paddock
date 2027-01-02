@@ -10,6 +10,7 @@ mod common;
 mod analysis;
 mod annotators;
 mod catalogue;
+mod counts;
 mod differential;
 mod encodings;
 mod event_numbers;
