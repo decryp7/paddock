@@ -60,6 +60,7 @@ impl Workspace {
             source: r.source,
             source_name,
             line: r.line,
+            ordinal: r.number_in_source(),
             group: cq.group_key(r, source_name),
             markers: self.marker_names(r.markers),
             skew_ms: r.ts.and(skews.get(&r.source).copied()),

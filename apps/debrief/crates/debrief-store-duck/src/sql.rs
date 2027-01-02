@@ -142,7 +142,7 @@ pub fn rows_sql(schema: &EventSchema) -> String {
 /// Sort key of time order: untimed events last.
 pub const TIME_KEY: &str = "coalesce(e.ts, 9223372036854775807)";
 
-/// `ORDER BY` of time order (ties by source, line, id), or its reverse.
+/// `ORDER BY` of time order (ties by source, ordinal, id), or its reverse.
 pub fn order_by(descending: bool) -> String {
     let d = if descending { " DESC" } else { "" };
     format!("ORDER BY {TIME_KEY}{d}, e.source{d}, e.ordinal{d}, e.id{d}")

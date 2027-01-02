@@ -196,9 +196,6 @@ impl ConfigParser for NfoConfigParser {
     fn id(&self) -> &str {
         "msinfo"
     }
-    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
-        debrief_plugin_api::importer::OrdinalKind::Line
-    }
 
     fn name(&self) -> &str {
         "System information (msinfo32)"

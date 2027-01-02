@@ -654,6 +654,8 @@ pub struct RecordView<'a> {
     pub source: u32,
     pub source_name: &'a str,
     pub line: u32,
+    /// The event's number in its source, by which the order of events goes.
+    pub ordinal: u64,
     pub group: String,
     pub markers: Vec<&'a str>,
     /// Clock-skew offset applied to `ts` (the original is `ts - skewMs`); absent when none.

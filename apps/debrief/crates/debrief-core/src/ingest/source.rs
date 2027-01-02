@@ -259,7 +259,7 @@ fn import_source<R: Read + Seek>(
     };
     // A crash anywhere while reading one file (even in built-in code) fails only that file.
     let caught = crate::guard::catch("Debrief", || {
-        let mut read = || -> Result<(BatchedSource, usize)> {
+        let mut read = || -> Result<(BatchedSource, usize, OrdinalKind)> {
             if let Some(split) = split.filter(|s| s.applies(&plan, size)) {
                 if let Some(r) = super::parallel::read_split(env, &ctx, &plan, path, id, &src.name, split)? {
                     return Ok(r);

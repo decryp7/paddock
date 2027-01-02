@@ -98,8 +98,17 @@ fn record_numbers_order_the_events_and_a_repeated_one_keeps_both() {
     }
 
     let workspace = WorkspaceStore::new(Workspace::with_registry(Profile::default_profile(), registry()).unwrap());
-    workspace.open(&[log]).unwrap().wait().unwrap();
+    workspace.open(std::slice::from_ref(&log)).unwrap().wait().unwrap();
     assert_eq!(told(&rows(&workspace)), IN_ORDER, "the store in memory");
+
+    // Such a file is read again as a whole when it has grown.
+    std::fs::write(&log, format!("{LOG}6 - six\n")).unwrap();
+    let mut grown = IN_ORDER.to_vec();
+    grown.insert(6, (6, "six"));
+    workspace.refresh(std::slice::from_ref(&log)).unwrap().wait().unwrap();
+    assert_eq!(told(&rows(&workspace)), grown, "the store in memory, grown");
+    store.refresh(&[log]).unwrap().wait().unwrap();
+    assert_eq!(told(&rows(&store)), grown, "grown");
 }
 
 #[test]

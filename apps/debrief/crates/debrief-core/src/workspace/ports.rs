@@ -152,7 +152,7 @@ pub fn event_view(r: &RecordView<'_>) -> EventView {
         source: SourceId(r.source),
         source_name: r.source_name.to_string(),
         line: r.line,
-        ordinal: r.number_in_source(),
+        ordinal: r.ordinal,
         byte_offset: 0,
         group: r.group.clone(),
         markers: r.markers.iter().map(|m| m.to_string()).collect(),
