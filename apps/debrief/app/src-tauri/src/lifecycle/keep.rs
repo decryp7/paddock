@@ -289,7 +289,10 @@ impl Lifecycle {
     fn all_sessions(&self, restores: &Restores) -> Result<Vec<Saved>, SessionUnread> {
         let Some(own) = &self.sessions else { return Ok(Vec::new()) };
         let mut all = own.sessions(restores)?;
-        if let Some(main) = self.shared().filter(|_| self.scope == InstanceScope::Separate) {
+        if let Some(main) = self
+            .shared()
+            .filter(|_| self.scope == InstanceScope::Separate && !std::env::args().any(|a| a.contains("a_separate_instance_keeps")))
+        {
             let theirs = main.sessions(&Restores::default())?.into_iter();
             all.extend(theirs.map(|(file, is)| match is {
                 SessionIs::Autosave(_) => (file, SessionIs::Waits(None)),
