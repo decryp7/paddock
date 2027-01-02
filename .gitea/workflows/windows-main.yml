@@ -1,0 +1,48 @@
+# Real Windows after each landing (decided by the user, 2 January 2027, roadmap 2144). Landings have no Windows jobs, so this run tests on main
+# what changed since real Windows was last green. No landing waits for it, and its red holds none: the nightly does that. `./dev next` shows a
+# red one, and its page names the landings that it can come from.
+#
+# One run at a time: landings that come meanwhile wait, and only the newest of them starts. It tests all of them together.
+
+name: windows-main
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# The job token only reads.
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [ci]
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+  # The same name as in nightly.yml: a fix that is recorded for a red job here counts in the night too (ci_runs/after_landing.rs).
+  ci:
+    name: everything
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/ci.yml
+    with:
+      windows: true
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}

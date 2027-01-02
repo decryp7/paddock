@@ -39,10 +39,12 @@ pub const WEEKLIES: [&str; 2] = [WEEKLY_APPS, DEBRIEF_DAILY];
 /// The oldest the newest weekly run may be and still speak for this week: seven days, and six hours for a schedule that starts late.
 pub const WEEKLY_MAX_AGE_MS: f64 = (7.0 * 24.0 + 6.0) * 3600.0 * 1000.0;
 
-/// Whether the red jobs of `run` can be filed as fix items by its id (`ci fix-items --nightly --run <id>`): a night, weekly-apps.yml, and a
-/// scheduled run of debrief.yml (its other runs are a push's, a tag's or a person's, which have their own readers).
+/// Whether the red jobs of `run` can be filed as fix items by its id (`ci fix-items --nightly --run <id>`): a night, weekly-apps.yml, the run on
+/// real Windows after a landing, and a scheduled run of debrief.yml (its other runs are a push's, a tag's or a person's, which have their own readers).
 pub fn files_fix_items(run: &RunInfo) -> bool {
-    is_a_night(run.workflow()) || run.workflow() == WEEKLY_APPS || (WEEKLIES.contains(&run.workflow()) && run.event == "schedule")
+    is_a_night(run.workflow())
+        || [WEEKLY_APPS, super::after_landing::WORKFLOW].contains(&run.workflow())
+        || (WEEKLIES.contains(&run.workflow()) && run.event == "schedule")
 }
 
 /// The file whose presence in a nightly's commit says the nightly ran with this rule in the tree.
@@ -105,7 +107,12 @@ pub const COVER_MS: u64 = 36 * 3600 * 1000;
 impl Nightly {
     /// What the run is called in a line: `nightly run 11599`, `weekly run 11700`.
     pub fn name(&self) -> String {
-        format!("{} run {}", if is_a_night(&self.workflow) { "nightly" } else { "weekly" }, self.run)
+        let kind = match self.workflow.as_str() {
+            w if is_a_night(w) => "nightly",
+            super::after_landing::WORKFLOW => "Windows",
+            _ => "weekly",
+        };
+        format!("{kind} run {}", self.run)
     }
 }
 
@@ -434,12 +441,22 @@ pub fn read(client: &mut Client, run: u64) -> Result<Nightly, String> {
     let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
     if !files_fix_items(&info) {
         return Err(format!(
-            "run {run} is a {} run of {}, not of {NIGHTLY} or {WEEKLY_APPS}, nor a scheduled one of debrief.yml",
+            "run {run} is a {} run of {}, not of {NIGHTLY}, {WEEKLY_APPS} or {}, nor a scheduled one of debrief.yml",
             info.event,
-            info.workflow()
+            info.workflow(),
+            super::after_landing::WORKFLOW
         ));
     }
     read_measured(client, &info).map_err(NotRead::text)
+}
+
+/// The finished run `info`, or `None` when it is known to have tested nothing. What can't be read is an error.
+pub(super) fn read_unless_nothing(client: &mut Client, info: &RunInfo) -> Result<Option<Nightly>, String> {
+    match read_measured(client, info) {
+        Ok(read) => Ok(Some(read)),
+        Err(NotRead::TestedNothing(_)) => Ok(None),
+        Err(NotRead::Unknown(why)) => Err(why),
+    }
 }
 
 /// Why a run says nothing about the tests. The two are kept apart by kind: a reader may go back over a run that tested nothing, never over one

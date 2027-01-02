@@ -7,7 +7,7 @@
 
 | Run | Linux | macOS | Real Windows |
 |---|---|---|---|
-| a landing, a trial, a push to main, a run by hand without `os_full` | everything that the change reaches | what depends on the system | nothing |
+| a landing, a trial, a push to main, a run by hand without `os_full` | everything that the change reaches | what depends on the system | nothing (only a rerun with `since_run` that can't be narrowed has it, and no landing reads such a run) |
 | the run after a landing (`windows-main.yml`) | nothing | nothing | what changed since its last green run |
 | the nightly, a release, a tag, an app's own gates, a run by hand with `os_full` | everything | everything | everything |
 
@@ -15,7 +15,9 @@ One function decides it: `plan_ci::full_os`. By day Linux reads the code for Win
 ([amendment to ADR 0021](0021-windows-checks-on-ci-linux-2027-01-01.md)). Nothing runs under Wine: files, processes and handles behave differently there.
 
 - **The nightly gives way to nobody.** It is the run that all of this leans on.
-- **A red run after a landing holds nothing.** The nightly holds landings as before, and a fix that is on its way by then lifts that.
+- **The run after a landing** tests everything since the last run that was green on real Windows. A red, a cancelled and an empty one are not taken for that.
+  One goes at a time, and of the landings that wait only the newest starts one.
+- **A red run after a landing holds nothing.** `./dev next` shows it. The nightly holds landings as before, and a fix that is on its way by then lifts that.
 - **A tag** refuses a run without real Windows, as it refuses every run that left a system out.
 
 ## Why
@@ -29,7 +31,7 @@ would have seen none of these. Most of such faults are in tests: 62 of the 89 th
 
 ## Checks
 
-`plan_ci::tests::only_a_full_run_has_windows` (every kind of run and its systems), `plan_graph_ci::a_whole_run_without_windows_is_complete_but_not_full_for_a_tag`,
+`plan_ci::coverage_run_tests::only_a_full_run_has_windows` (every kind of run and its systems), `ci_runs::after_landing::tests` (what counts as green), `plan_graph_ci::a_whole_run_without_windows_is_complete_but_not_full_for_a_tag`,
 `tree::every_scheduled_workflow_but_the_nightly_gives_way_to_a_landing_and_never_marks_a_skipped_run`.
 
 ## Way back

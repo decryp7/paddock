@@ -1,8 +1,8 @@
 //! The judgement: each finding with every fact as a value, not known and "has none".
 
 use devkit_next::{
-    Active, Clearance, Fact, Facts, Kind, Landing, Maybe, Nightly, RedRun, Silence, Stage, What,
-    Work, judge,
+    Active, AfterLanding, Clearance, Fact, Facts, Kind, Landing, Maybe, Nightly, RedRun, Silence,
+    Stage, What, Work, judge,
 };
 
 /// 28 December 2026, 10:00 at UTC+8.
@@ -52,6 +52,7 @@ fn facts(active: Vec<Active>) -> Facts {
         }),
         landing: Fact::Is(Landing::None),
         nightly: Fact::Is(Nightly::Clear),
+        after_landing: Fact::Is(AfterLanding::Clear),
         server: Fact::HasNone,
         helpers: Fact::Is(1),
     }
@@ -540,13 +541,14 @@ fn a_roadmap_that_cannot_be_read_is_not_an_empty_one() {
         ..facts(vec![])
     };
     assert_eq!(missing(&lost), [What::Roadmap]);
-    assert_eq!(judge(&lost).read, 3);
+    assert_eq!(judge(&lost).read, 4);
     let nothing = Facts {
         now: TEN,
         silence: Silence::default(),
         work: Fact::NotKnown(WHY),
         landing: Fact::NotKnown(WHY),
         nightly: Fact::NotKnown(WHY),
+        after_landing: Fact::NotKnown(WHY),
         server: Fact::HasNone,
         helpers: Fact::NotKnown(WHY),
     };

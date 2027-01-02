@@ -18,7 +18,7 @@ use crate::runs::watch::{Here, Watcher};
 use crate::shown::safe;
 use crate::worktree::git::{Folder, Repo, WorktreeInfo, canonical, git_at, worktrees};
 use crate::worktree::overlap::status_paths;
-use devkit_next::{CiServer, Eyes, Fact, Landing, Nightly, RedRun, Run, Steps, Without};
+use devkit_next::{AfterLanding, CiServer, Eyes, Fact, Landing, Nightly, RedRun, Run, Steps, Without};
 use devkit_roadmap::Sight;
 use paddock_env::{There, there};
 use paddock_run::mask::Secrets;
@@ -199,6 +199,19 @@ impl Eyes for Place<'_> {
         match nightly_of(hold) {
             Ok(nightly) => Fact::Is(nightly),
             Err(why) => self.lost("the newest nightly can't be judged", &why),
+        }
+    }
+
+    fn after_landing(&self) -> Fact<AfterLanding> {
+        if self.without.nightly {
+            return Fact::HasNone;
+        }
+        let mut http = self.server.http.borrow_mut();
+        let token = self.server.token.clone();
+        match crate::ci_runs::after_landing_through(&mut **http, &self.server.address, &self.server.repo, token, &self.repo.primary) {
+            Ok(None) => Fact::Is(AfterLanding::Clear),
+            Ok(Some((run, jobs))) => Fact::Is(AfterLanding::Red { run, jobs }),
+            Err(why) => self.lost("the newest run after a landing can't be judged", &why),
         }
     }
 
@@ -445,6 +458,9 @@ impl Steps for Commands {
     }
     fn nightly(&self) -> String {
         "./dev ci fix-items --nightly names the jobs; record each pushed fix with ./dev ci nightly-ack".into()
+    }
+    fn after_landing(&self, run: u64) -> String {
+        format!("./dev ci fix-items --nightly --run {run} names the jobs; record each pushed fix with ./dev ci nightly-ack --run {run}")
     }
     fn ill(&self) -> String {
         // says-none: what the tool does then, not what was found.

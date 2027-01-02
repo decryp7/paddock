@@ -14,6 +14,7 @@
 //! The token is read from `GITEA_TOKEN`, travels in a header only and is printed nowhere.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+pub mod after_landing;
 pub mod artifact;
 pub mod artifact_upload;
 pub mod board;
@@ -211,6 +212,20 @@ pub fn nightly_hold_through(
         &mut |commit, sha| nightly_hold::in_tree(root, commit, sha),
         &mut || nightly_hold::read_unmeasured(&state),
     )
+}
+
+/// The red jobs without a recorded fix of the newest run on real Windows after a landing ([`after_landing::open_reds`]).
+pub fn after_landing_through(
+    http: &mut dyn crate::http::Http,
+    server: &str,
+    repo: &str,
+    token: Result<String, String>,
+    root: &std::path::Path,
+) -> Result<Option<(u64, usize)>, String> {
+    let newest = after_landing::newest(&mut Client::new(http, server, repo, &token?))?;
+    let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
+    let acks = nightly_hold::read_acks(&state, "nightly")?;
+    after_landing::open_reds(newest, &acks, &mut |commit, sha| nightly_hold::in_tree(root, commit, sha))
 }
 
 /// The answer of a reader of runs that has no token.

@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_ci_config::jobs::WORKSPACE_JOBS;
 use paddock_dev::plan::{RepoGraph, Request, reaches_conformance, read_graph};
-use paddock_dev::plan_ci::{LINUX, MatrixOpts, matrix, only_app};
+use paddock_dev::plan_ci::{LINUX, MatrixOpts, Systems, matrix, only_app};
 use paddock_dev::repo_model::{World, build_world, reach_in};
 use paddock_repo_graph::GitHistory;
 use serde_json::{Value, json};
@@ -85,7 +85,7 @@ fn list(v: &Value) -> Vec<&str> {
 /// As a full run has it: on Windows too.
 fn full() -> MatrixOpts {
     MatrixOpts {
-        windows: true,
+        systems: Systems::All,
         ..MatrixOpts::default()
     }
 }

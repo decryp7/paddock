@@ -1,6 +1,8 @@
 //! The judgement: facts in, findings out.
 
-use crate::fact::{Active, CiServer, Clearance, Fact, Facts, Landing, Nightly, Stage, Work};
+use crate::fact::{
+    Active, AfterLanding, CiServer, Clearance, Fact, Facts, Landing, Nightly, Stage, Work,
+};
 use crate::sign::{Hands, hands};
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +40,13 @@ pub enum Kind {
         jobs: usize,
         /// The cleared entries that can't land because of it.
         holds: Vec<u32>,
+    },
+    /// The run after a landing is red without a recorded fix. It holds nothing until the nightly finds the same.
+    AfterLanding {
+        /// Its run.
+        run: u64,
+        /// How many jobs are red without one.
+        jobs: usize,
     },
     /// An entry is cleared and no landing runs.
     Cleared {
@@ -90,6 +99,7 @@ impl Kind {
             Kind::Ill { .. } => "ill",
             Kind::Forgotten { .. } => "forgotten",
             Kind::Nightly { .. } => "nightly",
+            Kind::AfterLanding { .. } => "after-landing",
             Kind::Cleared { .. } => "cleared",
             Kind::Stopped { .. } => "stopped",
             Kind::Changed { .. } => "changed",
@@ -104,7 +114,7 @@ impl Kind {
     pub fn key(&self) -> String {
         let word = self.word();
         match self {
-            Kind::Nightly { run, .. } => format!("{word} {run}"),
+            Kind::Nightly { run, .. } | Kind::AfterLanding { run, .. } => format!("{word} {run}"),
             Kind::Red { entry, run } => format!("{word} {entry} {run}"),
             Kind::Cleared { entry, .. }
             | Kind::Stopped { entry }
@@ -125,8 +135,9 @@ pub(crate) fn hidden(key: &str, judged: &Judged) -> bool {
     let entry: Option<u32> = words.next().and_then(|n| n.parse().ok());
     judged.not_known.iter().any(|lost| match lost.what {
         What::Nightly => matches!(word, "nightly" | "cleared" | "stopped" | "free"),
+        What::AfterLanding => word == "after-landing",
         What::Landing => matches!(word, "cleared" | "free"),
-        What::Roadmap => !matches!(word, "nightly" | "ill" | "forgotten"),
+        What::Roadmap => !matches!(word, "nightly" | "after-landing" | "ill" | "forgotten"),
         What::Server => matches!(word, "ill" | "forgotten"),
         What::Runs => word == "red" && entry.is_some_and(|e| lost.entries.contains(&e)),
         What::Clearance | What::Stopped => match word {
@@ -158,6 +169,8 @@ pub enum What {
     Landing,
     /// Whether the nightly holds landings.
     Nightly,
+    /// What the run after a landing says.
+    AfterLanding,
     /// How the CI server is.
     Server,
     /// Whether a clearance still holds.
@@ -197,6 +210,7 @@ impl Judged {
         let mut judged = Judged::default();
         judged.miss(What::Roadmap, None, why);
         judged.miss(What::Nightly, None, why);
+        judged.miss(What::AfterLanding, None, why);
         judged.miss(What::Server, None, why);
         judged
     }
@@ -237,6 +251,7 @@ pub fn judge(facts: &Facts) -> Judged {
     out.look(&facts.work, What::Roadmap, None);
     out.look(&facts.landing, What::Landing, None);
     out.look(&facts.nightly, What::Nightly, None);
+    out.look(&facts.after_landing, What::AfterLanding, None);
     out.look(&facts.server, What::Server, None);
     out.read += usize::from(facts.helpers.is().is_some());
     let none = Work {
@@ -258,6 +273,10 @@ pub fn judge(facts: &Facts) -> Judged {
         .filter(|(_, c)| c.holds == Fact::Is(true))
         .map(|(id, _)| id)
         .collect();
+    if let Fact::Is(AfterLanding::Red { run, jobs }) = facts.after_landing {
+        let kind = Kind::AfterLanding { run, jobs };
+        out.findings.insert(0, Finding { kind, since: None });
+    }
     if let Fact::Is(Nightly::Holds { run, jobs }) = facts.nightly {
         let holds = held.clone();
         let kind = Kind::Nightly { run, jobs, holds };

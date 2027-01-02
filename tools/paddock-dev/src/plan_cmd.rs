@@ -25,7 +25,7 @@ use crate::http::Http;
 use crate::log_text::or_warn;
 use crate::plan::{Request, planned, planned_with_graph};
 use crate::plan_ci::{
-    BaseInput, MatrixOpts, USAGE, choose_base, ci_outputs, coverage_run, full_os, matrix, member_run, only_app, package_filters,
+    BaseInput, MatrixOpts, Systems, USAGE, choose_base, ci_outputs, coverage_run, full_os, matrix, member_run, only_app, package_filters,
     parse_args, setup_windows, summary, workspace_legs,
 };
 use crate::plan_since::{GiteaRuns, SincePlan};
@@ -67,6 +67,44 @@ pub fn green_base(
     let mut client = Client::new(http, &server, &repo, &token);
     let before = crate::ci_runs::green::push_before(env);
     green_base_in(&mut client, root, "HEAD", before.as_deref(), warn)
+}
+
+/// The base of the run on real Windows after a landing and why ([`crate::ci_runs::after_landing::since`]), with the landings that it tests on
+/// its page. When the runs can't be read, it tests everything.
+fn after_landing(
+    http: &mut dyn Http,
+    env: &dyn Fn(&str) -> Option<String>,
+    root: &Path,
+    warn: &mut dyn FnMut(&str),
+) -> (Option<String>, String) {
+    use crate::ci_runs::{after_landing::since, client::Client, nightly_hold::in_tree};
+    let found = crate::ci_server::resolve(None, env).and_then(|server| {
+        let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
+        let token = env("PLAN_TOKEN").unwrap_or_default();
+        let mut client = Client::new(http, &server, &repo, &token);
+        since(&mut client, &mut |sha| in_tree(root, sha, "HEAD"), warn)
+    });
+    let since = match found {
+        Ok(since) => since,
+        Err(why) => {
+            warn(&format!(
+                "::warning::where real Windows was last green is not known ({why}); this run tests everything on it"
+            ));
+            return (None, format!("the runs of main could not be read ({why}): everything"));
+        }
+    };
+    let words = since.words();
+    warn(&words);
+    if let Some(path) = env("GITHUB_STEP_SUMMARY")
+        && let Err(e) = append(&path, &format!("{words}\n\n"))
+    {
+        warn(&format!(
+            "::warning::the landings that this run tests are not on its page: {}",
+            e.message
+        ));
+    }
+    let reason = since.reason();
+    (since.green.map(|(sha, _)| sha), reason)
 }
 
 /// How many commits of main's first-parent line are newer than `base`.
@@ -361,7 +399,10 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         && env("PLAN_BASE").unwrap_or_default().trim().is_empty()
         && !env("PLAN_LANDING_BASE").unwrap_or_default().trim().is_empty();
     let mut http = CurlHttp;
-    let green = if event == "push" && reference == "refs/heads/main" {
+    let systems = Systems::of_env(env);
+    // The run on real Windows after a landing has a base of its own: the last commit that Windows found good.
+    let after = (systems == Systems::OnlyWindows).then(|| after_landing(&mut http, env, root, &mut |w| log(w)));
+    let green = if event == "push" && reference == "refs/heads/main" && after.is_none() {
         // A workflow command is read from standard output; with `--app` standard output is the answer, so it goes to the log.
         Some(green_base(&mut http, env, root, &mut |w| {
             if app.is_some() { log(w) } else { println!("{w}") }
@@ -372,15 +413,17 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if landing && let Some(b) = env("PLAN_LANDING_BASE").map(|b| b.trim().to_string()).filter(|b| !b.is_empty()) {
         landing_stale_note(root, &b, &mut |w| log(w));
     }
-    let (base, reason) = choose_base(&BaseInput {
-        event: &event,
-        reference: &reference,
-        input_base: &env("PLAN_BASE").unwrap_or_default(),
-        landing_base: &env("PLAN_LANDING_BASE").unwrap_or_default(),
-        landing: declared,
-        base_ref: &env("GITHUB_BASE_REF").unwrap_or_default(),
-        green: green.as_ref(),
-        merge_base: &merge_base,
+    let (base, reason) = after.clone().unwrap_or_else(|| {
+        choose_base(&BaseInput {
+            event: &event,
+            reference: &reference,
+            input_base: &env("PLAN_BASE").unwrap_or_default(),
+            landing_base: &env("PLAN_LANDING_BASE").unwrap_or_default(),
+            landing: declared,
+            base_ref: &env("GITHUB_BASE_REF").unwrap_or_default(),
+            green: green.as_ref(),
+            merge_base: &merge_base,
+        })
     });
     if base.as_deref().is_some_and(|b| b.starts_with('-')) {
         return Err(fail(format!(
@@ -522,15 +565,13 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             &env("PLAN_SINCE_RUN").unwrap_or_default(),
             plan_app.as_deref(),
         );
-    // One switch for the whole run: real Windows at night and for a release (roadmap 2144).
-    let windows = full_os(env);
     let legs = matrix(
         &plan,
         &graph,
         MatrixOpts {
             narrow,
             full_os: full_os(env),
-            windows,
+            systems,
         },
     )
     .map_err(fail)?;
@@ -620,7 +661,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     outputs.push((SETUP_WINDOWS_OUTPUT.into(), setup_windows(env).to_string()));
     // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs (the one function the rerun-everything plan uses too).
     // What the run declares as its need takes the same list: what it may leave to the night is no gap of it.
-    let os_legs = crate::plan_ci::legs_of_run(windows);
+    let os_legs = crate::plan_ci::legs_of_run(systems);
     let ws = workspace_legs_of(root, env, &graph, &plan, &os_legs, &log)?;
     outputs.extend(ws.outputs);
     let (emitted_legs, workspace_oses, cache_reused, parts) = (ws.emitted, ws.oses, ws.reused, ws.parts);
@@ -658,7 +699,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             &filters.iter().map(String::as_str).collect::<Vec<_>>(),
         )
     };
-    ran.os_full = windows && !os_scoped && parts.is_empty();
+    ran.os_full = systems == Systems::All && !os_scoped && parts.is_empty();
     if !reused {
         let (smoke, affected) = crate::plan_graph::partial_projects(&plan);
         ran.smoke = smoke;
@@ -669,8 +710,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // the diff from main's last complete commit, ADR 0117 WP-8: the push to main reuses it); every other run is measured against the
     // whole tree, which is what a run with a member base, an app only or a rerun is not.
     // The need is the whole tree's except for a push to main and a landing (their own plan): a tag needs the former (P2-3).
-    let need_whole = !((event == "push" || landing) && plan_app.is_none());
-    let need_plan = if (event == "push" || landing) && plan_app.is_none() {
+    let need_whole = !((event == "push" || landing || after.is_some()) && plan_app.is_none());
+    let need_plan = if !need_whole {
         plan.clone()
     } else if req.all {
         planned.clone()
@@ -701,7 +742,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         MatrixOpts {
             narrow: false,
             full_os: true,
-            windows,
+            systems,
         },
     )
     .map_err(fail)?;
@@ -709,6 +750,9 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // A narrowed job of a workspace runs on the legs the selection kept, and a push's or a landing's need (its own plan)
     // asks for it there only: one definition for both (ER-22; train y, run 9243). The whole tree's need is not narrowed.
     crate::plan_graph::declare_selected_legs(&mut ran, &mut need, !reused, !need_whole, &workspace_oses);
+    if systems == Systems::OnlyWindows {
+        outputs.push(("rerun_jobs".into(), crate::plan_ci::only_windows(&outputs, &mut ran, &mut need)));
+    }
     // A push's or a landing's need is its own diff: the line names the base it was diffed from (a push reuses a landing run of
     // the same diff only, review round 2 P1-A).
     let need_base = if need_whole { None } else { base.as_deref() };
@@ -725,6 +769,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let scope_line = ci_scope(ran, false, need, need_whole)
         .with_expected(expected)
         .with_base(need_base)
+        .with_os(systems.only())
         .with_inactive(inactive.clone())
         .with_reused(cache_reused)
         // A run that is OS-scoped for another reason too isn't "full but for these".
@@ -1107,7 +1152,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         &graph,
         MatrixOpts {
             narrow: false,
-            windows: true,
+            systems: Systems::All,
             ..MatrixOpts::default()
         },
     )
@@ -1118,7 +1163,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         &graph,
         MatrixOpts {
             narrow: false,
-            windows: true,
+            systems: Systems::All,
             ..MatrixOpts::default()
         },
     )

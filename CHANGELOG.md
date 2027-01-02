@@ -43,6 +43,8 @@ Conventional Commits; one semver tag for the whole repo.
 - A landing, a trial and a run by hand without `os_full` have no Windows jobs. Linux reads the code for Windows instead (below). The nightly, a release, a tag and an app's own gates keep every
   system, and a tag refuses a run without Windows.
 - The nightly gives way to nobody. Before, it tested nothing when a landing was running. Every other schedule still gives way.
+- After each landing `windows-main.yml` tests on real Windows what changed on main since Windows was last green. One run goes at a time, and the newest landing waits for it. A red one holds no
+  landing; `./dev next` shows it, and its page names the landings that it can come from.
 - Gone: the job `dev-tool-prebuild`, the store `paddock-build-ci` (`PADDOCK_DEV_CI_PACKAGES`, `dev-tool-publish.sh --ci-tier`) and rule 104.
 
 ### CI checks our Windows code on Linux too (roadmap 2062)

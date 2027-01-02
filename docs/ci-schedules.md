@@ -60,6 +60,9 @@ partial, a missing one not measured, a failed one is the run's own red. The decl
 **Real Windows is not in a landing (decided by the user, 2 January 2027, roadmap 2144).** A landing, a trial, a push to main and a run by hand without `os_full` have no Windows job. By day
 Linux reads the code for Windows (Clippy, dropped errors, each program alone); real Windows runs in `windows-main.yml` after each landing, in the nightly and before a release
 ([amendment to ADR 0080](adr/amendments/0080-real-windows-at-night-2027-01-02.md)). A run without Windows is complete for a landing and never counts for a tag.
+The run after a landing measures from the last green run that really tested on Windows (its own or a night); a red, a cancelled and an empty one are passed over
+(`ci_runs/after_landing.rs`). Its red holds no landing: `./dev next` shows it, `./dev ci fix-items --nightly --run <run>` names its jobs, and `./dev ci nightly-ack "<job>"
+--fix-branch <branch> --run <run>` records a fix, which the next night counts too.
 
 **OS-scoped tests (2026-11-22).** Every run but the full ones tests, on the macOS legs (and on Windows in the run after a landing), only the packages and paddock-dev
 modules that a contract's `hostTests` names (code with OS-specific behaviour; conformance C155 keeps the lists honest); Linux tests

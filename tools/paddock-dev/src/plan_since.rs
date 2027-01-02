@@ -1624,7 +1624,7 @@ mod tests {
             &json!({"all": true, "apps": names, "kinds": kinds}),
             &graph,
             crate::plan_ci::MatrixOpts {
-                windows: true,
+                systems: crate::plan_ci::Systems::All,
                 ..Default::default()
             },
         )

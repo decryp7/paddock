@@ -1,8 +1,8 @@
 //! The page and the data.
 
 use devkit_next::{
-    Active, CheckIn, CiServer, Clearance, Due, FROM, Fact, Facts, Finding, Kind, Landing, Nightly,
-    RedRun, Silence, Stage, Steps, Why, Without, Work, json, judge, page, wake,
+    Active, AfterLanding, CheckIn, CiServer, Clearance, Due, FROM, Fact, Facts, Finding, Kind,
+    Landing, Nightly, RedRun, Silence, Stage, Steps, Why, Without, Work, json, judge, page, wake,
 };
 
 struct Tool;
@@ -22,6 +22,9 @@ impl Steps for Tool {
     }
     fn nightly(&self) -> String {
         "file the jobs".into()
+    }
+    fn after_landing(&self, run: u64) -> String {
+        format!("file the jobs of {run}")
     }
     fn ill(&self) -> String {
         "ask the user".into()
@@ -69,6 +72,7 @@ fn facts(active: Vec<Active>) -> Facts {
         }),
         landing: Fact::Is(Landing::None),
         nightly: Fact::Is(Nightly::Clear),
+        after_landing: Fact::Is(AfterLanding::Clear),
         server: Fact::HasNone,
         helpers: Fact::NotKnown("only the end of a turn tells it"),
     }
@@ -81,17 +85,18 @@ fn said(f: &Facts) -> String {
 #[test]
 fn nothing_stands_still_is_said_only_when_everything_was_read() {
     let mut f = facts(vec![]);
-    assert_eq!(said(&f), "Nothing stands still (3 facts read).");
+    assert_eq!(said(&f), "Nothing stands still (4 facts read).");
     f.nightly = Fact::NotKnown("the server doesn't answer");
     assert_eq!(
         said(&f),
-        "Nothing stands still in what could be read (2 facts). The rest is below.\n\
+        "Nothing stands still in what could be read (3 facts). The rest is below.\n\
          NOT KNOWN (1)\n  \
          whether a red nightly holds landings: the server doesn't answer. Look again with next"
     );
     f.work = Fact::NotKnown("the file is damaged");
     f.landing = Fact::NotKnown("the lock is damaged");
-    assert!(said(&f).starts_with("Nothing could be read.\nNOT KNOWN (3)\n"));
+    f.after_landing = Fact::NotKnown("the server doesn't answer");
+    assert!(said(&f).starts_with("Nothing could be read.\nNOT KNOWN (4)\n"));
 }
 
 #[test]
@@ -133,7 +138,7 @@ fn what_hangs_on_an_unknown_helper_names_its_step_all_the_same() {
     f.nightly = Fact::NotKnown("the server doesn't answer");
     assert_eq!(
         said(&f),
-        "Nothing is certain; 1 may stand still (5 facts read).\n\
+        "Nothing is certain; 1 may stand still (6 facts read).\n\
          MAY STAND STILL (1)\n  \
          entry 7 has the red run 50 for 10 min, and nobody seems to work on it. Next: triage 50\n    \
          Not certain: git doesn't answer; its folder isn't recorded\n\
@@ -195,6 +200,14 @@ fn every_kind_has_its_words_and_its_data() {
     assert_eq!(all[4]["entries"][0], 4);
     assert_eq!(data["leftOut"][0], "landing");
     f.nightly = Fact::Is(Nightly::Clear);
+    f.after_landing = Fact::Is(AfterLanding::Red { run: 91, jobs: 1 });
+    assert!(said(&f).contains(
+        "the run 91 after a landing is red without a recorded fix for 1 of its jobs; it holds no landing. Next: file the jobs of 91"
+    ));
+    assert_eq!(
+        json(&judge(&f), NOW, &Without::default(), &Tool)["standsStill"][0]["key"],
+        "after-landing 91"
+    );
     let stopped = Active {
         stage: Stage::Cleared(Clearance {
             branch: "work/5".into(),

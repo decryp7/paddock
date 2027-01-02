@@ -64,6 +64,20 @@ pub enum Nightly {
     },
 }
 
+/// What the run after a landing says, which tests on main what the landing itself left out. It holds nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterLanding {
+    /// Nothing is red without a recorded fix.
+    Clear,
+    /// It is red.
+    Red {
+        /// The run.
+        run: u64,
+        /// How many of its jobs have no fix recorded.
+        jobs: usize,
+    },
+}
+
 /// How the CI server is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CiServer {
@@ -95,6 +109,8 @@ pub trait Eyes {
     fn landing(&self) -> Fact<Landing>;
     /// Whether the newest nightly holds landings.
     fn nightly(&self) -> Fact<Nightly>;
+    /// What the run after a landing says.
+    fn after_landing(&self) -> Fact<AfterLanding>;
     /// Whether the CI server starts the jobs that wait.
     fn server(&self) -> Fact<CiServer>;
     /// Whether a review's clearance of `commit` still holds for `branch`.
@@ -126,6 +142,8 @@ pub struct Facts {
     pub landing: Fact<Landing>,
     /// Whether the nightly holds landings.
     pub nightly: Fact<Nightly>,
+    /// What the run after a landing says.
+    pub after_landing: Fact<AfterLanding>,
     /// How the CI server is.
     pub server: Fact<CiServer>,
     /// The helpers of the session that asks.
@@ -198,6 +216,7 @@ impl Facts {
             work: map.map(|(map, settings)| Work::read(map, settings, eyes, now)),
             landing: eyes.landing(),
             nightly: eyes.nightly(),
+            after_landing: eyes.after_landing(),
             server: eyes.server(),
             helpers: eyes.helpers(),
         }

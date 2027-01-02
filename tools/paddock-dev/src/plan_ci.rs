@@ -22,9 +22,51 @@ pub struct MatrixOpts {
     /// The run tests every package on every OS, whatever `hostTests` says (the nightly, a tag's or an app's release gates: see
     /// [`full_os`]).
     pub full_os: bool,
-    /// The run has jobs on Windows: [`full_os`], or a rerun of everything.
-    pub windows: bool,
+    /// The systems the run has jobs on.
+    pub systems: Systems,
 }
+
+/// The systems that one run has jobs on (roadmap 2144).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Systems {
+    /// A landing, a trial, a push to main: they don't wait for real Windows.
+    #[default]
+    WithoutWindows,
+    /// A full run ([`full_os`]), or a rerun of everything.
+    All,
+    /// The run on real Windows after a landing (`windows-main.yml`).
+    OnlyWindows,
+}
+
+impl Systems {
+    /// What the run that this is has: [`PLAN_WINDOWS`], else whether it is a full one.
+    pub fn of_env(env: &dyn Fn(&str) -> Option<String>) -> Systems {
+        if env(PLAN_WINDOWS).is_some_and(|v| v == "true") {
+            Systems::OnlyWindows
+        } else if full_os(env) {
+            Systems::All
+        } else {
+            Systems::WithoutWindows
+        }
+    }
+
+    /// Whether the run has jobs on `os`.
+    pub fn has(self, os: &str) -> bool {
+        match self {
+            Systems::All => true,
+            Systems::WithoutWindows => os != WINDOWS,
+            Systems::OnlyWindows => os == WINDOWS,
+        }
+    }
+
+    /// The one system that the run is narrowed to, as its scope line names it: nobody may take such a run for a complete one.
+    pub fn only(self) -> Option<&'static str> {
+        (self == Systems::OnlyWindows).then_some("windows")
+    }
+}
+
+/// Set by ci.yml when `windows-main.yml` calls it.
+pub const PLAN_WINDOWS: &str = "PLAN_WINDOWS";
 
 fn strings(v: &Value, key: &str) -> Vec<String> {
     v.get(key)
@@ -113,10 +155,10 @@ pub fn package_filters(plan: &Value, graph: &RepoGraph, narrow: bool) -> Value {
     Value::Object(WORKSPACE_JOBS.iter().map(|w| (w.key().to_string(), of(w))).collect())
 }
 
-/// Whether a run tests every package on every OS (no `hostTests` scope): the nightly (a `schedule` event, or the nightly's own
+/// Whether a run tests everything on every system, real Windows too: the nightly (a `schedule` event, or the nightly's own
 /// `os_full` input, which also covers its manual dispatch), a tag run, a release workflow's gates (`release`) and an app's own gates
-/// (`PLAN_APP`). Every other run (a pull request, a member or fix-round dispatch, a push to main, a manual run) tests the OS-specific
-/// code on each OS and the rest on Linux (the ADR 0080 amendment, docs/adr/amendments/0080-os-scoped-placement-2026-11-22.md on docs/adr-audit-2026-11-22: the nightly and the release gates are the full runs).
+/// (`PLAN_APP`). Every other run tests everything on Linux, what depends on the system on the Mac too, and nothing on Windows; only a rerun
+/// with `since_run` that can't be narrowed has Windows as well (docs/adr/amendments/0080-real-windows-at-night-2027-01-02.md).
 pub fn full_os(env: &dyn Fn(&str) -> Option<String>) -> bool {
     let set = |k: &str| env(k).is_some_and(|v| v == "true" || v == "1");
     set("PLAN_FULL_OS")
@@ -238,8 +280,8 @@ pub fn os_legs() -> Vec<String> {
 
 /// The runners that one run has. Only a full run ([`full_os`]) has Windows: a landing, a trial and a push to main don't wait for it (decided by
 /// the user, 2 January 2027, roadmap 2144).
-pub fn legs_of_run(windows: bool) -> Vec<String> {
-    os_legs().into_iter().filter(|os| windows || os != WINDOWS).collect()
+pub fn legs_of_run(systems: Systems) -> Vec<String> {
+    os_legs().into_iter().filter(|os| systems.has(os)).collect()
 }
 
 /// The legs of one of the workspaces that are not apps ([`WORKSPACE_JOBS`]): one object per runner of `os_legs` with the packages
@@ -315,8 +357,9 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
         let rust = kinds.iter().any(|k| k == "rust");
         let join = |key: &str, sep: &str| strings(app, key).join(sep);
         let mut legs: Vec<Value> = Vec::new();
-        let host_leg = |os: &str| rust && truthy(app.get("cargo")) && (opts.windows || os != WINDOWS);
-        for os in oses.iter().filter(|os| *os == LINUX || host_leg(os)) {
+        let builds_rust = rust && truthy(app.get("cargo"));
+        let runs_on = |os: &str| opts.systems.has(os) && (os == LINUX || builds_rust);
+        for os in oses.iter().filter(|os| runs_on(os)) {
             let linux = os == LINUX;
             let tb = app.get("testBrowser").cloned().unwrap_or(Value::Null);
             let mut leg = Map::new();
@@ -335,7 +378,7 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
                 json!(if linux { String::new() } else { join("hostRustChecks", "\n") }),
             );
             // Linux reads the code for Windows too, unless this run has the app's Windows leg, which reads it in full (roadmap 2062).
-            let on_windows = opts.full_os && oses.iter().any(|o| o == WINDOWS && host_leg(o));
+            let on_windows = opts.full_os && oses.iter().any(|o| o == WINDOWS && runs_on(o));
             leg.insert(
                 "windows_clippy".into(),
                 flag(truthy(app.get("windowsClippy")) && !(linux && on_windows)),
@@ -492,6 +535,23 @@ pub fn matrix_outputs() -> impl Iterator<Item = (&'static str, &'static str, &'s
         .iter()
         .map(|w| (w.switch(), w.legs, w.job))
         .chain([("any_app", "apps", "app")])
+}
+
+/// Leaves only Windows in a run after a landing. Gives the jobs that have something to do there (as `rerun_jobs`, which the `if` of every job
+/// reads), and takes every other one out of what the run did (`ran`) and had to do (`need`).
+pub fn only_windows(outputs: &[(String, String)], ran: &mut crate::run_scope::Scope, need: &mut crate::run_scope::Scope) -> String {
+    let get = |k: &str| outputs.iter().rev().find(|(n, _)| n == k).map_or("", |(_, v)| v.as_str());
+    let jobs: Vec<&str> = matrix_outputs()
+        .filter(|(switch, list, _)| get(switch) == "true" && no_legs(get(list)).is_none())
+        .map(|(_, _, job)| job)
+        .collect();
+    for scope in [ran, need] {
+        scope
+            .jobs
+            .retain(|j| j.split_once('@').is_some_and(|(job, os)| os == WINDOWS && jobs.contains(&job)));
+        scope.os_full = false;
+    }
+    json!(jobs).to_string()
 }
 
 /// Why the job's matrix list gives it no legs: no text, an empty JSON list, or a text that is no list. `None` when it has some.
@@ -888,7 +948,7 @@ mod tests {
     #[test]
     fn an_os_list_adds_host_legs_with_the_rust_gates_only_and_must_include_linux() {
         let opts = MatrixOpts {
-            windows: true,
+            systems: Systems::All,
             ..MatrixOpts::default()
         };
         let g = graph_with(
@@ -950,7 +1010,7 @@ mod tests {
             let opts = MatrixOpts {
                 narrow: false,
                 full_os,
-                windows: full_os,
+                systems: if full_os { Systems::All } else { Systems::WithoutWindows },
             };
             let legs = matrix(&p, &g, opts).unwrap();
             let got: Vec<&str> = legs.iter().filter_map(|l| l["windows_clippy"].as_str()).collect();
@@ -961,7 +1021,7 @@ mod tests {
     #[test]
     fn host_legs_of_an_app_with_host_tests_name_its_packages_and_linux_and_an_app_without_them_name_none() {
         let opts = MatrixOpts {
-            windows: true,
+            systems: Systems::All,
             ..MatrixOpts::default()
         };
         let os = json!([LINUX, "windows-latest", "macos-latest"]);
@@ -1110,7 +1170,7 @@ mod tests {
         without.as_object_mut().unwrap().remove("notices");
         let p = plan(&["x"], json!({"x": ["rust"]}), json!({}));
         let opts = MatrixOpts {
-            windows: true,
+            systems: Systems::All,
             ..MatrixOpts::default()
         };
         let legs = matrix(&p, &graph_with(vec![("x", with)], Graph::new()), opts).unwrap();
@@ -1196,7 +1256,7 @@ mod tests {
             assert!(lines.iter().any(|l| l.contains(line)) || line.is_empty(), "{what}: {lines:?}");
             let opts = MatrixOpts {
                 full_os,
-                windows: true,
+                systems: Systems::All,
                 ..MatrixOpts::default()
             };
             let legs = matrix(&p, &graph, opts).unwrap();
@@ -1431,7 +1491,7 @@ mod tests {
 
 #[cfg(test)]
 mod coverage_run_tests {
-    use super::{LINUX, WINDOWS, coverage_run, full_os, legs_of_run, setup_windows};
+    use super::{LINUX, Systems, WINDOWS, coverage_run, legs_of_run, setup_windows};
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
@@ -1442,24 +1502,69 @@ mod coverage_run_tests {
     #[test]
     fn only_a_full_run_has_windows() {
         let mac = "macos-latest";
-        for (what, vars, windows) in [
-            ("a landing", &[("PLAN_LANDING_BASE", "abc")][..], false),
-            ("a trial", &[("PLAN_BASE", "abc")], false),
-            ("a push to main", &[("GITHUB_REF", "refs/heads/main")], false),
-            ("everything, by hand", &[], false),
+        let (without, all) = (vec![LINUX, mac], vec![LINUX, WINDOWS, mac]);
+        for (what, vars, want) in [
+            ("a landing", &[("PLAN_LANDING_BASE", "abc")][..], &without),
+            ("a trial", &[("PLAN_BASE", "abc")], &without),
+            ("a push to main", &[("GITHUB_REF", "refs/heads/main")], &without),
+            ("everything, by hand", &[], &without),
             (
                 "everything on every system: the nightly, or by hand",
                 &[("PLAN_FULL_OS", "true")],
-                true,
+                &all,
             ),
-            ("the weekly run of an app", &[("PLAN_FULL_OS", "true"), ("PLAN_APP", "x")], true),
-            ("a release's gates", &[("PLAN_RELEASE", "true"), ("PLAN_APP", "x")], true),
-            ("a tag", &[("GITHUB_REF", "refs/tags/v1.0.0")], true),
+            ("the weekly run of an app", &[("PLAN_FULL_OS", "true"), ("PLAN_APP", "x")], &all),
+            ("a release's gates", &[("PLAN_RELEASE", "true"), ("PLAN_APP", "x")], &all),
+            (
+                "after a landing",
+                &[("GITHUB_REF", "refs/heads/main"), ("PLAN_WINDOWS", "true")],
+                &vec![WINDOWS],
+            ),
+            ("a tag", &[("GITHUB_REF", "refs/tags/v1.0.0")], &all),
         ] {
-            let want = if windows { vec![LINUX, WINDOWS, mac] } else { vec![LINUX, mac] };
-            let mut got = legs_of_run(full_os(&env(vars)));
+            let mut got = legs_of_run(Systems::of_env(&env(vars)));
             got.sort_by_key(|os| (os != LINUX, os != WINDOWS));
-            assert_eq!(got, want, "{what}");
+            assert_eq!(&got, want, "{what}");
+        }
+    }
+
+    /// After a landing only the jobs run that have something to do on Windows, and the run claims no other one.
+    #[test]
+    fn a_run_after_a_landing_names_only_its_windows_jobs() {
+        use crate::run_scope::Scope;
+        let outputs = |crates: &str, kit: &str| -> Vec<(String, String)> {
+            [
+                ("crates", "true"),
+                ("crate_legs", crates),
+                ("kit", "true"),
+                ("kit_legs", kit),
+                ("paddock_dev", "false"),
+                ("paddock_dev_legs", r#"[{"os":"windows-latest"}]"#),
+                ("conformance", "true"),
+                ("any_app", "false"),
+                ("apps", "[]"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .to_vec()
+        };
+        let all = ["crates", "crate@windows-latest", "kit", "kit@windows-latest", "conformance"];
+        for (kit, jobs, kept) in [
+            (
+                r#"[{"os":"windows-latest"}]"#,
+                r#"["crate","kit"]"#,
+                &["crate@windows-latest", "kit@windows-latest"][..],
+            ),
+            ("[]", r#"["crate"]"#, &["crate@windows-latest"]),
+        ] {
+            let scope = || Scope {
+                jobs: all.map(String::from).into(),
+                ..Scope::default()
+            };
+            let (mut ran, mut need) = (scope(), scope());
+            let got = super::only_windows(&outputs(r#"[{"os":"windows-latest"}]"#, kit), &mut ran, &mut need);
+            assert_eq!(got, jobs);
+            assert_eq!(ran.jobs.iter().map(String::as_str).collect::<Vec<_>>(), kept);
+            assert_eq!(ran, need);
         }
     }
 
