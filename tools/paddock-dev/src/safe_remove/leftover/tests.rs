@@ -899,23 +899,33 @@ fn a_test_leftover_stays_when_a_repository_in_it_leads_outside() {
     assert!(outside_of(&linked, &roots).is_err());
 }
 
-/// The process may end before any step. What is left is known to a later clean, which finishes it.
+/// The process may end before any step. What is left is known to a later clean, which finishes it. All kinds have their turn in one world:
+/// each has a folder of its own there, and making a world is most of the work.
 #[test]
 fn a_removal_that_stops_after_any_step_is_finished_by_a_later_one() {
-    for kind in ALL {
-        for stop in 0.. {
-            let w = world("w");
+    // Before each part, before the last question and before the two deletes in `tt`. A build folder here has three parts, the others go whole.
+    let steps = |kind: &str| if [NPM, TESTS].contains(&kind) { 4 } else { 6 };
+    for stop in 0..=6 {
+        let w = world("w");
+        for kind in ALL.into_iter().filter(|k| stop <= steps(k)) {
             let step = Cell::new(0);
             let ended = catch_unwind(AssertUnwindSafe(|| {
                 w.remove_with(kind, &|| Ok(Vec::new()), &|_| {
                     assert!(step.replace(step.get() + 1) != stop, "the process ends here");
                 })
             }));
-            if ended.is_ok() {
-                assert!(stop > 1, "{kind}: {stop} steps");
-                break;
+            if let Ok(done) = ended {
+                assert!(done.is_ok() && stop == steps(kind), "{kind}, {stop} stops: {done:?}");
+                assert!(w.went(kind), "{kind}");
+                continue;
             }
-            w.age();
+            assert!(stop < steps(kind) && step.get() == stop + 1, "{kind}: {} steps", step.get());
+            // Only what the removal wrote in is new.
+            for p in w.moved().into_iter().chain([w.at(kind)]) {
+                if p.try_exists().unwrap() {
+                    age(&p, 8);
+                }
+            }
             if w.at(kind).try_exists().unwrap() {
                 let got = w.remove(kind);
                 assert!(matches!(got, Ok(_) | Err(Stays::Empty)), "{kind}, stopped at {stop}: {got:?}");
