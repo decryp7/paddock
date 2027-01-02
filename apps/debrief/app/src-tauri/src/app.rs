@@ -52,7 +52,8 @@ impl LateApp {
 struct Inner {
     services: Services,
     page: Box<dyn Page>,
-    desk: Box<dyn crate::desk::Desk>,
+    desk: crate::desk::Desk,
+    system: Box<dyn crate::desk::System>,
     #[cfg(test)]
     probe: std::sync::OnceLock<(crate::test_window::Screen, Arc<crate::jobs::ManualClock>)>,
 }
@@ -110,11 +111,17 @@ impl Holds<crate::windows::Windows> for Services {
 
 impl App {
     /// `services` gets the handle that some of them need for later: it leads to the app once the app is there.
-    pub fn new(page: Box<dyn Page>, desk: Box<dyn crate::desk::Desk>, services: impl FnOnce(LateApp) -> Services) -> App {
+    pub fn new(
+        page: Box<dyn Page>,
+        desk: crate::desk::Desk,
+        system: Box<dyn crate::desk::System>,
+        services: impl FnOnce(LateApp) -> Services,
+    ) -> App {
         App(Arc::new_cyclic(|inner| Inner {
             services: services(LateApp(inner.clone())),
             page,
             desk,
+            system,
             #[cfg(test)]
             probe: Default::default(),
         }))
@@ -127,8 +134,12 @@ impl App {
         self.0.services.held()
     }
 
-    pub fn desk(&self) -> &dyn crate::desk::Desk {
-        self.0.desk.as_ref()
+    pub fn desk(&self) -> &crate::desk::Desk {
+        &self.0.desk
+    }
+
+    pub fn system(&self) -> &dyn crate::desk::System {
+        self.0.system.as_ref()
     }
 
     pub fn emit(&self, message: &str, payload: impl Serialize) -> serde_json::Result<()> {
@@ -151,6 +162,7 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn probe(&self, screen: crate::test_window::Screen, clock: Arc<crate::jobs::ManualClock>) {
+        screen.belongs_to(LateApp(Arc::downgrade(&self.0)));
         assert!(self.0.probe.set((screen, clock)).is_ok(), "one screen per app");
     }
 

@@ -246,7 +246,6 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
         1 => "A live tail alert was raised. Open Debrief to see it.".to_string(),
         n => format!("{n} live tail alerts were raised. Open Debrief to see them."),
     };
-    // Window getters wait for the main thread: they run there, never on this worker.
     let label = label.to_string();
     let seen = app.desk().look(&label).is_some_and(|w| w.visible && !w.minimized);
     notify(app, NotificationKind::LiveAlert, seen, "Debrief live alert", &body);

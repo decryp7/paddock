@@ -179,14 +179,14 @@ pub struct SingleInstance(pub bool);
 /// process becomes the running instance instead of handing over to this one.
 pub fn release(app: &App) {
     if app.state::<SingleInstance>().0 {
-        app.desk().give_up_place();
+        app.system().give_up_place();
     }
 }
 
 /// Takes the place back that [`release`] gave up, when no new process came: a second start hands over to this one again.
 fn regain(app: &App) {
     if app.state::<SingleInstance>().0 {
-        if let Err(e) = app.desk().take_place_back() {
+        if let Err(e) = app.system().take_place_back() {
             log::warn!("Another Debrief has the place of the running one now, so a second start goes there: {e}");
         }
     }
