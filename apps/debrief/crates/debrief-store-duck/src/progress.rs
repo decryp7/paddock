@@ -90,6 +90,24 @@ impl Drop for Relay {
     }
 }
 
+/// Test hook (feature `exit-hold` in a debug build; a release build never contains it): while the folder that `DEBRIEF_HOLD` names has a
+/// file `what`, whoever comes here stands still for ever, after it has written `<what>-held` beside it.
+#[cfg(all(feature = "exit-hold", debug_assertions))]
+pub(crate) fn hold_for_tests(what: &str) {
+    let Some(folder) = std::env::var_os("DEBRIEF_HOLD").map(std::path::PathBuf::from) else {
+        return;
+    };
+    if !folder.join(what).exists() {
+        return;
+    }
+    if let Err(e) = std::fs::write(folder.join(format!("{what}-held")), what) {
+        log::warn!("the test hook can't say that it holds: {e}");
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

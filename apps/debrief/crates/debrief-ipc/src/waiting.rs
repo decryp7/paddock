@@ -20,6 +20,8 @@ pub struct Patience {
     pub spin: Duration,
     /// Nothing came from it for this long: the import names the plugin and its file.
     pub tell: Duration,
+    /// Threads of the child look around all the time, so a little processor time is no sign of work ([`moved`]).
+    pub ticks: bool,
 }
 
 impl Default for Patience {
@@ -28,6 +30,7 @@ impl Default for Patience {
             stall: STALL,
             spin: SPIN,
             tell: Duration::from_secs(10),
+            ticks: false,
         }
     }
 }
@@ -133,9 +136,23 @@ pub fn answer(stream: &mut CallStream, mut working: Working, every: Duration, ca
     }
 }
 
+/// Whether a program has worked between two looks that are `passed` apart. Bytes that were read or written say so, and so does processor time
+/// above what threads use that only look around: 1 % of the time that passed.
+// MEASURE
+pub fn moved(before: Progress, now: Progress, passed: Duration) -> bool {
+    const TICKING: u32 = 100;
+    // A program of the tree that has ended takes its time along.
+    now.io_bytes != before.io_bytes
+        || now.cpu_micros < before.cpu_micros
+        || u128::from(now.cpu_micros - before.cpu_micros) >= (passed / TICKING).as_micros().max(1)
+}
+
 /// The watch over one call.
 pub struct Working {
     watch: HangWatch,
+    ticks: bool,
+    /// What the last look saw, and what the watch was told then.
+    seen: Option<(Progress, Progress)>,
     process: Option<ProcessId>,
     looked: Instant,
     /// What came from the plugin for this call: pieces of its answer, and questions of its own.
@@ -148,6 +165,8 @@ impl Working {
     pub fn on(pid: u32, patience: Patience) -> Working {
         Working {
             watch: HangWatch::new(patience.stall, 0).spinning_processor(patience.spin),
+            ticks: patience.ticks,
+            seen: None,
             process: ProcessId::of(pid),
             looked: Instant::now(),
             came: 0,
@@ -182,7 +201,12 @@ impl Working {
     }
 
     fn look(&mut self, passed: Duration, seen: Option<Progress>) -> Option<Stuck> {
-        match self.watch.look(passed, self.came, seen) {
+        let told = seen.map(|now| match self.seen {
+            Some((before, told)) if self.ticks && !moved(before, now, passed) => told,
+            _ => now,
+        });
+        self.seen = seen.zip(told).or(self.seen);
+        match self.watch.look(passed, self.came, told) {
             Verdict::Alive => None,
             Verdict::Hung(time) => Some(Stuck::Still(time)),
             Verdict::Spinning(time) => Some(Stuck::Spins(time)),
@@ -203,7 +227,11 @@ mod tests {
     /// Looks once a second for two hours at most at a plugin of which `sight` says what has come from it by then, and what its process has
     /// used (microseconds, bytes).
     fn given_up(sight: impl Fn(u64) -> (u64, Option<(u64, u64)>)) -> Option<Stuck> {
-        let mut working = Working::on(std::process::id(), Patience::default());
+        given_up_by(Patience::default(), sight)
+    }
+
+    fn given_up_by(patience: Patience, sight: impl Fn(u64) -> (u64, Option<(u64, u64)>)) -> Option<Stuck> {
+        let mut working = Working::on(std::process::id(), patience);
         (1..=7200).find_map(|second| {
             let (came, seen) = sight(second);
             working.came = came;
@@ -242,6 +270,45 @@ mod tests {
             given_up(|s| (0, (s % 240 == 1).then_some((s, s)))),
             None,
             "it can be seen every 4 minutes, and works"
+        );
+    }
+
+    /// A child with threads that only look around: what they use is not taken for work, and nothing that is work is missed.
+    #[test]
+    fn the_little_that_ticking_threads_use_is_no_work() {
+        let ticks = Patience {
+            ticks: true,
+            spin: Duration::MAX,
+            ..Patience::default()
+        };
+        let still = Some(Stuck::Still(Duration::from_secs(300)));
+        let (ticking, working) = (9_999, 10_000);
+        assert_eq!(given_up_by(ticks, |s| (0, Some((s * ticking, 7)))), still, "they only look around");
+        assert_eq!(
+            given_up_by(ticks, |s| (0, Some((s * working, 7)))),
+            None,
+            "a hundredth of a processor"
+        );
+        assert_eq!(
+            given_up_by(ticks, |s| (0, Some((s * ticking, s / 240)))),
+            None,
+            "it reads something every 4 minutes"
+        );
+        assert_eq!(
+            given_up_by(ticks, |s| (0, Some((s * ticking + s / 240 * working, 7)))),
+            None,
+            "it computes a moment every 4 minutes"
+        );
+        assert_eq!(
+            given_up_by(ticks, |s| (s / 240, Some((s * ticking, 7)))),
+            None,
+            "a piece of the answer"
+        );
+        let without = Patience { ticks: false, ..ticks };
+        assert_eq!(
+            given_up_by(without, |s| (0, Some((s, 7)))),
+            None,
+            "a child without such threads works when it uses any"
         );
     }
 }

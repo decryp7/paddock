@@ -57,12 +57,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// When the worker no longer works. It waits for its plugins by the same rule, so it gets the time to end one that stands still and to go
 /// on. How much processor time it used says nothing: a statement computes on every processor, in memory, for as long as it takes, and a
-/// Cancel ends it.
+/// Cancel ends it. Each of its calls has threads that look for a Cancel and for progress, so a little processor time is no sign of work.
 pub fn worker_patience() -> Patience {
     let plugin = Patience::default();
     Patience {
         stall: plugin.stall * 2,
         spin: Duration::MAX,
+        ticks: true,
         ..plugin
     }
 }
@@ -863,7 +864,7 @@ mod tests {
     fn the_worker_gets_the_time_to_end_a_plugin() {
         let worker = worker_patience();
         assert!(worker.stall > Patience::default().stall);
-        assert_eq!(worker.spin, Duration::MAX);
+        assert_eq!((worker.spin, worker.ticks), (Duration::MAX, true));
         assert_eq!(WorkerConfig::new("worker").patience, worker);
     }
 

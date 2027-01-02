@@ -117,14 +117,16 @@ If the table of processes can't be read, that is not known, and it ends nothing.
 
 The store's worker is waited for in the same way and by the same code (`debrief_ipc::waiting`). Two values differ. It may stand still for
 twice as long, because it judges its own plugins by the same rule and needs the time to end one. And how much it computes says nothing
-about it: a statement over a large store computes in memory on every processor, and looks like an endless loop. A Cancel ends it.
+about it: a statement over a large store computes in memory on every processor, and looks like an endless loop. A Cancel ends it. Threads of
+the worker look for that Cancel and for progress all the time, so processor time below 1 % of the time that passes is no sign of work.
 
 Who can cancel: an import, the opening of a dump, a tool's call with its elevated operation, a query, an analysis and a scan. The other
-calls have nobody who could. A Cancel ends its own call only: other calls of the process finish, a process with background work is not
-taken out of use, and an elevated process that came up only for the cancelled call ends at once. A no at the administrator prompt is a
+calls have nobody who could. A Cancel ends its own call with the work that it began, and nothing else: the process says for which call it
+works (plugin protocol 2.0), and is taken out of use only when it holds nothing for anybody else. An elevated operation opens the
+administrator prompt only for a call that somebody waits for. A no at the administrator prompt is a
 person's answer, and doesn't count as a failure of the plugin.
 
 Checked by: `debrief-ipc` (`start_look`, `waiting`, the supervisor's tests, the starts in `tests/it`), `debrief-plugin-host`
-(`tests/it/remote.rs`: the tools that stand still, compute or are cancelled; `tests/it/who_waits.rs`: every place that waits, with what a
+(`src/needs.rs`: who needs a process; `tests/it/remote.rs`: the tools that stand still, compute or are cancelled; `tests/it/who_waits.rs`: every place that waits, with what a
 Cancel does there), `debrief-store-client` and `debrief-store-worker` (a worker that is silent, computes or stands still),
 `debrief-plugin-api` (the refused manifest).
