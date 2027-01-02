@@ -449,10 +449,14 @@ pub(crate) fn build_call() -> Case {
     Case::new().args_text_contains("build.target-dir=")
 }
 
-/// `cargo` answers a call that is given a build folder with `builds`, and any other call as it was set to.
+/// `cargo` answers a call that is given a build folder with `builds`, the two questions whether it runs at all, and any other call as it was
+/// set to: when nothing was set, such a call is refused.
 #[cfg(unix)]
 pub(crate) fn building(cargo: StandIn, builds: Actions) -> StandIn {
-    cargo.when(&build_call(), builds)
+    cargo
+        .when_args(&["--version"], Actions::new().stdout("cargo 1.90.0"))
+        .when_args(&["clippy", "--version"], Actions::new().stdout("clippy 0.1.90"))
+        .when(&build_call(), builds)
 }
 
 /// The build folder of a stand-in `cargo` that has no folder rule (`conformance/ci/dev-tool-publish.sh` passes `CARGO_TARGET_DIR`).
@@ -1701,7 +1705,9 @@ fn a_cache_hit_counts_as_use_and_an_orphaned_legacy_build_folder_goes() {
     // The tool of this hash, published long ago and used just now: a hit must refresh it.
     write_tool(
         &home.join("bin").join(&hash).join("paddock-dev-test-host"),
-        &StandIn::new(Path::new(""), "tool").when_args(&["--version"], Actions::new().stdout("0")),
+        &StandIn::new(Path::new(""), "tool")
+            .when_args(&["--version"], Actions::new().stdout("0"))
+            .when_args(&["hello"], Actions::new()),
     );
     set(&home.join("bin").join(&hash), hours(72));
     // Five newer tools push it past the keep count; build folders: one orphaned and old, one orphaned and fresh, one with a tool.
@@ -2478,10 +2484,9 @@ fn a_compiler_that_was_never_finished_is_not_used() {
         let log = f.cargo_home.path().join(format!("{home}.log"));
         let logged = || Actions::new().appends_with(&log.display().to_string(), "{args} [{env:RUSTUP_TOOLCHAIN}]\n");
         let (code, out, err) = run_wrapper_with_cargo(&f, &scratch.path().join(home), env, |c| {
-            building(
-                c.answers(logged().stdout("cargo 1.90.0")),
-                cargo_builds(BUILD_FOLDER, logged(), &tool),
-            )
+            building(c, cargo_builds(BUILD_FOLDER, logged(), &tool))
+                .when_args(&["--version"], logged().stdout("cargo 1.90.0"))
+                .when_args(&["clippy", "--version"], logged())
         });
         assert_eq!(code, 0, "{err}");
         let calls = std::fs::read_to_string(log).unwrap();
@@ -2812,10 +2817,9 @@ fn no_question_installs_a_toolchain() {
     let env = [("PADDOCK_DEV_DOWNLOAD", "0".to_string()), ("RUSTUP_AUTO_INSTALL", UNSET.into())];
     let (code, out, err) = run_wrapper_with_cargo(&f, &scratch.path().join("home"), &env, |c| {
         let tool = built_tool("auto={{env:RUSTUP_AUTO_INSTALL}}", "{env:PADDOCK_DEV_HASH}");
-        building(
-            c.answers(logged().stdout("cargo 1.90.0")),
-            cargo_builds(BUILD_FOLDER, logged(), &tool),
-        )
+        building(c, cargo_builds(BUILD_FOLDER, logged(), &tool))
+            .when_args(&["--version"], logged().stdout("cargo 1.90.0"))
+            .when_args(&["clippy", "--version"], logged())
     });
     assert_eq!((code, out.trim()), (0, "auto="), "{err}");
     let calls = std::fs::read_to_string(&log).unwrap();

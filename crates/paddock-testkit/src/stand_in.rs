@@ -31,8 +31,10 @@
 //! program with the call's arguments, as a wrapper script does) and [`Actions::runs`] (the same, then go on). [`StandIn::when`] answers a call by several conditions at once
 //! ([`Case`]: arguments, a file that exists, the working folder), and [`StandIn::answers`] replaces the default answer.
 //!
-//! Realistic defaults are opt-in: [`StandIn::npm_like`] and [`StandIn::git_like`] answer the common calls with the shape the real
-//! program prints; override any call with [`StandIn::when_args`] (rules added later are matched first).
+//! **A stand-in with cases refuses a call that no case names,** when nobody wrote a default: it says which call it was and ends with
+//! [`UNNAMED_CALL`]. So a test notices when the code under test asks something that nobody thought of. Whoever wants a default writes it
+//! ([`StandIn::answers`], [`StandIn::exit`], [`StandIn::stdout`], ...) or lets the real program answer ([`StandIn::otherwise_real`]).
+//! Cases added later are matched first. A stand-in without any case plays "a program that runs": it answers every call alike.
 //!
 //! Where the binary comes from (once per build folder, not per test): the variable `PADDOCK_STAND_IN_BIN` when it is set (a machine with no compiler; the binary must be built from the same sources, which is checked), else the kit compiles the
 //! binary's one source file with `rustc` (std only, about a second) into the build folder the test program is in, under a name
@@ -57,6 +59,8 @@ use std::time::Duration;
 pub const STAND_IN_BIN: &str = "paddock-stand-in";
 /// The environment variable that names the stand-in binary to install.
 pub const STAND_IN_ENV: &str = "PADDOCK_STAND_IN_BIN";
+/// What a stand-in with cases exits with for a call that nobody named (the stand-in binary has the same number).
+pub const UNNAMED_CALL: i32 = 71;
 
 /// A grandchild the stand-in starts (and does not wait for).
 #[derive(Debug, Clone, Default)]
@@ -424,6 +428,22 @@ impl Exec {
         }
     }
 
+    /// Runs the machine's real `program` with the call's arguments, by its full path: never a stand-in of that name, nor a front of it.
+    ///
+    /// # Errors
+    ///
+    /// When the program is not there. A bare name would find the stand-in again, without end.
+    pub fn real(program: &str) -> io::Result<Exec> {
+        let found = TestCommand::new(program).get_program().to_os_string();
+        if !Path::new(&found).is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("the real `{program}` is not on this machine's PATH"),
+            ));
+        }
+        Ok(Exec::program(&template_literal(&found.to_string_lossy())))
+    }
+
     /// Passes only the call's arguments after the first `separator` (the earlier ones are dropped).
     #[must_use]
     pub fn after(mut self, separator: &str) -> Exec {
@@ -603,7 +623,8 @@ enum Match {
 pub struct StandIn {
     dir: PathBuf,
     name: String,
-    actions: Actions,
+    /// The default answer; `None`: nobody wrote one.
+    actions: Option<Actions>,
     /// Later entries are asked first, so a test overrides a default.
     cases: Vec<(Match, Actions)>,
     record: bool,
@@ -613,12 +634,13 @@ pub struct StandIn {
 }
 
 impl StandIn {
-    /// A stand-in named `name` (no extension, no folder) to be installed in the existing folder `dir`. Does nothing, exits 0.
+    /// A stand-in named `name` (no extension, no folder) to be installed in the existing folder `dir`. It does nothing and exits 0
+    /// for every call, until it gets a case: then a call that nobody named is refused ([`UNNAMED_CALL`]).
     pub fn new(dir: &Path, name: &str) -> StandIn {
         StandIn {
             dir: dir.to_path_buf(),
             name: name.to_string(),
-            actions: Actions::new(),
+            actions: None,
             cases: Vec::new(),
             record: false,
             record_env: Vec::new(),
@@ -660,42 +682,42 @@ impl StandIn {
     /// Prints `line` on stdout for any call no [`StandIn::when_args`] case answers.
     #[must_use]
     pub fn stdout(mut self, line: &str) -> StandIn {
-        self.actions = self.actions.stdout(line);
+        self.default_step(|a| a.stdout(line));
         self
     }
 
     /// Prints `line` on stderr, as [`StandIn::stdout`].
     #[must_use]
     pub fn stderr(mut self, line: &str) -> StandIn {
-        self.actions = self.actions.stderr(line);
+        self.default_step(|a| a.stderr(line));
         self
     }
 
     /// Writes a file, as [`Actions::writes`].
     #[must_use]
     pub fn writes(mut self, path: &Path, content: &str) -> StandIn {
-        self.actions = self.actions.writes(path, content);
+        self.default_step(|a| a.writes(path, content));
         self
     }
 
     /// Appends to a file, as [`Actions::appends`].
     #[must_use]
     pub fn appends(mut self, path: &Path, content: &str) -> StandIn {
-        self.actions = self.actions.appends(path, content);
+        self.default_step(|a| a.appends(path, content));
         self
     }
 
     /// Sleeps, as [`Actions::sleeps`].
     #[must_use]
     pub fn sleeps(mut self, d: Duration) -> StandIn {
-        self.actions = self.actions.sleeps(d);
+        self.default_step(|a| a.sleeps(d));
         self
     }
 
     /// Starts a grandchild, as [`Actions::spawns`].
     #[must_use]
     pub fn spawns(mut self, child: &Spawn) -> StandIn {
-        self.actions = self.actions.spawns(child);
+        self.default_step(|a| a.spawns(child));
         self
     }
 
@@ -703,19 +725,19 @@ impl StandIn {
     #[must_use]
     pub fn echoes_stdin(mut self) -> StandIn {
         self.read_stdin = true;
-        self.actions = self.actions.echoes_stdin();
+        self.default_step(|a| a.echoes_stdin());
         self
     }
 
     /// The exit code of the default answer.
     #[must_use]
     pub fn exit(mut self, code: i32) -> StandIn {
-        self.actions = self.actions.exit(code);
+        self.default_step(|a| a.exit(code));
         self
     }
 
     /// Answers a call whose arguments start with `prefix` with `actions` instead of the default (the program name is not part of
-    /// the arguments). Rules added later win over earlier ones, so a test overrides a default such as [`StandIn::npm_like`]'s.
+    /// the arguments). Cases added later win over earlier ones, so a test overrides one that a helper wrote.
     #[must_use]
     pub fn when_args(mut self, prefix: &[&str], actions: Actions) -> StandIn {
         self.cases.insert(
@@ -739,8 +761,23 @@ impl StandIn {
     /// Replaces the default answer (the one no case answers) with `actions`, which may use every step of [`Actions`].
     #[must_use]
     pub fn answers(mut self, actions: Actions) -> StandIn {
-        self.actions = actions;
+        self.actions = Some(actions);
         self
+    }
+
+    /// Lets the machine's real program of this name answer every call that no case names, after the default steps written before this.
+    ///
+    /// # Errors
+    ///
+    /// As [`Exec::real`].
+    pub fn otherwise_real(mut self) -> io::Result<StandIn> {
+        let real = Exec::real(&self.name)?;
+        self.default_step(|a| a.execs(&real));
+        Ok(self)
+    }
+
+    fn default_step(&mut self, add: impl FnOnce(Actions) -> Actions) {
+        self.actions = Some(add(self.actions.take().unwrap_or_default()));
     }
 
     /// Answers a call that satisfies every condition of `case` with `actions`, as [`StandIn::when_args`] (later cases win).
@@ -775,65 +812,24 @@ impl StandIn {
         self
     }
 
-    /// An `npm` that answers what npm prints for `--version`, `install` and `ci` ("added N packages, and audited M packages in 1s"),
-    /// `ls --json` (an empty tree) and `run <script>` (the `> name@version script` banner); any other call fails as npm does for an
-    /// unknown command. Recorded.
-    pub fn npm_like(dir: &Path) -> StandIn {
-        let added = Actions::new()
-            .stdout("")
-            .stdout("added 3 packages, and audited 4 packages in 1s")
-            .stdout("")
-            .stdout("found 0 vulnerabilities");
-        StandIn::new(dir, "npm")
-            .records_args()
-            .stderr("npm error code EUSAGE")
-            .exit(1)
-            .when_args(&["--version"], Actions::new().stdout("10.9.2"))
-            .when_args(&["install"], added.clone())
-            .when_args(&["ci"], added)
-            .when_args(
-                &["ls", "--json"],
-                Actions::new().stdout("{\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\"\n}"),
-            )
-            .when_args(
-                &["run"],
-                Actions::new()
-                    .stdout("")
-                    .stdout("> fixture@1.0.0 script")
-                    .stdout(""),
-            )
-    }
-
-    /// A `git` that answers `--version`, `status --porcelain` (clean) and `rev-parse HEAD` (a fixed 40-hex id) like git; any other
-    /// call exits 1 with git's "is not a git command" line. Recorded.
-    pub fn git_like(dir: &Path) -> StandIn {
-        StandIn::new(dir, "git")
-            .records_args()
-            .stderr("git: 'unknown' is not a git command. See 'git --help'.")
-            .exit(1)
-            .when_args(&["--version"], Actions::new().stdout("git version 2.47.1"))
-            .when_args(&["status", "--porcelain"], Actions::new())
-            .when_args(
-                &["rev-parse", "HEAD"],
-                Actions::new().stdout("0123456789abcdef0123456789abcdef01234567"),
-            )
+    /// Every answer it can give.
+    fn every_answer(&self) -> impl Iterator<Item = &Actions> {
+        self.actions.iter().chain(self.cases.iter().map(|(_, a)| a))
     }
 
     /// Whether any answer echoes stdin, which needs it read.
     fn reads_stdin_for_echo(&self) -> bool {
-        self.actions.reads_whole_stdin() || self.cases.iter().any(|(_, a)| a.reads_whole_stdin())
+        self.every_answer().any(Actions::reads_whole_stdin)
     }
 
     /// What a stand-in cannot do that a test asked for (see [`Actions::sleeps`]).
     fn refusal(&self) -> Option<String> {
-        std::iter::once(&self.actions)
-            .chain(self.cases.iter().map(|(_, a)| a))
-            .find_map(|a| a.refused.clone())
+        self.every_answer().find_map(|a| a.refused.clone())
     }
 
     /// Every exit code the stand-in can end with.
     fn exit_codes(&self) -> impl Iterator<Item = i32> + '_ {
-        std::iter::once(self.actions.exit).chain(self.cases.iter().map(|(_, a)| a.exit))
+        self.every_answer().map(|a| a.exit)
     }
 
     fn script(&self, record: &Path) -> Value {
@@ -850,7 +846,6 @@ impl StandIn {
             })
             .collect();
         let mut m = vec![
-            ("actions".to_string(), self.actions.to_value()),
             ("cases".to_string(), Value::Arr(cases)),
             (
                 "read_stdin".to_string(),
@@ -858,6 +853,14 @@ impl StandIn {
             ),
             ("record_env".to_string(), strs(&self.record_env)),
         ];
+        // Without this entry the program refuses a call that no case names.
+        match &self.actions {
+            Some(default) => m.push(("actions".to_string(), default.to_value())),
+            None if self.cases.is_empty() => {
+                m.push(("actions".to_string(), Actions::new().to_value()));
+            }
+            None => {}
+        }
         if self.record {
             m.push(("record".to_string(), Value::Str(text(record))));
         }

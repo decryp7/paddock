@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A stand-in program refuses a call that nobody named (roadmap 2076)
+
+- `paddock-testkit`: a `StandIn` with cases and no default ends with 71 for any other call and says which one it was. Before, it was silent and ended with 0, so a test passed although
+  the program had asked something that the test didn't expect. A default that somebody wrote still holds, an empty one too (`answers(Actions::new())`).
+- `StandIn::otherwise_real` lets the machine's own program answer the rest; `Exec::real` is the same for one case.
+- `StandIn::npm_like` and `StandIn::git_like` are gone. No test used them but their own.
+
 ### A settings file of an older version is not called damaged (roadmap 2050)
 
 - `paddock-settings`: a file that is whole but has other fields than today's is a kind of its own, `LoadProblemKind::OtherForm`. The message says that the settings are probably from an
