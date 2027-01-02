@@ -11,6 +11,7 @@
 
 use crate::discover::{Browser, this_os};
 use paddock_download::Downloader;
+use paddock_env::hang_guard::at_most;
 use paddock_env::{There, there};
 use paddock_jobs::JobContext;
 use paddock_proc::{Leftover, Limits, Outcome};
@@ -21,7 +22,7 @@ use std::time::Duration;
 /// The runtime's name: its store folder.
 pub const NAME: &str = "chromium";
 /// How long `--version` may take.
-const SELF_TEST_LIMIT: Duration = Duration::from_secs(30);
+const SELF_TEST_LIMIT: Duration = at_most(Duration::from_secs(30));
 const CATALOGUE: &str = include_str!("chromium.toml");
 
 /// The pinned builds shipped with this crate.

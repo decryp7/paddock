@@ -40,8 +40,8 @@ const CALLS_ENV: &str = "PADDOCK_FAKE_BROWSER_CALLS";
 const HISTOGRAMS_FILE: &str = "histograms.json";
 /// How often the fake looks at its control file and at its sockets.
 const TICK: Duration = Duration::from_millis(10);
-/// The longest the fake waits for a client's upgrade request.
-const HANDSHAKE: Duration = Duration::from_secs(10);
+/// The longest the fake waits for a client's upgrade request: a hang detector, for a late client is a client.
+const HANDSHAKE: Duration = paddock_env::hang_guard::HANG_GUARD;
 
 /// What the user does to the fake browser ([`FakeBrowser::act`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -935,7 +935,7 @@ mod tests {
             matches!(&quiet, Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
             "the fake ended the connection before the client's handshake: {quiet:?}"
         );
-        raw.set_read_timeout(Some(TICK * 500)).unwrap(); // hang guard only
+        raw.set_read_timeout(Some(HANDSHAKE)).unwrap(); // hang guard only
         let url = format!("ws://127.0.0.1:{port}/devtools/browser/fake");
         tungstenite::client(url.as_str(), raw).expect("the late handshake completes");
         assert_eq!(
