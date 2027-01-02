@@ -50,11 +50,12 @@ fn head(client: &mut Client, counts: &dyn Fn(&str, &str) -> Result<String, Strin
         Ok(said) => said,
         Err(why) => return Head::NotKnown(format!("it is at {now} now, and this checkout can't compare the two: {why}")),
     };
-    let mut numbers = said.split_whitespace().map(str::parse::<u64>);
-    match (numbers.next(), numbers.next(), numbers.next()) {
-        (Some(Ok(0)), Some(Ok(more)), None) => Head::Ahead(more),
-        (Some(Ok(_)), Some(Ok(_)), None) => Head::Elsewhere,
-        _ => Head::NotKnown(format!("git's counts can't be read: {said:?}")),
+    let numbers: Result<Vec<u64>, _> = said.split_whitespace().map(str::parse).collect();
+    match numbers.as_deref() {
+        Ok([0, more]) => Head::Ahead(*more),
+        Ok([_, _]) => Head::Elsewhere,
+        Ok(_) => Head::NotKnown(format!("git gave other counts than two: {said:?}")),
+        Err(why) => Head::NotKnown(format!("git's counts can't be read ({why}): {said:?}")),
     }
 }
 
@@ -163,6 +164,7 @@ mod tests {
         assert_eq!(told(Some('b'), Ok("0\t3\n")), Head::Ahead(3));
         assert_eq!(told(Some('b'), Ok("1\t3\n")), Head::Elsewhere, "pushed again with another history");
         assert!(matches!(told(Some('b'), Ok("words")), Head::NotKnown(why) if why.contains("words")));
+        assert!(matches!(told(Some('b'), Ok("3")), Head::NotKnown(why) if why.contains("other counts")));
         assert!(matches!(told(Some('b'), Err("bad object")), Head::NotKnown(why) if why.contains("bad object") && why.contains(&sha('b'))));
     }
 

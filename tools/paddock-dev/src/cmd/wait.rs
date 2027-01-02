@@ -18,6 +18,7 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     // conformance: dropped-error — a folder that can't be read holds no commit, and then the reach of a flaky test is "not known"
     let root = std::env::current_dir().unwrap_or_default();
     let report = wait::command(&a, &mut Teller::new(&|client, run| trial_touched(&root, client, run)));
+    // conformance: dropped-error — without the token the wait itself has just ended with this error
     if let (Some(run), Ok(token)) = (a.ci_run, token()) {
         let root = root_here();
         let git = root.as_deref().map(crate::git::Git::new);
