@@ -877,6 +877,28 @@ fn a_cancel_is_heard_while_the_worker_opens_the_store() {
     assert_eq!(answer, Err(StoreError::Cancelled));
 }
 
+/// A store that closes while its import runs in the worker cancels it first: nothing is imported, and the worker has the store free again.
+#[cfg(debug_assertions)]
+#[test]
+fn an_import_ends_when_its_store_closes() {
+    let (w, store, dir) = held("closes", None);
+    let logs = TempDir::new("closes-logs");
+    let log = logs.0.join("app.log");
+    std::fs::write(&log, "2026-10-14 09:00:00 [INF] one event\n").unwrap();
+    let (order, held) = (dir.0.join("import"), dir.0.join("import-held"));
+    std::fs::write(&order, "computes").unwrap();
+    let session = store.open(&[log]).unwrap();
+    paddock_testkit::wait_until("the import begins", || held.exists());
+    store.close();
+    std::fs::remove_file(&order).unwrap();
+    // Whoever opens the folder now gets the same store for as long as the import has it.
+    let again = w.open_store(&dir.0, Profile::default_profile(), false, None).unwrap();
+    let busy = || matches!(again.remove_source(SourceId(u32::MAX)), Err(StoreError::Busy(_)));
+    let imported = paddock_testkit::wait_for("the import to end", || (!busy()).then(|| again.summary().unwrap().total));
+    assert_eq!(imported, 0, "the import was cancelled before its first file");
+    drop(session);
+}
+
 /// The worker has come to `place` and is held there (`hold_for_tests`).
 #[cfg(debug_assertions)]
 fn reaches(place: &str, dir: &TempDir, call: &std::sync::mpsc::Receiver<Result<(), StoreError>>) {

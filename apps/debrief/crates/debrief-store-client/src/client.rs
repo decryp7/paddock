@@ -48,6 +48,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -459,6 +460,7 @@ impl StoreWorker {
             parsers: Arc::new(Mutex::new(None)),
             limits,
             closed: Arc::default(),
+            imports: Arc::default(),
         };
         self.on_lease(&nobody_cancels, |c| store.ensure_open(c, create, &nobody_cancels))?;
         Ok(store)
@@ -496,6 +498,7 @@ impl StoreWorker {
             parsers: Arc::new(Mutex::new(None)),
             limits,
             closed: Arc::default(),
+            imports: Arc::default(),
         };
         // Reopening after a restart uses the profile with the project's overrides merged in.
         if let Ok(active) = store.active_profile() {
@@ -640,6 +643,24 @@ pub struct RemoteStore {
     limits: Option<Limits>,
     /// Whether it was closed, for all its clones. Held while the store is opened, so that no closing gets in between.
     closed: Arc<RwLock<bool>>,
+    /// How many imports it and its clones began that have not ended.
+    imports: Arc<AtomicUsize>,
+}
+
+/// An import that a store began: counted from before the worker hears of it until its end.
+struct Running(Arc<AtomicUsize>);
+
+impl Running {
+    fn begin(imports: &Arc<AtomicUsize>) -> Running {
+        imports.fetch_add(1, Ordering::SeqCst);
+        Running(imports.clone())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl RemoteStore {
@@ -715,7 +736,10 @@ impl RemoteStore {
         }
     }
 
-    fn session(&self, s: Session) -> StoreResult<ImportSession> {
+    /// Begins an import with `op`, and follows it.
+    fn session(&self, op: StoreOp, body: &impl Serialize) -> StoreResult<ImportSession> {
+        let running = Running::begin(&self.imports);
+        let s: Session = self.call(op, body)?;
         let (a, b, c) = (self.clone(), self.clone(), self.clone());
         ImportSession::remote(
             move || {
@@ -725,7 +749,10 @@ impl RemoteStore {
             move || {
                 let _ = b.call::<()>(StoreOp::SessionCancel, &s);
             },
-            move || c.call(StoreOp::SessionWait, &s),
+            move || {
+                let _running = running;
+                c.call(StoreOp::SessionWait, &s)
+            },
         )
     }
 
@@ -751,7 +778,7 @@ mod remote_ports;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
 
     /// ADR 0071 row 2: the product ends the start of a worker that does nothing at all for as long as every other program may stand still,
     /// and the tests that start a freshly built worker wait until it connects or exits.
@@ -843,6 +870,7 @@ mod tests {
             parsers: Arc::default(),
             limits: None,
             closed: Arc::default(),
+            imports: Arc::default(),
         };
         (store, begun)
     }

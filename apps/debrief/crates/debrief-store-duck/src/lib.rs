@@ -718,6 +718,8 @@ impl Inner {
         let started = std::time::Instant::now();
         // From here the progress reads "finding files" with live counts; it ends with this function, however.
         let _run = progress.begin();
+        #[cfg(all(feature = "exit-hold", debug_assertions))]
+        progress::hold_for_tests("import");
         let (profile, parser_set, roots, removed) = {
             let s = read_lock(&self.state);
             (s.profile.clone(), s.parsers.clone(), s.roots.clone(), s.removed.clone())
