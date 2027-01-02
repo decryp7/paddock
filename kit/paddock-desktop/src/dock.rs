@@ -277,10 +277,12 @@ impl Dock {
             _follows: [
                 cx.observe_window_activation(window, |dock, window, cx| {
                     if window.is_window_active() {
-                        desk::follow(window, &dock.tool_windows(cx), cx);
+                        desk::follow(desk::News::Active, window, &dock.tool_windows(cx), cx);
                     }
                 }),
-                cx.observe_window_visibility(window, |dock, _, window, cx| desk::follow(window, &dock.tool_windows(cx), cx)),
+                cx.observe_window_visibility(window, |dock, _, window, cx| {
+                    desk::follow(desk::News::Visibility, window, &dock.tool_windows(cx), cx);
+                }),
             ],
             host: window.window_handle(),
             uses: 0,

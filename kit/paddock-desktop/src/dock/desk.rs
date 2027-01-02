@@ -5,7 +5,8 @@
 //!   asks for a button for every window; that style has to go before the window is shown.
 //! - **macOS:** it is ordered above the main window when that becomes the active one, and hidden while that is in the Dock. A child window would
 //!   also move along with its parent.
-//! - **Linux:** GPUI tells the desktop to which window it belongs, and the desktop decides.
+//! - **Linux:** GPUI tells the desktop to which window it belongs, and the desktop decides. On X11 GPUI names the window that has the keyboard at
+//!   that moment, which isn't always the main one.
 
 use gpui::{AnyWindowHandle, App, Window, WindowKind, WindowOptions};
 
@@ -40,9 +41,37 @@ pub(super) fn opened(main: AnyWindowHandle, window: &Window, cx: &mut App) {
 #[cfg(not(windows))]
 pub(super) fn opened(_: AnyWindowHandle, _: &Window, _: &mut App) {}
 
-/// The main window became the active one, or is shown or hidden now. Its windows of tools follow.
+/// What happened to the main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum News {
+    /// The person came to it.
+    Active,
+    /// It can be seen now, or no longer: it goes into the Dock or comes back, and just so when another program's window covers it.
+    Visibility,
+}
+
+/// What a window of tools does then.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Goes {
+    Away,
+    Above,
+    Nowhere,
+}
+
+/// One that is still shown keeps its place among the others: covering the main window changes no order.
+#[cfg(any(target_os = "macos", test))]
+fn goes(news: News, is_main_in_dock: bool, is_shown: bool) -> Goes {
+    match (news, is_main_in_dock, is_shown) {
+        (_, true, _) => Goes::Away,
+        (News::Visibility, false, true) => Goes::Nowhere,
+        (News::Active, false, _) | (News::Visibility, false, false) => Goes::Above,
+    }
+}
+
+/// The windows of tools follow the main one.
 #[cfg(target_os = "macos")]
-pub(super) fn follow(main: &Window, tools: &[AnyWindowHandle], cx: &mut App) {
+pub(super) fn follow(news: News, main: &Window, tools: &[AnyWindowHandle], cx: &mut App) {
     use objc2_app_kit::{NSWindowOrderingMode, NSWindowStyleMask};
     let Some(main) = crate::windows::ns_window(main) else { return };
     let tools = tools.iter().filter_map(|tool| {
@@ -52,17 +81,43 @@ pub(super) fn follow(main: &Window, tools: &[AnyWindowHandle], cx: &mut App) {
     let mut tools: Vec<_> = tools
         .filter(|tool| !tool.isMiniaturized() && !tool.styleMask().contains(NSWindowStyleMask::FullScreen))
         .collect();
-    if main.isMiniaturized() {
-        return tools.iter().for_each(|tool| tool.orderOut(None));
-    }
     // From the front to the back: each goes directly above the main window, below the one before it.
     tools.sort_by_key(|tool| tool.orderedIndex());
-    // One on another desktop stays there.
-    for tool in tools.iter().filter(|tool| tool.isOnActiveSpace()) {
-        tool.orderWindow_relativeTo(NSWindowOrderingMode::Above, main.windowNumber());
+    for tool in &tools {
+        match goes(news, main.isMiniaturized(), tool.isVisible()) {
+            Goes::Away => tool.orderOut(None),
+            // One on another desktop stays there.
+            Goes::Above if tool.isOnActiveSpace() => {
+                tool.orderWindow_relativeTo(NSWindowOrderingMode::Above, main.windowNumber());
+            }
+            Goes::Above | Goes::Nowhere => {}
+        }
     }
 }
 
 /// The system does it.
 #[cfg(not(target_os = "macos"))]
-pub(super) fn follow(_: &Window, _: &[AnyWindowHandle], _: &mut App) {}
+pub(super) fn follow(_: News, _: &Window, _: &[AnyWindowHandle], _: &mut App) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_of_tools_follows_only_when_it_has_to() {
+        for (news, is_main_in_dock, is_shown, does) in [
+            // The person comes to the main window: no document lies between it and its tools.
+            (News::Active, false, true, Goes::Above),
+            (News::Active, false, false, Goes::Above),
+            // Another program covered it, and is gone again.
+            (News::Visibility, false, true, Goes::Nowhere),
+            // It comes back from the Dock.
+            (News::Visibility, false, false, Goes::Above),
+            (News::Visibility, true, true, Goes::Away),
+            (News::Visibility, true, false, Goes::Away),
+            (News::Active, true, true, Goes::Away),
+        ] {
+            assert_eq!(goes(news, is_main_in_dock, is_shown), does, "{news:?} {is_main_in_dock} {is_shown}");
+        }
+    }
+}
