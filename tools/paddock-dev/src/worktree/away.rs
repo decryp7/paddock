@@ -505,6 +505,7 @@ mod tests {
                         Ok(()) => gone(&what),
                         Err(why) => {
                             assert_eq!(files(d.path()), before, "{what}: {why}");
+                            assert_eq!(all_files(&wt), of_folder, "{what}: its link to git is there too: {why}");
                             let now = lock();
                             assert!(now == locked || why.contains("could NOT be put back"), "{what}: {why}");
                             assert!(!why.contains("could NOT") || now.is_none(), "{what}: {why}");

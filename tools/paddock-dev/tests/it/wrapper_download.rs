@@ -602,25 +602,17 @@ fn a_checksum_that_is_not_known_is_no_match() {
     assert!(err.contains("has checksum unknown"), "{err}");
 }
 
-/// Every way the named tool can be missing or wrong ends the run: no build, no tool of the CI tier, no cached tool of another hash.
+/// Every way the named tool can be missing or wrong ends the run: no build, no cached tool of another hash.
 #[test]
 fn a_named_tool_that_cannot_be_had_ends_the_run_and_nothing_is_built() {
     let s = setup();
-    let ci = store_of_mains(&s, MAINS, None);
     let cases = [
         (Server::start(vec![]), "not published"),
         (store_of_mains(&s, MAINS, Some("0".repeat(64))), "checksum"),
         (store_of_mains(&s, &s.hash, None), "is not for hash"),
     ];
     for (server, want) in cases {
-        let (code, out, err) = s.run(
-            &server,
-            &[
-                ("PADDOCK_DEV_DOWNLOAD", "1"),
-                ("PADDOCK_DEV_EXACT_HASH", MAINS),
-                ("PADDOCK_DEV_CI_PACKAGES", &ci.base()),
-            ],
-        );
+        let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_EXACT_HASH", MAINS)]);
         assert_eq!((code, out.as_str()), (1, ""), "{want}: {err}");
         assert!(err.contains(want) && err.contains("this run ends"), "{want}: {err}");
         assert!(
@@ -635,7 +627,6 @@ fn a_named_tool_that_cannot_be_had_ends_the_run_and_nothing_is_built() {
             "what the tool itself says is shown: {err}"
         );
     }
-    assert_eq!(ci.requests(), Vec::<String>::new());
 }
 
 /// A release builds its own tool, whatever else is said; and a value that is no hash is no answer.
@@ -663,220 +654,17 @@ fn a_named_tool_is_refused_in_a_run_that_builds_from_source_and_when_it_is_no_ha
     assert_eq!(server.requests(), Vec::<String>::new());
 }
 
-// ---- the CI tier (ADR 0126, decisions 3, 4 and 6): `PADDOCK_DEV_CI_PACKAGES`, tried after the main store ----
-
 impl Setup {
-    /// A server that serves the tool for this setup's hash, as published by a train's prebuild job (a checksum that matches).
-    fn ci_server(&self) -> Server {
+    /// A server that serves the tool for this setup's hash with a checksum that matches, as main's store does.
+    fn good_store(&self) -> Server {
         let body = published_tool(&self.hash);
         let sha = sha256_of(&body, self.scratch.path());
         Server::start(self.published(&body, &sha))
     }
 }
 
-#[test]
-fn a_tool_the_main_store_lacks_is_downloaded_from_the_ci_tier_verified_and_logged_as_such() {
-    let s = setup();
-    let main = Server::start(vec![]);
-    let ci = s.ci_server();
-    let (code, out, err) = s.run(
-        &main,
-        &[
-            ("PADDOCK_DEV_DOWNLOAD", "1"),
-            ("PADDOCK_DEV_TOKEN", "read-tok"),
-            ("PADDOCK_DEV_CI_PACKAGES", &ci.base()),
-        ],
-    );
-    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
-    assert!(!s.built(), "a CI-tier hit must not build: {err}");
-    assert!(
-        err.contains("downloaded paddock-dev") && err.contains("from the ci tier") && err.contains("transport checks passed"),
-        "the log names the tier: {err}"
-    );
-    assert!(
-        err.contains("not published") && err.contains("main store"),
-        "the main store's miss is said, naming the tier: {err}"
-    );
-    s.assert_clean();
-    // Both tiers got the read token, nothing printed it, and the file landed in the shared cache, never in the source-only one.
-    assert!(
-        ci.requests()
-            .iter()
-            .all(|r| r.to_lowercase().contains("authorization: token read-tok")),
-        "{:?}",
-        ci.requests()
-    );
-    assert!(!err.contains("read-tok"));
-    assert!(s.cached().try_exists().unwrap());
-    assert!(
-        !s.scratch.path().join("home/bin-source").try_exists().unwrap(),
-        "a CI-tier download never reaches bin-source"
-    );
-}
-
-#[test]
-fn a_tool_the_main_store_holds_never_asks_the_ci_tier() {
-    let s = setup();
-    let body = published_tool(&s.hash);
-    let sha = sha256_of(&body, s.scratch.path());
-    let main = Server::start(s.published(&body, &sha));
-    let ci = s.ci_server();
-    let (code, out, err) = s.run(&main, &[("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_CI_PACKAGES", &ci.base())]);
-    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
-    assert!(err.contains("from the main store"), "{err}");
-    assert!(
-        ci.requests().is_empty(),
-        "one tier answered: the other is not asked ({:?})",
-        ci.requests()
-    );
-}
-
-#[test]
-fn a_ci_tier_file_with_a_wrong_checksum_or_another_hash_is_refused_and_the_tool_is_built() {
-    // The checksum differs.
-    let s = setup();
-    let body = published_tool(&s.hash);
-    let ci = Server::start(s.published(&body, &"0".repeat(64)));
-    let (code, out, err) = s.run(
-        &Server::start(vec![]),
-        &[("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_CI_PACKAGES", &ci.base())],
-    );
-    assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
-    assert!(
-        err.contains("::warning::") && err.contains("ci tier") && err.contains("checksum") && err.contains(&"0".repeat(64)),
-        "{err}"
-    );
-    s.assert_clean();
-    // It reports another hash.
-    let s = setup();
-    let body = published_tool(&"f".repeat(40));
-    let sha = sha256_of(&body, s.scratch.path());
-    let ci = Server::start(s.published(&body, &sha));
-    let (code, out, err) = s.run(
-        &Server::start(vec![]),
-        &[("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_CI_PACKAGES", &ci.base())],
-    );
-    assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
-    assert!(
-        err.contains("::warning::") && err.contains("ci tier") && err.contains("not for hash"),
-        "{err}"
-    );
-    s.assert_clean();
-}
-
-#[test]
-fn a_ci_tier_that_lacks_the_tool_too_ends_in_a_build_that_says_both_tiers_missed() {
-    let s = setup();
-    let ci = Server::start(vec![]);
-    let (code, out, err) = s.run(
-        &Server::start(vec![]),
-        &[("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_CI_PACKAGES", &ci.base())],
-    );
-    assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
-    assert!(
-        err.contains("main store") && err.contains("ci tier") && err.contains("HTTP 404"),
-        "{err}"
-    );
-    assert!(err.contains("inputs: "), "the miss is explained once, from the log: {err}");
-    assert_eq!(err.matches("inputs: ").count(), 1, "{err}");
-    assert!(s.built());
-}
-
-#[test]
-fn a_run_that_never_downloads_or_has_no_ci_tier_configured_never_asks_it() {
-    // PADDOCK_DEV_DOWNLOAD=0 (a release run): neither tier is asked.
-    let s = setup();
-    let main = Server::start(vec![]);
-    let ci = s.ci_server();
-    let (code, out, err) = s.run(&main, &[("PADDOCK_DEV_DOWNLOAD", "0"), ("PADDOCK_DEV_CI_PACKAGES", &ci.base())]);
-    assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
-    assert!(
-        main.requests().is_empty() && ci.requests().is_empty(),
-        "{:?} {:?}",
-        main.requests(),
-        ci.requests()
-    );
-    // A fresh build (a tag's) neither.
-    let s = setup();
-    let ci = s.ci_server();
-    let (code, _, err) = s.run(
-        &Server::start(vec![]),
-        &[
-            ("PADDOCK_DEV_DOWNLOAD", "1"),
-            ("PADDOCK_DEV_FRESH", "1"),
-            ("PADDOCK_DEV_CI_PACKAGES", &ci.base()),
-        ],
-    );
-    assert_eq!(code, 0, "{err}");
-    assert!(ci.requests().is_empty());
-    // Downloads on, but the variable unset or empty (a push to main, dev-tool.yml): the CI tier does not exist for this run.
-    for value in [None, Some("")] {
-        let s = setup();
-        let ci = s.ci_server();
-        let mut env = vec![("PADDOCK_DEV_DOWNLOAD", "1")];
-        if let Some(v) = value {
-            env.push(("PADDOCK_DEV_CI_PACKAGES", v));
-        }
-        let (code, out, err) = s.run(&Server::start(vec![]), &env);
-        assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
-        assert!(ci.requests().is_empty(), "{value:?}");
-        assert!(!err.contains("ci tier"), "a run with no CI tier does not mention it: {err}");
-    }
-}
-
-#[test]
-fn a_ci_tier_that_never_answers_ends_at_the_timeout_and_the_tool_is_built() {
-    let s = setup();
-    let ci = Server::start(vec![(s.route("paddock-dev-test-host.sha256"), Reply::Hang)]);
-    let (code, out, err) = s.run(
-        &Server::start(vec![]),
-        &[
-            ("PADDOCK_DEV_DOWNLOAD", "1"),
-            ("PADDOCK_DEV_DOWNLOAD_SILENCE", "1"),
-            ("PADDOCK_DEV_CI_PACKAGES", &ci.base()),
-        ],
-    );
-    assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
-    assert!(
-        err.contains("::warning::") && err.contains("could not download") && err.contains("ci tier"),
-        "{err}"
-    );
-    s.assert_clean();
-}
-
-#[test]
-fn a_shell_trace_of_a_ci_tier_read_never_prints_the_token() {
-    let s = setup();
-    let ci = Server::start(vec![(s.route("paddock-dev-test-host.sha256"), Reply::Status("401 Unauthorized"))]);
-    let shims = s.f.cargo_home.path().join("shims");
-    install_cargo(&shims, true, |c| building(c, shim_cargo()));
-    let shims_dir = shims.to_path_buf();
-    let main = Server::start(vec![]);
-    let out = TestCommand::new("sh")
-        .arg("-x")
-        .arg(s.f.root().join("dev"))
-        .arg("hello")
-        .current_dir(s.f.root())
-        .path_first(&shims_dir)
-        .env("PADDOCK_DEV_HOME", s.scratch.path().join("home"))
-        .env("PADDOCK_DEV_TARGET_DIR", s.f.cargo_home.path().join("target"))
-        .env("CARGO_HOME", s.f.cargo_home.path())
-        .env("RUSTC", &s.rustc)
-        .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
-        .env("PADDOCK_DEV_PACKAGES", main.base())
-        .env("PADDOCK_DEV_CI_PACKAGES", ci.base())
-        .env("PADDOCK_DEV_DOWNLOAD", "1")
-        .env("PADDOCK_DEV_TOKEN", "ci-trace-secret-5432")
-        .output()
-        .unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{err}");
-    assert!(err.contains("HTTP 401") && err.contains("ci tier"), "{err}");
-    assert!(!err.contains("ci-trace-secret-5432"), "the token reached the trace");
-}
-
-/// Git for Windows' `sha256sum` writes a backslash before the digest when the file name holds one (a Windows temp path): run 9497, the
-/// CI tier's file was refused because its own checksum "did not match" `\204d...` against `204d...`. The launcher reads the digest only.
+/// Git for Windows' `sha256sum` writes a backslash before the digest when the file name holds one (a Windows temp path): run 9497, a
+/// good file was refused because its own checksum "did not match" `\204d...` against `204d...`. The launcher reads the digest only.
 #[test]
 fn a_checksum_tool_that_prefixes_a_backslash_does_not_make_a_good_download_fail() {
     let s = setup();
@@ -984,7 +772,7 @@ fn a_release_that_may_not_download_builds_its_own_tool() {
     for release in RELEASES {
         for value in ["local", "0"] {
             let s = setup();
-            let server = s.ci_server();
+            let server = s.good_store();
             write_tool(&s.cached(), &downloaded_tool(&s.hash));
             let env = [&CI_WITH_JOB_TOKEN[..], &[release, ("PADDOCK_DEV_DOWNLOAD", value)]].concat();
             let (code, out, err) = s.run(&server, &env);
@@ -1000,7 +788,7 @@ fn a_release_that_may_not_download_builds_its_own_tool() {
 fn a_release_takes_the_tool_of_its_commit_from_mains_store() {
     for release in RELEASES {
         let s = setup();
-        let main = s.ci_server();
+        let main = s.good_store();
         // What other jobs left on this computer under this very hash.
         for folder in ["bin", "bin-main", "bin-source"] {
             write_tool(&s.kept(folder), &StandIn::new(Path::new(""), "paddock-dev").stdout("another job's"));
@@ -1012,19 +800,16 @@ fn a_release_takes_the_tool_of_its_commit_from_mains_store() {
     }
 }
 
-/// When main's store has none, a release builds its own, and the store that landing runs write is never asked (roadmap 2066).
+/// When main's store has none, a release builds its own (roadmap 2066).
 #[test]
-fn a_release_never_takes_the_tool_of_a_landing_run_and_builds_when_mains_store_has_none() {
+fn a_release_builds_when_mains_store_has_none() {
     for release in RELEASES {
         let s = setup();
-        let (main, ci) = (Server::start(vec![]), s.ci_server());
+        let main = Server::start(vec![]);
         write_tool(&s.cached(), &downloaded_tool(&s.hash));
-        let tier = ci.base();
-        let env = [&CI_WITH_JOB_TOKEN[..], &[release, ("PADDOCK_DEV_CI_PACKAGES", tier.as_str())]].concat();
-        let (code, out, err) = s.run(&main, &env);
+        let (code, out, err) = s.run(&main, &[&CI_WITH_JOB_TOKEN[..], &[release]].concat());
         assert_eq!((code, out.trim()), (0, "built-by-shim"), "{release:?}: {err}");
         assert!(!main.requests().is_empty(), "{release:?}: main's store was asked first: {err}");
-        assert_eq!(ci.requests(), Vec::<String>::new(), "{release:?}: the store of the landing runs");
         assert!(
             err.contains("not published") && err.contains("(not downloaded)"),
             "{release:?}: it says so: {err}"

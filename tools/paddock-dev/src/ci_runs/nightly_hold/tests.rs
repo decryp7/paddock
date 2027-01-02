@@ -1,5 +1,6 @@
 // ci-runs-reader: the tests of the nightly hold and the weekly runs, over the fake runs API
 use super::*;
+use crate::active_apps::apps_of;
 use crate::ci_runs::testutil::Fake;
 
 fn red(run: u64) -> Nightly {
@@ -19,8 +20,13 @@ fn red(run: u64) -> Nightly {
         ],
         not_tested: Vec::new(),
         created_ms: None,
-        app_red: Vec::new(),
+        app_red: BTreeMap::new(),
     }
+}
+
+/// The branch changes no app.
+fn no_app() -> Result<BTreeSet<String>, String> {
+    Ok(BTreeSet::new())
 }
 
 fn no_acks() -> Result<BTreeMap<String, Ack>, String> {
@@ -44,9 +50,14 @@ fn judged(latest: Result<Option<Nightly>, Unread>, acks: &[(&str, &str)]) -> Hol
             )
         })
         .collect();
-    judge(latest, &mut |_| Ok(true), &mut || Ok(acks.clone()), &mut not_landed, &mut || {
-        Ok(None)
-    })
+    judge(
+        latest,
+        &mut no_app,
+        &mut |_| Ok(true),
+        &mut || Ok(acks.clone()),
+        &mut not_landed,
+        &mut || Ok(None),
+    )
 }
 
 /// User decision 359: a red nightly holds while a red job has no fix branch; each recorded branch releases its job, and with every job
@@ -81,7 +92,14 @@ fn a_green_nightly_is_clear() {
         ..red(10031)
     };
     assert!(matches!(
-        judge(Ok(Some(green)), &mut |_| Ok(true), &mut no_acks, &mut not_landed, &mut || Ok(None)),
+        judge(
+            Ok(Some(green)),
+            &mut no_app,
+            &mut |_| Ok(true),
+            &mut no_acks,
+            &mut not_landed,
+            &mut || Ok(None)
+        ),
         Hold::Clear(_)
     ));
 }
@@ -97,6 +115,7 @@ fn what_cannot_be_read_is_not_measured() {
     not(
         judge(
             Err(Unread::of("HTTP 500")),
+            &mut no_app,
             &mut |_| Ok(true),
             &mut no_acks,
             &mut not_landed,
@@ -105,18 +124,26 @@ fn what_cannot_be_read_is_not_measured() {
         "HTTP 500",
     );
     not(
-        judge(Ok(None), &mut |_| Ok(true), &mut no_acks, &mut not_landed, &mut || Ok(None)),
+        judge(Ok(None), &mut no_app, &mut |_| Ok(true), &mut no_acks, &mut not_landed, &mut || {
+            Ok(None)
+        }),
         "no finished scheduled",
     );
     not(
-        judge(Ok(Some(red(10023))), &mut |_| Ok(false), &mut no_acks, &mut not_landed, &mut || {
-            Ok(None)
-        }),
+        judge(
+            Ok(Some(red(10023))),
+            &mut no_app,
+            &mut |_| Ok(false),
+            &mut no_acks,
+            &mut not_landed,
+            &mut || Ok(None),
+        ),
         "no nightly has run since the rule landed",
     );
     not(
         judge(
             Ok(Some(red(10023))),
+            &mut no_app,
             &mut |_| Err("no commit".into()),
             &mut no_acks,
             &mut not_landed,
@@ -127,6 +154,7 @@ fn what_cannot_be_read_is_not_measured() {
     not(
         judge(
             Ok(Some(red(10023))),
+            &mut no_app,
             &mut |_| Ok(true),
             &mut || Err("not JSON".into()),
             &mut not_landed,
@@ -136,9 +164,14 @@ fn what_cannot_be_read_is_not_measured() {
     );
     // Positive control: the rule's own commit, readable records, a red run: held.
     assert!(matches!(
-        judge(Ok(Some(red(10023))), &mut |_| Ok(true), &mut no_acks, &mut not_landed, &mut || Ok(
-            None
-        )),
+        judge(
+            Ok(Some(red(10023))),
+            &mut no_app,
+            &mut |_| Ok(true),
+            &mut no_acks,
+            &mut not_landed,
+            &mut || Ok(None)
+        ),
         Hold::Held { .. }
     ));
 }
@@ -256,6 +289,7 @@ fn with_commits(acks: &[(&str, Option<&str>, &str)], tried: &[&str]) -> Hold {
     let tried: Vec<String> = tried.iter().map(|s| s.to_string()).collect();
     judge(
         Ok(Some(red(10031))),
+        &mut no_app,
         &mut |_| Ok(true),
         &mut || Ok(acks.clone()),
         &mut |c, _| Ok(tried.iter().any(|t| t == c)),
@@ -958,7 +992,7 @@ fn a_record_covers_its_run_and_the_next_night_only_and_keeps_every_jobs_own_run(
     let dir = tempfile::tempdir().unwrap();
     let at = |run: u64, ms: u64| Nightly {
         created_ms: Some(ms),
-        app_red: Vec::new(),
+        app_red: BTreeMap::new(),
         ..red(run)
     };
     let ack = |c: &str| Ack {
@@ -1003,6 +1037,7 @@ fn a_night_that_cannot_be_judged_goes_on_a_recorded_reason_for_that_run_only() {
                 run: Some(11736),
                 why: "its log cannot be read".into(),
             }),
+            &mut no_app,
             &mut |_| Ok(true),
             &mut no_acks,
             &mut not_landed,
@@ -1025,6 +1060,7 @@ fn a_night_that_cannot_be_judged_goes_on_a_recorded_reason_for_that_run_only() {
     // The reader itself broken (the list of runs cannot be read): no run is known, so nothing can be accepted.
     let nothing = judge(
         Err(Unread::of("HTTP 500")),
+        &mut no_app,
         &mut |_| Ok(true),
         &mut no_acks,
         &mut not_landed,
@@ -1049,7 +1085,7 @@ fn dyno_only() -> BTreeSet<String> {
 
 /// What `judge` says of what the hold's own reader found, with `accepted` the record of an unmeasured run.
 fn hold_of(latest: Result<Option<Nightly>, Unread>, accepted: Option<(u64, &str)>) -> Hold {
-    judge(latest, &mut |_| Ok(true), &mut no_acks, &mut not_landed, &mut || {
+    judge(latest, &mut no_app, &mut |_| Ok(true), &mut no_acks, &mut not_landed, &mut || {
         Ok(accepted.map(|(r, w)| (r, w.to_string())))
     })
 }
@@ -1119,9 +1155,10 @@ fn only_a_red_foundation_job_holds_and_an_old_night_is_not_measured() {
         latest_for_hold(&mut client(&mut f), &dyno_only(), at)
     };
     let app_only = ask("success", "failure", now).unwrap().unwrap();
+    let dynos: Vec<&str> = app_only.app_red["dyno"].iter().map(|j| j.job.as_str()).collect();
     assert_eq!(
-        (app_only.red.len(), app_only.app_red.clone()),
-        (0, vec!["app dyno (ubuntu-latest)".to_string()])
+        (app_only.red.len(), app_only.app_red.len(), dynos),
+        (0, 1, vec!["app dyno (ubuntu-latest)"])
     );
     let said = hold_of(Ok(Some(app_only)), None);
     assert!(
@@ -1147,6 +1184,579 @@ fn only_a_red_foundation_job_holds_and_an_old_night_is_not_measured() {
     assert_eq!(old.run, Some(30));
     assert!(old.why.contains("hours old"), "{old:?}");
     assert!(matches!(hold_of(Err(old), None), Hold::NotMeasured(w) if w.contains("--unmeasured")));
+}
+
+/// Plan 2160, test 1: whose red jobs hold which branch. The foundation's hold everybody, an app's only a branch that changes that app. The expected
+/// answers are written by hand.
+#[test]
+fn an_apps_red_jobs_hold_only_the_branches_that_change_it() {
+    const SHARED: &str = "crate (ubuntu-latest)";
+    const DEBRIEF: &str = "app debrief (ubuntu-latest)";
+    const DYNO: &str = "app dyno (ubuntu-latest)";
+    let job = |name: &str| RedJob {
+        job: name.into(),
+        error: "boom".into(),
+    };
+    // The branch changes: no app, Debrief, Dyno, both.
+    let changes: [&[&str]; 4] = [&[], &["debrief"], &["dyno"], &["debrief", "dyno"]];
+    type Row<'a> = (&'a str, bool, &'a [(&'a str, &'a str)], [&'a [&'a str]; 4]);
+    let rows: [Row; 5] = [
+        ("nothing", false, &[], [&[], &[], &[], &[]]),
+        ("foundation", true, &[], [&[SHARED], &[SHARED], &[SHARED], &[SHARED]]),
+        ("Debrief", false, &[("debrief", DEBRIEF)], [&[], &[DEBRIEF], &[], &[DEBRIEF]]),
+        ("Dyno", false, &[("dyno", DYNO)], [&[], &[], &[DYNO], &[DYNO]]),
+        (
+            "foundation and Debrief",
+            true,
+            &[("debrief", DEBRIEF)],
+            [&[SHARED], &[SHARED, DEBRIEF], &[SHARED], &[SHARED, DEBRIEF]],
+        ),
+    ];
+    for (what, shared, apps, expected) in rows {
+        for (changed, holding) in changes.iter().zip(expected) {
+            let night = Nightly {
+                red: if shared { vec![job(SHARED)] } else { Vec::new() },
+                app_red: apps.iter().map(|(app, name)| (app.to_string(), vec![job(name)])).collect(),
+                ..red(30)
+            };
+            let hold = judge(
+                Ok(Some(night)),
+                &mut || Ok(changed.iter().map(ToString::to_string).collect()),
+                &mut |_| Ok(true),
+                &mut no_acks,
+                &mut not_landed,
+                &mut || Ok(None),
+            );
+            let said = format!("{what} is red, the branch changes {changed:?}: {hold:?}");
+            match hold {
+                Hold::Clear(why) => {
+                    assert!(holding.is_empty(), "{said}");
+                    for (app, name) in apps {
+                        assert!(why.contains(name) && why.contains(app), "the line names what is red: {said}");
+                    }
+                }
+                Hold::Held { jobs, .. } => {
+                    assert_eq!(jobs.iter().map(|j| j.job.as_str()).collect::<Vec<_>>(), holding, "{said}");
+                }
+                Hold::NotMeasured(_) => panic!("{said}"),
+            }
+        }
+    }
+}
+
+/// Plan 2160, test 2: to which apps a list of changed files belongs. Texts are left out in the same sense as in the push check.
+#[test]
+fn a_changed_file_belongs_to_its_app_unless_it_is_a_text() {
+    let rows: [(&[&str], &[&str]); 11] = [
+        (&[], &[]),
+        (&["apps/debrief/app/crates/debrief-core/src/lib.rs"], &["debrief"]),
+        (&["apps/debrief/AGENTS.md", "apps/dyno/AGENTS.md", "apps/dyno/README.md"], &[]),
+        (&["apps/debrief/docs/adr/0001-logs.md", "apps/debrief/docs/list.toml"], &[]),
+        (&["apps/debrief/app/crates/debrief-core/parsers/samples/logcat.txt"], &["debrief"]),
+        (&["apps/debrief/CHANGELOG.md"], &["debrief"]),
+        (&["apps/dyno/Cargo.lock"], &["dyno"]),
+        (&["crates/paddock-proc/src/lib.rs", "docs/rules.md", "kit/Cargo.toml"], &[]),
+        (&["apps/README.md"], &[]),
+        // An app that moved away: its old files count, and the new place is an app too.
+        (
+            &["apps/spotter/src/main.rs", "apps/spotter-web/src/main.rs"],
+            &["spotter", "spotter-web"],
+        ),
+        (
+            &["crates/paddock-proc/src/lib.rs", "apps/dyno/src/a.rs", "apps/debrief/src/b.rs"],
+            &["debrief", "dyno"],
+        ),
+    ];
+    for (files, apps) in rows {
+        let files: Vec<String> = files.iter().map(ToString::to_string).collect();
+        assert_eq!(apps_of(&files).iter().map(String::as_str).collect::<Vec<_>>(), apps, "{files:?}");
+    }
+}
+
+/// Plan 2160, test 4: a recorded fix lets the app's branch go, and holds it again when the night tested that fix and the job is still red.
+#[test]
+fn a_recorded_fix_frees_the_apps_branch_until_a_night_has_tested_it() {
+    const DEBRIEF: &str = "app debrief (ubuntu-latest)";
+    let night = || Nightly {
+        red: Vec::new(),
+        app_red: [(
+            "debrief".to_string(),
+            vec![RedJob {
+                job: DEBRIEF.into(),
+                error: "boom".into(),
+            }],
+        )]
+        .into(),
+        ..red(30)
+    };
+    let hold = |recorded: bool, tested: bool| {
+        judge(
+            Ok(Some(night())),
+            &mut || Ok(["debrief".to_string()].into()),
+            &mut |_| Ok(true),
+            &mut || {
+                let fix = Ack {
+                    commit: Some("9".repeat(40)),
+                    run: Some(30),
+                    ..Ack::branch("fix/debrief")
+                };
+                Ok(recorded.then(|| (DEBRIEF.to_string(), fix)).into_iter().collect())
+            },
+            &mut |_, _| Ok(tested),
+            &mut || Ok(None),
+        )
+    };
+    assert!(matches!(hold(false, false), Hold::Held { .. }));
+    assert!(matches!(hold(true, false), Hold::Clear(why) if why.contains("fix/debrief")));
+    assert!(matches!(hold(true, true), Hold::Held { .. }), "the fix was tried and did not help");
+}
+
+/// Plan 2160, test 5: what the branch changes is asked only when an app is red. When it can't be read then, nobody knows whether it may land.
+#[test]
+fn what_the_branch_changes_is_asked_only_for_a_red_app_and_never_guessed() {
+    let ask = |app_red: bool| {
+        let mut asked = 0;
+        let jobs = vec![RedJob {
+            job: "app debrief (ubuntu-latest)".into(),
+            error: "boom".into(),
+        }];
+        let night = Nightly {
+            red: Vec::new(),
+            app_red: app_red.then(|| ("debrief".to_string(), jobs)).into_iter().collect(),
+            ..red(30)
+        };
+        let hold = judge(
+            Ok(Some(night)),
+            &mut || {
+                asked += 1;
+                Err("the commit is not in this checkout".into())
+            },
+            &mut |_| Ok(true),
+            &mut no_acks,
+            &mut not_landed,
+            // A reason for the night is none for a commit that is not here.
+            &mut || Ok(Some((30, "its machine was off".into()))),
+        );
+        (hold, asked)
+    };
+    let (hold, asked) = ask(true);
+    assert!(
+        matches!(&hold, Hold::NotMeasured(why) if why.contains("the commit is not in this checkout")),
+        "{hold:?}"
+    );
+    assert_eq!(asked, 1);
+    let (hold, asked) = ask(false);
+    assert!(matches!(hold, Hold::Clear(_)), "{hold:?}");
+    assert_eq!(asked, 0, "nobody asks while no app is red");
+}
+
+/// A repository with the branches `debrief` and `foundation`, each with a change of its own, and `merged`: the second after it merged main, which
+/// has changed Debrief meanwhile. And a night on main in which Debrief alone is red.
+pub(crate) fn debrief_is_red() -> (tempfile::TempDir, Nightly) {
+    let template = paddock_testkit::git_fixture::template("nightly-hold-changed-apps", include_str!("tests.rs"), |build, _ready| {
+        let git = |args: &[&str]| {
+            let out = crate::git_env::git()
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(build)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let change = |file: &str, text: &str, branch: &str| {
+            let at = build.join(file);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-qm", text]);
+            git(&["branch", "-f", branch]);
+        };
+        git(&["init", "-q", "-b", "work"]);
+        change(RULE_FILE, "the rule", "rule");
+        change("apps/debrief/src/a.rs", "base", "base");
+        change("crates/x/src/lib.rs", "foundation", "foundation");
+        git(&["checkout", "-q", "--detach", "base"]);
+        change("apps/debrief/src/b.rs", "debrief", "debrief");
+        git(&["checkout", "-q", "--detach", "base"]);
+        change("apps/debrief/src/a.rs", "main went on", "main");
+        git(&["update-ref", "refs/remotes/origin/main", "main"]);
+        git(&["checkout", "-q", "--detach", "foundation"]);
+        git(&["merge", "-q", "--no-edit", "main"]);
+        git(&["branch", "merged"]);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    paddock_testkit::git_fixture::copy_tree(&template, dir.path());
+    let jobs = vec![RedJob {
+        job: "app debrief (ubuntu-latest)".into(),
+        error: "boom".into(),
+    }];
+    let night = Nightly {
+        sha: crate::git::Git::new(dir.path()).object_id("main").unwrap().unwrap(),
+        red: Vec::new(),
+        app_red: [("debrief".to_string(), jobs)].into(),
+        ..red(30)
+    };
+    (dir, night)
+}
+
+/// Plan 2160, test 6: main has gone on and changed Debrief since the branch left it. That is not the branch's change, before it merges main and
+/// after it.
+#[test]
+fn what_main_changed_since_the_branch_left_it_is_not_the_branchs() {
+    let (dir, _) = debrief_is_red();
+    let changed = |head: &str| apps_changed(dir.path(), &Change { main: "main", head });
+    assert_eq!(changed("foundation"), Ok(BTreeSet::new()));
+    assert_eq!(changed("merged"), Ok(BTreeSet::new()));
+    assert_eq!(changed("debrief"), Ok(["debrief".to_string()].into()));
+    assert!(changed("gone").is_err(), "a commit that isn't there is not 'changes nothing'");
+}
+
+/// A job that was cancelled, for example because its machine went away, belongs to the same part as when it fails: an app's job to its app,
+/// the foundation's to everybody. The words "(cancelled: not measured)" behind its name change nothing in that.
+#[test]
+fn a_cancelled_job_belongs_to_the_same_part_as_a_failed_one() {
+    for caller in ["", "gates / "] {
+        for state in ["failure", "cancelled"] {
+            let (dyno, shared) = (
+                format!("{caller}app dyno (ubuntu-latest)"),
+                format!("{caller}crate (ubuntu-latest)"),
+            );
+            let jobs = vec![
+                job(31, "plan (affected projects)", "success"),
+                job(32, &shared, state),
+                job(33, &dyno, state),
+            ];
+            let mut run = listed(30, NIGHTLY, "schedule", NIGHT_AT);
+            run["conclusion"] = json!(state);
+            let mut f = serve(&[run], &[(30, jobs)]);
+            f.log(
+                31,
+                &scope(
+                    "ci.yml",
+                    &[("crate (ubuntu-latest)", None), ("app dyno (ubuntu-latest)", Some("dyno"))],
+                ),
+            );
+            let n = latest_for_hold(&mut client(&mut f), &dyno_only(), night_ms() + hours(1))
+                .unwrap()
+                .unwrap();
+            let holds: Vec<&str> = n.red.iter().map(|j| j.job.as_str()).collect();
+            assert!(
+                holds.len() == 1 && holds[0].starts_with(&shared),
+                "{state}: these hold everybody: {holds:?}"
+            );
+            assert!(
+                n.app_red["dyno"].len() == 1 && n.app_red["dyno"][0].job.starts_with(&dyno),
+                "{state}: the app's: {:?}",
+                n.app_red
+            );
+        }
+    }
+}
+
+/// Where only cancelled jobs hold a branch there is nothing to repair: the night doesn't know, and a reason recorded for that run is the way out.
+/// A cancelled job of an app says so only to the branches that change the app. A failed job beside it holds as ever.
+#[test]
+fn only_cancelled_jobs_are_not_known_and_a_reason_for_that_run_lets_the_landing_go() {
+    let of = |job: &str| RedJob {
+        job: job.into(),
+        error: "cancelled: not measured".into(),
+    };
+    let (shared, dyno) = (
+        "crate (ubuntu-latest) (cancelled: not measured)",
+        "app dyno (cancelled: not measured)",
+    );
+    let night_30 = red(30);
+    let hold = |red: &[&str], changed: &[&str], reason: Option<u64>| {
+        let night = Nightly {
+            red: red.iter().map(|j| of(j)).collect(),
+            app_red: [("dyno".to_string(), vec![of(dyno)])].into(),
+            ..night_30.clone()
+        };
+        judge(
+            Ok(Some(night)),
+            &mut || Ok(changed.iter().map(ToString::to_string).collect()),
+            &mut |_| Ok(true),
+            &mut no_acks,
+            &mut not_landed,
+            &mut || Ok(reason.map(|run| (run, "its machine was off".to_string()))),
+        )
+    };
+    let not = |hold: Hold, job: &str| assert!(matches!(&hold, Hold::NotMeasured(why) if why.contains(job)), "{job}: {hold:?}");
+    not(hold(&[shared], &[], None), shared);
+    not(hold(&[], &["dyno"], None), dyno);
+    not(hold(&[], &["dyno"], Some(29)), dyno);
+    assert!(matches!(hold(&[], &["debrief"], None), Hold::Clear(_)));
+    assert!(matches!(hold(&[], &["dyno"], Some(30)), Hold::Clear(_)));
+    assert!(matches!(hold(&["crate (windows-latest)"], &["dyno"], Some(30)), Hold::Held { jobs, .. } if jobs.len() == 1));
+}
+
+/// Review RN1: each refusal names a next step that works, one after the other, until the branch may land. The night comes from the real reader, the
+/// records go through the files that `nightly-ack` writes. The steps are written by hand: `fix <job>` records a fix, `reason` a reason for the run.
+///
+/// Not here: a job that never ran beside a failed one. Nobody notices it yet (roadmap 2133).
+#[test]
+fn every_mix_of_red_jobs_names_the_steps_that_let_the_branch_land() {
+    const LINUX: &str = "crate (ubuntu-latest)";
+    const MAC: &str = "crate (macos-latest)";
+    const DEBRIEF: &str = "app debrief (ubuntu-latest)";
+    const DEBRIEF_WIN: &str = "app debrief (windows-latest)";
+    const DYNO: &str = "app dyno (ubuntu-latest)";
+    const ALL: [(&str, Option<&str>); 5] = [
+        (LINUX, None),
+        (MAC, None),
+        (DEBRIEF, Some("debrief")),
+        (DEBRIEF_WIN, Some("debrief")),
+        (DYNO, Some("dyno")),
+    ];
+    const FAILED: &str = "failure";
+    const CANCELLED: &str = "cancelled";
+    const SKIPPED: &str = "skipped";
+    struct Row {
+        /// The jobs that didn't pass.
+        night: &'static [(&'static str, &'static str)],
+        /// The apps that the branch changes.
+        changes: &'static [&'static str],
+        /// What is there before: `fix <job>`, `tested <job>` (its fix is in the tree that the night tested), `reason`, `broken` (the file of the
+        /// fixes can't be read), `no plan` (the night's plan can't).
+        before: &'static [&'static str],
+        steps: &'static [&'static str],
+    }
+    let row = |night, changes, before, steps| Row {
+        night,
+        changes,
+        before,
+        steps,
+    };
+    let rows = [
+        row(&[], &["debrief"], &[], &[]),
+        // The foundation's jobs hold everybody.
+        row(&[(LINUX, FAILED)], &[], &[], &["fix crate (ubuntu-latest)"]),
+        row(&[(LINUX, FAILED)], &[], &["fix crate (ubuntu-latest)"], &[]),
+        row(
+            &[(LINUX, FAILED)],
+            &[],
+            &["tested crate (ubuntu-latest)"],
+            &["fix crate (ubuntu-latest)"],
+        ),
+        row(&[(LINUX, CANCELLED)], &[], &[], &["reason"]),
+        row(&[(LINUX, CANCELLED)], &[], &["reason"], &[]),
+        row(&[(LINUX, SKIPPED)], &[], &[], &["reason"]),
+        row(
+            &[(LINUX, FAILED), (MAC, FAILED)],
+            &[],
+            &["fix crate (ubuntu-latest)"],
+            &["fix crate (macos-latest)"],
+        ),
+        row(
+            &[(LINUX, FAILED), (MAC, CANCELLED)],
+            &[],
+            &[],
+            &["fix crate (ubuntu-latest)", "reason"],
+        ),
+        row(
+            &[(LINUX, FAILED), (MAC, CANCELLED)],
+            &[],
+            &["fix crate (ubuntu-latest)"],
+            &["reason"],
+        ),
+        // A reason for the night is none for a job that failed.
+        row(
+            &[(LINUX, FAILED), (MAC, CANCELLED)],
+            &[],
+            &["reason"],
+            &["fix crate (ubuntu-latest)"],
+        ),
+        row(
+            &[(LINUX, FAILED), (MAC, CANCELLED)],
+            &[],
+            &["tested crate (ubuntu-latest)", "reason"],
+            &["fix crate (ubuntu-latest)"],
+        ),
+        row(&[(LINUX, SKIPPED), (MAC, CANCELLED)], &[], &[], &["reason"]),
+        // One app.
+        row(&[(DEBRIEF, FAILED), (DEBRIEF_WIN, CANCELLED)], &["dyno"], &[], &[]),
+        row(
+            &[(DEBRIEF, FAILED), (DEBRIEF_WIN, CANCELLED)],
+            &["debrief"],
+            &[],
+            &["fix app debrief (ubuntu-latest)", "reason"],
+        ),
+        row(
+            &[(DEBRIEF, FAILED), (DEBRIEF_WIN, CANCELLED)],
+            &["debrief"],
+            &["fix app debrief (ubuntu-latest)"],
+            &["reason"],
+        ),
+        row(
+            &[(DEBRIEF, FAILED), (DEBRIEF_WIN, CANCELLED)],
+            &["debrief"],
+            &["fix app debrief (ubuntu-latest)", "reason"],
+            &[],
+        ),
+        row(&[(DEBRIEF, SKIPPED)], &[], &[], &["reason"]),
+        row(&[(LINUX, FAILED), (DEBRIEF, CANCELLED)], &[], &[], &["fix crate (ubuntu-latest)"]),
+        row(
+            &[(LINUX, FAILED), (DEBRIEF, CANCELLED)],
+            &["debrief"],
+            &[],
+            &["fix crate (ubuntu-latest)", "reason"],
+        ),
+        row(
+            &[(LINUX, CANCELLED), (DEBRIEF, FAILED)],
+            &["debrief"],
+            &[],
+            &["fix app debrief (ubuntu-latest)", "reason"],
+        ),
+        row(&[(LINUX, CANCELLED), (DEBRIEF, FAILED)], &["dyno"], &[], &["reason"]),
+        // Two apps.
+        row(
+            &[(DEBRIEF, FAILED), (DYNO, CANCELLED)],
+            &["debrief"],
+            &[],
+            &["fix app debrief (ubuntu-latest)"],
+        ),
+        row(&[(DEBRIEF, FAILED), (DYNO, CANCELLED)], &["dyno"], &[], &["reason"]),
+        row(
+            &[(DEBRIEF, FAILED), (DYNO, CANCELLED)],
+            &["debrief", "dyno"],
+            &[],
+            &["fix app debrief (ubuntu-latest)", "reason"],
+        ),
+        row(
+            &[(DEBRIEF, FAILED), (DYNO, FAILED)],
+            &["debrief", "dyno"],
+            &[],
+            &["fix app debrief (ubuntu-latest)", "fix app dyno (ubuntu-latest)"],
+        ),
+        // What can't be read.
+        row(&[(LINUX, FAILED)], &[], &["broken"], &["reason"]),
+        row(&[(LINUX, FAILED), (MAC, CANCELLED)], &[], &["broken"], &["reason"]),
+        row(&[], &[], &["no plan"], &["reason"]),
+        row(&[(LINUX, CANCELLED)], &[], &["no plan"], &["reason"]),
+        // Whose the job is, is not known then: it holds everybody.
+        row(&[(DEBRIEF, FAILED)], &[], &["no plan"], &["fix app debrief (ubuntu-latest)"]),
+    ];
+    let (new, tested) = ("8".repeat(40), "9".repeat(40));
+    let apps: BTreeSet<String> = ["debrief".to_string(), "dyno".to_string()].into();
+    for Row {
+        night,
+        changes,
+        before,
+        steps,
+    } in rows
+    {
+        let what = format!("{night:?}, the branch changes {changes:?}, there is {before:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        let served = || {
+            let states: BTreeMap<&str, &str> = night.iter().copied().collect();
+            let mut jobs = vec![job(31, "plan (affected projects)", "success")];
+            jobs.extend(
+                (32..)
+                    .zip(ALL)
+                    .map(|(id, (name, _))| job(id, name, states.get(name).unwrap_or(&"success"))),
+            );
+            let mut f = serve(&[listed(30, NIGHTLY, "schedule", NIGHT_AT)], &[(30, jobs)]);
+            if !before.contains(&"no plan") {
+                f.log(31, &scope("ci.yml", &ALL));
+            }
+            f
+        };
+        let record = |step: &str| match step.split_once(' ') {
+            None if step == "reason" => record_unmeasured(state, 30, "its machine was off"),
+            Some((word @ ("fix" | "tested"), name)) => {
+                let fix = Ack {
+                    commit: Some(if word == "fix" { new.clone() } else { tested.clone() }),
+                    ..Ack::branch("fix/it")
+                };
+                record_ack(state, "nightly", &read(&mut client(&mut served()), 30).unwrap(), name, &fix)
+            }
+            _ => Ok(()),
+        };
+        for step in before {
+            record(step).unwrap();
+        }
+        if before.contains(&"broken") {
+            let at = ack_path(state, "nightly");
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, "not a record").unwrap();
+        }
+        let hold = || {
+            judge(
+                latest_for_hold(&mut client(&mut served()), &apps, night_ms() + hours(1)),
+                &mut || Ok(changes.iter().map(ToString::to_string).collect()),
+                &mut |_| Ok(true),
+                &mut || read_acks(state, "nightly"),
+                &mut |commit, _| Ok(commit == tested),
+                &mut || read_unmeasured(state),
+            )
+        };
+        let mut taken: Vec<String> = Vec::new();
+        loop {
+            let hold = hold();
+            let line = hold.line();
+            let next = match hold {
+                Hold::Clear(_) => break,
+                Hold::Held { jobs, .. } => {
+                    assert!(line.contains("nightly-ack \"<job>\" --fix-branch"), "{what}: {line}");
+                    jobs.iter().map(|j| format!("fix {}", j.job)).collect()
+                }
+                Hold::NotMeasured(_) => {
+                    assert!(
+                        line.contains("nightly-ack --unmeasured") && line.contains("--run 30"),
+                        "{what}: {line}"
+                    );
+                    vec!["reason".to_string()]
+                }
+            };
+            assert!(
+                !next.iter().any(|step| taken.contains(step)),
+                "{what}: a step that was taken is asked for again: {line}"
+            );
+            for step in &next {
+                record(step).unwrap_or_else(|why| panic!("{what}: {step}: {why}"));
+            }
+            taken.extend(next);
+        }
+        assert_eq!(taken, steps, "{what}");
+    }
+}
+
+/// A fix of a job that was cancelled would be written down and never read. So it is refused, with the step that helps.
+#[test]
+fn a_cancelled_job_takes_no_fix() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "crate (ubuntu-latest) (cancelled: not measured)";
+    let mut night = red(30);
+    night.red[0].job = name.into();
+    let why = record_ack(dir.path(), "nightly", &night, name, &Ack::branch("fix/it")).unwrap_err();
+    assert!(
+        why.contains("did not fail") && why.contains("--unmeasured") && why.contains("--run 30"),
+        "{why}"
+    );
+    assert_eq!(read_acks(dir.path(), "nightly"), Ok(BTreeMap::new()));
+}
+
+/// A night with a cancelled job and a hole that nobody names is not read, as before: the cancelled job doesn't hide the hole.
+#[test]
+fn a_cancelled_job_does_not_hide_a_job_that_never_ran() {
+    let jobs = vec![
+        job(31, "plan (affected projects)", "success"),
+        job(33, "app dyno (ubuntu-latest)", "cancelled"),
+    ];
+    let mut f = serve(&[listed(30, NIGHTLY, "schedule", NIGHT_AT)], &[(30, jobs)]);
+    let planned = [("crate (ubuntu-latest)", None), ("app dyno (ubuntu-latest)", Some("dyno"))];
+    f.log(31, &scope("ci.yml", &planned));
+    let read = latest_for_hold(&mut client(&mut f), &dyno_only(), night_ms() + hours(1));
+    let why = read.unwrap_err().why;
+    assert!(why.contains("crate (ubuntu-latest)"), "{why}");
 }
 
 /// Decision 932 replay of the two reds the 13 newest landings met, as the hold reads them now (the log lines: `landing hold red-nightly

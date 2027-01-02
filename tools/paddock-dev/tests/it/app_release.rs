@@ -542,7 +542,13 @@ pub(crate) mod started {
     }
 
     pub fn of_the_job(job: &str, name: &str) -> String {
-        script(steps(&parse(&text())["jobs"][job]), name)
+        of_the_file(FILE, job, name)
+    }
+
+    pub fn of_the_file(file: &str, job: &str, name: &str) -> String {
+        let all = workflows();
+        let (_, text) = all.iter().find(|(f, _)| f == file).expect(file);
+        script(steps(&parse(text)["jobs"][job]), name)
     }
 
     /// A job's folder with stand-ins for the programs that reach out.

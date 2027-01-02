@@ -50,16 +50,30 @@ pub enum Landing {
     Runs(Option<Vec<String>>),
 }
 
-/// How the newest nightly stands to a landing.
+/// How the newest nightly stands to a landing. A red job of the whole project holds all, and one of an app only what changes that app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Nightly {
-    /// It holds none.
+    /// It doesn't hold it.
     Clear,
-    /// It is red and has jobs without a recorded fix, so nothing may land.
+    /// It is red and has jobs without a recorded fix that hold it.
     Holds {
         /// Its run.
         run: u64,
         /// How many such jobs.
+        jobs: usize,
+    },
+}
+
+/// What the run after a landing says, which tests on main what the landing itself left out. It holds nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterLanding {
+    /// Nothing is red without a recorded fix.
+    Clear,
+    /// It is red.
+    Red {
+        /// The run.
+        run: u64,
+        /// How many of its jobs have no fix recorded.
         jobs: usize,
     },
 }
@@ -93,8 +107,12 @@ pub struct RedRun {
 pub trait Eyes {
     /// Whether a landing runs now.
     fn landing(&self) -> Fact<Landing>;
-    /// Whether the newest nightly holds landings.
+    /// Whether the newest nightly holds every landing.
     fn nightly(&self) -> Fact<Nightly>;
+    /// Whether the newest nightly holds the landing of `commit`.
+    fn night(&self, commit: &str) -> Fact<Nightly>;
+    /// What the run after a landing says.
+    fn after_landing(&self) -> Fact<AfterLanding>;
     /// Whether the CI server starts the jobs that wait.
     fn server(&self) -> Fact<CiServer>;
     /// Whether a review's clearance of `commit` still holds for `branch`.
@@ -124,8 +142,10 @@ pub struct Facts {
     pub work: Fact<Work>,
     /// Whether a landing runs.
     pub landing: Fact<Landing>,
-    /// Whether the nightly holds landings.
+    /// Whether the nightly holds every landing.
     pub nightly: Fact<Nightly>,
+    /// What the run after a landing says.
+    pub after_landing: Fact<AfterLanding>,
     /// How the CI server is.
     pub server: Fact<CiServer>,
     /// The helpers of the session that asks.
@@ -182,6 +202,8 @@ pub struct Clearance {
     pub holds: Fact<bool>,
     /// When a landing ended without landing it.
     pub stopped: Fact<Option<i64>>,
+    /// Whether the nightly holds this one. Asked only while the clearance holds.
+    pub night: Fact<Nightly>,
 }
 
 impl Facts {
@@ -198,6 +220,7 @@ impl Facts {
             work: map.map(|(map, settings)| Work::read(map, settings, eyes, now)),
             landing: eyes.landing(),
             nightly: eyes.nightly(),
+            after_landing: eyes.after_landing(),
             server: eyes.server(),
             helpers: eyes.helpers(),
         }
@@ -252,11 +275,16 @@ impl Active {
                     None => Fact::NotKnown("the clearance has no time of day"),
                 };
                 let branch = branch.clone();
+                let night = match holds {
+                    Fact::Is(true) => eyes.night(&commit),
+                    Fact::Is(false) | Fact::NotKnown(_) | Fact::HasNone => Fact::HasNone,
+                };
                 let clearance = Clearance {
                     branch,
                     commit,
                     holds,
                     stopped,
+                    night,
                 };
                 (Stage::Cleared(clearance), at)
             }

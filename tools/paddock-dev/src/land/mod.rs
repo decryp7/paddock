@@ -435,8 +435,8 @@ pub trait Ports {
     /// `ci landing-held --sha <head>`.
     fn landing_held(&mut self, head: &str) -> Held;
     /// The red-nightly hold ([`crate::ci_runs::nightly_hold`]): asked before CI is dispatched, so a branch that cannot land is refused
-    /// before it spends a run (decision 932 of 2026-12-23). `Refused`: a red job has no fix recorded; `NotHeld`: it could not be read.
-    fn nightly_hold(&mut self) -> Held;
+    /// before it spends a run (decision 932 of 2026-12-23). `main` and `head` say which apps the branch changes: only those apps' red jobs hold it. `Refused`: a red job has no fix recorded; `NotHeld`: it could not be read.
+    fn nightly_hold(&mut self, main: &str, head: &str) -> Held;
     /// Pushes `head` to main (a fast-forward from `old_main`, never forced).
     fn push_main(&mut self, head: &str, old_main: &str) -> Result<(), String>;
     /// main on origin, read with `git ls-remote`.
@@ -938,7 +938,7 @@ fn land_inner(
             Step::NightlyHold,
             branch,
             "the red-nightly hold, before CI is dispatched",
-            |p| match p.nightly_hold() {
+            |p| match p.nightly_hold(&main, &head) {
                 Held::Landable => Ok(((), "clear".into())),
                 Held::Refused(why) => Err(stop(
                     Step::NightlyHold,

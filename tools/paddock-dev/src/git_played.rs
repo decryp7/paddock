@@ -144,8 +144,12 @@ pub(crate) struct Plan {
 struct Watch {
     plan: Option<Plan>,
     seen: Vec<String>,
-    heard: Option<Heard>,
+    heard: Heard,
 }
+
+/// A question of a round: its folder, its words, its input, and how often the round had asked the same before. The number, because the same
+/// words can ask about another thing: an index of its own, which git is told beside them in a file whose name is new in each round.
+type Question = (PathBuf, Vec<String>, Option<Vec<u8>>, usize);
 
 /// What the real git said in earlier rounds, for a test whose every round starts with the same files. A start of git is slow on Windows, so such
 /// a test asks each question once.
@@ -153,7 +157,7 @@ struct Watch {
 pub(crate) struct Heard {
     /// The commands that change something: they are started each time. `None`: every command is.
     changing: Option<&'static [&'static str]>,
-    said: Vec<((PathBuf, Vec<String>), Output)>,
+    said: Vec<(Question, Output)>,
     /// How often the real git was started.
     pub started: usize,
 }
@@ -190,12 +194,12 @@ pub(crate) fn watch_hearing<T>(heard: &mut Heard, plan: Option<Plan>, work: impl
     WATCHED.set(Some(Watch {
         plan,
         seen: Vec::new(),
-        heard: Some(std::mem::take(heard)),
+        heard: std::mem::take(heard),
     }));
     let _end = End;
     let done = work();
     let Watch { seen, heard: now, .. } = WATCHED.with_borrow_mut(Option::take).expect("somebody else ended the watch");
-    *heard = now.expect("the watch has it");
+    *heard = now;
     if let Some(p) = plan {
         assert!(seen.len() > p.at, "call {} never came, only {seen:?}", p.at);
     }
@@ -218,7 +222,7 @@ pub(crate) fn answer(
         })
     });
     if let Some(plan) = watched {
-        let real = || hear(words, folder, real);
+        let real = || hear(words, folder, input, real);
         return Some(plan.map_or_else(&real, |p| p.how.end(folder, &real)));
     }
     let stage = NOW.with_borrow(Weak::upgrade)?;
@@ -234,21 +238,23 @@ pub(crate) fn answer(
 }
 
 /// The answer of the real git, or what it said to the same question before ([`Heard`]).
-fn hear(words: &[&str], folder: &Path, real: &dyn Fn() -> Result<Output, String>) -> Result<Output, String> {
-    let with = |f: &mut dyn FnMut(&mut Heard)| WATCHED.with_borrow_mut(|w| w.as_mut().and_then(|w| w.heard.as_mut()).map(f));
-    let question = (folder.to_path_buf(), words.iter().map(ToString::to_string).collect::<Vec<_>>());
-    let (mut same, mut known) = (false, None);
-    with(&mut |h| {
-        same = h.changing.is_some_and(|c| !c.contains(&words[0]));
-        known = h.said.iter().find(|(q, _)| same && *q == question).map(|(_, out)| out.clone());
-        h.started += usize::from(known.is_none());
+fn hear(words: &[&str], folder: &Path, input: Option<&[u8]>, real: &dyn Fn() -> Result<Output, String>) -> Result<Output, String> {
+    let (question, same, known) = WATCHED.with_borrow_mut(|w| {
+        let Watch { seen, heard, .. } = w.as_mut().expect("it is watched");
+        let before = seen.iter().filter(|s| Some(*s) == seen.last()).count().min(1);
+        let words: Vec<String> = words.iter().map(ToString::to_string).collect();
+        let same = heard.changing.is_some_and(|c| !c.contains(&words[0].as_str()));
+        let question: Question = (folder.to_path_buf(), words, input.map(<[u8]>::to_vec), before);
+        let known = heard.said.iter().find(|(q, _)| same && *q == question).map(|(_, out)| out.clone());
+        heard.started += usize::from(known.is_none());
+        (question, same, known)
     });
     if let Some(out) = known {
         return Ok(out);
     }
     let out = real()?;
     if same {
-        with(&mut |h| h.said.push((question.clone(), out.clone())));
+        WATCHED.with_borrow_mut(|w| w.as_mut().expect("it is watched").heard.said.push((question, out.clone())));
     }
     Ok(out)
 }
@@ -342,6 +348,32 @@ mod tests {
         assert!(why.contains("fewer than expected"), "{why}");
         assert!(NOW.with_borrow(Weak::upgrade).is_none());
         assert!(Git::new(Path::new(".")).text(&["--version"]).unwrap().starts_with("git version"));
+    }
+
+    /// The same words are asked again when they came before in the same round: they may ask about another index. A later round hears both.
+    #[test]
+    fn a_question_is_played_by_its_place_in_the_round() {
+        let d = tempfile::tempdir().unwrap();
+        crate::base_ref::fixture::git(d.path(), &["init", "-q"]);
+        let mut heard = Heard::once_but(&["worktree"]);
+        let ask = || Git::new(d.path()).text(&["ls-files", "--others"]).unwrap();
+        let round = |heard: &mut Heard| {
+            watch_hearing(heard, None, || {
+                let first = ask();
+                std::fs::write(d.path().join("new"), "x").unwrap();
+                let second = ask();
+                std::fs::remove_file(d.path().join("new")).unwrap();
+                (first, second)
+            })
+            .0
+        };
+        let wanted = (String::new(), "new\n".to_string());
+        assert_eq!((round(&mut heard), heard.started), (wanted.clone(), 2));
+        assert_eq!(
+            (round(&mut heard), heard.started),
+            (wanted, 2),
+            "nothing is started in the second round"
+        );
     }
 
     /// Each bad end is one to our reading, a warning too; and a call that never came is red.
