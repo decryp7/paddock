@@ -12,6 +12,11 @@ Conventional Commits; one semver tag for the whole repo.
 - What counts as "this app has CI" (a workflow, a Cargo workspace, `prepare` or `checks`) stands in one function, `active_apps::has_ci`. Before, the text that says who tests an app
   called an app with only `checks` untested.
 
+### The tests of the Windows set-up program belong to the complete run (roadmap 2076)
+
+- `ci.yml` calls `setup-windows-tests.yml` in each run that tests everything on every system and not only one app. So the nightly still has them once, now through its call of `ci.yml`, and the
+  run that a release rests on has them too. A landing, a trial and the weekly run don't. A tag refuses a run without them.
+
 ### A stand-in program refuses a call that nobody named (roadmap 2076)
 
 - `paddock-testkit`: a `StandIn` with cases and no default ends with 71 for any other call and says which one it was. Before, it was silent and ended with 0, so a test passed although

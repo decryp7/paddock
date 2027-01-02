@@ -123,6 +123,12 @@ pub fn full_os(env: &dyn Fn(&str) -> Option<String>) -> bool {
         || env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"))
 }
 
+/// Whether this run tests the set-up program of Windows too ([`paddock_ci_config::jobs::SETUP_WINDOWS_JOB`]): one that tests everything on every system. Not a run for one
+/// app, such as a release's gates or the weekly run: that one would test it again for each app.
+pub fn setup_windows(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    full_os(env) && env("PLAN_APP").is_none_or(|a| a.is_empty())
+}
+
 /// Whether this run measures coverage: the nightly (`os_full`), a release's gates and a tag. A landing, a branch, a pull request and a push
 /// to main run plain nextest, so the Linux tests of the `crate` job are cacheable like every other leg (user decision 2026-11-26, ADR 0116
 /// D4 amended; ci.yml's `crates` job guards its coverage step with the same three conditions, and a conformance test keeps them equal).
@@ -1373,10 +1379,25 @@ mod tests {
 
 #[cfg(test)]
 mod coverage_run_tests {
-    use super::coverage_run;
+    use super::{coverage_run, setup_windows};
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    /// In a run of everything on every system, and not in one for one app: the nightly calls ci.yml once without an app.
+    #[test]
+    fn the_windows_set_up_program_is_tested_in_a_full_run_and_not_in_one_for_an_app() {
+        for (vars, runs) in [
+            (&[("PLAN_FULL_OS", "true")][..], true),
+            (&[("PLAN_FULL_OS", "true"), ("PLAN_APP", "")], true),
+            (&[("PLAN_FULL_OS", "true"), ("PLAN_APP", "x")], false),
+            (&[("PLAN_RELEASE", "true"), ("PLAN_APP", "x")], false),
+            (&[("PLAN_BASE", "main")], false),
+            (&[], false),
+        ] {
+            assert_eq!(setup_windows(&env(vars)), runs, "{vars:?}");
+        }
     }
 
     #[test]

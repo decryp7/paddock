@@ -6,7 +6,7 @@
 # `./dev ci setup-windows-tests` (tools/paddock-dev/src/ci_setup_windows.rs) never runs on anything but a Gitea Actions job (ER-14) and prints which elevated
 # properties are not measured (ER-33).
 #
-#   nightly.yml        every night, as a job of the nightly (it is part of the green night)
+#   ci.yml             in each run that tests everything on every system: the nightly, and the run that a release rests on
 #   manual             Actions > setup-windows-tests > Run workflow (a branch's trial: ./dev ci dispatch setup-windows-tests.yml --ref <branch>)
 #
 # Confined (ER-51): the tests name everything `PaddockSetupTest...` and remove it; the script sweeps the same names before the run and in a
@@ -31,7 +31,7 @@ on:
     secrets:
       BUILD_INPUTS_TOKEN:
         required: false
-      # The compile cache's key (the nightly passes it).
+      # The compile cache's key (the caller passes it).
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID:
         required: false
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY:

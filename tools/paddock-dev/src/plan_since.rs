@@ -27,7 +27,7 @@ use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::plan_gitea::workflow_jobs;
 use crate::run_scope::ExpectedMap;
-use paddock_ci_config::jobs::{PROJECT_OUTPUTS, WORKSPACE_JOBS};
+use paddock_ci_config::jobs::{PROJECT_OUTPUTS, SETUP_WINDOWS_JOB, SETUP_WINDOWS_OUTPUT, WORKSPACE_JOBS};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -816,6 +816,8 @@ impl SincePlan {
                 (output.to_string(), on.to_string())
             })
             .collect();
+        // Switched on by hand here: how much a rerun tests says nothing about whether this job failed.
+        out.push((SETUP_WINDOWS_OUTPUT.into(), keys.contains(SETUP_WINDOWS_JOB).to_string()));
         let mut app_legs: Vec<Value> = Vec::new();
         for r in self.reruns.iter().filter(|r| r.key.as_deref() == Some("app")) {
             let matches = |l: &Value| {
@@ -1509,6 +1511,45 @@ mod tests {
             legs[0]["part_extra"], "false",
             "a rerun of partition 2 does not run the first partition's extras"
         );
+    }
+
+    /// Its switch says that the run tests everything; a rerun of failures is none, so the plan switches it on for itself.
+    #[test]
+    fn the_failed_tests_of_the_windows_set_up_program_run_again_and_else_they_stay_off() {
+        let expected = ExpectedMap::from([
+            ("paddock-setup Windows tests".to_string(), {
+                crate::run_scope::Expected {
+                    job: SETUP_WINDOWS_JOB.into(),
+                    projects: ["crates".to_string()].into(),
+                    ..Default::default()
+                }
+            }),
+            ("crate (macos-latest)".to_string(), {
+                crate::run_scope::Expected {
+                    job: "crate".into(),
+                    projects: ["crates".to_string()].into(),
+                    ..Default::default()
+                }
+            }),
+        ]);
+        let again = |name: &str| -> BTreeMap<String, String> {
+            let failed = RunJob {
+                id: 7,
+                name: name.into(),
+                outcome: JobOutcome::Failed,
+                failed_steps: vec![],
+            };
+            let plan = SincePlan {
+                expected: expected.clone(),
+                ..plan_of(vec![classify(&failed, Ok("no header\n"), "ci.yml", &expected)])
+            };
+            plan.ci_outputs(&[], &mut |_| {}).into_iter().collect()
+        };
+        let out = again("paddock-setup Windows tests");
+        assert_eq!(out["rerun_jobs"], "[\"setup-windows-tests\"]");
+        assert_eq!((out["crates"].as_str(), out["setup_windows"].as_str()), ("true", "true"));
+        let other = again("crate (macos-latest)");
+        assert_eq!((other["crates"].as_str(), other["setup_windows"].as_str()), ("true", "false"));
     }
 
     #[test]
