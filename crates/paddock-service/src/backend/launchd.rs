@@ -262,6 +262,10 @@ impl Backend for LaunchdBundled {
         Some(start_facts(self.sys.as_mut(), &target))
     }
 
+    fn process_presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
+        self.sys.presence(process)
+    }
+
     fn pause(&mut self, how_long: Duration) {
         self.sys.pause(how_long);
     }
@@ -559,6 +563,10 @@ impl Backend for LaunchdFile {
     fn observe_start(&mut self) -> Option<StartFacts> {
         let target = self.launchd_target();
         Some(start_facts(self.sys.as_mut(), &target))
+    }
+
+    fn process_presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
+        self.sys.presence(process)
     }
 
     fn pause(&mut self, how_long: Duration) {

@@ -232,6 +232,10 @@ impl Backend for WindowsRun {
         true
     }
 
+    fn process_presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
+        self.sys.presence(process)
+    }
+
     fn pause(&mut self, how_long: Duration) {
         self.sys.pause(how_long);
     }
@@ -864,6 +868,10 @@ impl Backend for WindowsService {
         }
     }
 
+    fn process_presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
+        self.sys.presence(process)
+    }
+
     fn pause(&mut self, how_long: Duration) {
         self.sys.pause(how_long);
     }
@@ -943,6 +951,10 @@ impl Backend for ElevatedWindowsService {
 
     fn job_gone(&mut self) -> bool {
         self.inner.job_gone()
+    }
+
+    fn process_presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
+        self.inner.process_presence(process)
     }
 
     fn pause(&mut self, how_long: Duration) {

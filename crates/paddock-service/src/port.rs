@@ -126,11 +126,12 @@ pub trait System: Send {
     fn run(&mut self, program: &str, args: &[&str]) -> Result<Output, RunError>;
     /// Starts `program args…` detached (no console window), without waiting (a `Run` entry's agent after registering).
     fn spawn(&mut self, program: &Path, args: &[String]) -> Result<(), String>;
-    /// The process that holds `pid` now, by identity (pid and start time, rule 53); `None` when there is none. Tests answer from
-    /// a table, so what they see never depends on the processes of the machine they run on (ER-14).
-    fn process(&mut self, pid: u32) -> Option<paddock_proc::ProcessId> {
-        paddock_proc::ProcessId::of(pid)
-    }
+    /// The process that holds `pid` now, by identity (pid and start time, rule 53); `None` when there is none. This and
+    /// [`presence`](Self::presence) have no default: a stand-in answers for its own processes, never for those of the machine that runs
+    /// the test (ER-14).
+    fn process(&mut self, pid: u32) -> Option<paddock_proc::ProcessId>;
+    /// Whether `process` still runs, by identity. `Unknown` when the process table or the holder's start time cannot be read.
+    fn presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence;
     /// Reads a small text file (a plist, a unit).
     fn read(&mut self, path: &Path) -> std::io::Result<String>;
     /// Writes a file atomically, creating its folder.
@@ -520,6 +521,12 @@ mod tests {
             }
             fn spawn(&mut self, _: &Path, _: &[String]) -> Result<(), String> {
                 Ok(())
+            }
+            fn process(&mut self, _: u32) -> Option<paddock_proc::ProcessId> {
+                None
+            }
+            fn presence(&mut self, _: paddock_proc::ProcessId) -> paddock_proc::Presence {
+                paddock_proc::Presence::Gone
             }
             fn read(&mut self, _: &Path) -> std::io::Result<String> {
                 Ok(String::new())

@@ -78,7 +78,8 @@ struct Inner {
     files: BTreeMap<PathBuf, String>,
     programs: BTreeSet<PathBuf>,
     unreadable: BTreeSet<PathBuf>,
-    processes: std::collections::BTreeMap<u32, paddock_proc::ProcessId>,
+    /// By pid: the process, and what a look at it says.
+    processes: BTreeMap<u32, (paddock_proc::ProcessId, paddock_proc::Presence)>,
     calls: Vec<Call>,
     now: Duration,
     rules: Vec<(String, Responder)>,
@@ -319,27 +320,24 @@ impl FakeSystem {
         self.lock().files.get(path).cloned()
     }
 
-    /// The machine knows a process, and it ends before anybody waits for it. Returns its number.
-    ///
-    /// The number is the one of the process that runs the test, with a start time that no real process has. Who waits for the end asks the
-    /// real system, and that can always read its own caller: another start time, so the process is gone. A made-up number can belong to
-    /// a program that may not be looked at, and then the answer is "not known".
+    /// The machine knows a process, and it ends before anybody waits for it. Returns its number: the one of the process that runs the
+    /// test, so it never means another program.
     pub fn put_process_that_ends(&self) -> u32 {
         let pid = std::process::id();
-        self.put_process(paddock_proc::ProcessId::new(
-            pid,
-            paddock_proc::StartTime::from_micros(1),
-        ));
+        let id = paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_micros(1));
+        let ended = (id, paddock_proc::Presence::Gone);
+        self.lock().processes.insert(pid, ended);
         pid
     }
 
-    /// Makes `path` an existing, non-empty program.
-    /// A process the fake machine runs (what `System::process` finds by its pid).
+    /// A process the fake machine runs (what `System::process` finds by its pid, and `System::presence` by its identity).
     pub fn put_process(&self, id: paddock_proc::ProcessId) -> &Self {
-        self.lock().processes.insert(id.pid(), id);
+        let runs = (id, paddock_proc::Presence::Running);
+        self.lock().processes.insert(id.pid(), runs);
         self
     }
 
+    /// Makes `path` an existing, non-empty program.
     pub fn put_program(&self, path: impl Into<PathBuf>) -> &Self {
         self.lock().programs.insert(path.into());
         self
@@ -427,7 +425,15 @@ impl FakeSystem {
 
 impl System for FakeSystem {
     fn process(&mut self, pid: u32) -> Option<paddock_proc::ProcessId> {
-        self.lock().processes.get(&pid).copied()
+        self.lock().processes.get(&pid).map(|(id, _)| *id)
+    }
+
+    /// From its own table only, which it can always read: who doesn't stand there is gone.
+    fn presence(&mut self, process: paddock_proc::ProcessId) -> paddock_proc::Presence {
+        match self.lock().processes.get(&process.pid()) {
+            Some((id, look)) if *id == process => *look,
+            _ => paddock_proc::Presence::Gone,
+        }
     }
 
     fn run(&mut self, program: &str, args: &[&str]) -> Result<Output, RunError> {

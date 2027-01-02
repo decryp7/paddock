@@ -1190,6 +1190,13 @@ mod tests {
                 true
             }
         }
+        fn process_presence(&mut self, process: ProcessId) -> paddock_proc::Presence {
+            if self.process == Some(process) {
+                paddock_proc::Presence::Running
+            } else {
+                paddock_proc::Presence::Gone
+            }
+        }
         fn pause(&mut self, d: Duration) {
             self.paused += d;
         }

@@ -8,7 +8,7 @@ use crate::backend::{
     Registration, Start, Systemd, Target, UnitFile, UnitFileState, UnitOrigin, WindowsRun,
     WindowsService,
 };
-use crate::port::{AppServiceStatus, Output, RegisterError, RunError};
+use crate::port::{AppServiceStatus, Output, RegisterError, RunError, System};
 use crate::spec::{Kind, ServiceSpec};
 use crate::testing::{FakeAppService, FakeElevator, FakeScm, FakeSystem};
 use std::path::PathBuf;
@@ -1124,6 +1124,45 @@ fn a_process_that_the_system_does_not_tell_is_not_called_none() {
     // A service that Windows does not know runs nothing.
     sys.answer("sc queryex", Output::code(1060));
     assert_eq!(service.job_process(), Ok(None));
+}
+
+/// The installer waits until the old process is gone. On Windows a made-up number can open another program of the machine that runs the
+/// test, and one that may not be opened is "not known".
+#[test]
+fn whether_a_process_still_runs_is_asked_of_the_machine_that_named_it() {
+    use paddock_proc::{Presence, ProcessId, StartTime};
+    let here = ProcessId::of(std::process::id()).expect("own process");
+    let made_up = ProcessId::new(4_000_001, StartTime::from_micros(5));
+    let sys = FakeSystem::new();
+    sys.put_process(made_up);
+    let app = Box::new(FakeAppService::new(&sys));
+    let boxed = || Box::new(sys.clone());
+    let run_entry = WindowsRun::new(spec(Kind::UserAgent), Target::exe("C:\\p.exe"), boxed());
+    let backends: [Box<dyn Backend>; 5] = [
+        Box::new(LaunchdBundled::new(
+            spec(Kind::UserAgent),
+            501,
+            app,
+            boxed(),
+        )),
+        Box::new(launchd_file(&sys)),
+        Box::new(system_unit(&sys)),
+        Box::new(run_entry),
+        Box::new(scm(&sys)),
+    ];
+    for mut b in backends {
+        let seen = [made_up, here].map(|id| b.process_presence(id));
+        assert_eq!(
+            seen,
+            [Presence::Running, Presence::Gone],
+            "{:?}",
+            b.mechanism()
+        );
+    }
+    let pid = sys.put_process_that_ends();
+    let ended = ProcessId::new(pid, StartTime::from_micros(1));
+    assert_eq!(sys.clone().process(pid), Some(ended), "the machine knew it");
+    assert_eq!(sys.clone().presence(ended), Presence::Gone);
 }
 
 #[test]
