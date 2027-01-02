@@ -346,6 +346,17 @@ fn open_pipe(name: &str, timeout: Duration) -> io::Result<OwnedHandle> {
 }
 
 impl Stream {
+    pub(super) fn into_os(self) -> io::Result<OwnedHandle> {
+        // A closer holds the pipe weakly, a copy strongly.
+        if Arc::weak_count(&self.pipe) > 0 || Arc::strong_count(&self.pipe) > 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "another copy of this stream still lives",
+            ));
+        }
+        Arc::into_inner(self.pipe).ok_or_else(|| io::Error::from(io::ErrorKind::ResourceBusy))
+    }
+
     pub(super) fn try_clone(&self) -> io::Result<Stream> {
         Ok(Stream {
             pipe: self.pipe.clone(),

@@ -1,0 +1,122 @@
+//! Our pipe or socket goes to tokio, for good: a Windows pipe can be tied to one async runtime only, and nothing unties it.
+
+use paddock_ipc::Caller;
+use paddock_ipc::endpoint::Stream;
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::oneshot;
+use tonic::transport::server::Connected;
+
+/// What tokio makes of a pipe or a socket.
+pub trait Both: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Both for T {}
+
+/// Which end of the endpoint this is. Tokio has a type for each end of a Windows pipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Accepted,
+    Opened,
+}
+
+/// Hands `stream` to the runtime that this thread has entered.
+///
+/// # Errors
+/// A copy of the stream still lives, or (Windows) the pipe was made without overlapped work or belongs to another runtime.
+#[cfg(unix)]
+pub fn to_async(stream: Stream, _: End) -> io::Result<Box<dyn Both>> {
+    Ok(Box::new(tokio::net::UnixStream::from_std(
+        stream.into_os()?,
+    )?))
+}
+
+/// Hands `stream` to the runtime that this thread has entered.
+///
+/// # Errors
+/// A copy of the stream still lives, or (Windows) the pipe was made without overlapped work or belongs to another runtime.
+#[cfg(windows)]
+pub fn to_async(stream: Stream, end: End) -> io::Result<Box<dyn Both>> {
+    pipe_to_async(stream.into_os()?, end)
+}
+
+/// [`to_async`] for the bare handle of a pipe.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn pipe_to_async(
+    pipe: std::os::windows::io::OwnedHandle,
+    end: End,
+) -> io::Result<Box<dyn Both>> {
+    use std::os::windows::io::IntoRawHandle;
+    use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};
+    let raw = pipe.into_raw_handle();
+    Ok(match end {
+        // SAFETY: a valid handle that nobody else owns; tokio closes it, also when it refuses it.
+        End::Accepted => Box::new(unsafe { NamedPipeServer::from_raw_handle(raw) }?),
+        // SAFETY: as above.
+        End::Opened => Box::new(unsafe { NamedPipeClient::from_raw_handle(raw) }?),
+    })
+}
+
+/// A connection after its first message, with the caller that the system named (on the end that accepted).
+pub struct Conn {
+    io: Box<dyn Both>,
+    caller: Option<Caller>,
+    /// Tells its receiver, by being dropped, that the connection is gone.
+    _gone: oneshot::Sender<()>,
+}
+
+impl Conn {
+    /// The connection, and what ends when it is gone.
+    pub fn new(io: Box<dyn Both>, caller: Option<Caller>) -> (Conn, oneshot::Receiver<()>) {
+        let (_gone, gone) = oneshot::channel();
+        (Conn { io, caller, _gone }, gone)
+    }
+}
+
+/// What each request carries: who is on its connection.
+#[derive(Clone)]
+pub struct Who(pub Option<Caller>);
+
+impl Connected for Conn {
+    type ConnectInfo = Who;
+    fn connect_info(&self) -> Who {
+        Who(self.caller.clone())
+    }
+}
+
+impl AsyncRead for Conn {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Conn {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+}

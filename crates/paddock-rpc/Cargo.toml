@@ -1,0 +1,34 @@
+[package]
+name = "paddock-rpc"
+version = "0.1.0"
+description = "A trial that never lands (roadmap 2113): does gRPC run over our own pipes and sockets, behind our own first message?"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[dependencies]
+paddock-env = { workspace = true }
+paddock-ipc = { workspace = true }
+bytes = "1"
+futures-core = "0.3"
+http = "1"
+# 0.1.23 is younger than 7 days (2 January 2027).
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
+prost = "0.14"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync"] }
+tokio-stream = "0.1"
+# What generated code needs; no TLS, no compression, no router (axum).
+tonic = { version = "0.14.11", default-features = false, features = ["channel", "codegen", "server"] }
+tonic-prost = "0.14.11"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
+
+[dev-dependencies]
+paddock-testkit = { workspace = true }
+
+[package.metadata.paddock]
+test-reads = []
