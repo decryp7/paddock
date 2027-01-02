@@ -109,7 +109,7 @@ fn own_rss() -> u64 {
 }
 
 /// To measure only: what the worker's memory is made of, one line per moment.
-fn split(what: &str, pid: u32, peak_mb: u64, store: &StoreWorker) {
+fn split(what: &str, pid: u32, peak_mb: u64, store: &impl debrief_core::ports::Inspect) {
     #[cfg(target_os = "linux")]
     {
         let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).unwrap();
@@ -118,7 +118,6 @@ fn split(what: &str, pid: u32, peak_mb: u64, store: &StoreWorker) {
             line.split_whitespace().nth(1).unwrap().parse().unwrap()
         };
         let (own, files, shared) = (kb("Pss_Anon:") >> 10, kb("Pss_File:") >> 10, kb("Pss_Shmem:") >> 10);
-        use debrief_core::ports::Inspect as _;
         let m = store.store_memory().unwrap();
         eprintln!(
             "SPLIT {what}: peak {peak_mb} MB; now own {own}, files {files}, shared {shared}; DuckDB holds {} of {}, spilled {}",
