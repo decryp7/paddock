@@ -804,8 +804,8 @@ impl Inner {
             let (groups, looked_at) = self.analyse(&req.query, read, |rows, cq| {
                 exceptions::group_pipelined(
                     rows.map(|r| {
-                        let key = cq.group_key_of(&r);
-                        (r, key)
+                        let instance = cq.instance_of(&r);
+                        (r, instance)
                     }),
                     &cq.group_by,
                     &crate::mining::stages(),

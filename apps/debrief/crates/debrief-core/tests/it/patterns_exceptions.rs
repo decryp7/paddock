@@ -2,6 +2,7 @@ use debrief_core::batch::EventId;
 use debrief_core::exceptions::{fingerprint, group, parse_exception, ExceptionInfo};
 use debrief_core::model::{Level, Record};
 use debrief_core::patterns::{compare, mine, tokenize, Change, MinerConfig, PatternMiner, TemplateSource};
+use debrief_core::query::Instance;
 
 fn rec(id: u32, msg: &str) -> Record {
     let mut r = Record::new(id);
@@ -381,6 +382,13 @@ fn fingerprint_uses_root_cause() {
 // Grouping
 // ---------------------------------------------------------------------------
 
+fn named(key: &str) -> Instance {
+    Instance {
+        key: key.into(),
+        ..Instance::default()
+    }
+}
+
 #[test]
 fn groups_by_fingerprint() {
     let records = [
@@ -394,7 +402,7 @@ fn groups_by_fingerprint() {
         exc_rec(8, None, "   \n"),
     ];
     let keys = ["a.log", "b.log", "a.log", "a.log", "b.log", "x", "x", "y"];
-    let groups = group(records.iter().zip(keys.iter().copied()), &[]);
+    let groups = group(records.iter().zip(keys.iter().map(|k| named(k))), &[]);
     assert_eq!(groups.len(), 4);
     let g = &groups[0];
     assert_eq!(g.count, 3);
@@ -427,20 +435,20 @@ fn groups_by_fingerprint() {
 fn group_limits_samples_and_orders_instances() {
     let records: Vec<Record> = (0..30).map(|i| exc_rec(i, Some(i as i64), PYTHON)).collect();
     let keys: Vec<String> = (0..30).map(|i| format!("host{}", if i % 3 == 0 { "b" } else { "a" })).collect();
-    let groups = group(records.iter().zip(keys.iter().map(String::as_str)), &[]);
+    let groups = group(records.iter().zip(keys.iter().map(|k| named(k))), &[]);
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].sample_ids.len(), 10);
     assert_eq!(
         *groups[0].instances.parts().0,
         [("hosta".to_string(), 20), ("hostb".to_string(), 10)]
     );
-    assert!(group(std::iter::empty::<(&debrief_core::model::Record, &str)>(), &[]).is_empty());
+    assert!(group(std::iter::empty::<(&Record, Instance)>(), &[]).is_empty());
     // Equal counts order by fingerprint deterministically; instances tie-break by name.
     let rs = [exc_rec(1, None, PYTHON), exc_rec(2, None, JS)];
-    let g = group(rs.iter().zip(["z", "z"]), &[]);
+    let g = group(rs.iter().zip(["z", "z"].map(named)), &[]);
     assert!(g[0].fingerprint < g[1].fingerprint);
     let rs = [exc_rec(1, None, PYTHON), exc_rec(2, None, PYTHON)];
-    let g = group(rs.iter().zip(["z", "a"]), &[]);
+    let g = group(rs.iter().zip(["z", "a"].map(named)), &[]);
     assert_eq!(g[0].instances.parts().0[0].0, "a");
 }
 
@@ -796,7 +804,7 @@ fn never_panics_on_garbage() {
     }
     assert!(!miner.clusters().is_empty());
     let keys: Vec<String> = (0..records.len()).map(|i| format!("k{}", i % 3)).collect();
-    let groups = group(records.iter().zip(keys.iter().map(String::as_str)), &[]);
+    let groups = group(records.iter().zip(keys.iter().map(|k| named(k))), &[]);
     assert_eq!(groups.iter().map(|g| g.count).sum::<usize>(), records.len());
 
     // Arbitrary bytes, including multi-byte characters next to quotes and separators.
@@ -1045,7 +1053,7 @@ mod pipelined {
     #[test]
     fn exception_grouping_in_a_pipeline_gives_exactly_the_sequential_groups() {
         let data = events(4000);
-        let key = |r: &Record| format!("src{}", r.id % 3);
+        let key = |r: &Record| named(&format!("src{}", r.id % 3));
         let want = group(data.iter().map(|r| (r, key(r))), &[]);
         let p = pool(3);
         let stages = Stages {
@@ -1095,10 +1103,10 @@ mod pipelined {
         assert_eq!(a.len(), miner.clusters().len());
         println!("patterns 400k: sequential {seq:?}, pipelined {pip:?}");
         let t = std::time::Instant::now();
-        let g = group(data.iter().map(|r| (r, "x")), &[]);
+        let g = group(data.iter().map(|r| (r, named("x"))), &[]);
         let seq = t.elapsed();
         let t = std::time::Instant::now();
-        let (g2, _) = group_pipelined(data.iter().map(|r| (r, "x")), &[], &stages);
+        let (g2, _) = group_pipelined(data.iter().map(|r| (r, named("x"))), &[], &stages);
         println!("exceptions 400k: sequential {seq:?}, pipelined {:?}", t.elapsed());
         assert_eq!(g, g2);
     }
