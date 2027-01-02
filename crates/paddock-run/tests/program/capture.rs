@@ -123,6 +123,7 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
     let top = StandIn::new(&dir, "napper")
         .answers(
             Actions::new()
+                .sleeps(Duration::from_secs(4))
                 .writes_atomically(&top_pid.to_string_lossy(), "{pid}\n")
                 .spawns(&Spawn::new("napkid"))
                 // clock: expires — a stand-in that writes nothing until it is ended
@@ -179,7 +180,7 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
 fn a_silent_but_busy_command_is_not_hung() {
     let w = World::new();
     let spinner = StandIn::new(&bin(&w), "spinner")
-        .answers(Actions::new().burns_cpu())
+        .answers(Actions::new().sleeps(Duration::from_secs(4)).burns_cpu())
         .install()
         .expect("stand-in");
     let prog = spinner.program().to_string_lossy().into_owned();

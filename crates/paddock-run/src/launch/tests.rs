@@ -1131,6 +1131,9 @@ fn child() {
         }
         c.spawn().unwrap().id()
     };
+    if ["still", "starts one", "computes"].contains(&what.as_str()) {
+        std::thread::sleep(Duration::from_secs(4));
+    }
     let code = match what.as_str() {
         "sleep" => {
             stay();

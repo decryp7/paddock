@@ -990,7 +990,7 @@ mod tests {
     /// More than the log's buffer and a pipe hold, from a command that names `mark`.
     #[cfg(unix)]
     fn talks_much(mark: &str) -> Argv {
-        Argv::new(["sh", "-c", "yes \"$0\" | head -c 80000000", mark])
+        Argv::new(["sh", "-c", "sleep 6; yes \"$0\" | head -c 80000000", mark])
     }
 
     fn request() -> Request {
