@@ -441,6 +441,16 @@ jobs:
           # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
           env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests" --kind test ${rights[@]+"${rights[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run "${scope[@]}" ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
+      # To measure only: what the worker's memory is made of, with 20 copies of the samples.
+      - name: What the worker's memory is made of
+        if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+          DEBRIEF_BENCH_COPIES: "20"
+        run: |
+          ../../dev ci step --name "What the worker's memory is made of" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-worker --test it --no-tests=fail --no-capture --no-fail-fast -E 'test(=worker::imports_and_queries_within_the_budgets) + test(=worker::low_memory_mode_imports_within_its_budget)'
+
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
       # is forbidden here, C-test ci-actions), so the report is looked for there and in the build folder's `nextest/ci`;

@@ -108,6 +108,46 @@ fn own_rss() -> u64 {
     rss_of(std::process::id())
 }
 
+/// To measure only: what the worker's memory is made of, one line per moment.
+fn split(what: &str, pid: u32, peak_mb: u64, store: &StoreWorker) {
+    #[cfg(target_os = "linux")]
+    {
+        let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).unwrap();
+        let kb = |key: &str| -> u64 {
+            let line = rollup.lines().find(|l| l.starts_with(key)).unwrap();
+            line.split_whitespace().nth(1).unwrap().parse().unwrap()
+        };
+        let (own, files, shared) = (kb("Pss_Anon:") >> 10, kb("Pss_File:") >> 10, kb("Pss_Shmem:") >> 10);
+        use debrief_core::ports::Inspect as _;
+        let m = store.store_memory().unwrap();
+        eprintln!(
+            "SPLIT {what}: peak {peak_mb} MB; now own {own}, files {files}, shared {shared}; DuckDB holds {} of {}, spilled {}",
+            m.duck_used_bytes >> 20,
+            m.duck_limit,
+            m.duck_spilled_bytes >> 20
+        );
+        let smaps = std::fs::read_to_string(format!("/proc/{pid}/smaps")).unwrap();
+        let mut per: std::collections::BTreeMap<String, u64> = Default::default();
+        let mut name = String::new();
+        for line in smaps.lines() {
+            let mut words = line.split_whitespace();
+            let first = words.next().unwrap_or_default();
+            if first.contains('-') && !first.ends_with(':') {
+                let path = words.nth(4).unwrap_or("(no name)");
+                name = path.rsplit('.').next().unwrap_or(path).chars().take(40).collect();
+            } else if first == "Pss:" {
+                *per.entry(name.clone()).or_default() += words.next().unwrap().parse::<u64>().unwrap();
+            }
+        }
+        let mut per: Vec<_> = per.into_iter().filter(|(_, kb)| *kb > 2048).collect();
+        per.sort_by_key(|(_, kb)| std::cmp::Reverse(*kb));
+        let per: Vec<String> = per.iter().map(|(n, kb)| format!("{n} {} MB", kb >> 10)).collect();
+        eprintln!("SPLIT   by mapping (end of the name): {}", per.join(", "));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (what, pid, peak_mb, store);
+}
+
 /// Polls a process' RSS and keeps the peak of the current phase.
 struct Sampler {
     peak: Arc<AtomicU64>,
@@ -323,8 +363,15 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
         if mode == MemoryMode::Low { ", low memory mode caps them at 4" } else { "" }
     );
     // Queries.
+    let mut highest = 0;
+    split("idle", pid, idle, &store);
+    sampler.take_mb();
     let summary = store.summary().unwrap();
     assert_eq!(summary.total, report.events);
+    let peak = sampler.take_mb();
+    highest = highest.max(peak);
+    split("summary", pid, peak, &store);
+    sampler.take_mb();
     let page = store
         .page(&PageQuery {
             limit: 200,
@@ -332,7 +379,15 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
         })
         .unwrap();
     assert_eq!(page.rows.len(), 200);
+    let peak = sampler.take_mb();
+    highest = highest.max(peak);
+    split("page", pid, peak, &store);
+    sampler.take_mb();
     assert_eq!(store.ids_at(0, 200).unwrap(), page.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+    let peak = sampler.take_mb();
+    highest = highest.max(peak);
+    split("ids_at", pid, peak, &store);
+    sampler.take_mb();
     let t = store
         .timeline(&TimelineRequest {
             query: Default::default(),
@@ -341,6 +396,10 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
         })
         .unwrap();
     assert_eq!(t.histogram.len(), 400);
+    let peak = sampler.take_mb();
+    highest = highest.max(peak);
+    split("timeline", pid, peak, &store);
+    sampler.take_mb();
     let f = store
         .facet(&FacetRequest {
             query: Default::default(),
@@ -349,6 +408,10 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
         })
         .unwrap();
     assert!(!f.values.is_empty());
+    let peak = sampler.take_mb();
+    highest = highest.max(peak);
+    split("facet", pid, peak, &store);
+    sampler.take_mb();
     let hits = store
         .search(&SearchRequest {
             text: "timeout".into(),
@@ -356,7 +419,13 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
         })
         .unwrap();
     assert!(hits.total > 0 && hits.exact);
-    let query_peak = sampler.take_mb();
+    let peak = sampler.take_mb();
+    highest = highest.max(peak);
+    split("search", pid, peak, &store);
+    sampler.take_mb();
+    std::thread::sleep(Duration::from_secs(5));
+    split("5 s later", pid, sampler.take_mb(), &store);
+    let query_peak = highest;
     let client_after = own_rss() >> 20;
     eprintln!(
         "worker: imported {} events in {elapsed:.2} s ({:.0}/s); peak RSS importing {import_peak} MB, indexing {index_peak} MB, idle {idle} MB, querying {query_peak} MB; client RSS {client_before} -> {client_after} MB",
