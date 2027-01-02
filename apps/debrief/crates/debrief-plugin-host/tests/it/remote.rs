@@ -338,6 +338,47 @@ fn a_plugin_that_stands_still_or_only_computes_is_given_up() {
     }
 }
 
+#[test]
+fn a_plugin_that_stands_still_or_only_computes_is_given_up_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let hangs = || {
+        let sooner = Sooner::new();
+        let b = builtins_with(Patience {
+            spin: Duration::MAX,
+            tell: Duration::ZERO,
+            sooner: Some(sooner),
+            ..Patience::default()
+        });
+        // The quick look at the file before it may take its time.
+        let running = Running::start(hurried(&b), file(dir.path(), "a.log", "hang"));
+        // clock: expires — the import that stands still runs out of it
+        sooner.set(Some(Duration::from_secs(1)));
+        plugin_of(paddock_testkit::recv("the import ends", &running.ended).registry())
+    };
+    let spins = || {
+        let b = builtins_with(Patience {
+            stall: Duration::MAX,
+            // clock: expires — the import that only computes runs out of it; a pause of the computer uses no processor time
+            spin: Duration::from_secs(1),
+            ..Patience::default()
+        });
+        let mut ws = hurried(&b);
+        let _ = ws.open(&[file(dir.path(), "b.log", "spin")]);
+        plugin_of(ws.registry())
+    };
+    for (what, info, why) in [
+        ("hang", hangs(), "it stood still for "),
+        ("spin", spins(), "of processor time without getting any further"),
+    ] {
+        assert_eq!(info.failures, 1, "{what}: {info:?}");
+        let error = info.last_error.unwrap_or_default();
+        assert!(
+            error.contains("(import) was ended, because it ") && error.contains(why) && !error.contains("crashed"),
+            "{what}: {error}"
+        );
+    }
+}
+
 /// Who waits for a tool's call: hears for which plugin, and cancels the call then if it is to.
 #[derive(Default)]
 struct Person {

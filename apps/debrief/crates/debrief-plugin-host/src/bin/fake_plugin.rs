@@ -490,6 +490,7 @@ impl Annotator for Notes {
     }
 
     fn annotate(&self, view: &dyn AnnotationView, _since: Option<RecordCursor>) -> Result<Vec<Annotation>> {
+        std::thread::sleep(std::time::Duration::from_secs(3)); // the planted pause
         let rows = view.select(&ViewFilter::default(), 1000)?;
         let times: Vec<i64> = rows.iter().filter_map(|r| r.record.ts).collect();
         let (Some(from), Some(to)) = (times.iter().min(), times.iter().max()) else {

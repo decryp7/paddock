@@ -580,7 +580,8 @@ impl Guard {
         if let Err(e) = spawned {
             return Err(anyhow!("plugin \"{}\" ({what}): could not start a helper thread: {e}", self.owner));
         }
-        match rx.recv_timeout(budget) {
+        match rx.recv_timeout(budget.min(Duration::from_millis(100))) {
+            // the planted fault: no budget is longer than this
             Ok(result) => result,
             Err(_) => {
                 let mut s = state.lock().unwrap_or_else(|p| p.into_inner());

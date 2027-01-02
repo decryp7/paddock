@@ -399,6 +399,63 @@ mod tests {
     struct OtherImpl;
     impl Other for OtherImpl {}
 
+    /// Answers when the test lets it.
+    struct HeldBefore(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Greeter for HeldBefore {
+        fn greet(&self) -> String {
+            let _ = self.0.lock().unwrap().recv_timeout(HANG_GUARD);
+            "late".into()
+        }
+    }
+
+    #[test]
+    fn calls_with_their_own_budget_finish_or_are_abandoned_before() {
+        let health = Arc::new(Health::default());
+        let mut t = ServiceTable::default();
+        let g = Some(Guard::new("p", health.clone()));
+        t.provide::<dyn Greeter>("p", g.clone(), "quick", Version::new(1, 0, 0), Arc::new(Hello))
+            .unwrap();
+        let s = t.service::<dyn Greeter>("quick", &VersionReq::STAR, &ok).unwrap();
+        assert_eq!(s.call_detached_within(HANG_GUARD, |g| g.greet()).unwrap(), "hello");
+        let e = s
+            .try_call_detached_within(HANG_GUARD, |_| Err::<(), _>(anyhow!("refused")))
+            .unwrap_err();
+        assert!(e.to_string().contains("refused"), "{e}");
+        assert!(!health.is_quarantined("p"), "ordinary errors are not failures");
+
+        // Past its budget the call is abandoned and the provider marked hung until it returns.
+        let health = Arc::new(Health::default());
+        let mut t = ServiceTable::default();
+        let (let_go, held) = std::sync::mpsc::channel();
+        t.provide::<dyn Greeter>(
+            "slow",
+            Some(Guard::new("slow", health.clone())),
+            "slow",
+            Version::new(1, 0, 0),
+            Arc::new(HeldBefore(held.into())),
+        )
+        .unwrap();
+        let s = t.service::<dyn Greeter>("slow", &VersionReq::STAR, &ok).unwrap();
+        // clock: expires — the call is held until it has run out of this
+        let e = s
+            .call_detached_within(Duration::from_millis(20), |g| g.greet())
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("did not finish within"), "{e}");
+        assert!(health.availability("slow").is_err(), "hung while the abandoned call runs");
+        // A longer budget lets the same call finish (once the abandoned one returned).
+        drop(let_go);
+        paddock_testkit::wait_until("the abandoned call has ended", || health.availability("slow").is_ok());
+        assert_eq!(s.call_detached_within(HANG_GUARD, |g| g.greet()).unwrap(), "late");
+
+        // Host services are not guarded: no budget.
+        let mut t = ServiceTable::default();
+        t.provide::<dyn Greeter>(HOST, None, "h", Version::new(1, 0, 0), Arc::new(Hello))
+            .unwrap();
+        let s = t.service::<dyn Greeter>("h", &VersionReq::STAR, &ok).unwrap();
+        assert_eq!(s.call_detached_within(Duration::from_millis(1), |g| g.greet()).unwrap(), "hello");
+    }
+
     /// Answers a while after the test lets it.
     struct Held(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
     impl Greeter for Held {
