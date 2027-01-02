@@ -394,7 +394,7 @@ impl PluginHandler {
                 tool: tool.to_string(),
             }))
         } else {
-            ctx.with_elevated(Arc::new(HostElevated(peer.clone())))
+            ctx.with_elevated(Arc::new(HostElevated(peer.clone(), WorkFor::now(peer))))
         };
         ctx.for_tool(tool)
     }
@@ -452,12 +452,13 @@ impl TaskSink for HostTasks {
 }
 
 /// The plugin's elevated operations, run by the host in the plugin's elevated process.
-struct HostElevated(Peer);
+struct HostElevated(Peer, WorkFor);
 
 impl ElevatedOps for HostElevated {
     fn invoke(&self, tool: &str, op: &str, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        let old = debrief_ipc::planted::on(debrief_ipc::planted::OLD_NUMBER);
         let req = HostRequest::InvokeElevated {
-            work: WorkFor::now(&self.0),
+            work: if old { self.1 } else { WorkFor::now(&self.0) },
             tool: tool.into(),
             op: op.into(),
             args: debrief_ipc::Json(args),

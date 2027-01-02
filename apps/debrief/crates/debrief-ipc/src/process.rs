@@ -636,6 +636,8 @@ impl ChildProcess {
         *lock(&self.stdin) = None;
         let taken = lock(&self.child).take();
         if let Some(mut c) = taken {
+            crate::planted::said("host: ends a process");
+            crate::planted::ends();
             let deadline = std::time::Instant::now() + KILL_GRACE;
             let mut ended = false;
             while std::time::Instant::now() < deadline {
@@ -651,6 +653,11 @@ impl ChildProcess {
                 let _ = c.kill();
                 let _ = c.wait();
             }
+            crate::planted::said(if ended {
+                "host: it has ended by itself"
+            } else {
+                "host: it was killed"
+            });
             self.note_exit(None);
         }
     }

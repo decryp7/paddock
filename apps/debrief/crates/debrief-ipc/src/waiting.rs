@@ -106,7 +106,7 @@ pub fn answer(stream: &mut CallStream, mut working: Working, every: Duration, ca
         if now.asked {
             working.something_came();
         }
-        if now.waits_for_us {
+        if now.waits_for_us && !crate::planted::on(crate::planted::MARK_IGNORED) {
             working.waits_for_debrief();
             cancelled = cancelled.map(|_| Instant::now());
         }
@@ -119,6 +119,7 @@ pub fn answer(stream: &mut CallStream, mut working: Working, every: Duration, ca
             }
         }
         if let Some(why) = working.stuck() {
+            crate::planted::said("host: GIVEN UP");
             log::warn!(Child = stream.label().as_str(); "A call is given up, because the process no longer works on it: {why}");
             if let Err(e) = stream.cancel_and_wait() {
                 log::info!(Child = stream.label().as_str(); "It did not answer the cancel either: {e}");

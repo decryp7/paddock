@@ -371,13 +371,24 @@ impl HostServices {
                 Err(RemoteError::new(code::INVALID, "the elevated process runs its operations itself"))
             }
             HostRequest::InvokeElevated { work, tool, op, args } => {
+                use debrief_ipc::planted;
+                planted::at(planted::BEFORE_THE_MARK, "host: the request is here");
                 let plugin = self.plugin.get().and_then(Weak::upgrade);
                 let plugin = plugin.ok_or_else(|| RemoteError::new(code::INVALID, "this process cannot run elevated operations"))?;
                 let peer = ctx.peer();
                 let unwanted = || ctx.is_cancelled() || lock(&self.needs).wanted(peer, work).is_err();
                 let answer = self
-                    .while_elevated(peer, work, || plugin.invoke_elevated(&tool, &op, args, work, &unwanted))
+                    .while_elevated(peer, work, || {
+                        planted::at(planted::WHILE_MARKED, "host: marked");
+                        plugin.invoke_elevated(&tool, &op, args, work, &unwanted)
+                    })
                     .map_err(refused)?;
+                planted::at(planted::AFTER_THE_MARK, "host: the elevated answer is here, the mark is gone");
+                if planted::on(planted::LOST) {
+                    loop {
+                        std::thread::park();
+                    }
+                }
                 encode_reply(&answer)
             }
         }
@@ -1039,7 +1050,9 @@ impl Caller for PluginCaller<'_> {
             now.asked = true;
             let _ = p.reply.send(serve_pumped(&p, self.lent, self.file_ids));
         }
+        use debrief_ipc::planted;
         now.waits_for_us = lock(&self.process.services.needs).waits_for_elevated(self.conn, self.call);
+        now.waits_for_us = (now.waits_for_us && !planted::on(planted::NO_MARK_READ)) || planted::on(planted::EVERY_CALL_MARKED);
         let waits = !now.asked && quiet.is_some_and(|q| q >= self.process.spec.patience.tell);
         if waits != self.shown.is_some() {
             self.shown = waits.then(|| self.lent.told(&self.process.manifest.name));
@@ -1326,6 +1339,22 @@ mod tests {
     /// the other one is not.
     #[test]
     fn only_the_call_that_waits_for_an_elevated_operation_is_excused() {
+        only_the_marked_call_is_excused();
+    }
+
+    #[test]
+    fn planted_red_the_mark_is_not_read() {
+        debrief_ipc::planted::STEP.store(debrief_ipc::planted::NO_MARK_READ, Ordering::SeqCst);
+        only_the_marked_call_is_excused();
+    }
+
+    #[test]
+    fn planted_red_every_call_is_marked() {
+        debrief_ipc::planted::STEP.store(debrief_ipc::planted::EVERY_CALL_MARKED, Ordering::SeqCst);
+        only_the_marked_call_is_excused();
+    }
+
+    fn only_the_marked_call_is_excused() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let (peer, _process) = connected(&rt);
         let p = PluginProcess::new(manifest_of("p.waits", None), PluginSpec::new("/no/program", "p.waits"));

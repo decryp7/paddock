@@ -1065,3 +1065,106 @@ fn an_elevated_operation_reports_progress_while_it_runs_not_with_its_answer() {
     }
     process.shutdown();
 }
+
+/// The pauses between an elevated request and its answer. `today` has the limit of the red run, `usual` the one of the product.
+mod planted {
+    use super::*;
+    use debrief_ipc::planted::{self, said, STEP};
+
+    fn kept_way(step: u32, patience: Patience) {
+        said("test: begins");
+        let b = builtins_with(patience);
+        let r = registry(&b);
+        assert_eq!(asked(&r, "keep", false).0, Ok(json!("kept")));
+        STEP.store(step, Ordering::SeqCst);
+        said("test: asks via-kept");
+        let answer = asked_with(&r, "via-kept", json!({ "step": step }), false).0;
+        said(&format!("test: {answer:?}"));
+        assert_eq!(answer, Ok(json!("computed")));
+        assert_eq!(standing(&r), (0, PluginStatus::Active));
+    }
+
+    fn today(step: u32) {
+        let limit = Patience {
+            stall: Duration::from_secs(1),
+            spin: Duration::MAX,
+            ..Patience::default()
+        };
+        kept_way(step, limit);
+    }
+
+    fn usual(step: u32) {
+        kept_way(step, Patience::default());
+    }
+
+    #[test]
+    fn green_today_without_a_pause() {
+        today(0);
+    }
+    #[test]
+    fn red_today_before_it_asks() {
+        today(planted::BEFORE_IT_ASKS);
+    }
+    #[test]
+    fn red_today_before_the_mark() {
+        today(planted::BEFORE_THE_MARK);
+    }
+    #[test]
+    fn green_today_while_marked() {
+        today(planted::WHILE_MARKED);
+    }
+    #[test]
+    fn red_today_after_the_mark() {
+        today(planted::AFTER_THE_MARK);
+    }
+    #[test]
+    fn red_today_before_it_answers() {
+        today(planted::BEFORE_IT_ANSWERS);
+    }
+    #[test]
+    fn red_today_disk() {
+        today(planted::DISK);
+    }
+    #[test]
+    fn red_today_lost() {
+        today(planted::LOST);
+    }
+    #[test]
+    fn green_usual_before_it_asks() {
+        usual(planted::BEFORE_IT_ASKS);
+    }
+    #[test]
+    fn green_usual_before_the_mark() {
+        usual(planted::BEFORE_THE_MARK);
+    }
+    #[test]
+    fn green_usual_while_marked() {
+        usual(planted::WHILE_MARKED);
+    }
+    #[test]
+    fn green_usual_after_the_mark() {
+        usual(planted::AFTER_THE_MARK);
+    }
+    #[test]
+    fn green_usual_before_it_answers() {
+        usual(planted::BEFORE_IT_ANSWERS);
+    }
+    #[test]
+    fn red_usual_old_number() {
+        usual(planted::OLD_NUMBER);
+    }
+
+    /// The sister test as it was, with the pause at one of its two gaps.
+    #[test]
+    fn red_today_sister_after_the_mark() {
+        STEP.store(planted::AFTER_THE_MARK, Ordering::SeqCst);
+        let b = builtins_with(Patience {
+            stall: Duration::from_secs(1),
+            spin: Duration::MAX,
+            ..Patience::default()
+        });
+        let r = registry(&b);
+        let (answer, _) = asked_with(&r, "via-admin", json!({"op": "admin-computes"}), false);
+        assert_eq!(answer, Ok(json!("computed")));
+    }
+}

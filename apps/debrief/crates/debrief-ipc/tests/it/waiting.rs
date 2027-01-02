@@ -51,6 +51,16 @@ fn unanswered(c: &Child, mut waits: &Waits) -> NoAnswer {
 /// Two calls of one child, which does nothing. Only the one that waits for Debrief is not given up.
 #[test]
 fn a_child_that_waits_for_debrief_does_not_stand_still() {
+    only_the_excused_call_goes_on();
+}
+
+#[test]
+fn planted_red_the_mark_is_ignored() {
+    debrief_ipc::planted::STEP.store(debrief_ipc::planted::MARK_IGNORED, Ordering::SeqCst);
+    only_the_excused_call_goes_on();
+}
+
+fn only_the_excused_call_goes_on() {
     let c = launch(&crate::launch::spec(&[]), Arc::new(NoCalls)).unwrap();
     let excused = Waits {
         for_us: true,

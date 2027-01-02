@@ -207,6 +207,13 @@ impl DocumentImporter for FakeDumps {
     }
 }
 
+fn computes() {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < until {
+        std::hint::spin_loop();
+    }
+}
+
 /// Computes a moment first, so a test can see that the call has begun.
 fn hang() -> ! {
     for _ in 0..10_000_000 {
@@ -258,14 +265,17 @@ impl Tool for FakeTool {
             .op(OpSpec::new("admin-dies", "Reports background work, and crashes when a file is there").elevated())
             .op(OpSpec::new("collects", "Reports work of its own and stands still"))
             .op(OpSpec::new("keep", "Keeps the way to the elevated process"))
-            .op(OpSpec::new("via-kept", "Uses the way that was kept"))
+            .op(OpSpec::new("via-kept", "Uses the way that was kept").args(Schema::object().open()))
+            .op(OpSpec::new("admin-crash", "Ends the elevated process").elevated())
             .op(OpSpec::new("unasked", "Asks for an elevated operation for no call"))
             .op(OpSpec::new("asks-too-late", "Asks for an elevated operation after its Cancel"))
             .op(OpSpec::new("heard", "What it heard then"))
             .op(OpSpec::new("admin-records", "Begins a file in the elevated process").elevated())
             .op(OpSpec::new("admin-saves", "Ends that file").elevated())
             .op(OpSpec::new("admin-hang", "Stands still in the elevated process").elevated())
-            .op(OpSpec::new("admin-crash", "Ends the elevated process").elevated())
+            .op(OpSpec::new("admin-spin", "Only computes, in the elevated process").elevated())
+            .op(OpSpec::new("computes", "Computes for three seconds"))
+            .op(OpSpec::new("admin-computes", "Computes for three seconds in the elevated process").elevated())
             .op(OpSpec::new("via-admin", "Runs an operation in the elevated process").args(Schema::object().open()))
             .op(OpSpec::new("admin-save", "Streams an output file to the host")
                 .elevated()
@@ -285,6 +295,13 @@ impl Tool for FakeTool {
             "pid" => Ok(json!(std::process::id())),
             "hang" => hang(),
             "admin-crash" => std::process::exit(7),
+            "admin-spin" => {
+                // Tells that it runs.
+                ctx.task_progress("spin", Some(0.5));
+                loop {
+                    std::hint::spin_loop();
+                }
+            }
             "spin" => loop {
                 std::hint::spin_loop();
             },
@@ -341,7 +358,12 @@ impl Tool for FakeTool {
             }
             "via-kept" => {
                 let ops = kept(&KEPT).clone().ok_or_else(|| anyhow::anyhow!("nothing was kept"))?;
-                ops.invoke("fake.tool", "admin", json!({}))
+                use debrief_ipc::planted;
+                planted::STEP.store(args["step"].as_u64().unwrap_or(0) as u32, Ordering::SeqCst);
+                planted::at(planted::BEFORE_IT_ASKS, "plugin: before it asks");
+                let answer = ops.invoke("fake.tool", "admin-computes", json!({}));
+                planted::at(planted::BEFORE_IT_ANSWERS, "plugin: it has the answer");
+                answer
             }
             "unasked" => {
                 // A thread of its own works for no call.
@@ -377,6 +399,10 @@ impl Tool for FakeTool {
                 // Tells that it runs.
                 ctx.task_progress("hang", Some(0.5));
                 hang()
+            }
+            "computes" | "admin-computes" => {
+                computes();
+                Ok(json!("computed"))
             }
             "admin-steps" => {
                 // Progress while it works, then a pause before the answer: the host must see it before the reply.
@@ -554,6 +580,10 @@ fn main() {
         // It stands still while the test wants that. Only the elevated process may write, and says which one it is.
         let _ = std::fs::write(exe.with_extension("pid"), format!("{}\n", std::process::id()));
         park();
+    }
+    if stem.ends_with("-slow") {
+        // Works for a while before it connects.
+        computes();
     }
     if args.iter().any(|a| a == "--manifests") {
         if stem.ends_with("-hang") {

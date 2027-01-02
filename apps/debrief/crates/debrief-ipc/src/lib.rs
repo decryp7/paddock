@@ -26,6 +26,7 @@ pub mod launch;
 pub mod link;
 pub mod memory_watch;
 pub mod peer;
+pub mod planted;
 pub mod process;
 pub mod runtime;
 pub mod sandbox;
