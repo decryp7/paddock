@@ -36,8 +36,8 @@ fn yes() -> bool {
 struct State {
     set: Arc<KnowledgeSet>,
     warnings: Vec<String>,
-    /// The index was written by a newer Debrief: shown, never rewritten.
-    read_only: bool,
+    /// Why the files are only shown and the index is never rewritten: what this Debrief could not read would be lost.
+    read_only: Option<String>,
 }
 
 /// The global knowledge files. Without a folder (tests, no configuration folder) they live in memory only.
@@ -54,7 +54,7 @@ impl GlobalKnowledge {
             None => State {
                 set: Arc::default(),
                 warnings: vec![],
-                read_only: false,
+                read_only: None,
             },
         };
         for w in &state.warnings {
@@ -76,7 +76,7 @@ impl GlobalKnowledge {
     }
 
     pub fn read_only(&self) -> bool {
-        lock(&self.state).read_only
+        lock(&self.state).read_only.is_some()
     }
 
     pub fn add(&self, name: &str, text: &str) -> Result<KnowledgeFile> {
@@ -95,10 +95,8 @@ impl GlobalKnowledge {
     /// Applies `f` to a copy, writes the result and only then makes it current. `removed` names a file to delete.
     fn change(&self, f: impl FnOnce(&mut KnowledgeSet) -> Result<KnowledgeFile>, removed: Option<&str>) -> Result<KnowledgeFile> {
         let mut st = lock(&self.state);
-        if st.read_only {
-            return Err(AiError::Refused(
-                "the knowledge files were saved by a newer Debrief and cannot be changed here: update Debrief".into(),
-            ));
+        if let Some(why) = &st.read_only {
+            return Err(AiError::Refused(why.clone()));
         }
         let mut next = (*st.set).clone();
         let file = f(&mut next)?;
@@ -149,20 +147,21 @@ fn load(dir: &Path) -> State {
     let mut warnings = Vec::new();
     let (entries, read_only) = match std::fs::read_to_string(dir.join(INDEX_FILE)) {
         Ok(text) => match serde_json::from_str::<Index>(&text) {
-            Ok(i) if i.version <= INDEX_VERSION => (i.files, false),
+            Ok(i) if i.version <= INDEX_VERSION => (i.files, None),
             Ok(i) => {
                 warnings.push("The knowledge files were saved by a newer Debrief: they are used but cannot be changed here.".into());
-                (i.files, true)
+                let why = "the knowledge files were saved by a newer Debrief and cannot be changed here: update Debrief";
+                (i.files, Some(why.to_string()))
             }
             Err(_) => {
                 warnings.push("The list of knowledge files was damaged; it was rebuilt from the files in the folder.".into());
-                (rebuild(dir), false)
+                rebuild(dir, &mut warnings)
             }
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (rebuild(dir), false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => rebuild(dir, &mut warnings),
         Err(e) => {
             warnings.push(format!("The knowledge files could not be read ({e})."));
-            (vec![], false)
+            (vec![], Some(not_read(dir, &e)))
         }
     };
     let mut files = Vec::new();
@@ -189,12 +188,25 @@ fn load(dir: &Path) -> State {
     }
 }
 
-/// Entries for the `<id>.md` files of the folder (enabled, named after the file), in id order.
-fn rebuild(dir: &Path) -> Vec<Entry> {
-    let mut ids: Vec<(u32, String)> = std::fs::read_dir(dir)
+/// Why nothing is changed while files that are there are not seen: a new file could take the place of one of them.
+fn not_read(dir: &Path, why: &std::io::Error) -> String {
+    format!(
+        "the knowledge files in {} could not be read, so they cannot be changed now ({why}): check that the folder can be read, then start Debrief again",
+        dir.display()
+    )
+}
+
+/// Entries for the `<id>.md` files of the folder (enabled, named after the file), in id order, and why they can't be changed.
+fn rebuild(dir: &Path, warnings: &mut Vec<String>) -> (Vec<Entry>, Option<String>) {
+    let mut read_only = None;
+    let entries = paddock_env::list_folder(dir, |why| {
+        warnings.push(format!(
+            "The folder of the knowledge files can't be listed in full, so some may be missing ({why})."
+        ));
+        read_only = Some(not_read(dir, &why));
+    });
+    let mut ids: Vec<(u32, String)> = entries
         .into_iter()
-        .flatten()
-        .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let id = name.strip_suffix(".md")?.to_string();
@@ -203,14 +215,16 @@ fn rebuild(dir: &Path) -> Vec<Entry> {
         })
         .collect();
     ids.sort();
-    ids.into_iter()
+    let files = ids
+        .into_iter()
         .take(MAX_FILES)
         .map(|(_, id)| Entry {
             name: id.clone(),
             id,
             enabled: true,
         })
-        .collect()
+        .collect();
+    (files, read_only)
 }
 
 #[cfg(test)]
@@ -222,6 +236,20 @@ mod tests {
         let t = TempDir::new(&format!("knowledge-{tag}"));
         let d = t.0.join("knowledge");
         (t, d)
+    }
+
+    /// A file stands where the folder should be: no system lists it. Nothing is written over what nobody saw.
+    #[test]
+    fn files_that_cannot_be_seen_are_not_written_over() {
+        let (_t, d) = dir("not-listed");
+        std::fs::write(&d, "no folder").unwrap();
+        let (files, read_only) = rebuild(&d, &mut vec![]);
+        assert!(files.is_empty() && read_only.is_some());
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        assert!(g.warnings()[0].contains("could not be read") || g.warnings()[0].contains("can't be listed"));
+        let why = g.add("A", "text").unwrap_err().to_string();
+        assert!(g.read_only() && why.contains("check that the folder can be read"), "{why}");
+        assert_eq!(std::fs::read_to_string(&d).unwrap(), "no folder");
     }
 
     #[test]

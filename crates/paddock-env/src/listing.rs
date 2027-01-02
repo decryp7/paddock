@@ -24,6 +24,16 @@ pub fn list_folder(dir: &Path, unread: impl FnOnce(io::Error)) -> Vec<DirEntry> 
     }
 }
 
+/// All entries of `dir`, for whoever can't go on with a part of them. A folder that isn't there has none.
+///
+/// # Errors
+/// The listing did not begin, or broke off.
+pub fn list_whole_folder(dir: &Path) -> io::Result<Vec<DirEntry>> {
+    let mut unread = None;
+    let entries = list_folder(dir, |why| unread = Some(why));
+    unread.map_or(Ok(entries), Err)
+}
+
 /// What comes before the first error. Nothing is asked for after it: Windows may give the same one for ever.
 fn until_error<T>(
     entries: impl Iterator<Item = io::Result<T>>,
@@ -54,6 +64,11 @@ mod tests {
         let ask = |path: &Path| {
             let mut why = None;
             let names = list_folder(path, |e| why = Some(e.kind()));
+            let whole = list_whole_folder(path).map(|all| all.len());
+            assert_eq!(
+                whole.map_err(|e| e.kind()),
+                why.map_or(Ok(names.len()), Err)
+            );
             (names.len(), why)
         };
         assert_eq!(ask(dir.path()), (1, None));

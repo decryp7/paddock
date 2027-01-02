@@ -312,13 +312,29 @@ fn expand_env(path: &str) -> String {
 const MAX_DEPTH: usize = 4;
 const LOG_EXTENSIONS: [&str; 3] = ["blg", "csv", "tsv"];
 
-fn walk(dir: &Path, depth: usize, out: &mut Vec<(SystemTime, PathBuf)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
+/// The log files of a collector set.
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct OutputFiles {
+    /// Newest first.
+    pub files: Vec<PathBuf>,
+    /// Why there may be more of them. Windows keeps them in a folder that often only administrators may read.
+    pub unread: Option<String>,
+}
+
+fn walk(dir: &Path, depth: usize, out: &mut Vec<(SystemTime, PathBuf)>, unread: &mut Option<String>) {
+    let entries = paddock_env::list_folder(dir, |why| {
+        unread.get_or_insert_with(|| {
+            format!(
+                "the folder {} can't be listed in full, so log files may be missing: {why}",
+                dir.display()
+            )
+        });
+    });
+    for entry in entries {
         let Ok(kind) = entry.file_type() else { continue };
         let path = entry.path();
         if kind.is_dir() && depth < MAX_DEPTH {
-            walk(&path, depth + 1, out);
+            walk(&path, depth + 1, out, unread);
         } else if kind.is_file() {
             let wanted = path
                 .extension()
@@ -331,8 +347,8 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<(SystemTime, PathBuf)>) {
     }
 }
 
-/// The `.blg`/`.csv`/`.tsv` files under the set's root path (and output location), newest first.
-pub fn output_files(status: &CollectorStatus) -> Vec<PathBuf> {
+/// The `.blg`/`.csv`/`.tsv` files under the set's root path (and output location).
+pub fn output_files(status: &CollectorStatus) -> OutputFiles {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for p in [&status.root_path, &status.output_location].into_iter().flatten() {
         let path = PathBuf::from(expand_env(p));
@@ -346,13 +362,16 @@ pub fn output_files(status: &CollectorStatus) -> Vec<PathBuf> {
             dirs.push(dir);
         }
     }
-    let mut found = Vec::new();
+    let (mut found, mut unread) = (Vec::new(), None);
     for d in dirs {
-        walk(&d, 0, &mut found);
+        walk(&d, 0, &mut found, &mut unread);
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     found.dedup_by(|a, b| a.1 == b.1);
-    found.into_iter().map(|(_, p)| p).collect()
+    OutputFiles {
+        files: found.into_iter().map(|(_, p)| p).collect(),
+        unread,
+    }
 }
 
 #[cfg(test)]
@@ -644,19 +663,31 @@ Counters:             \\Process(*)\\Private Bytes
         let mut env = paddock_testkit::env_lock();
         env.set("DEBRIEF_TEST_ROOT", &root);
         let s = parse_query("Debrief", QUERY);
-        assert_eq!(output_files(&s), [new, old]);
+        assert_eq!(
+            output_files(&s),
+            OutputFiles {
+                files: vec![new.clone(), old],
+                unread: None
+            }
+        );
+        // A file stands where the folder should be: no system lists it.
+        let no_folder = root.join("no-folder");
+        std::fs::write(&no_folder, "x").unwrap();
+        let (mut found, mut unread) = (Vec::new(), None);
+        walk(&no_folder, 0, &mut found, &mut unread);
+        assert!(found.is_empty() && unread.unwrap().contains("log files may be missing"));
         // The output location alone (a file) falls back to its folder.
         let only = CollectorStatus {
             root_path: None,
             ..s.clone()
         };
-        assert_eq!(output_files(&only).len(), 2);
+        assert_eq!(output_files(&only).files.len(), 2);
         let none = CollectorStatus {
             root_path: None,
             output_location: None,
             ..s
         };
-        assert!(output_files(&none).is_empty());
+        assert_eq!(output_files(&none), OutputFiles::default());
         let _ = std::fs::remove_dir_all(root.parent().unwrap_or(&root));
         assert_eq!(
             expand_env("%DEBRIEF_TEST_ROOT_UNSET%\\x 100% %"),

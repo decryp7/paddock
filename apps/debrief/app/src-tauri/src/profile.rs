@@ -111,7 +111,7 @@ pub async fn save_profile(app: App, app_state: &AppState, state: CurrentWindow, 
 
 /// Previous profile versions, newest first: `[{ file, name, savedAt, savedAtMs }]`.
 pub async fn profile_history(app_state: &AppState) -> CmdResult<Vec<Value>> {
-    Ok(files(app_state).history())
+    files(app_state).history()
 }
 
 /// One previous version's text (not applied until saved again).

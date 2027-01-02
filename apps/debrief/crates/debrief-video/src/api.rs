@@ -41,6 +41,9 @@ pub struct VideoList {
     pub videos: Vec<VideoView>,
     /// Folders whose record could not be read (key, why).
     pub skipped: Vec<SkippedVideo>,
+    /// Why there may be more videos than these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
     /// Frames the project keeps over all videos.
     pub project_frames: u32,
     pub max_project_frames: u32,

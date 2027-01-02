@@ -187,10 +187,9 @@ impl Tool for SetsTool {
                 }
                 "outputs" => {
                     let status = c.query(text(&args, "name"))?;
-                    Ok(json!(output_files(&status)
-                        .into_iter()
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()))
+                    let found = output_files(&status);
+                    let files: Vec<_> = found.files.iter().map(|p| p.to_string_lossy()).collect();
+                    Ok(json!({ "files": files, "unread": found.unread }))
                 }
                 other => bail!("unknown operation \"{other}\""),
             }

@@ -105,7 +105,7 @@ pub use folder::{
     FolderFacts, Links, Refusal, check_data_folder, check_folder, check_folder_with,
     check_own_folder, create_private_dir_all, current_uid, decide, read_folder,
 };
-pub use listing::list_folder;
+pub use listing::{list_folder, list_whole_folder};
 pub use new_folder::{new_folder, new_private_folder};
 pub use nobody_waits::nobody_waits;
 pub use parts::{LeftParts, OutOfReach, PartNotes, log_left_parts};

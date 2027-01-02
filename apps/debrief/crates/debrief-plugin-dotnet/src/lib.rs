@@ -127,7 +127,8 @@ pub trait Recording: Send {
 
 /// Finds .NET processes and records them.
 pub trait Collector: Send + Sync {
-    fn list_processes(&self) -> Vec<ProcessInfo>;
+    /// The .NET processes, or why they can't be listed.
+    fn list_processes(&self) -> Result<Vec<ProcessInfo>, DotnetError>;
     fn start(&self, pid: u32, preset: Preset, out: &Path, limits: Limits) -> Result<Box<dyn Recording>, DotnetError>;
 }
 
@@ -136,8 +137,8 @@ pub trait Collector: Send + Sync {
 pub struct SystemCollector;
 
 impl Collector for SystemCollector {
-    fn list_processes(&self) -> Vec<ProcessInfo> {
-        process::list()
+    fn list_processes(&self) -> Result<Vec<ProcessInfo>, DotnetError> {
+        Ok(process::list()?)
     }
 
     fn start(&self, pid: u32, preset: Preset, out: &Path, limits: Limits) -> Result<Box<dyn Recording>, DotnetError> {
