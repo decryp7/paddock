@@ -390,7 +390,9 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
                     t.one(What::Build, "rest of a removed worktree", &f.path, true);
                 }
                 Kind::Worktree => match crate::worktree::away::is_rest(&f.path, Some(r)) {
-                    Ok(true) => t.one(What::Build, "rest of a removed worktree", &f.path, true),
+                    Ok(true) => {
+                        t.one(What::Build, "rest of a removed worktree", &f.path, true);
+                    }
                     Ok(false) => t.worktree(&f.path),
                     Err(why) => t.keep(&f.path, &why),
                 },
