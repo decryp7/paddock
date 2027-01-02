@@ -44,7 +44,7 @@ const PLACES: &[(&str, &str)] = &[
     ("store-client/client.rs call_controlled", HEARS),
     ("store-client/client.rs on_lease", ITS_CALLER),
     ("store-client/client.rs open_project", NOBODY),
-    ("store-client/client.rs open_store", NOBODY),
+    ("store-client/client.rs open_with_files", NOBODY),
     ("store-client/client.rs set_third_party", NOBODY),
     ("store-client/client.rs warm_up", "nobody waits; the end of Debrief ends the start"),
     ("store-client/client.rs worker_status", NOBODY),
