@@ -6494,3 +6494,6 @@ a program that had ended and was only still listed.
   Now the folder is moved away whole, everything is asked again there, git forgets the worktree, and only then something is deleted (`tools/paddock-dev/src/worktree/away.rs`).
   Lesson: an error of a command that changes something doesn't say that nothing was changed. Look at what is there, or order the steps so that the question can't arise. The tests let each
   call to git of a removal end badly once, with the real git behind it (`git_played::watch`).
+- The other way round, git can end well and have left something out: a folder that it can't look into (`ls-files --others`), a damaged branch (`for-each-ref`), a file whose object is gone
+  (`grep`). Only its error output says so. Ask with `Git::without_a_word` or `Git::listed` wherever "not in the list" decides something. A push also read git's words "not in" as
+  "the file is not there", and the file's own name had them: ask git for the list instead.
