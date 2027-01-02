@@ -518,7 +518,7 @@ fn of_what_is_sent(root: &Path, stdin: &str, check: impl FnOnce() -> Result<Repo
         }
         // per-item: one question for each pushed name, nearly always one
         let (exit, now) = match Git::new(root).object_id(name) {
-            Ok(Some(now)) if now == sha || !now.is_empty() => continue,
+            Ok(Some(now)) if now == sha => continue,
             Ok(Some(now)) => (Exit::Findings, format!("is at {now} now")),
             Ok(None) => (Exit::Findings, "is gone now".to_string()),
             Err(why) => (Exit::NotMeasured, format!("can't be asked where it is now ({why})")),
