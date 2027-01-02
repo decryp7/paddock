@@ -100,18 +100,21 @@ fn record(dir: &Path, kind: Kind, owner: &str, link: Option<&Path>) {
     record::write(dir, &r).unwrap();
 }
 
-/// Gives everything at and below `path` the time `days` ago; a link keeps its own.
+/// Gives everything at and below `path` the time `days` ago, the same to all; a link keeps its own.
 fn age(path: &Path, days: u64) {
+    date(path, std::time::SystemTime::now() - Duration::from_secs(days * 86_400 + 3_600));
+}
+
+fn date(path: &Path, at: std::time::SystemTime) {
     let m = path.symlink_metadata().unwrap();
     if m.is_symlink() {
         return;
     }
     if m.is_dir() {
         for e in std::fs::read_dir(path).unwrap() {
-            age(&e.unwrap().path(), days);
+            date(&e.unwrap().path(), at);
         }
     }
-    let at = std::time::SystemTime::now() - Duration::from_secs(days * 86_400 + 3_600);
     paddock_env::file_time::set_modified(path, at).unwrap();
 }
 
@@ -1309,10 +1312,18 @@ impl Build {
         }
     }
 
-    fn ends_well(mut self) {
+    /// Whether it went well, and what cargo said.
+    fn ends(mut self) -> (bool, String) {
         use std::io::Read;
         self.1.read_to_string(&mut self.2).unwrap();
-        assert!(self.0.wait().unwrap().success(), "{}", self.2);
+        (self.0.wait().unwrap().success(), self.2)
+    }
+
+    /// What cargo said.
+    fn ends_well(self) -> String {
+        let (well, said) = self.ends();
+        assert!(well, "{said}");
+        said
     }
 }
 
@@ -1374,36 +1385,99 @@ fn host() -> String {
     text.lines().find_map(|l| l.strip_prefix("host: ")).unwrap().to_string()
 }
 
-/// Real cargo after a removal that stopped at any step: what is left never passes for finished. The program holds a text of its build
-/// script, which cargo does not run again when it takes it for finished, and a text of its source.
+/// A folder that real cargo has built in, as old as a clean wants it. The program holds a text of its build script, which cargo does not run
+/// again when it takes it for finished, and a text of its source.
+struct Built {
+    w: World,
+    folder: PathBuf,
+    package: Package,
+}
+
+impl Built {
+    fn new() -> Built {
+        let w = world("w");
+        let b = Built {
+            folder: w.root.join("real"),
+            package: Package::new(w.root.join("package")),
+            w,
+        };
+        put(
+            &b.package.0.join("build.rs"),
+            "fn main() {\n    println!(\"cargo::rerun-if-changed=build.rs\");\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    std::fs::write(out + \"/made\", \"made\").unwrap();\n}\n",
+        );
+        b.source("old");
+        b.build();
+        assert_eq!(b.says(), "old made");
+        b.make_old();
+        b
+    }
+
+    fn source(&self, text: &str) {
+        let made = "include_str!(concat!(env!(\"OUT_DIR\"), \"/made\"))";
+        put(
+            &self.package.0.join("src/main.rs"),
+            &format!("fn main() {{\n    print!(\"{text} {{}}\", {made});\n}}\n"),
+        );
+    }
+
+    /// The sources are older than the folder, and all in the folder has one time. Cargo builds again what is older than its source or than
+    /// what it is made from; then it would never take anything here for finished, and no test would see a wrong "finished".
+    fn make_old(&self) {
+        age(&self.package.0, 9);
+        age(&self.folder, 8);
+    }
+
+    /// What cargo said.
+    fn build(&self) -> String {
+        self.package.start("build", &self.folder).ends_well()
+    }
+
+    /// What the program says.
+    fn says(&self) -> String {
+        let out = paddock_testkit::process::TestCommand::new(self.folder.join("debug").join(PROGRAM))
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+/// Every file below `dir` with its size, and every folder.
+fn files(dir: &Path) -> BTreeMap<PathBuf, u64> {
+    let mut out = BTreeMap::new();
+    for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
+        if e.file_type().unwrap().is_dir() {
+            out.insert(e.path(), 0);
+            out.extend(files(&e.path()));
+        } else {
+            out.insert(e.path(), e.metadata().unwrap().len());
+        }
+    }
+    out
+}
+
+/// The control of the next test: cargo takes this folder for finished when nothing is missing in it, and the build script also when its
+/// result is gone and cargo's notes of it are not. So the next test sees a removal that leaves such a folder.
+#[test]
+fn build_in_an_untouched_folder_starts_nothing() {
+    let b = Built::new();
+    let said = b.build();
+    assert!(!said.contains("Compiling"), "{said}");
+    assert_eq!(b.says(), "old made");
+
+    let all = files(&b.folder);
+    let made: Vec<_> = all.keys().filter(|p| p.ends_with("made")).collect();
+    assert_eq!(made.len(), 1, "{all:?}");
+    std::fs::remove_file(made[0]).unwrap();
+    let (well, said) = b.package.start("build", &b.folder).ends();
+    assert!(!well && said.contains("couldn't read") && said.contains("made"), "{said}");
+}
+
+/// Real cargo after a removal that stopped at any step: what is left never passes for finished.
 #[test]
 fn build_after_a_removal_that_stopped_makes_the_right_program() {
     for change in [false, true] {
         for stop in 0.. {
-            let w = world("w");
-            let folder = w.root.join("real");
-            let package = Package::new(w.root.join("package"));
-            put(
-                &package.0.join("build.rs"),
-                "fn main() {\n    println!(\"cargo::rerun-if-changed=build.rs\");\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    std::fs::write(out + \"/made\", \"made\").unwrap();\n}\n",
-            );
-            let source = |text: &str| {
-                let made = "include_str!(concat!(env!(\"OUT_DIR\"), \"/made\"))";
-                put(
-                    &package.0.join("src/main.rs"),
-                    &format!("fn main() {{\n    print!(\"{text} {{}}\", {made});\n}}\n"),
-                );
-            };
-            let says = || {
-                let out = paddock_testkit::process::TestCommand::new(folder.join("debug").join(PROGRAM))
-                    .output()
-                    .unwrap();
-                String::from_utf8(out.stdout).unwrap()
-            };
-            source("old");
-            package.start("build", &folder).ends_well();
-            assert_eq!(says(), "old made");
-            age(&folder, 8);
+            let b = Built::new();
             let steps = Cell::new(0);
             let ended = catch_unwind(AssertUnwindSafe(|| {
                 let look = Look {
@@ -1411,13 +1485,19 @@ fn build_after_a_removal_that_stopped_makes_the_right_program() {
                     open: &|| Ok(Vec::new()),
                     step: &|_| assert!(steps.replace(steps.get() + 1) != stop, "the process ends here"),
                 };
-                remove(What::Build, &folder, std::slice::from_ref(&w.root), &look).unwrap()
+                remove(What::Build, &b.folder, std::slice::from_ref(&b.w.root), &look).unwrap()
             }));
+            // A removal that refuses is no stop.
+            assert!(ended.is_ok() || steps.get() == stop + 1, "refused after {} steps", steps.get());
             if change {
-                source("new");
+                b.source("new");
             }
-            package.start("build", &folder).ends_well();
-            assert_eq!(says(), if change { "new made" } else { "old made" }, "stopped at {stop}");
+            let said = b.build();
+            assert_eq!(b.says(), if change { "new made" } else { "old made" }, "stopped at {stop}");
+            // Nothing has been moved yet.
+            if stop == 0 {
+                assert_eq!(said.contains("Compiling"), change, "{said}");
+            }
             if ended.is_ok() {
                 assert!(stop > 4, "{stop} steps");
                 break;
