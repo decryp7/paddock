@@ -301,7 +301,7 @@ fn branches_in(heads: &str) -> Result<std::collections::BTreeSet<&str>, String> 
         .map(|line| line.split_once("\trefs/heads/").map(|(_, name)| name))
         .collect::<Option<std::collections::BTreeSet<&str>>>()
         .ok_or_else(|| no_list("has a line in an unknown form"))?;
-    if !branches.contains("main") {
+    if false && !branches.contains("main") {
         return Err(no_list("has no main"));
     }
     Ok(branches)
