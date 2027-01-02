@@ -321,7 +321,7 @@ impl Inner {
                             key: PageKey {
                                 ts: row.ts(),
                                 source: SourceId(source),
-                                ordinal: u64::from(row.line()),
+                                ordinal: row.ordinal(),
                                 id: row.id(),
                             },
                             level,
@@ -361,7 +361,7 @@ impl Inner {
         }
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT e.source, e.level, e.ts, e.line, e.id, e.markers, left(e.message, {MESSAGE_CHARS}), ({}){who_sql} FROM {from}
+                "SELECT e.source, e.level, e.ts, e.ordinal, e.id, e.markers, left(e.message, {MESSAGE_CHARS}), ({}){who_sql} FROM {from}
                  WHERE {condition} AND e.markers <> 0",
                 filter.content_sql()
             ))
@@ -375,7 +375,7 @@ impl Inner {
                 key: PageKey {
                     ts: Some(r.get(2).map_err(engine)?),
                     source: SourceId(source),
-                    ordinal: u64::from(r.get::<_, u32>(3).map_err(engine)?),
+                    ordinal: r.get(3).map_err(engine)?,
                     id: event_id(r.get(4))?,
                 },
                 level: r.get(1).map_err(engine)?,

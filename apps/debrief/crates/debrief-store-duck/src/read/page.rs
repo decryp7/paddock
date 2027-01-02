@@ -72,7 +72,7 @@ fn own_sql(sought: Earlier) -> String {
         Earlier::ThanKey(key) => {
             let ts = key.ts.map_or("e.ts IS NULL".to_string(), |ts| format!("e.ts = {ts}"));
             format!(
-                "({ts} AND e.id = {} AND e.source = {} AND e.line = {})",
+                "({ts} AND e.id = {} AND e.source = {} AND e.ordinal = {})",
                 key.id.get(),
                 key.source.0,
                 key.ordinal
@@ -110,7 +110,7 @@ impl Inner {
             source: row.source(),
             source_name,
             line: row.line(),
-            ordinal: u64::from(row.line()),
+            ordinal: row.ordinal(),
             byte_offset: row.byte_offset(),
             search_match: None,
         }
@@ -118,11 +118,11 @@ impl Inner {
 
     /// The key of an event, whether a filter shows it or not.
     fn key_of(&self, conn: &Connection, id: EventId) -> StoreResult<Option<PageKey>> {
-        let found = conn.query_row("SELECT ts, source, line FROM events WHERE id = ?", params![id.get()], |r| {
+        let found = conn.query_row("SELECT ts, source, ordinal FROM events WHERE id = ?", params![id.get()], |r| {
             Ok(PageKey {
                 ts: r.get(0)?,
                 source: SourceId(r.get(1)?),
-                ordinal: u64::from(r.get::<_, u32>(2)?),
+                ordinal: r.get(2)?,
                 id,
             })
         });
@@ -451,7 +451,7 @@ impl Inner {
                 let key = PageKey {
                     ts: row.row.ts(),
                     source: row.row.source(),
-                    ordinal: u64::from(row.row.line()),
+                    ordinal: row.row.ordinal(),
                     id: row.id(),
                 };
                 visit(key.id.get());

@@ -200,6 +200,7 @@ impl Contributions {
                 binary: false,
                 tail: true,
                 multiline: i.multiline(),
+                ordinal: i.ordinal(),
                 identity_fields: i.identity_fields(),
             })
             .chain(self.binary.iter().map(|i| ImporterCap {
@@ -207,6 +208,7 @@ impl Contributions {
                 binary: true,
                 tail: false,
                 multiline: false,
+                ordinal: i.ordinal(),
                 identity_fields: i.identity_fields(),
             }))
             .collect();

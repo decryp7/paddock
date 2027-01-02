@@ -231,7 +231,8 @@ Phase R2a ("foundations") adds the new engine next to `Workspace`; the app keeps
   escaped literals; text containing NUL never enters SQL). Regex text, field filters, instance selection and the
   query language scan the SQL-prefiltered events in time order through the existing `CompiledQuery`. Timeline
   (lanes, density, histogram, first sources, marker clusters) and facets are SQL aggregates on the SQL path and the
-  in-memory algorithm on the scan path. Time order is `coalesce(ts, i64::MAX), source, line, id`.
+  in-memory algorithm on the scan path. Time order is `coalesce(ts, i64::MAX), source, line, id`; since store format 4
+  `ordinal` stands there instead of `line` (ADR 0062, amendment of 2 January 2027).
 - **Tests**: differential tests against `Workspace` on `/samples` with the default and the sample profile (page
   totals and rows in both directions and at deep offsets, anchors, the source filter, timelines at 10 and 400
   buckets, facets including `@group`, the field list, the instance key, unrecognised files); a peak-RSS test of

@@ -369,13 +369,13 @@ impl AnomalyInputs for SqlInputs<'_> {
             return Ok(Vec::new());
         };
         let events = format!(
-            "SELECT v.r AS r, e.id AS id, e.ts AS ts, e.source AS source, e.line AS line FROM {FROM} {}
+            "SELECT v.r AS r, e.id AS id, e.ts AS ts, e.source AS source, e.ordinal AS ordinal FROM {FROM} {}
              JOIN {v} ON v.i = t.i AND e.ts BETWEEN v.a AND v.z WHERE {} AND e.level >= {}",
             self.join(),
             self.filter,
             Level::Error.index()
         );
-        self.first_ids(ranges.len(), &events, &["ts", "source", "line", "id"], false, n)
+        self.first_ids(ranges.len(), &events, &["ts", "source", "ordinal", "id"], false, n)
     }
 
     fn gaps(&mut self, instances: &[usize], at_least: f64) -> StoreResult<Vec<Gaps>> {
@@ -418,7 +418,7 @@ impl AnomalyInputs for SqlInputs<'_> {
 
     fn stopped(&mut self) -> StoreResult<Vec<bool>> {
         let sql = format!(
-            "SELECT t.i, arg_max(e.message, struct_pack(ts := e.ts, source := e.source, line := e.line, id := e.id)) FROM {} GROUP BY t.i",
+            "SELECT t.i, arg_max(e.message, struct_pack(ts := e.ts, source := e.source, ordinal := e.ordinal, id := e.id)) FROM {} GROUP BY t.i",
             self.from()
         );
         let mut out = vec![false; self.events.len()];
@@ -440,7 +440,7 @@ impl AnomalyInputs for SqlInputs<'_> {
         let sql = format!(
             "SELECT t.i, e.ts, e.id, e.source, e.level, CASE WHEN {trigger} THEN left(e.message, {TRIGGER_CHARS}) END FROM {from}
                AND t.i IN (SELECT t.i FROM {from} AND {trigger})
-             ORDER BY t.i, e.ts, e.source, e.line, e.id",
+             ORDER BY t.i, e.ts, e.source, e.ordinal, e.id",
             from = self.from()
         );
         self.stream(&sql, &mut |rb| {
@@ -563,8 +563,8 @@ impl AnomalyInputs for SqlInputs<'_> {
         };
         let sql = format!(
             "SELECT b, count(*), max(v), min(i), count(DISTINCT i),
-                    array_to_string(list(id ORDER BY i, ts, source, line, id)[1:{}], ',')
-             FROM (SELECT t.i AS i, {} AS b, {} AS v, e.id AS id, e.ts AS ts, e.source AS source, e.line AS line FROM {})
+                    array_to_string(list(id ORDER BY i, ts, source, ordinal, id)[1:{}], ',')
+             FROM (SELECT t.i AS i, {} AS b, {} AS v, e.id AS id, e.ts AS ts, e.source AS source, e.ordinal AS ordinal FROM {})
              WHERE v > {above} AND v >= {at_least} GROUP BY b ORDER BY b",
             debrief_core::analysis::anomaly::MAX_SAMPLES,
             Self::bucket(layout),
@@ -599,12 +599,12 @@ impl AnomalyInputs for SqlInputs<'_> {
             return Ok(Vec::new());
         };
         let events = format!(
-            "SELECT v.r AS r, x.* FROM (SELECT t.i AS i, {} AS b, e.id AS id, e.ts AS ts, e.source AS source, e.line AS line FROM {}) x
+            "SELECT v.r AS r, x.* FROM (SELECT t.i AS i, {} AS b, e.id AS id, e.ts AS ts, e.source AS source, e.ordinal AS ordinal FROM {}) x
              JOIN {v} ON x.b BETWEEN v.a AND v.z",
             Self::bucket(layout),
             self.from()
         );
-        self.first_ids(runs.len(), &events, &["b", "i", "ts", "source", "line", "id"], false, n)
+        self.first_ids(runs.len(), &events, &["b", "i", "ts", "source", "ordinal", "id"], false, n)
     }
 
     fn growth_series(&mut self, cfg: &TrendConfig, f: &mut dyn FnMut(GrowthSeries)) -> StoreResult<()> {
@@ -626,8 +626,8 @@ impl AnomalyInputs for SqlInputs<'_> {
             let values = (0..fields.len()).map(|k| format!("v{k}")).collect::<Vec<_>>().join(", ");
             let sql = format!(
                 "SELECT i, ts, CAST(id AS UBIGINT), {values} FROM (
-                   SELECT t.i AS i, e.ts AS ts, {columns}, e.id AS id, e.source AS source, e.line AS line FROM {})
-                 WHERE {any} ORDER BY i, ts, source, line, id",
+                   SELECT t.i AS i, e.ts AS ts, {columns}, e.id AS id, e.source AS source, e.ordinal AS ordinal FROM {})
+                 WHERE {any} ORDER BY i, ts, source, ordinal, id",
                 self.from()
             );
             let names = &self.names;
@@ -688,10 +688,10 @@ impl AnomalyInputs for SqlInputs<'_> {
         let sql = format!(
             "SELECT m, p, idx, c, ts, v, CAST(id AS UBIGINT) FROM (
                SELECT coalesce({}, '') AS m, coalesce({}, {}, '') AS p, {} AS idx, {} AS c, {} AS v,
-                      t.i AS i, e.ts AS ts, e.id AS id, e.source AS source, e.line AS line
+                      t.i AS i, e.ts AS ts, e.id AS id, e.source AS source, e.ordinal AS ordinal
                FROM {})
              WHERE c IN ({}) AND v IS NOT NULL
-             ORDER BY m, p, idx NULLS FIRST, c, ts, i, source, line, id",
+             ORDER BY m, p, idx NULLS FIRST, c, ts, i, source, ordinal, id",
             self.text("MachineName")?,
             self.text("ProcessName")?,
             self.text("Instance")?,

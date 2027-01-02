@@ -45,6 +45,9 @@ impl TextImporter for SqlErrorLogImporter {
     fn id(&self) -> &'static str {
         "sql-errorlog"
     }
+    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
+        debrief_plugin_api::importer::OrdinalKind::Line
+    }
 
     /// Above the generic text importer (70): the first line has the ERRORLOG
     /// shape (centisecond timestamp, process column) and a known process.

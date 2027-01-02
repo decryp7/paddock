@@ -619,6 +619,9 @@ impl Importer for Sleepy {
     fn id(&self) -> &'static str {
         "sleepy"
     }
+    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
+        debrief_core::importers::OrdinalKind::Line
+    }
     fn sniff(&self, _: &ImportCtx, head: &str) -> u8 {
         if head.starts_with("SLEEPY") {
             100

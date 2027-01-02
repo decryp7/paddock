@@ -277,6 +277,7 @@ mod tests {
                 level: LevelCode::new((i % 2) as u8).unwrap(),
                 source: SourceId(7),
                 line: i + 1,
+                ordinal: u64::from(i) + 1,
                 byte_offset: 0,
                 message: "m",
                 template: None,

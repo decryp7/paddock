@@ -21,6 +21,7 @@ mod large_folder;
 mod layout_bakeoff;
 mod live;
 mod long_ops;
+mod ordinals;
 mod outliers;
 mod pages;
 mod projects;

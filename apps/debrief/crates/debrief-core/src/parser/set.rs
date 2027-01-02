@@ -605,6 +605,9 @@ mod tests {
         fn id(&self) -> &str {
             "magic"
         }
+        fn ordinal(&self) -> crate::importers::OrdinalKind {
+            crate::importers::OrdinalKind::Position
+        }
         fn sniff(&self, _ctx: &ImportCtx, head: &[u8]) -> u8 {
             if head.starts_with(b"MAGIC") {
                 90

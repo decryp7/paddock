@@ -319,6 +319,9 @@ impl debrief_core::importers::Importer for Tagged {
     fn id(&self) -> &'static str {
         "tagged"
     }
+    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
+        debrief_core::importers::OrdinalKind::Line
+    }
     fn sniff(&self, _ctx: &debrief_core::importers::ImportCtx, head: &str) -> u8 {
         if head.starts_with("tagged") {
             100

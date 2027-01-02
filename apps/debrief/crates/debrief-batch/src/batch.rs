@@ -38,6 +38,7 @@ struct Columns {
     level: PrimitiveArray<UInt8Type>,
     source: PrimitiveArray<UInt32Type>,
     line: PrimitiveArray<UInt32Type>,
+    ordinal: PrimitiveArray<UInt64Type>,
     byte_offset: PrimitiveArray<UInt64Type>,
     message: StringArray,
     template: StringArray,
@@ -163,12 +164,13 @@ impl EventBatch {
             level: primitive::<UInt8Type>(rb, 3, col::LEVEL, false)?,
             source: primitive::<UInt32Type>(rb, 4, col::SOURCE, false)?,
             line: primitive::<UInt32Type>(rb, 5, col::LINE, false)?,
-            byte_offset: primitive::<UInt64Type>(rb, 6, col::BYTE_OFFSET, false)?,
-            message: utf8(rb, 7, col::MESSAGE, false)?,
-            template: utf8(rb, 8, col::TEMPLATE, true)?,
-            exception: utf8(rb, 9, col::EXCEPTION, true)?,
-            markers: primitive::<UInt64Type>(rb, 10, col::MARKERS, false)?,
-            raw: utf8(rb, 11, col::RAW, false)?,
+            ordinal: primitive::<UInt64Type>(rb, 6, col::ORDINAL, false)?,
+            byte_offset: primitive::<UInt64Type>(rb, 7, col::BYTE_OFFSET, false)?,
+            message: utf8(rb, 8, col::MESSAGE, false)?,
+            template: utf8(rb, 9, col::TEMPLATE, true)?,
+            exception: utf8(rb, 10, col::EXCEPTION, true)?,
+            markers: primitive::<UInt64Type>(rb, 11, col::MARKERS, false)?,
+            raw: utf8(rb, 12, col::RAW, false)?,
             declared,
             extra,
             extra_keys,
@@ -285,6 +287,11 @@ impl<'a> BatchRow<'a> {
         self.cols().line.value(self.index)
     }
 
+    /// The number by which the event is ordered in its source.
+    pub fn ordinal(&self) -> u64 {
+        self.cols().ordinal.value(self.index)
+    }
+
     pub fn byte_offset(&self) -> u64 {
         self.cols().byte_offset.value(self.index)
     }
@@ -370,6 +377,7 @@ mod tests {
                 level: LevelCode::new(i as u8).unwrap(),
                 source: SourceId(0),
                 line: i as u32 + 1,
+                ordinal: i as u64 + 1,
                 byte_offset: 0,
                 message: "m",
                 template: Some("t"),

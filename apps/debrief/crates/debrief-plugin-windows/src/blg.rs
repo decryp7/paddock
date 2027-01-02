@@ -74,6 +74,9 @@ impl BinaryImporter for BlgImporter {
     fn id(&self) -> &'static str {
         "blg"
     }
+    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
+        debrief_plugin_api::importer::OrdinalKind::Position
+    }
 
     fn sniff(&self, ctx: &ImportCtx, head: &[u8]) -> u8 {
         let blg = ctx

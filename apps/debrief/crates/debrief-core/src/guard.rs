@@ -20,7 +20,7 @@
 
 use crate::api::WorkspaceSummary;
 use crate::export::{EventSink, ExportRow, Exporter};
-use crate::importers::{BinaryImporter, ImportCtx, Imported, Importer};
+use crate::importers::{BinaryImporter, ImportCtx, Imported, Importer, OrdinalKind};
 use crate::model::Record;
 use crate::plugin::{Collector, RecordTransform, TransformCtx, Verdict, WorkspaceHook};
 use crate::profile::{CompiledProfile, Profile};
@@ -688,6 +688,10 @@ impl Importer for GuardedImporter {
         // When in doubt, re-read from the last record start (always correct).
         self.guard.quiet(CallKind::Tail, "multiline", true, || self.inner.multiline())
     }
+    /// Not guarded: no answer is right when it fails, so the file isn't read then.
+    fn ordinal(&self) -> OrdinalKind {
+        self.inner.ordinal()
+    }
     fn identity_fields(&self) -> Vec<String> {
         self.guard
             .quiet(CallKind::Sniff, "identity_fields", Vec::new(), || self.inner.identity_fields())
@@ -702,6 +706,10 @@ pub struct GuardedBinaryImporter {
 impl BinaryImporter for GuardedBinaryImporter {
     fn id(&self) -> &str {
         self.inner.id()
+    }
+    /// As [`GuardedImporter`]'s.
+    fn ordinal(&self) -> OrdinalKind {
+        self.inner.ordinal()
     }
     fn identity_fields(&self) -> Vec<String> {
         self.guard

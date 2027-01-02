@@ -46,6 +46,7 @@ pub fn batch_of(events: &[Ev], first_id: u64) -> EventBatch {
             level: LevelCode::new(*level).unwrap(),
             source: SourceId(*source),
             line: 1,
+            ordinal: 1,
             byte_offset: 0,
             message,
             template: None,

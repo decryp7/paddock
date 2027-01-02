@@ -44,13 +44,13 @@ fn first_text(r: &dyn RowRef, names: &[&str]) -> Option<String> {
 }
 
 /// Ids of the events whose `key_field` equals `value`, in time order (events without a timestamp last);
-/// events at the same time in source and line order, as every store keeps them (ids are assigned in import
+/// events at the same time in the order of source and number, as every store keeps them (ids are assigned in import
 /// order, which differs between stores and between parallel imports).
 pub fn correlate<R: RowRef>(records: impl IntoIterator<Item = R>, key_field: &str, value: &str) -> Vec<EventId> {
-    let mut hits: Vec<(i64, u32, u32, EventId)> = records
+    let mut hits: Vec<(i64, u32, u64, EventId)> = records
         .into_iter()
         .filter(|r| r.text_of(key_field).is_some_and(|v| v == value))
-        .map(|r| (r.ts().unwrap_or(i64::MAX), r.source(), r.line(), r.id()))
+        .map(|r| (r.ts().unwrap_or(i64::MAX), r.source(), r.ordinal(), r.id()))
         .collect();
     hits.sort_unstable();
     hits.into_iter().map(|(.., id)| id).collect()

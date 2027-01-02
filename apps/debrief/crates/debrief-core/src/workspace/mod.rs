@@ -35,7 +35,7 @@ pub use tail::{
 
 use crate::chart::ChartDef;
 use crate::guard::NotRead;
-use crate::importers::{decode, ImportCtx, Importers};
+use crate::importers::{decode, ImportCtx, Importers, OrdinalKind};
 use crate::model::{Level, Record};
 use crate::plugin::PluginRegistry;
 use crate::ports::Bounded;
@@ -988,7 +988,8 @@ impl Workspace {
 
     /// Re-sorts, re-numbers and re-derives everything after the record set changed.
     fn rebuild(&mut self) {
-        self.records.par_sort_by_key(|r| (r.ts.unwrap_or(i64::MAX), r.source, r.line));
+        self.records
+            .par_sort_by_key(|r| (r.ts.unwrap_or(i64::MAX), r.source, r.number_in_source()));
         self.records.par_iter_mut().enumerate().for_each(|(i, r)| r.id = i as u32);
         self.compute_fields();
         (self.default_group_by, self.key_scopes) = self.pick_group_by();
@@ -1379,12 +1380,13 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
     let mut file_kind = FileKind::Text;
     let mut text = None;
     let identity;
-    let (id, mut imported) = match importers.select_binary(&ctx, &bytes[..bytes.len().min(64 * 1024)]) {
+    let (id, numbers, mut imported) = match importers.select_binary(&ctx, &bytes[..bytes.len().min(64 * 1024)]) {
         Some(importer) => {
             file_kind = FileKind::Binary;
             identity = importer.identity_fields();
             (
                 importer.id().to_string(),
+                importer.ordinal(),
                 importer.import(&ctx, bytes).map_err(|e| NotRead::from(&e))?,
             )
         }
@@ -1396,8 +1398,8 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
                 .ok_or_else(|| unread("no importer recognises this format".into()))?;
             identity = importer.identity_fields();
             let imported = importer.import(&ctx, &content).map_err(|e| NotRead::from(&e))?;
-            // Probe: an importer that cannot append is tailed by re-reading the file.
-            if plain && importer.import_tail(&ctx, &head, "").is_some_and(|r| r.is_ok()) {
+            // Probe: an importer that cannot append is tailed by re-reading the file, and so is one that counts its events.
+            if plain && importer.ordinal() == OrdinalKind::Line && importer.import_tail(&ctx, &head, "").is_some_and(|r| r.is_ok()) {
                 append = Some(tail::AppendInfo {
                     importer: importer.id().to_string(),
                     multiline: importer.multiline(),
@@ -1405,9 +1407,10 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
                 });
             }
             text = Some(content);
-            (importer.id().to_string(), imported)
+            (importer.id().to_string(), importer.ordinal(), imported)
         }
     };
+    crate::ordinal::number(&id, numbers, &mut imported.records).map_err(|e| NotRead::from(&e))?;
     if let Some(progress) = file.progress {
         progress.is_read(path);
     }

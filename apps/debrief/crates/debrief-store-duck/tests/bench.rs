@@ -257,7 +257,7 @@ fn interactive_operations_at_scale() {
         ("errors total", "SELECT count(*) FROM events WHERE level >= 4"),
         (
             "errors page ids (two-phase, first phase)",
-            "SELECT id FROM events WHERE level >= 4 ORDER BY coalesce(ts, 9223372036854775807), source, line, id LIMIT 500",
+            "SELECT id FROM events WHERE level >= 4 ORDER BY coalesce(ts, 9223372036854775807), source, ordinal, id LIMIT 500",
         ),
     ] {
         time(name, &mut || store.bench_sql(sql).unwrap());

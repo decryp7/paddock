@@ -52,10 +52,14 @@ impl Workspace {
         let mut replaced = Vec::new();
         let mut removed = Vec::new();
         if !positions.is_empty() {
-            let by_key: HashMap<(i64, u32, u32), usize> = insert.iter().enumerate().map(|(i, r)| (sort_key(r), i)).collect();
+            // The first of each key that isn't taken yet: records with one key keep their order.
+            let mut by_key: HashMap<(i64, u32, u64), usize> = insert.iter().enumerate().rev().map(|(i, r)| (sort_key(r), i)).collect();
             for p in positions {
-                match by_key.get(&sort_key(&self.records[p])) {
-                    Some(&k) if !taken[k] => {
+                let key = sort_key(&self.records[p]);
+                match by_key.get_mut(&key) {
+                    Some(next) if insert.get(*next).is_some_and(|r| sort_key(r) == key) => {
+                        let k = *next;
+                        *next += 1;
                         taken[k] = true;
                         if !same_record(&self.records[p], &insert[k]) {
                             let mut new = std::mem::replace(&mut insert[k], Record::new(0));

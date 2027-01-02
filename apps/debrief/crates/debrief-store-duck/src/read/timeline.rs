@@ -218,7 +218,7 @@ impl Inner {
                     let first = PageKey {
                         ts: Some(ts),
                         source: row.row.source(),
-                        ordinal: u64::from(row.row.line()),
+                        ordinal: row.row.ordinal(),
                         id: row.row.id(),
                     };
                     drawing.mark(lane, kind, 1, first, row.row.message());
@@ -289,10 +289,10 @@ impl Inner {
         let Events { key, lanes, matches } = of;
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT k, mask, n, struct_extract(f, 'ts'), struct_extract(f, 'source'), struct_extract(f, 'line'), struct_extract(f, 'id'), msg FROM (
+                "SELECT k, mask, n, struct_extract(f, 'ts'), struct_extract(f, 'source'), struct_extract(f, 'ordinal'), struct_extract(f, 'id'), msg FROM (
                    SELECT k, mask, b, count(*) AS n, min(o) AS f, arg_min(message, o) AS msg FROM (
                      SELECT {key} AS k, {} AS b, e.message AS message,
-                            struct_pack(ts := e.ts, source := e.source, line := e.line, id := e.id) AS o,
+                            struct_pack(ts := e.ts, source := e.source, ordinal := e.ordinal, id := e.id) AS o,
                             CASE WHEN ({matches}) THEN e.markers & {visible}::UBIGINT ELSE e.markers & {lifecycle}::UBIGINT END AS mask
                      FROM {FROM} WHERE {lanes} AND {} AND (e.markers & {any}::UBIGINT) <> 0)
                    WHERE mask <> 0 GROUP BY k, mask, b)",
@@ -307,7 +307,7 @@ impl Inner {
             let first = PageKey {
                 ts: Some(r.get(3).map_err(engine)?),
                 source: SourceId(r.get(4).map_err(engine)?),
-                ordinal: u64::from(r.get::<_, u32>(5).map_err(engine)?),
+                ordinal: r.get(5).map_err(engine)?,
                 id: event_id(r.get(6))?,
             };
             let message: String = r.get(7).map_err(engine)?;

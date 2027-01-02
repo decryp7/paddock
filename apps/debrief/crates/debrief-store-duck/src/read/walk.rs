@@ -41,10 +41,10 @@ fn later_sql(sought: Earlier) -> String {
 
 /// The events that stand before (`<`) or after (`>`) this key.
 fn key_sql(key: &PageKey, side: &str) -> String {
-    let (ts, source, line, id) = (key.ts.unwrap_or(i64::MAX), key.source.0, key.ordinal, key.id.get());
+    let (ts, source, ordinal, id) = (key.ts.unwrap_or(i64::MAX), key.source.0, key.ordinal, key.id.get());
     format!(
-        "({TIME_KEY} {side} {ts} OR ({TIME_KEY} = {ts} AND (e.source {side} {source} OR (e.source = {source} AND (e.line {side} {line} \
-         OR (e.line = {line} AND e.id {side} {id}))))))"
+        "({TIME_KEY} {side} {ts} OR ({TIME_KEY} = {ts} AND (e.source {side} {source} OR (e.source = {source} AND (e.ordinal {side} {ordinal} \
+         OR (e.ordinal = {ordinal} AND e.id {side} {id}))))))"
     )
 }
 
@@ -83,17 +83,40 @@ impl Way {
     }
 }
 
-/// Events without a time, of one source: from this line up to that one, which isn't part of it.
-#[derive(Debug, Clone, Copy)]
-struct Lines {
+/// Events without a time, of one source: those with the numbers `from` to `to`, both included, and about how many they are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Untimed {
     source: u32,
     from: u64,
     to: u64,
+    events: u64,
+}
+
+impl Untimed {
+    /// As pieces of about `most` events, if their numbers lie evenly. Numbers may lie far apart (the record numbers of an event
+    /// log), so how many pieces there are goes by the events and not by the numbers.
+    fn pieces(self, most: u64) -> impl Iterator<Item = Untimed> {
+        let pieces = self.events.div_ceil(most).max(1);
+        let wide = ((self.to - self.from) / pieces).saturating_add(1);
+        let whole = self;
+        (0..pieces).map_while(move |n| {
+            let from = whole.from.checked_add(wide.checked_mul(n)?).filter(|from| *from <= whole.to)?;
+            Some(Untimed {
+                from,
+                to: match n + 1 == pieces {
+                    true => whole.to,
+                    false => from.saturating_add(wide - 1).min(whole.to),
+                },
+                events: whole.events.div_ceil(pieces),
+                ..whole
+            })
+        })
+    }
 }
 
 enum Next {
     Time { from: i64, to: i64, events: u64 },
-    Lines(Lines),
+    Untimed(Untimed),
 }
 
 /// The pieces that a walk still has before it.
@@ -101,7 +124,7 @@ struct Ahead<'a> {
     places: Places<'a>,
     later: bool,
     timed: VecDeque<Piece>,
-    untimed: VecDeque<Lines>,
+    untimed: VecDeque<Untimed>,
 }
 
 impl<'a> Ahead<'a> {
@@ -125,8 +148,8 @@ impl<'a> Ahead<'a> {
             _ => places.pieces(0, from, to)?.into(),
         };
         let without_time = way.time.is_all() && (way.later || matches!(begins, None | Some(None)));
-        let mut untimed: VecDeque<Lines> = match without_time {
-            true => lines(asked.conn, way)?,
+        let mut untimed: VecDeque<Untimed> = match without_time {
+            true => untimed(asked.conn, way)?,
             false => VecDeque::new(),
         };
         if !way.later {
@@ -149,8 +172,8 @@ impl<'a> Ahead<'a> {
     fn next(&mut self, about: u64) -> StoreResult<Option<Next>> {
         // Events without a time come last.
         if !self.later || self.timed.is_empty() {
-            if let Some(lines) = self.untimed.pop_front() {
-                return Ok(Some(Next::Lines(lines)));
+            if let Some(piece) = self.untimed.pop_front() {
+                return Ok(Some(Next::Untimed(piece)));
             }
         }
         while let Some(first) = self.timed.pop_front() {
@@ -175,36 +198,35 @@ impl<'a> Ahead<'a> {
 }
 
 /// The events without a time that `way` comes to, in pieces.
-fn lines(conn: &Connection, way: &Way) -> StoreResult<VecDeque<Lines>> {
+fn untimed(conn: &Connection, way: &Way) -> StoreResult<VecDeque<Untimed>> {
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT e.source, min(e.line), max(e.line) FROM {FROM} WHERE e.ts IS NULL GROUP BY e.source ORDER BY e.source"
+            "SELECT e.source, min(e.ordinal), max(e.ordinal), count(*) FROM {FROM} WHERE e.ts IS NULL GROUP BY e.source ORDER BY e.source"
         ))
         .map_err(engine)?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?, r.get::<_, u32>(2)?)))
+    let sources = stmt
+        .query_map([], |r| {
+            Ok(Untimed {
+                source: r.get(0)?,
+                from: r.get(1)?,
+                to: r.get(2)?,
+                events: r.get(3)?,
+            })
+        })
         .map_err(engine)?;
     let key = match way.from {
         Some(Earlier::ThanKey(key)) if key.ts.is_none() => Some(key),
         _ => None,
     };
-    let wanted = |lines: &Lines| {
+    let wanted = |piece: &Untimed| {
         key.is_none_or(|key| match way.later {
-            true => (lines.source, lines.to) > (key.source.0, key.ordinal),
-            false => (lines.source, lines.from) <= (key.source.0, key.ordinal),
+            true => (piece.source, piece.to) >= (key.source.0, key.ordinal),
+            false => (piece.source, piece.from) <= (key.source.0, key.ordinal),
         })
     };
     let mut all = VecDeque::new();
-    for row in rows {
-        let (source, first, last) = row.map_err(engine)?;
-        let end = u64::from(last) + 1;
-        let begins = (u64::from(first)..end).step_by(FIRST_PIECE as usize);
-        let piece = |from| Lines {
-            source,
-            from,
-            to: end.min(from + FIRST_PIECE),
-        };
-        all.extend(begins.map(piece).filter(wanted));
+    for source in sources {
+        all.extend(source.map_err(engine)?.pieces(FIRST_PIECE).filter(wanted));
     }
     Ok(all)
 }
@@ -213,8 +235,8 @@ impl Next {
     fn condition(&self) -> String {
         match self {
             Next::Time { from, to, .. } => in_seconds(*from, *to),
-            Next::Lines(Lines { source, from, to }) => {
-                format!("e.ts IS NULL AND e.source = {source} AND e.line >= {from} AND e.line < {to}")
+            Next::Untimed(Untimed { source, from, to, .. }) => {
+                format!("e.ts IS NULL AND e.source = {source} AND e.ordinal >= {from} AND e.ordinal <= {to}")
             }
         }
     }
@@ -222,7 +244,7 @@ impl Next {
     fn events(&self) -> u64 {
         match self {
             Next::Time { events, .. } => *events,
-            Next::Lines(lines) => lines.to - lines.from,
+            Next::Untimed(piece) => piece.events,
         }
     }
 
@@ -231,8 +253,8 @@ impl Next {
         let (ts, source, ordinal) = match (self, later) {
             (Next::Time { to, .. }, true) => (Some(to.saturating_mul(1_000).saturating_sub(1)), u32::MAX, u64::MAX),
             (Next::Time { from, .. }, false) => (Some(from.saturating_mul(1_000)), 0, 0),
-            (Next::Lines(lines), true) => (None, lines.source, lines.to - 1),
-            (Next::Lines(lines), false) => (None, lines.source, lines.from),
+            (Next::Untimed(piece), true) => (None, piece.source, piece.to),
+            (Next::Untimed(piece), false) => (None, piece.source, piece.from),
         };
         PageKey {
             ts,
@@ -261,14 +283,14 @@ impl Inner {
             order_by(descending)
         );
         if asked.filter.exact {
-            let sql = format!("SELECT e.ts, e.source, e.line, e.id {place} LIMIT {most} OFFSET {skip}");
+            let sql = format!("SELECT e.ts, e.source, e.ordinal, e.id {place} LIMIT {most} OFFSET {skip}");
             let mut stmt = asked.conn.prepare(&sql).map_err(engine)?;
             let mut rows = stmt.query([]).map_err(engine)?;
             while let Some(r) = rows.next().map_err(engine)? {
                 keys.push(PageKey {
                     ts: r.get(0).map_err(engine)?,
                     source: SourceId(r.get(1).map_err(engine)?),
-                    ordinal: u64::from(r.get::<_, u32>(2).map_err(engine)?),
+                    ordinal: r.get(2).map_err(engine)?,
                     id: event_id(r.get(3))?,
                 });
             }
@@ -284,7 +306,7 @@ impl Inner {
                     keys.push(PageKey {
                         ts: row.row.ts(),
                         source: row.row.source(),
-                        ordinal: u64::from(row.row.line()),
+                        ordinal: row.row.ordinal(),
                         id: row.id(),
                     });
                 }
@@ -333,5 +355,34 @@ impl Inner {
             }
         }
         Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pieces(from: u64, to: u64, events: u64) -> Vec<(u64, u64)> {
+        let whole = Untimed {
+            source: 1,
+            from,
+            to,
+            events,
+        };
+        whole.pieces(10).map(|p| (p.from, p.to)).collect()
+    }
+
+    #[test]
+    fn the_pieces_of_events_without_a_time_go_by_the_events_and_hold_every_number() {
+        assert_eq!(pieces(1, 25, 25), [(1, 9), (10, 18), (19, 25)]);
+        // Record numbers lie far apart: no piece for each few numbers.
+        assert_eq!(pieces(0, u64::MAX, 2), [(0, u64::MAX)]);
+        assert_eq!(pieces(5, 5, 30), [(5, 5)], "one number, often");
+        for (from, to, events) in [(0, u64::MAX, 95), (u64::MAX - 3, u64::MAX, 40), (7, 1_000, 31), (1, 2, 1)] {
+            let all = pieces(from, to, events);
+            assert!(all.len() as u64 <= events.div_ceil(10), "{all:?}");
+            assert_eq!((all[0].0, all.last().unwrap().1), (from, to), "{all:?}");
+            assert!(all.windows(2).all(|p| p[0].1 + 1 == p[1].0), "no gap: {all:?}");
+        }
     }
 }

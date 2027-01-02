@@ -122,8 +122,8 @@ impl FieldIndex {
 }
 
 /// The order records are kept in (and ids follow).
-pub fn sort_key(r: &Record) -> (i64, u32, u32) {
-    (r.ts.unwrap_or(i64::MAX), r.source, r.line)
+pub fn sort_key(r: &Record) -> (i64, u32, u64) {
+    (r.ts.unwrap_or(i64::MAX), r.source, r.number_in_source())
 }
 
 /// Whether two versions of a record show the same thing.

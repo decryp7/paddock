@@ -16,6 +16,9 @@ impl TextImporter for SyslogImporter {
     fn id(&self) -> &'static str {
         "syslog"
     }
+    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
+        debrief_plugin_api::importer::OrdinalKind::Line
+    }
 
     /// Syslog header fields: host, application (tag) and process id.
     fn identity_fields(&self) -> Vec<String> {

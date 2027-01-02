@@ -462,6 +462,9 @@ impl BinaryImporter for Blob {
     fn id(&self) -> &'static str {
         "blob"
     }
+    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
+        debrief_core::importers::OrdinalKind::Position
+    }
     fn sniff(&self, _: &ImportCtx, head: &[u8]) -> u8 {
         if head.starts_with(b"BLB1") {
             100
@@ -526,6 +529,9 @@ struct Crashy;
 impl Importer for Crashy {
     fn id(&self) -> &'static str {
         "crashy"
+    }
+    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
+        debrief_core::importers::OrdinalKind::Line
     }
     fn sniff(&self, _: &ImportCtx, head: &str) -> u8 {
         if head.starts_with("CRASHY") {
