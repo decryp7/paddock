@@ -28,8 +28,9 @@ use std::sync::mpsc;
 use std::sync::OnceLock;
 
 const CASES: u32 = 256;
-/// Cases of the properties that share one workspace per thread (cheap: about 2 ms a case).
-const WORKSPACE_CASES: u32 = 2048;
+/// Cases of the properties that share one workspace per thread. Each case writes and removes a folder with one file. 2048 of them took 44 s
+/// on Linux, 218 s on Windows and over 900 s on a Windows machine that did something else too; what they check is the same on every system.
+const WORKSPACE_CASES: u32 = if cfg!(windows) { CASES } else { 2048 };
 
 /// Runs `f` on a helper thread and fails if it panics or takes longer than [`HANG_GUARD`].
 fn guard<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -818,7 +819,7 @@ proptest! {
     fn exception_group_never_panics(texts in prop::collection::vec(prop_oneof![any::<String>(), (any::<prop::sample::Index>(), ops()).prop_map(|(i, o)| mutate_str(EXC_SEEDS[i.index(EXC_SEEDS.len())], &o))], 0..6)) {
         guard(move || {
             let recs: Vec<Record> = texts.iter().map(|_| Record::new(1)).collect();
-            let _ = exceptions::group(recs.iter().zip(texts.iter().map(|key| debrief_core::query::Instance { key: key.clone(), ..Default::default() })), &[]);
+            let _ = exceptions::group(recs.iter().zip(texts.iter().map(String::as_str)));
         });
     }
 

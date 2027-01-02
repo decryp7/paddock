@@ -20,6 +20,8 @@ use std::collections::HashSet;
 
 /// Scores closer than this between different groups of the same way are a tie.
 pub const TIE_GAP: f64 = 0.04;
+/// Most matches returned.
+pub const MAX_MATCHES: usize = 12;
 /// Longest text resolved (characters).
 pub const MAX_TEXT_CHARS: usize = 256;
 /// Most options in a clarifying question.
@@ -153,9 +155,9 @@ pub struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
-    /// All groups the words refer to, best first. `cooc` are the events'
+    /// The groups the words refer to, best first, at most `limit` (and [`MAX_MATCHES`]). `cooc` are the events'
     /// names around the user's anchors, when they were sampled.
-    pub fn resolve(&self, text: &str, cooc: Option<&Cooccurrence>) -> Resolution {
+    pub fn resolve(&self, text: &str, limit: usize, cooc: Option<&Cooccurrence>) -> Resolution {
         let text: String = text.trim().chars().take(MAX_TEXT_CHARS).collect();
         let q = squash(&text);
         if q.is_empty() {
@@ -212,6 +214,7 @@ impl Resolver<'_> {
         if found.iter().any(|m| m.how != How::Typo) {
             found.retain(|m| m.how != How::Typo);
         }
+        found.truncate(limit.clamp(1, MAX_MATCHES));
         let clarify = clarification(&found, &text);
         Resolution { matches: found, clarify }
     }
@@ -439,7 +442,7 @@ mod tests {
             ctx,
             settings: s,
         }
-        .resolve(text, None)
+        .resolve(text, 5, None)
     }
 
     fn quick(b: &NameBook, text: &str) -> Resolution {
@@ -549,7 +552,7 @@ mod tests {
             ctx: &ctx,
             settings: NameSettings::default(),
         }
-        .resolve("builder", Some(&co));
+        .resolve("builder", 5, Some(&co));
         assert_eq!(r.matches[0].id, "executable|report builder");
         assert!(r.matches[0].why.contains("same events as trayagent.exe"));
         assert!(r.clarify.is_none());
@@ -644,7 +647,7 @@ mod tests {
                 ctx: &SearchContext::default(),
                 settings: NameSettings::default(),
             }
-            .resolve("trayagnt", None)
+            .resolve("trayagnt", 5, None)
         };
         assert_eq!(ask(&vocab).matches[0].how, How::Abbreviation);
         vocab.add("trayagnt", 5);

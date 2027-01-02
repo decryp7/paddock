@@ -25,6 +25,61 @@ pub fn only_looks<T>(look: impl FnOnce() -> T) -> T {
     look()
 }
 
+/// Ends the test when this is done inside a wait.
+#[track_caller]
+pub(super) fn refuses_in_a_look(what: &str) {
+    let why = "inside a wait it can come twice: act once before it, and wait for what comes of it";
+    assert!(!ONLY_LOOKS.get(), "{what}: {why}");
+}
+
+/// Where the one part of GPUI Kit's with this id or label is, and whether it says that it is off. An id of one and the label of another are two
+/// as well: on Windows the title bar has a button with the id "close". Two are a fault in the test: it would use the first and prove nothing
+/// about the other.
+fn named(w: &Window, window: &str, name: &str) -> Option<(Bounds<Pixels>, bool)> {
+    let path = |e: &ElementSnapshot| e.path().iter().map(ToString::to_string).collect::<Vec<_>>();
+    let is = |e: &ElementSnapshot| e.label() == Some(name) || e.path().last().is_some_and(|id| id.to_string() == name);
+    let all = w.elements().into_iter().filter(|e| e.visible() && is(e));
+    let found: Vec<_> = all.map(|e| (path(&e), (e.bounds(), e.disabled() == Some(true)))).collect();
+    // A part and what it is made of can have one label; the part counts.
+    let whole = |p: &[String]| !found.iter().any(|(other, _)| other.len() < p.len() && p.starts_with(other));
+    let mut parts = found.iter().filter(|(p, _)| whole(p));
+    let first = parts.next()?;
+    let rest: Vec<_> = parts.map(|(p, _)| p.join("/")).collect();
+    assert!(
+        rest.is_empty(),
+        "the {window} has {name:?} more than once; use the id of one:\n  {}\n  {}",
+        first.0.join("/"),
+        rest.join("\n  ")
+    );
+    Some(first.1)
+}
+
+/// Where the element with this name is in a window that was drawn, and whether it says that it is off: one of GPUI Kit's parts, or an element
+/// of our own.
+pub(super) fn find_in(cx: &mut VisualTestContext, window: &str, name: &str) -> Option<(Bounds<Pixels>, bool)> {
+    let kit = cx.update(|w, _| named(w, window, name));
+    // GPUI wants a name that lives as long as the program; a test has a few dozen.
+    kit.or_else(|| {
+        [false, true]
+            .into_iter()
+            .find_map(|off| Some((cx.debug_bounds(crate::menu::said(name, off).leak())?, off)))
+    })
+}
+
+/// Ends the test and says what the window shows instead.
+pub(super) fn missing(w: &Window, window: &str, name: &str) -> ! {
+    let said = |e: ElementSnapshot| {
+        let id = e.path().last().map(ToString::to_string).unwrap_or_default();
+        format!("{id} {:?}", e.label().unwrap_or(""))
+    };
+    let mut known: Vec<_> = w.elements().into_iter().filter(|e| e.visible()).map(said).collect();
+    known.dedup();
+    panic!(
+        "the {window} has no {name:?}. It shows, of GPUI Kit's parts:\n  {}",
+        known.join("\n  ")
+    )
+}
+
 /// One window of the program, as a person uses it: `main.click("save")`, `main.shows("saved")`.
 ///
 /// An element is found by its name: the id of one of GPUI Kit's parts, its label, or the `debug_selector` of an element of our own. Each
@@ -57,6 +112,14 @@ impl Page {
         self.visual()
     }
 
+    /// As [`Page::hand`], once nothing is on its way to the windows.
+    #[track_caller]
+    fn hand_at_rest(&self) -> VisualTestContext {
+        let hand = self.hand();
+        super::news::rests(&self.cx);
+        hand
+    }
+
     /// As [`Page::hand`], on the window as it is now.
     fn hand_when_drawn(&self) -> VisualTestContext {
         self.hand();
@@ -87,50 +150,46 @@ impl Page {
         self.drawn().update(focused)
     }
 
-    /// Where the element is, or `None` when the window doesn't show it.
+    /// Where the element is, or `None` when the window doesn't show it. Outside a wait everything is let in first, because a place that is
+    /// measured while an answer is on its way is another one a moment later.
+    #[track_caller]
     pub fn bounds(&self, name: &str) -> Option<Bounds<Pixels>> {
+        self.rests_first();
         self.find(name).map(|(at, _)| at)
+    }
+
+    /// Where the element is that a person sees whole. Whoever measures a size asks here: what has no room often keeps its size, and stands
+    /// beyond the window's edge. Of one that is scrolled out of sight, [`Page::bounds`] says the place.
+    #[track_caller]
+    pub fn whole(&self, name: &str) -> Bounds<Pixels> {
+        let at = self.bounds(name).unwrap_or_else(|| self.missing(name));
+        let window = self.drawn().update(|w, _| w.viewport_size());
+        let is_inside =
+            at.left() >= px(-1.0) && at.top() >= px(-1.0) && at.right() <= window.width + px(1.0) && at.bottom() <= window.height + px(1.0);
+        assert!(
+            is_inside,
+            "{name:?} in the {} stands beyond the window's edge: {at:?} in {window:?}",
+            self.name
+        );
+        at
+    }
+
+    /// Outside of a wait nothing is on its way at a look for something that an answer can change.
+    #[track_caller]
+    fn rests_first(&self) {
+        if !ONLY_LOOKS.get() {
+            super::news::rests(&self.cx);
+        }
     }
 
     /// Where the element is, and whether it says that it is off.
     fn find(&self, name: &str) -> Option<(Bounds<Pixels>, bool)> {
-        let mut cx = self.drawn();
-        let kit = cx.update(|w, _| {
-            let all: Vec<_> = w.elements().into_iter().filter(|e| e.visible()).collect();
-            // An id of one and the label of another are two as well: on Windows the title bar has a button with the id "close".
-            let named = |e: &ElementSnapshot| e.label() == Some(name) || e.path().last().is_some_and(|id| id.to_string() == name);
-            self.only_one(name, &all, named)
-        });
-        // GPUI wants a name that lives as long as the program; a test has a few dozen.
-        kit.or_else(|| Some((cx.debug_bounds(String::from(name).leak())?, false)))
-    }
-
-    /// The place of the one element that `is` finds. Two are a fault in the test: it would use the first and prove nothing about the other.
-    fn only_one(&self, name: &str, all: &[ElementSnapshot], is: impl Fn(&ElementSnapshot) -> bool) -> Option<(Bounds<Pixels>, bool)> {
-        let path = |e: &ElementSnapshot| e.path().iter().map(ToString::to_string).collect::<Vec<_>>();
-        let found: Vec<_> = all
-            .iter()
-            .filter(|e| is(e))
-            .map(|e| (path(e), (e.bounds(), e.disabled() == Some(true))))
-            .collect();
-        // A part and what it is made of can have one label; the part counts.
-        let whole = |p: &[String]| !found.iter().any(|(other, _)| other.len() < p.len() && p.starts_with(other));
-        let mut parts = found.iter().filter(|(p, _)| whole(p));
-        let first = parts.next()?;
-        let rest: Vec<_> = parts.map(|(p, _)| p.join("/")).collect();
-        assert!(
-            rest.is_empty(),
-            "the {} has {name:?} more than once; use the id of one:\n  {}\n  {}",
-            self.name,
-            first.0.join("/"),
-            rest.join("\n  ")
-        );
-        Some(first.1)
+        find_in(&mut self.drawn(), &self.name, name)
     }
 
     /// Whether the window shows the element.
     pub fn shows(&self, name: &str) -> bool {
-        self.bounds(name).is_some()
+        self.find(name).is_some()
     }
 
     /// What a person can't see whole or can't tell apart: a part of GPUI Kit's that leaves the window at a side or is cut off there, a field
@@ -193,28 +252,11 @@ impl Page {
     }
 
     fn at(&self, name: &str) -> Point<Pixels> {
-        self.bounds(name).unwrap_or_else(|| self.missing(name)).center()
+        self.find(name).unwrap_or_else(|| self.missing(name)).0.center()
     }
 
     fn missing(&self, name: &str) -> ! {
-        let mut known = self.drawn().update(|w, _| {
-            let shown = w.elements().into_iter().filter(|e| e.visible());
-            shown
-                .map(|e| {
-                    format!(
-                        "{} {:?}",
-                        e.path().last().map(ToString::to_string).unwrap_or_default(),
-                        e.label().unwrap_or("")
-                    )
-                })
-                .collect::<Vec<_>>()
-        });
-        known.dedup();
-        panic!(
-            "the {} has no {name:?}. It shows, of GPUI Kit's parts:\n  {}",
-            self.name,
-            known.join("\n  ")
-        )
+        self.drawn().update(|w, _| missing(w, &self.name, name))
     }
 
     /// The middle of an element, once it is on. A button is off while the change before it is on its way, and the answer to that comes from
@@ -222,41 +264,51 @@ impl Page {
     fn at_when_on(&self, name: &str) -> Point<Pixels> {
         let look = || {
             let (at, is_off) = self.find(name).unwrap_or_else(|| self.missing(name));
-            if is_off { Err("it is there and off") } else { Ok(at.center()) }
+            if is_off {
+                // What turns it on may stand at the gate.
+                super::news::lets_all_in(&self.cx);
+                Err("it is there and off")
+            } else {
+                Ok(at.center())
+            }
         };
         look().unwrap_or_else(|_| wait_for_seen(&format!("{name:?} in the {} to be on, for a click", self.name), look))
     }
 
-    /// Whether the window shows the element and it isn't off. An entry of a menu and a row of the command palette don't say that they are off:
-    /// here they are on.
+    /// Whether the window shows the element and it isn't off. Outside of a wait everything is let in first. So a button that is off only until
+    /// an answer comes is on again here, at every run, unless the test holds the answer back; see [`super::news::meanwhile`].
+    #[track_caller]
     pub fn is_on(&self, name: &str) -> bool {
+        self.rests_first();
         self.find(name).is_some_and(|(_, is_off)| !is_off)
     }
 
-    /// Clicks an element that is off, for a test that nothing happens then.
+    /// Clicks an element that is off, for a test that nothing happens then. One that is off only until an answer comes, see [`Page::is_on`].
+    #[track_caller]
     pub fn click_off(&self, name: &str) -> &Self {
+        self.rests_first();
         let (at, is_off) = self.find(name).unwrap_or_else(|| self.missing(name));
         assert!(is_off, "{name:?} in the {} is not off", self.name);
-        self.click_at(at.center())
+        self.hand().simulate_click(at.center(), Modifiers::default());
+        self
     }
 
     /// Clicks the middle of an element. One that is off is waited for; [`Page::click_off`] is for a test that means it.
-    /// An entry of a menu or a row of the command palette is clicked at once, because it doesn't say that it is off.
     pub fn click(&self, name: &str) -> &Self {
         self.click_with(name, Modifiers::default())
     }
 
     /// Clicks with keys held down.
     pub fn click_with(&self, name: &str, modifiers: Modifiers) -> &Self {
-        let mut hand = self.hand();
+        let mut hand = self.hand_at_rest();
         hand.simulate_click(self.at_when_on(name), modifiers);
         self
     }
 
     /// Clicks the middle of an element with the right button.
     pub fn click_other(&self, name: &str) -> &Self {
+        let mut cx = self.hand_at_rest();
         let (at, button) = (self.at(name), MouseButton::Right);
-        let mut cx = self.hand();
         cx.simulate_mouse_down(at, button, Modifiers::default());
         cx.simulate_mouse_up(at, button, Modifiers::default());
         self
@@ -264,12 +316,13 @@ impl Page {
 
     /// Clicks a place in the window.
     pub fn click_at(&self, at: Point<Pixels>) -> &Self {
-        self.hand().simulate_click(at, Modifiers::default());
+        self.hand_at_rest().simulate_click(at, Modifiers::default());
         self
     }
 
     /// Clicks a place once more, so soon that the system counts it as the second click of a double click.
     pub fn click_again_at(&self, at: Point<Pixels>) -> &Self {
+        // Directly after the first click: nothing is let in between the two.
         let (mut cx, button, modifiers) = (self.hand_when_drawn(), MouseButton::Left, Modifiers::default());
         cx.simulate_event(MouseDownEvent {
             button,
@@ -293,6 +346,7 @@ impl Page {
         let secondary = if cfg!(target_os = "macos") { "cmd-" } else { "ctrl-" };
         // GPUI wants keys that live as long as the program, as with the names in `bounds`.
         for key in keys.replace("secondary-", secondary).leak().split_whitespace() {
+            drop(self.hand_at_rest());
             self.hand_when_drawn().simulate_keystrokes(key);
             // A key may close its window, and then nobody hears it go up.
             if self.cx.windows().contains(&self.window) {
@@ -305,6 +359,7 @@ impl Page {
 
     /// Types a text into whatever has the focus.
     pub fn type_text(&self, text: &str) -> &Self {
+        drop(self.hand_at_rest());
         self.hand_when_drawn().simulate_input(text);
         self
     }
@@ -316,7 +371,7 @@ impl Page {
 
     /// The first part of a drag: the button stays down until [`Page::release`].
     pub fn hold(&self, name: &str, dx: f32, dy: f32) -> &Self {
-        let mut cx = self.hand();
+        let mut cx = self.hand_at_rest();
         let from = self.at_when_on(name);
         cx.simulate_mouse_move(from, None, Modifiers::default());
         cx.update(|w, cx| w.render_frame(cx));
@@ -341,8 +396,8 @@ impl Page {
 
     /// Moves the pointer to (`dx`, `dy`) from the middle of an element.
     pub fn point_at(&self, name: &str, dx: f32, dy: f32) -> &Self {
+        let mut cx = self.hand_at_rest();
         let to = self.at(name) + point(px(dx), px(dy));
-        let mut cx = self.hand();
         cx.simulate_mouse_move(to, None, Modifiers::default());
         cx.update(|w, cx| w.render_frame(cx));
         self
@@ -355,6 +410,7 @@ impl Page {
 
     /// Turns the wheel where the pointer is.
     pub fn scroll_here(&self, dx: f32, dy: f32, modifiers: Modifiers) -> &Self {
+        drop(self.hand_at_rest());
         let mut cx = self.hand_when_drawn();
         let position = cx.update(|w, _| w.mouse_position());
         cx.simulate_event(ScrollEvent {
@@ -381,7 +437,7 @@ impl Page {
 
     /// The person's click on the window's close button. Says whether the window closed.
     pub fn click_close(&self) -> bool {
-        let closes = self.hand().simulate_close();
+        let closes = self.hand_at_rest().simulate_close();
         if closes {
             // The system closes the window then; a window in memory has no system.
             self.vanish();

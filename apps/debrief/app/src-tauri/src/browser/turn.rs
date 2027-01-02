@@ -66,9 +66,10 @@ impl TurnBrowser {
         }
         let window = super::of_window(app, owner)?;
         let (h2, o2, c2) = (hub.clone(), owner.to_string(), chat.to_string());
-        let driver = ChromiumPage::of_chat(window.clone(), control.clone(), move || driving && h2.is_driving(&o2, &c2));
+        let reader = ChromiumPage::of_chat(window.clone(), control.clone(), || false);
+        let driver = ChromiumPage::of_chat(window, control.clone(), move || driving && h2.is_driving(&o2, &c2));
         Some(TurnBrowser {
-            reader: Box::new(ChromiumPage::reader(window)),
+            reader: Box::new(reader),
             driver: Box::new(driver),
             control,
             approver: ChatApprover {

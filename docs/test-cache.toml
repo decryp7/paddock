@@ -23,10 +23,16 @@ profile = "ci"
 # time and is never stored either (a never-cached, blind or dirty target is not looked up, so its record would be replaced unread, and nothing
 # reads it: user, 2026-11-28) until those tests get their own tree-keyed target; then remove this entry
 # (a weakening: it needs the user's approval in that change).
+# The job `conformance` relies on it too: it leaves the tool's contract tests out when the jobs `paddock-dev` run the whole suite
+# (`plan_whole_tree::runs_whole`), which is true only while the cache leaves none of them out.
 no_test_cache = ["crate:tools/paddock-dev"]
 
 # The switch (ER-41): reuse is report-only (shadow) until the first two green landing runs with zero soundness findings are recorded (the cache stays off meanwhile: decision 901 of 2026-12-22; the count is of landing runs, decision 932 of 2026-12-23)
 # here by run id. In shadow mode every target still runs, and a target whose key matched a record and then failed is a soundness
 # finding that blocks the switch.
+#
+# No run id may be added here before 31 January 2027, and none before the key is repaired: a changed crate can be missing from it
+# (roadmap 2075), so two numbers would switch on a reuse that can hide a red test. The user decided on 1 January 2027 that the reuse rests until
+# 31 January (roadmap 2042). Run 9180 stood here; it went with the job that compared the cache with the plan.
 [switch]
-green_runs = [9180]
+green_runs = []

@@ -188,7 +188,7 @@ fn turned_off_in_the_settings_nothing_can_begin(cx: &mut TestAppContext) {
     main.click("power");
     stage.until("the reason", || main.shows("off-in-settings") && main.shows("open-settings"));
     main.click_off("begin-length");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(holds(&stage).is_none() && !main.shows("problem"));
 }
 
@@ -337,7 +337,7 @@ fn half_a_rule_is_never_sent(cx: &mut TestAppContext) {
     replaces(&main, "idle-warn", "5");
     assert!(main.shows("idle-warn-wrong"));
     main.click_off("save-rule");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert_eq!(settings(&stage).power.idle, before);
     main.click("discard-rule");
     assert!(!main.shows("idle-warn-wrong"));
@@ -377,7 +377,7 @@ fn a_countdown_has_its_buttons_and_the_agent_hears_them(cx: &mut TestAppContext)
     });
     stage.until("it counts", || main.shows("cancel-idle") && main.shows("snooze"));
     main.click("cancel-idle").click("snooze");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!main.shows("problem"));
 }
 
@@ -414,7 +414,7 @@ fn a_timed_action_is_added_with_its_button_and_removed(cx: &mut TestAppContext) 
     stage.until("the rules are known", || main.shows("add-timed"));
     let entries = || settings(&stage).power.timed.entries;
     main.click_off("add-timed");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(entries().is_empty(), "without a time nothing is added");
     main.click("timed-at").type_text("23:30").click("add-timed");
     stage.until("it is there", || main.shows("remove-timed-1"));
@@ -437,7 +437,7 @@ fn a_snoozed_action_and_one_that_cannot_begin_are_said(cx: &mut TestAppContext) 
     let soon = Timestamp(jiff::Timestamp::now().as_millisecond() + 600_000);
     let says = |timed: TimedView| {
         told(&stage).power_changed(PowerView { timed, ..has(&stage) });
-        stage.cx.run_until_parked();
+        stage.rests();
     };
     says(TimedView {
         snoozed: Some(TimedSnooze {
@@ -646,7 +646,7 @@ fn one_computer_is_never_woken_twice_at_once(cx: &mut TestAppContext) {
     stage.until("the computer is there", || page.shows("wake-1"));
     stage.cx.update(|cx| tab.update(cx, |tab, cx| tab.waits_for(&device, cx)));
     page.click_off("wake-1").click_off("test-wake-1").click_off("remove-device-1");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert_eq!(devices(&stage), [device], "nothing was sent and nothing removed");
 }
 
@@ -710,7 +710,7 @@ fn without_a_network_card_the_page_says_why_nothing_can_be_sent(cx: &mut TestApp
     });
     stage.until("it says so", || main.shows("cannot-send"));
     main.click_off("wake-1");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(devices(&stage)[0].last_wake.is_none());
 }
 
@@ -976,7 +976,7 @@ fn turned_off_a_schedule_is_paused(cx: &mut TestAppContext) {
     let (stage, main) = power(cx, "tab-schedule");
     stage.until("it says so", || main.shows("wake-off"));
     main.click_off("add-schedule");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(stage
         .cx
         .read(|cx| paddock_desktop::dialogs::blocking(main.window().window_id(), cx))
@@ -994,7 +994,7 @@ fn a_wake_that_is_not_set_says_why_and_how_to_go_on(cx: &mut TestAppContext) {
     stage.until("the schedules are known", || main.shows("no-schedules"));
     let sent = |route, state| {
         told(&stage).wakes_changed(wakes(route, state));
-        stage.cx.run_until_parked();
+        stage.rests();
     };
     let failed = || RowState::Failed {
         why: "It was refused.".into(),
@@ -1011,7 +1011,7 @@ fn a_wake_that_is_not_set_says_why_and_how_to_go_on(cx: &mut TestAppContext) {
     sent(WakeRouteState::Unavailable { reason: reason() }, failed());
     assert!(main.shows("route") && !main.shows("set-again-1") && !main.shows("open-helper"));
     main.click_off("add-schedule");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(stage
         .cx
         .read(|cx| paddock_desktop::dialogs::blocking(main.window().window_id(), cx))

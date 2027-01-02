@@ -43,12 +43,15 @@ pub const DEFAULT_MAX_SECS: u64 = 10_800;
 pub const COMMAND_FAILED: &str = "command failed (";
 
 /// `dev ci run`.
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone)]
 pub struct RunArgs {
     /// The project: an app under apps/, or crates, ui, conformance, tools, icons, eslint.
     pub project: String,
     /// The phase: a field of the project's paddock.ci.json that lists commands (prepare, checks, ui, ...).
     pub phase: String,
+    /// More phases, run in this order after it. The first phase that fails ends them.
+    #[arg(value_name = "MORE_PHASES")]
+    pub then: Vec<String>,
     /// Run every line even after one failed (the exit code is then 1); the default stops at the first failure.
     #[arg(long)]
     pub keep_going: bool,
@@ -174,6 +177,29 @@ pub fn run(args: &RunArgs, records: FindRecords<'_>, ask: Ask<'_>, out: &mut dyn
 
 /// [`run`] with the environment and the stop flag given (tests).
 pub fn run_with(
+    args: &RunArgs,
+    env: &HashMap<String, String>,
+    stop: &Arc<AtomicBool>,
+    records: FindRecords<'_>,
+    ask: Ask<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let mut code = one_phase(args, env, stop, records, ask, out, err);
+    for phase in &args.then {
+        if code != 0 {
+            break;
+        }
+        let next = RunArgs {
+            phase: phase.clone(),
+            ..args.clone()
+        };
+        code = one_phase(&next, env, stop, records, ask, out, err);
+    }
+    code
+}
+
+fn one_phase(
     args: &RunArgs,
     env: &HashMap<String, String>,
     stop: &Arc<AtomicBool>,

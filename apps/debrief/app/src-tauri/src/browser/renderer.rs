@@ -10,11 +10,11 @@
 
 use super::sessions::{Lease, Renderers, Session};
 use chromium_driver::cue::{window_title, Activity};
-use chromium_driver::Error as DriverError;
+use chromium_driver::{Error as DriverError, Loading};
 use debrief_ai::browser::policy::ScrollDirection;
 use debrief_ai::browser::{
-    capture_from, scripts, snapshot_from, BrowserError, ChatBrowser, DomSnapshot, Element, Nonce, PageCapture, PageDriver, PageReader,
-    ReplyError, ReplyGate, ResultsPage, ResultsReader, WebUrl,
+    capture_from, judge_page, scripts, snapshot_from, BrowserError, ChatBrowser, DomSnapshot, Element, Moment, Nonce, PageAnswer,
+    PageCapture, PageDriver, PageReader, ReplyError, ReplyGate, ResultsPage, ResultsReader, WebUrl, Yes,
 };
 use serde_json::{Map, Value};
 use std::sync::atomic::Ordering;
@@ -62,27 +62,6 @@ fn answer<T>(wait: Duration, ask: impl Fn() -> Result<T, DriverError>) -> Result
     }
 }
 
-/// Whether a chat with these rules may be on the page at `url`; the reason when not. An empty page and the browser's own error page
-/// have no site.
-fn may_be_on(rules: &ChatBrowser, url: &str) -> Result<(), String> {
-    match WebUrl::parse(url) {
-        Ok(web) if rules.allows_navigation(&web) => Ok(()),
-        Ok(web) => Err(format!("blocked: this chat may not visit {}", web.site().as_str())),
-        Err(_) if !rules.may_act() || matches!(url, "" | "about:blank") || url.starts_with("chrome-error:") => Ok(()),
-        Err(why) => Err(format!(
-            "blocked: the address of this page names no site that this chat may visit ({why})"
-        )),
-    }
-}
-
-/// Whether a chat with these rules may stay where the page says it is. A page that doesn't say it is none to stay on.
-fn may_stay(rules: &ChatBrowser, at: &Result<String, BrowserError>) -> Result<(), String> {
-    match at {
-        Ok(url) => may_be_on(rules, url),
-        Err(why) => Err(format!("the page did not say where it is ({why})")),
-    }
-}
-
 /// What the status chip shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cue {
@@ -115,11 +94,11 @@ struct Taken {
 
 /// Who works with a page.
 enum Hand {
-    /// Reads what is open and takes no step.
+    /// The user, who shares what is open. It takes no step.
     Reader,
     /// The user, who may open any page.
     User,
-    /// A chat or a research: it takes a step while `may_drive` says so, and its rules judge the page after each one.
+    /// A chat or a research: it takes a step while `may_drive` says so, and its rules judge the page before each look and after each step.
     Chat {
         may_drive: Box<dyn Fn() -> bool + Send + Sync>,
         rules: Arc<ChatBrowser>,
@@ -153,6 +132,13 @@ impl ChromiumPage {
         }
     }
 
+    /// The person opens `url`, and the page there is read.
+    pub fn opened_by_the_person(window: WindowBrowser, url: &WebUrl) -> Result<PageCapture, BrowserError> {
+        let page = ChromiumPage::of_user(window);
+        page.navigate(url)?;
+        page.capture()
+    }
+
     fn session(&self) -> Result<Arc<Session>, BrowserError> {
         self.window.renderers.session_in(&self.window.owner, &self.window.lease)
     }
@@ -166,20 +152,53 @@ impl ChromiumPage {
         });
     }
 
-    fn eval(&self, script: impl FnOnce(&Nonce) -> String) -> Result<Map<String, Value>, BrowserError> {
+    fn rules(&self) -> Option<&ChatBrowser> {
+        match &self.hand {
+            Hand::Reader | Hand::User => None,
+            Hand::Chat { rules, .. } => Some(rules),
+        }
+    }
+
+    /// What is decided about the page that is open now; an error only when the browser is gone.
+    fn judged(&self, s: &Session, moment: Moment) -> Result<PageAnswer, BrowserError> {
+        let at = answer(ANSWER_WAIT, || s.page.address_within(ANSWER_WAIT));
+        if at == Err(BrowserError::Closed) {
+            return Err(BrowserError::Closed);
+        }
+        let why = at.as_ref().err().map(ToString::to_string).unwrap_or_default();
+        Ok(judge_page(self.rules(), moment, at.as_deref().map_err(|_| why.as_str())))
+    }
+
+    /// Runs one of our scripts in the page that is open, when that page may be looked at. A page that goes to another address in between is
+    /// judged again: the script did nothing there.
+    fn look(&self, script: impl Fn(&Nonce, Yes) -> String) -> Result<Map<String, Value>, BrowserError> {
         let s = self.session()?;
-        let url = answer(ANSWER_WAIT, || s.page.info())?.url;
-        let origin = WebUrl::parse(&url).ok().map(|u| u.origin());
-        let nonce = Nonce::new();
-        let mut gate = ReplyGate::new(nonce.clone(), origin);
-        let v = s.page.evaluate(&script(&nonce)).map_err(failed)?;
-        let raw = v.as_str().ok_or_else(|| BrowserError::Failed("the page did not answer".into()))?;
-        gate.accept(raw).map_err(|e| match e {
-            ReplyError::Script(s) if s == "gone" => BrowserError::PageChanged("the element is gone".into()),
-            ReplyError::Script(s) if s == "changed" => BrowserError::PageChanged("the element is a different one now".into()),
-            ReplyError::Script(s) if s == "password" => BrowserError::Failed("refused: that is a password field".into()),
-            other => other.into(),
-        })
+        let end = Instant::now() + ANSWER_WAIT;
+        loop {
+            let yes = match self.judged(&s, Moment::Look)? {
+                PageAnswer::Stays(yes) => yes,
+                PageAnswer::Ask(url) => return Err(BrowserError::AskFirst(url)),
+                PageAnswer::NotRead(why) | PageAnswer::Leave(why) => return Err(BrowserError::Failed(why)),
+            };
+            let origin = WebUrl::parse(yes.at()).ok().map(|u| u.origin());
+            let nonce = Nonce::new();
+            let mut gate = ReplyGate::new(nonce.clone(), origin);
+            let v = s.page.evaluate(&script(&nonce, yes)).map_err(failed)?;
+            let raw = v.as_str().ok_or_else(|| BrowserError::Failed("the page did not answer".into()))?;
+            return match gate.accept(raw) {
+                Err(ReplyError::Script(s)) if s == "moved" && Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                answer => answer.map_err(|e| match e {
+                    ReplyError::Script(s) if s == "moved" => BrowserError::PageChanged("it went to another address".into()),
+                    ReplyError::Script(s) if s == "gone" => BrowserError::PageChanged("the element is gone".into()),
+                    ReplyError::Script(s) if s == "changed" => BrowserError::PageChanged("the element is a different one now".into()),
+                    ReplyError::Script(s) if s == "password" => BrowserError::Failed("refused: that is a password field".into()),
+                    other => other.into(),
+                }),
+            };
+        }
     }
 
     fn driving(&self) -> Result<(), BrowserError> {
@@ -229,52 +248,60 @@ impl ChromiumPage {
         // A page that loads for longer is read as it is. One that doesn't answer is not loaded; whether it answers at all is asked next.
         while Instant::now() < end {
             match s.page.load_finished() {
-                Ok(true) if !s.page.is_loading(step.since) => break,
+                Ok(true) if s.page.loading(step.since) != Loading::GoesOn => break,
                 Err(DriverError::Closed) => return Err(BrowserError::Closed),
                 Ok(_) | Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
         }
-        if s.page.is_loading(step.since) {
-            // What is judged next is the page that stays.
-            s.page.stop_loading().map_err(failed)?;
+        // What is judged next has to be the page that stays. What a person loads goes on.
+        let chat_drives = self.rules().is_some_and(ChatBrowser::may_act);
+        let ended = match chat_drives && s.page.loading(step.since) != Loading::Ended {
+            true => s.page.stop_loading().map_err(failed),
+            false => Ok(()),
+        };
+        if ended == Err(BrowserError::Closed) {
+            return Err(BrowserError::Closed);
         }
         let ready = self.hand_off_challenges(s);
-        let at = answer(ANSWER_WAIT, || s.page.info()).map(|now| now.url);
-        if let Hand::Chat { rules, .. } = &self.hand {
-            match may_stay(rules, &at) {
-                // On a page that the chat was on before, it stays.
-                _ if at.as_ref().is_ok_and(|url| step.from.as_ref() == Some(url)) => {}
-                Ok(()) => {}
-                Err(_) if matches!(ready, Err(BrowserError::Closed)) || at == Err(BrowserError::Closed) => {
-                    return Err(BrowserError::Closed)
-                }
-                Err(why) => {
-                    let left = self.leave(s, rules, why);
-                    return Err(BrowserError::Failed(match step.ran {
-                        true => format!("the step ran, but the page it led to is not open: {left}"),
-                        false => left,
-                    }));
-                }
-            }
+        if ready == Err(BrowserError::Closed) {
+            return ready;
         }
+        let judged = match &ended {
+            Ok(()) => self.judged(s, Moment::After)?,
+            Err(why) => {
+                log::warn!("The page goes on to load something, and that can't be ended: {why}");
+                judge_page(self.rules(), Moment::After, Err(&format!("it goes on to load another page: {why}")))
+            }
+        };
+        let at = match judged {
+            PageAnswer::Stays(yes) => yes,
+            PageAnswer::Leave(why) => {
+                let left = self.leave(s, why)?;
+                return Err(BrowserError::Failed(match step.ran {
+                    true => format!("the step ran, but the page it led to is not open: {left}"),
+                    false => left,
+                }));
+            }
+            PageAnswer::NotRead(why) => return ready.and(Err(BrowserError::Failed(why))),
+            PageAnswer::Ask(url) => return Err(BrowserError::AskFirst(url)),
+        };
         ready?;
-        let url = at?;
         s.remember_url();
-        self.cue(activity, &url);
+        self.cue(activity, at.at());
         Ok(())
     }
 
     /// Leaves a page that this chat may not be on, or that doesn't say where it is, for `why`: to the earlier page, else to an empty one,
-    /// else the browser ends. Each time the address that is open then decides, not what the step said. Returns what to tell.
-    fn leave(&self, s: &Session, rules: &ChatBrowser, why: String) -> String {
-        let left = || may_stay(rules, &answer(ANSWER_WAIT, || s.page.info()).map(|now| now.url));
+    /// else the browser ends. Each time the page that is open then is judged as after any step. Returns what to tell.
+    fn leave(&self, s: &Session, why: String) -> Result<String, BrowserError> {
+        let stays = || Ok::<_, BrowserError>(matches!(self.judged(s, Moment::After)?, PageAnswer::Stays(_)));
         let back = s.page.back(LEAVE_WAIT);
-        if left().is_ok() {
-            return why;
+        if stays()? {
+            return Ok(why);
         }
         let empty = s.page.navigate("about:blank", LEAVE_WAIT);
-        if left().is_ok() {
-            return format!("{why}; an empty page is open now");
+        if stays()? {
+            return Ok(format!("{why}; an empty page is open now"));
         }
         log::warn!("A page that the chat may not visit did not go (back: {back:?}, empty page: {empty:?}), so its browser ends");
         // Another browser of this window, started meanwhile, is not touched.
@@ -286,12 +313,12 @@ impl ChromiumPage {
         {
             self.window.renderers.kill(&self.window.owner);
         }
-        format!("{why}; its browser was closed, because the page did not go")
+        Ok(format!("{why}; its browser was closed, because the page did not go"))
     }
 
     /// Takes a step and looks at the page it led to. A step that failed and left the page where it was leads nowhere.
     fn step(&self, s: &Session, take: impl FnOnce() -> Result<(), BrowserError>) -> Result<(), BrowserError> {
-        let at = || s.page.info().ok().map(|now| now.url);
+        let at = || s.page.address_within(ANSWER_WAIT).ok();
         let mut step = Taken {
             since: s.page.mark(),
             from: at(),
@@ -304,7 +331,7 @@ impl ChromiumPage {
         step.ran = taken.is_ok();
         if taken.is_err() {
             std::thread::sleep(SETTLE);
-            if step.from.is_some() && at() == step.from && !s.page.is_loading(step.since) {
+            if step.from.is_some() && at() == step.from && s.page.loading(step.since) == Loading::Ended {
                 return taken;
             }
         }
@@ -312,29 +339,29 @@ impl ChromiumPage {
         taken
     }
 
-    fn act(&self, script: impl FnOnce(&Nonce) -> String) -> Result<(), BrowserError> {
+    fn act(&self, script: impl Fn(&Nonce, Yes) -> String) -> Result<(), BrowserError> {
         self.driving()?;
         let s = self.session()?;
-        self.step(&s, || self.eval(script).map(|_| ()))
+        self.step(&s, || self.look(script).map(|_| ()))
     }
 }
 
 impl PageReader for ChromiumPage {
     fn capture(&self) -> Result<PageCapture, BrowserError> {
-        let m = self.eval(scripts::capture)?;
+        let m = self.look(scripts::capture)?;
         let url = m.get("url").and_then(Value::as_str).unwrap_or("").to_string();
         self.cue(Activity::Reading, &url);
         Ok(capture_from(&m))
     }
 
     fn snapshot(&self) -> Result<DomSnapshot, BrowserError> {
-        self.eval(scripts::snapshot).map(|m| snapshot_from(&m))
+        self.look(scripts::snapshot).map(|m| snapshot_from(&m))
     }
 }
 
 impl ResultsReader for ChromiumPage {
     fn results_page(&self, region: &[&str]) -> Result<ResultsPage, BrowserError> {
-        self.eval(|n| scripts::result_links(n, region))
+        self.look(|n, page| scripts::result_links(n, page, region))
             .map(|m| debrief_ai::browser::results_page_from(&m))
     }
 }
@@ -351,15 +378,15 @@ impl PageDriver for ChromiumPage {
     }
 
     fn click(&self, element: &Element) -> Result<(), BrowserError> {
-        self.act(|n| scripts::click(n, element))
+        self.act(|n, page| scripts::click(n, page, element))
     }
 
     fn type_text(&self, element: &Element, text: &str, submit: bool) -> Result<(), BrowserError> {
-        self.act(|n| scripts::type_text(n, element, text, submit))
+        self.act(|n, page| scripts::type_text(n, page, element, text, submit))
     }
 
     fn scroll(&self, direction: ScrollDirection) -> Result<(), BrowserError> {
-        self.act(|n| scripts::scroll(n, direction))
+        self.act(|n, page| scripts::scroll(n, page, direction))
     }
 
     fn back(&self) -> Result<(), BrowserError> {
@@ -402,24 +429,6 @@ mod tests {
             assert!(e.to_string().contains("Settings"));
         }
         assert!(!r.kill("main"));
-    }
-
-    #[test]
-    fn a_chat_that_drives_stays_on_addresses_its_rules_can_judge() {
-        let limits = debrief_ai::browser::AgentLimits::default();
-        let rules = ChatBrowser::new(limits);
-        let on = |url: &str| may_be_on(&rules, url);
-        assert_eq!(on("file:///x"), Ok(()), "nobody drives");
-        rules.set_agent(true, limits);
-        for empty in ["", "about:blank", "chrome-error://chromewebdata/"] {
-            assert_eq!(on(empty), Ok(()), "{empty}");
-        }
-        for (url, said) in [
-            ("file:///x", "names no site"),
-            ("https://example.org/", "may not visit example.org"),
-        ] {
-            assert!(on(url).unwrap_err().contains(said), "{url}: {:?}", on(url));
-        }
     }
 
     #[test]
@@ -498,7 +507,7 @@ mod tests {
 
         fn research_step(r: &Rig) -> (std::path::PathBuf, u32) {
             r.page
-                .navigate(&WebUrl::parse("http://127.0.0.1:9/results").unwrap())
+                .navigate(&WebUrl::parse("https://docs.example.org/results").unwrap())
                 .expect("navigates");
             let s = r
                 .renderers
@@ -616,8 +625,12 @@ mod tests {
             // One research: its reader and driver share a run's lease, as `research::run_research` does.
             let lease = Lease::run();
             let (reader, driver) = (page_with(&r, lease.clone()), page_with(&r, lease));
-            driver.navigate(&WebUrl::parse("http://127.0.0.1:9/results").unwrap()).unwrap();
-            driver.navigate(&WebUrl::parse("http://127.0.0.1:9/result-1").unwrap()).unwrap();
+            driver
+                .navigate(&WebUrl::parse("https://docs.example.org/results").unwrap())
+                .unwrap();
+            driver
+                .navigate(&WebUrl::parse("https://docs.example.org/result-1").unwrap())
+                .unwrap();
             drop(reader);
             let s = r.renderers.current("main").unwrap();
             let dir = crate::sync::lock(&s.chromium).profile_dir().to_path_buf();
@@ -740,7 +753,7 @@ mod tests {
             assert!(seen.lock().unwrap().last().unwrap().kept);
             // A new research takes the kept browser: the earlier part no longer counts, and the offer to close goes.
             let run = page_with(&r, Lease::run());
-            run.navigate(&WebUrl::parse("http://127.0.0.1:9/again").unwrap()).unwrap();
+            run.navigate(&WebUrl::parse("https://docs.example.org/again").unwrap()).unwrap();
             assert_eq!(r.renderers.current("main").unwrap().pid(), Some(pid), "the same browser");
             let last = *seen.lock().unwrap().last().unwrap();
             assert_eq!((last.phase, last.kept), (Phase::Ready, false), "the window stops offering Close");
@@ -1129,12 +1142,14 @@ mod tests {
             let r = rig(Mode::Obey, 1);
             let lease = Lease::run();
             let (reader, driver) = (page_with(&r, lease.clone()), page_with(&r, lease));
-            driver.navigate(&WebUrl::parse("http://127.0.0.1:9/results").unwrap()).unwrap();
+            driver
+                .navigate(&WebUrl::parse("https://docs.example.org/results").unwrap())
+                .unwrap();
             let pid = r.renderers.current("main").unwrap().pid().unwrap();
             // The next page never finishes loading, and the user closes the window meanwhile.
             r.fake.act(UserAction::StallLoads).unwrap();
             let started = Instant::now();
-            let load = std::thread::spawn(move || driver.navigate(&WebUrl::parse("http://127.0.0.1:9/next").unwrap()));
+            let load = std::thread::spawn(move || driver.navigate(&WebUrl::parse("https://docs.example.org/next").unwrap()));
             r.fake.act(UserAction::CloseWindow).unwrap();
             assert_eq!(load.join().unwrap(), Err(BrowserError::Closed), "the step fails");
             assert!(started.elapsed() < LOAD_TIMEOUT / 3, "without waiting for the load timeout");
@@ -1147,7 +1162,7 @@ mod tests {
             assert!(r.renderers.current("main").is_none(), "no other browser was opened for it");
             // Retry is a new run: it gets a new browser.
             let retry = page_with(&r, Lease::run());
-            retry.navigate(&WebUrl::parse("http://127.0.0.1:9/results").unwrap()).unwrap();
+            retry.navigate(&WebUrl::parse("https://docs.example.org/results").unwrap()).unwrap();
             assert_ne!(r.renderers.current("main").unwrap().pid(), Some(pid));
             r.renderers.kill_all();
         }
@@ -1192,7 +1207,7 @@ mod tests {
         #[test]
         fn a_click_is_judged_by_the_page_it_leads_to() {
             use chromium_driver::fake::Click;
-            let (here, result) = ("http://127.0.0.1:9/results", "http://127.0.0.1:9/result");
+            let (here, result) = ("https://docs.example.org/results", "https://docs.example.org/result");
             let blocked = |end: &Result<(), BrowserError>, ran: bool| matches!(end, Err(BrowserError::Failed(why)) if why.contains("may not visit") && why.starts_with("the step ran") == ran);
             for (leads_to, expected, click, stays) in [
                 (result, true, Click::Answered, true),
@@ -1200,6 +1215,7 @@ mod tests {
                 (result, false, Click::Answered, false),
                 (result, false, Click::NotAnswered, false),
                 (result, false, Click::Later, false),
+                ("https://shop.example.com/", false, Click::Later, false),
             ] {
                 let r = rig(Mode::Obey, 1);
                 research_step(&r);
@@ -1220,6 +1236,92 @@ mod tests {
             }
         }
 
+        /// A page that came without a step of the chat is not looked at before the person was asked, and it stays open.
+        #[test]
+        fn a_chat_asks_before_it_looks_at_a_page_it_did_not_open() {
+            let r = rig(Mode::Obey, 1);
+            research_step(&r);
+            let rules = rules_without_a_site();
+            let page = chat(&r, &rules);
+            let acts = || r.fake.calls().iter().filter(|c| *c == "act").count();
+            page.snapshot().expect("the page that was open when agent mode began");
+            page.scroll(ScrollDirection::Down).expect("it stays there");
+            assert_eq!(acts(), 1);
+            for (elsewhere, asks) in [("https://shop.example.com/", true), ("http://127.0.0.1:9/", false)] {
+                std::fs::write(&r.fake.url_file, elsewhere).unwrap();
+                for end in [
+                    page.snapshot().map(drop),
+                    page.capture().map(drop),
+                    page.scroll(ScrollDirection::Down),
+                ] {
+                    match end {
+                        Err(BrowserError::AskFirst(url)) => assert!(asks && url.as_str() == elsewhere, "{url}"),
+                        Err(BrowserError::Failed(why)) => assert!(!asks && why.contains("may not read the page that is open"), "{why}"),
+                        other => panic!("{elsewhere}: {other:?}"),
+                    }
+                }
+                assert_eq!(acts(), 1, "nothing was done on {elsewhere}");
+                assert_eq!(r.renderers.current("main").unwrap().page.info().unwrap().url, elsewhere);
+            }
+            // The person reads what is open.
+            r.page.snapshot().expect("their own page");
+            std::fs::write(&r.fake.url_file, "https://shop.example.com/").unwrap();
+            rules.let_stay(&WebUrl::parse("https://shop.example.com/").unwrap());
+            page.scroll(ScrollDirection::Down).expect("the person said yes");
+            r.renderers.kill_all();
+        }
+
+        /// What a person loads goes on, also when it takes longer than Debrief waits for it.
+        #[test]
+        fn a_load_of_the_person_goes_on() {
+            use chromium_driver::fake::Click;
+            let r = rig(Mode::Obey, 1);
+            research_step(&r);
+            let stops = || r.fake.calls().iter().filter(|c| *c == "Page.stopLoading").count();
+            r.fake.click_leads_to("https://shop.example.com/", Click::Never).unwrap();
+            r.page.click(&element()).expect("the person's own page");
+            assert_eq!(stops(), 0);
+            // The same load of a chat is ended.
+            let end = chat(&r, &rules_without_a_site()).click(&element());
+            assert!(stops() > 0, "{end:?}");
+            r.renderers.kill_all();
+        }
+
+        /// "Open and let AI read it", while a browser is open already.
+        #[test]
+        fn a_suggested_link_opens_in_the_browser_that_runs() {
+            let r = rig(Mode::Obey, 1);
+            let (_, pid) = research_step(&r);
+            let link = WebUrl::parse("https://docs.example.org/suggested").unwrap();
+            let read = ChromiumPage::opened_by_the_person(window(&r.renderers, Lease::default()), &link).expect("it opens and is read");
+            assert_eq!(read.url, link.as_str());
+            assert_eq!(r.renderers.current("main").unwrap().pid(), Some(pid), "the same browser");
+            r.renderers.kill_all();
+        }
+
+        /// A load that can't be ended leaves it open which page will be there.
+        #[test]
+        fn a_chat_leaves_a_page_whose_load_cannot_be_ended() {
+            use chromium_driver::fake::Click;
+            for (refused, stays) in [(false, true), (true, false)] {
+                let r = rig(Mode::Obey, 1);
+                research_step(&r);
+                if refused {
+                    r.fake.act(UserAction::RefuseStop).unwrap();
+                    let s = r.renderers.current("main").unwrap();
+                    assert!(paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || s
+                        .page
+                        .stop_loading()
+                        .is_err()));
+                }
+                r.fake.click_leads_to("https://shop.example.com/", Click::Never).unwrap();
+                let end = chat(&r, &rules_without_a_site()).click(&element());
+                assert_eq!(end.is_ok(), stays, "{end:?}");
+                assert!(stays || end.unwrap_err().to_string().contains("goes on to load another page"));
+                r.renderers.kill_all();
+            }
+        }
+
         #[test]
         fn a_click_that_did_nothing_leaves_the_page_open() {
             let r = rig(Mode::Obey, 1);
@@ -1228,7 +1330,7 @@ mod tests {
             assert!(page.click(&element()).is_err(), "nothing was clicked");
             assert_eq!(
                 r.renderers.current("main").unwrap().page.info().unwrap().url,
-                "http://127.0.0.1:9/results"
+                "https://docs.example.org/results"
             );
             r.renderers.kill_all();
         }
@@ -1239,7 +1341,7 @@ mod tests {
             research_step(&r);
             let s = r.renderers.current("main").unwrap();
             let rules = rules_without_a_site();
-            let to = WebUrl::parse("http://127.0.0.1:9/other").unwrap();
+            let to = WebUrl::parse("https://docs.example.org/other").unwrap();
             rules.expect_load(&to);
             r.fake.act(UserAction::RefuseAddress).unwrap();
             assert!(paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || s
@@ -1512,6 +1614,31 @@ mod tests {
             page.click(link).expect("the click ends well");
             let s = renderers.current("main").unwrap();
             assert_eq!(s.page().info().unwrap().url, url("/late").as_str());
+            drop(s);
+            renderers.kill_all();
+        }
+
+        /// What a page writes as its address is what the script compares, also where the browser would write it another way.
+        #[test]
+        fn a_page_is_read_at_any_address_it_can_have() {
+            let Some((_dir, renderers, page, _)) = live_page() else {
+                paddock_testkit::not_measured!("no test browser was found", "install the pinned Chrome for Testing");
+            };
+            let at = format!("127.0.0.1:{}", serve());
+            page.navigate(&WebUrl::parse(&format!("http://{at}/")).unwrap()).expect("navigate");
+            let s = renderers.current("main").unwrap();
+            for url in [
+                format!("http://{at}/a b?q=\u{e4}|{{}}'\"#part x"),
+                format!("http://user:word@{at}/login"),
+                "about:blank".into(),
+                "data:text/html,<p>text</p>".into(),
+            ] {
+                s.page.navigate(&url, LOAD_TIMEOUT).expect("it opens");
+                page.capture().unwrap_or_else(|e| panic!("{url}: {e}"));
+            }
+            // Nothing listens there, so the browser shows its own error page.
+            let _ = s.page.navigate("http://127.0.0.1:1/", LOAD_TIMEOUT);
+            page.capture().expect("the error page");
             drop(s);
             renderers.kill_all();
         }

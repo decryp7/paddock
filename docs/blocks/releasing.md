@@ -14,7 +14,7 @@ fine; it is never published.
    the tag is new, that the version matches, that the changelog has the version's notes and that the app's workflow is green on exactly that commit, then the release
    bot pushes an annotated tag. Tag protection refuses any other pusher. This is a guard rail against mistakes, not a security boundary: any repo writer can
    dispatch from their own ref and repo secrets reach non-fork runs (single-user setup, ER-37). Only a full CI run counts (a
-   push to main, or a run whose plan job logged `plan mode: full=true`), and the commit must be on `main` or `release/*`. The tag workflow runs the gates
+   push to main, or a run that covered what a push to main does), and the commit must be on `main` or `release/*`. The tag workflow runs the gates
    again, builds the installers on all platforms, verifies the macOS bundle (`codesign --verify --deep --strict` on the .app
    and the DMG), publishes the release with its notes and `latest.json`.
 4. After the release: install the published build (not the CI artifact) and go through the hand list of the release.

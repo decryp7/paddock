@@ -4,8 +4,8 @@
 use debrief_core::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan, WaterfallRow};
 use debrief_core::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
-    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, LastWordsRequest, MomentRequest, MomentSummary,
-    ParsePreview, ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, TraceSummary, WorkspaceState,
+    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, TraceSummary, WorkspaceState,
 };
 use debrief_core::batch::{EventBatch, EventId, SourceId};
 use debrief_core::exceptions::ExceptionGroup;
@@ -28,8 +28,6 @@ pub struct Delegating<'a, S> {
     /// Makes `run_query` fail with this error instead of running the query.
     pub run_query_error: Option<StoreError>,
     pub pages: std::sync::atomic::AtomicUsize,
-    /// How often `last_words` was asked.
-    pub last_words_asked: std::sync::atomic::AtomicUsize,
     /// Makes `check_query` fail with this error instead of checking anything.
     pub check_query_error: Option<StoreError>,
     /// Makes `summary` fail with this error.
@@ -59,7 +57,6 @@ impl<'a, S> Delegating<'a, S> {
             page_fails_from: None,
             run_query_error: None,
             pages: Default::default(),
-            last_words_asked: Default::default(),
             check_query_error: None,
             summary_error: None,
             fields_cut: None,
@@ -233,8 +230,7 @@ impl<S: Analysis> Analysis for Delegating<'_, S> {
         }
         Ok(found)
     }
-    fn last_words(&self, req: &LastWordsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
-        self.last_words_asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    fn last_words(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
         match &self.anomalies_error {
             Some(e) => Err(e.clone()),
             None => self.inner.last_words(req),

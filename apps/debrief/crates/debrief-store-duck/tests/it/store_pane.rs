@@ -264,14 +264,7 @@ fn the_console_answers_from_the_documented_views() {
     );
 
     // The internal tables are not there.
-    for internal in [
-        "segments",
-        "segment_fields",
-        "events_wide",
-        "meta",
-        "analysis_runs",
-        "analysis_rows",
-    ] {
+    for internal in ["segments", "segment_fields", "events_wide", "meta", "analysis_cache"] {
         let e = refused(&store, &format!("SELECT * FROM {internal}"));
         assert!(e.message.contains("Catalog Error"), "{internal}: {}", e.message);
     }

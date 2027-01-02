@@ -22,9 +22,25 @@ fn joined(parts: &[SnippetPart]) -> String {
     parts.iter().map(|p| p.text.as_str()).collect()
 }
 
-/// A workspace over one invented log file `app.log` in a fresh folder.
-fn store_with(_name: &str, lines: &str) -> (WorkspaceStore, std::path::PathBuf) {
-    let dir = crate::test_dirs::scratch_dir("search-all");
+/// The marked parts that begin in the file's name, of a snippet that shows a path. The folders in front of it are not judged: the scratch
+/// folder has a random name, and a searched word can stand in it (CI run 15702: `sERv`).
+fn marked_in_file_name(parts: &[SnippetPart]) -> Vec<String> {
+    let path = joined(parts);
+    let name_at = path.rfind(['/', '\\']).map_or(0, |separator| separator + 1);
+    let mut at = 0;
+    let mut found = Vec::new();
+    for p in parts {
+        if p.mark && at >= name_at {
+            found.push(p.text.clone());
+        }
+        at += p.text.len();
+    }
+    found
+}
+
+/// A workspace over one invented log file `payments-service.log` in a fresh folder named `folder`.
+fn store_with(folder: &str, lines: &str) -> (WorkspaceStore, std::path::PathBuf) {
+    let dir = crate::test_dirs::scratch_dir("search-all").join(folder);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("payments-service.log"), lines).unwrap();
     let mut ws = Workspace::new(Profile::default_profile()).unwrap();
@@ -113,7 +129,8 @@ fn requests_are_camel_case_and_default_when_fields_are_missing() {
 
 #[test]
 fn finds_events_sources_notes_and_knowledge_with_the_words_marked() {
-    let (store, dir) = store_with("kinds", &lines(5));
+    // A folder whose name holds a searched word, as a random scratch name can.
+    let (store, dir) = store_with("sERv", &lines(5));
     let corpus = Corpus {
         notes: vec![
             SearchDoc {
@@ -154,7 +171,7 @@ fn finds_events_sources_notes_and_knowledge_with_the_words_marked() {
     assert_eq!(by_path.sources.total, 1);
     assert_eq!(by_path.sources.items[0].records, 6);
     assert!(by_path.sources.items[0].path.ends_with("payments-service.log"));
-    assert_eq!(marked(&by_path.sources.items[0].snippet), vec!["payments", "serv"]);
+    assert_eq!(marked_in_file_name(&by_path.sources.items[0].snippet), vec!["payments", "serv"]);
     assert_eq!(
         by_path.knowledge.total, 0,
         "every word must be there: the glossary names payments only"
@@ -197,7 +214,6 @@ fn group(type_name: &str, message: &str, top: Option<&str>, count: usize) -> cra
         top_frame: top.map(Into::into),
         count,
         instances: crate::ports::Bounded::complete(vec![]),
-        instance_fields: Vec::new(),
         first_ts: None,
         last_ts: None,
         sample_ids: vec![crate::batch::EventId::from(7), crate::batch::EventId::from(9)],

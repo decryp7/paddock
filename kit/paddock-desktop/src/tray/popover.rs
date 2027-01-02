@@ -5,7 +5,7 @@ mod edge;
 
 use super::{Place, Tray, now};
 use crate::screens;
-use crate::windows::{self, OpenError};
+use crate::windows::{self, By, OpenError};
 use gpui::base::Root;
 use gpui::press::Clicks;
 use gpui::theme::Theme;
@@ -89,7 +89,7 @@ fn open(item: Option<String>, cx: &mut App) {
     let width = program.popover.as_ref().map(|p| p.width);
     let Some((options, below)) = place.zip(width).and_then(|(icon, width)| options(icon, width, cx)) else {
         log::info!("the system doesn't say where the tray icon is: the main window opens instead of the popover");
-        return (program.show)(cx);
+        return windows::for_a_person(By::Icon, cx, |cx| (program.show)(cx));
     };
     once(cx);
     cx.global_mut::<Tray>().popover.shown = Some(at);
@@ -107,7 +107,7 @@ fn open(item: Option<String>, cx: &mut App) {
         if !matches!(showing.await, Ok(_) | Err(OpenError::Closed)) {
             cx.update(|cx| {
                 cx.global_mut::<Tray>().popover.shown = None;
-                (program.show)(cx);
+                windows::for_a_person(By::Icon, cx, |cx| (program.show)(cx));
             });
         }
     })

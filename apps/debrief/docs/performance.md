@@ -1611,15 +1611,4 @@ Linux CI machine (run 15672, a test build without optimisation, DuckDB itself op
 
 Reading: waiting costs about 25 ms in 600, also over hours. With many logs written at once a round is long. By reading the code, and not
 measured apart, most of it is one question for each log that was written to (`look_at_endings`: who ended?), and the option `detectEveryMs`
-says how often that is asked at most.
-
-**One question for all logs (2027-01-02, roadmap 2102).** The same throw-away test, now with our own code optimised too (`opt-level = 2`), one
-run each: before at 4bbc2ae6e4 (run 15726) and after at 6f37cce4bc (run 15736). Other runs of ours used the same machine meanwhile, so read the
-medians; the longest rounds say little.
-
-| 15 rounds each, median / most | reading, before | reading, after | looking, before | looking, after |
-|---|---|---|---|---|
-| a line was written to each of the 50 logs | 905 / 2,100 ms | 899 / 16,438 ms | 2,865 / 9,930 ms | 219 / 1,281 ms |
-| nothing new, a silence is waited for | 8 / 456 ms | 8 / 11 ms | 22 / 153 ms | 30 / 44 ms |
-
-Looking takes about a thirteenth of the time. Reading is as slow as before: it still asks for each file by itself.
+says how often that is asked at most. An optimised build was not measured.

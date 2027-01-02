@@ -3,15 +3,37 @@
 // landed without a CI step or the workspace-hack dependency, noticed only by publish.test.mjs or a slow build.
 //   (a) A crate's integration tests are modules of `tests/it/main.rs`. A `tests/<name>.rs` beside it is an error unless
 //       `ownTestBinaries` of `paddock.conformance.json` names it with the reason it needs a process of its own (a feature it
-//       needs, a process-wide log or hook, no test harness). A listed file that no longer exists warns.
+//       needs, a process-wide log or hook, no test harness). A listed file that no longer exists warns. And every file below `tests/it/`
+//       is named by its parent module: cargo says nothing about one that no `mod` line names, and its tests never run.
 //   (b) Every member of a Cargo workspace is tested by a workflow step (`-p <name>` in a cargo test/nextest/llvm-cov command,
 //       or a `--workspace` one that does not `--exclude` it, unless the workspace is in `perCrateSteps`), and, in a workspace with cargo-hakari
 //       (`.config/hakari.toml`), depends on the workspace-hack crate.
 import { execFileSync } from 'node:child_process';
-import { join as pathJoin } from 'node:path';
+import { join as pathJoin, posix } from 'node:path';
 import { error, warn } from '../finding.mjs';
 
 const TEST_COMMAND = /cargo\s+(?:\+\S+\s+)?(?:test|nextest\s+run|llvm-cov)\b[^\n]*/g;
+
+const MOD_LINE = /^[ \t]*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?(\w+)\s*;/gm;
+const PATH_ATTRIBUTE = /^[ \t]*#\[path\s*=\s*"([^"]+)"\]/gm;
+
+/**
+ * The files below `it/` that no other one names, by `mod <name>;` in their parent module or by `#[path = "..."]`. `texts` has every Rust file
+ * there, by its path from `it/`. Blind spots: a `mod` line inside an inline module or a macro is not seen, and one under a `cfg` counts.
+ */
+export function unnamedModules(texts) {
+  const named = new Set(['main.rs']);
+  for (const [file, text] of texts) {
+    const dir = posix.dirname(file);
+    const isRoot = file === 'main.rs' || posix.basename(file) === 'mod.rs';
+    const below = isRoot ? dir : posix.join(dir, posix.basename(file, '.rs'));
+    for (const [, name] of text.matchAll(MOD_LINE)) {
+      named.add(posix.join(below, `${name}.rs`)).add(posix.join(below, name, 'mod.rs'));
+    }
+    for (const [, path] of text.matchAll(PATH_ATTRIBUTE)) named.add(posix.join(dir, path));
+  }
+  return [...texts.keys()].filter((file) => !named.has(file));
+}
 
 /** The `[package] name` of a Cargo.toml text, or null (a virtual workspace manifest has none). */
 export function packageName(text) {
@@ -93,6 +115,12 @@ export default {
           continue;
         }
         out.push(error('C37', 40, f, 1, `${f} is a test binary of its own: a crate's integration tests are modules of ${prefix}it/main.rs`, `Move it to ${prefix}it/ and add a \`mod\` line to main.rs; if it needs a process of its own, list it in ownTestBinaries of paddock.conformance.json with the reason.`));
+      }
+      const it = `${prefix}it/`;
+      const texts = new Map(files.filter((f) => f.startsWith(it) && f.endsWith('.rs')).map((f) => [f.slice(it.length), ctx.read(f) ?? '']));
+      if (!texts.has('main.rs')) continue;
+      for (const f of unnamedModules(texts)) {
+        out.push(error('C37', 40, it + f, 1, `no module names ${it + f}, so nobody compiles it and its tests never run`, 'Add its `mod` line to the file of the module that it belongs to (main.rs for a file directly in tests/it/), or remove the file.'));
       }
     }
     for (const f of Object.keys(allowed)) {

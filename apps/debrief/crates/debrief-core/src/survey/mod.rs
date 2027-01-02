@@ -63,8 +63,12 @@ pub struct SurveyLimits {
     pub total: usize,
     pub groups: usize,
     pub time: Duration,
-    /// Files that one question to the store can name. A group with more is asked for in parts.
-    pub files_at_once: usize,
+}
+
+impl From<&SurveyRequest> for SurveyLimits {
+    fn from(req: &SurveyRequest) -> SurveyLimits {
+        SurveyLimits::from_request(req)
+    }
 }
 
 impl SurveyLimits {
@@ -78,7 +82,6 @@ impl SurveyLimits {
             per_group: req.max_events_per_group.unwrap_or(2_000).clamp(10, Self::MAX_PER_GROUP),
             total: req.max_events.unwrap_or(20_000).clamp(10, Self::MAX_TOTAL),
             groups: Self::GROUPS,
-            files_at_once: crate::query::MAX_QUERY_SOURCES,
             time: Duration::from_millis(req.max_millis.unwrap_or(5_000).clamp(100, Self::MAX_MILLIS)),
         }
     }
@@ -172,11 +175,11 @@ impl SurveyControl {
 pub fn run<S: SurveyStore + ?Sized>(
     store: &S,
     base_toml: &str,
-    req: &SurveyRequest,
+    limits: impl Into<SurveyLimits>,
     control: &SurveyControl,
 ) -> Result<FolderSetup, SurveyError> {
     let started = Instant::now();
-    let limits = SurveyLimits::from_request(req);
+    let limits = limits.into();
     let summary = store.summary().map_err(store_failed)?;
     if summary.sources.is_empty() && summary.unrecognized.is_empty() {
         return Err(SurveyError::NothingOpened);
@@ -203,11 +206,11 @@ pub fn run<S: SurveyStore + ?Sized>(
 /// the samples too, for validating further proposals.
 pub fn survey_only<S: SurveyStore + ?Sized>(
     store: &S,
-    req: &SurveyRequest,
+    limits: impl Into<SurveyLimits>,
     control: &SurveyControl,
 ) -> Result<(FolderSurvey, Sampled), SurveyError> {
     let started = Instant::now();
-    let limits = SurveyLimits::from_request(req);
+    let limits = limits.into();
     let summary = store.summary().map_err(store_failed)?;
     if summary.sources.is_empty() && summary.unrecognized.is_empty() {
         return Err(SurveyError::NothingOpened);

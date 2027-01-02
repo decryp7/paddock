@@ -81,6 +81,7 @@ the **plugin protocol** your SDK speaks, `debrief_plugin_api::PROTOCOL`:
 |---|---|---|
 | 1.0 | first public SDK (handshake frame version 2) | the release after 2026-10-21 |
 | 1.1 | an elevated process streams its output files to the host (`ToolCtx::outputs()`) and forwards its standard error; a 1.0 plugin keeps working | the release after 2026-10-22 |
+| 2.0 | the plugin says for which call of Debrief it starts work, asks for an elevated operation or saves a file (the SDK does it: what a tool starts on the thread of its call belongs to that call). A plugin built for 1.x is refused and needs a new build | the release after 2027-01-02 |
 
 Debrief runs a plugin built for the same major version and a minor version it knows. Otherwise it refuses the plugin,
 at install and at start, with a message saying what to update ("is too old … needs an update built for protocol
@@ -107,6 +108,8 @@ does:
   (names: letters, digits, `-`, `_`, `.`, at most 200 bytes; a file is never replaced; a size over `max_bytes` or 8 GiB is
   cut). An `OutputFile` dropped without `finish()` is discarded. What the elevated process writes to standard error
   is forwarded to Debrief's log (bounded).
+- Declare an elevated operation that only asks what the elevated process does, or ends it, with `.starts_nothing()` too. It is then
+  refused when no elevated process runs, and opens no administrator prompt.
 - Declare what you need in `Plugin::permissions` with a reason the user can read. Packages may ask only for
   `network` and `runPrograms`; `openedFilePaths` and `writeFolders` are for Debrief's own plugins. The user approves each
   permission at install and can revoke it later in the Plugins view (your process restarts with fewer rights).

@@ -35,6 +35,7 @@ pub mod stderr_pipe;
 pub mod supervisor;
 #[cfg(feature = "test-support")]
 pub mod testing;
+pub mod waiting;
 pub mod wire;
 
 pub use error::{IpcError, RemoteError};

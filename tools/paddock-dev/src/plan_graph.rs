@@ -583,40 +583,5 @@ pub fn partial_projects(plan: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
     (smoke, affected)
 }
 
-/// The outputs of an app with its own workflow (`debrief.yml`) for an affected selection: the jobs that run (`rerun_jobs`: its Rust
-/// lint always, P2-1; its Rust tests with the graph's filterset, and its macOS tests when a reached target holds OS-specific code,
-/// P2-3) and the Rust filtersets. `None`: the app runs
-/// in full (not narrowed, or a selection this mapping cannot carry: a smoke set or phases).
-///
-/// # Errors
-///
-/// When the placement of `dir` cannot be derived.
-pub fn app_workflow_outputs(plan: &Value, app: &str, graph: &RepoGraph, dir: &str) -> Result<Option<Vec<(String, String)>>, GraphError> {
-    let Some(d) = detail(plan, &format!("app:{app}")) else {
-        return Ok(None);
-    };
-    if d["affectedOnly"].as_bool() != Some(true) {
-        return Ok(None);
-    }
-    let mut jobs = vec!["rust-lint"];
-    let mut out = Vec::new();
-    let nextest = d["nextest"].as_str().unwrap_or("");
-    if !nextest.is_empty() {
-        jobs.push("rust-test");
-        out.push(("rust_test_filter".to_string(), nextest.to_string()));
-        if !host_packages(d, graph, dir)?.is_empty() {
-            jobs.push("rust-test-macos");
-            out.push(("rust_test_macos_filter".to_string(), nextest.to_string()));
-        }
-    }
-    let files = &d["narrow"]["files"];
-    // Test files of another runner (vitest, a node test): this workflow has no job for them, so the app runs in full, never less (§5).
-    if files.as_object().is_some_and(|f| !f.is_empty()) {
-        return Ok(None);
-    }
-    out.push(("rerun_jobs".to_string(), json!(jobs).to_string()));
-    Ok(Some(out))
-}
-
 #[cfg(test)]
 mod tests;

@@ -1,9 +1,8 @@
-//! Updates for the Paddock apps, and About and What's New: the update state machine, the release information
+//! Updates for the Paddock apps, and About: the update state machine, the release information
 //! (`latest.json`) and its minisign signature check over `paddock-download`, the install hand-off, the services' hooks
-//! across updates (rule 24), the running version and legal texts for About, and the running version's release notes.
+//! across updates (rule 24), and the running version, its release's page and the legal texts for About.
 //!
-//! ADR 0012 §3; plan S11. Taken from Debrief's `updater/`, `legal.rs` and What's New; replaces the apps' own
-//! `updater.rs` copies.
+//! ADR 0012 §3; plan S11. Taken from Debrief's `updater/` and `legal.rs`; replaces the apps' own `updater.rs` copies.
 //!
 //! - [`Updater`]: the app-wide updater. A check and a download are job bodies ([`Updater::run_check`],
 //!   [`Updater::run_download`]) that [`updates::Updates`] runs on a job pool, so a request returns at once and progress arrives as job
@@ -22,8 +21,8 @@
 //!   [`Updater::install_on_quit`] refuse at the request.
 //! - [`updates::Updates`] runs the jobs for an app: `start_check`, `start_download`, `cancel`, [`updates::background`] for the
 //!   work at the start, and `at_exit` as the last thing before the app ends.
-//! - [`About`]: the running version, build facts, legal documents served on request, and What's New for the running
-//!   version only ([`notes`]: never another release's notes).
+//! - [`About`]: the running version, build facts, legal documents served on request, and the page of the running version's
+//!   release ([`release::page`]). The notes themselves stand there and in no app.
 //!
 //! ```text
 //! use paddock_updater::{Event, UpdatePhase};
@@ -69,7 +68,6 @@ pub use install::{
 pub use manifest::{Manifest, Platform, Target};
 #[cfg(windows)]
 pub use native::{ShellElevator, is_administrator};
-pub use notes::{NotesGroup, ReleaseNotes, WhatsNew, WhatsNewDecision};
 pub use record::{Handoff, Record, RecordStore};
 pub use signature::{Product, UpdateKey};
 pub use state::{Event, UpdateInfo, UpdatePhase, Work};

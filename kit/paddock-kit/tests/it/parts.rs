@@ -43,10 +43,7 @@ fn a_button_that_is_off_does_nothing_and_a_path_shows_itself_whole(cx: &mut Test
     assert_eq!(clicks(), 3);
     let (button, ring) = (page.bounds("on").unwrap(), page.bounds("focus-ring").unwrap());
     assert_eq!(ring, button.dilate(px(4.0)));
-    assert_eq!(
-        page.bounds("on").unwrap().size.height,
-        cx.read(|cx| Theme::get(cx).density.button_height)
-    );
+    assert_eq!(page.whole("on").size.height, cx.read(|cx| Theme::get(cx).density.button_height));
 
     assert!(!page.shows("whole-path"));
     page.point_at("a/long/path/file.txt", 0.0, 0.0);
@@ -105,7 +102,7 @@ fn a_button_is_as_high_as_the_density_says(cx: &mut TestAppContext) {
         let cx = start(cx, look, |_| {});
         let window = super::open(&cx, |_| Parts(0));
         let page = Page::new("parts", window.into(), &cx);
-        assert_eq!(page.bounds("on").unwrap().size.height, px(height), "{density:?}");
+        assert_eq!(page.whole("on").size.height, px(height), "{density:?}");
         page.vanish();
     }
 }

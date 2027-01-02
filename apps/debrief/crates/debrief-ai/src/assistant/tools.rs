@@ -516,11 +516,7 @@ impl<'a> EngineTools<'a> {
                     return ToolOutcome::err(format!("the events found cannot be read: {e}"));
                 }
                 let summary = format!("{} events: {}", r.total, truncate_chars(&r.note, 120));
-                let mut out = serde_json::to_value(&r).unwrap_or(Value::Null);
-                let (values, cuts) = r.values.parts();
-                out["values"] = json!(values);
-                out["leftOut"] = json!(left_out(cuts));
-                self.finish(out, summary, vec![])
+                self.finish(serde_json::to_value(&r).unwrap_or(Value::Null), summary, vec![])
             }
             Err(e) => ToolOutcome::err(format!("the search cannot run: {e}")),
         }
@@ -533,12 +529,8 @@ impl<'a> EngineTools<'a> {
         let found = self.with_layer(&a.text, |layer| debrief_core::find::resolve_names(s, &a.text, limit, layer));
         match found {
             Ok(r) => {
-                let (values, cuts) = r.values.parts();
-                let n = values.len();
-                let mut out = json!({"text": a.text, "values": values, "leftOut": left_out(cuts)});
-                if !r.not_searched.is_empty() {
-                    out["notSearched"] = json!(r.not_searched);
-                }
+                let n = r.values.len();
+                let mut out = json!({"text": a.text, "values": r.values});
                 if let Some(c) = r.clarify {
                     out["ask_the_user"] = json!(c.question);
                 }

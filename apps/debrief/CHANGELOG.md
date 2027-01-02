@@ -12,6 +12,14 @@ panel reads it at build time); `git cliff` lists every commit if you need the fu
 
 ### Fixed
 
+- **Live alerts:** The silence alarm counts from the moment a program's last line arrived on this computer, so a log whose clock is wrong no longer makes a program look silent. It watches up to 2,000 instances instead of 500, and says how many it doesn't watch
+- **Live alerts:** A program is called crashed only when its own log says so. Without that the alert says "possible crash" and when the last line came, and the same message tells when lines come again
+- **Live alerts:** An alert that could not be shown is shown in the next round. Before, it was lost when something else failed at the same moment
+- **Live tail:** A file that was written anew at the same size is read again
+- **Timeline:** A bar always counts its whole step, and the steps go up to 5,000 days. A range that is too long is refused with a message
+- **Short lists:** More lists say when they don't show everything: search results, names, problems, previews, charts, the SQL console and the followed files
+- **Files:** When the process that keeps the logs breaks off and starts again, a folder that you had opened is still known, and a file that you had removed stays removed
+- **Plugins:** A tool or an import no longer fails because the computer is busy. Debrief waits as long as the plugin works, and ends it only when it stands still or only computes. After ten seconds without a sign, Jobs shows "Waiting for" with the plugin's name, and you can cancel there. The message now says whether the plugin crashed or Debrief ended it, and why. Large queries and imports have no time limit either, and a Cancel no longer ends other work of the same plugin
 - **Notifications:** A damaged list of messages is now kept beside the new one, and a list that a newer Debrief wrote is no longer overwritten
 - **Stores and bundles:** A second Debrief, in safe mode or started as a separate instance, no longer removes stores and opened bundles that the saved sessions of the main one still need, neither at its start nor in Settings ▸ Storage. Before, starting in safe mode after a crash could delete the store of the crashed session, with text you had pasted. It now says that it does not know what those sessions need: clear them from the other window, or start Debrief the normal way
 - **Safe mode:** When you close the window or open another project in safe mode, the store of the session you came with stays. Before, Debrief deleted it, with text you had pasted, although the normal Debrief still offered that session. "Restart" and "Restart as administrator" from safe mode now bring the files of that window along; if that is not possible, Debrief does not restart and tells you why

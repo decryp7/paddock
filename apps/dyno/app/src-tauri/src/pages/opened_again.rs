@@ -138,8 +138,7 @@ fn a_page_that_stays_open_asks_again_or_says_from_when_its_answer_is(cx: &mut Te
                     asked(&stage);
                     // In steps, because a pause begins anew only when the one before has ended.
                     let asks = (0..STEPS).any(|_| {
-                        stage.cx.executor().advance_clock(long / STEPS);
-                        stage.cx.run_until_parked();
+                        stage.later(long / STEPS);
                         asked(&stage).contains(&question)
                     });
                     all_answered(&stage, id);

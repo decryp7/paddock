@@ -10,7 +10,7 @@ use dyno_core::intel_lists::IntelEdit;
 use dyno_core::jobs::JobSpec;
 use dyno_core::protocol::{PluginInfo, PluginState};
 use dyno_core::tool_offer::{smartmontools_offer, PinFacts};
-use dyno_core::widgets::popover_values::Navigate;
+use dyno_core::widgets::popover_values::WidgetActionId;
 use gpui::test_support::Page;
 use gpui::TestAppContext;
 use paddock_desktop::dialogs;
@@ -172,7 +172,7 @@ fn a_change_that_was_made_already_shows(cx: &mut TestAppContext) {
         stage.cx.read(|cx| cx.global::<This>().0.read(cx).live.last_known().and_then(watts))
     };
     stage.until("the window has it", || known() == Some(12.5));
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!page.shows("energy.power.energy.wattsOn-wrong"), "both want the same");
 }
 
@@ -255,11 +255,17 @@ fn history_is_kept_for_a_shorter_time_only_after_a_question(cx: &mut TestAppCont
     assert!(dialog().is_none());
 }
 
+/// Does what this button of the popup is for.
+fn presses(stage: &Stage, button: &WidgetActionId) {
+    let commands = stage.cx.read(|cx| data::link(cx).read(cx).commands().clone());
+    commands.run_widget_action(button).unwrap();
+    stage.rests();
+}
+
 #[gpui::test]
 fn whoever_is_sent_to_the_settings_gets_there(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.shell().navigate(Navigate::Settings(SettingsSection::General));
-    stage.cx.run_until_parked();
+    presses(&stage, &WidgetActionId::OpenSettings);
     assert!(stage.window("settings").shows("measuring"));
 }
 
@@ -267,8 +273,7 @@ fn whoever_is_sent_to_the_settings_gets_there(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_popup_leads_to_its_own_section(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.shell().navigate(Navigate::Settings(SettingsSection::PopupWidgets));
-    stage.cx.run_until_parked();
+    presses(&stage, &WidgetActionId::CustomizeWidgets);
     let page = stage.window("settings");
     page.resize(900.0, 3000.0);
     stage.until("the list of the popup is there", || page.shows("add-network"));
@@ -357,7 +362,7 @@ fn a_helper_on_its_way_is_asked_again_by_itself(cx: &mut TestAppContext) {
     stage.until("the engine said how the helper is", || page.shows(NO_HELPER));
     stage.cx.update(|cx| helper::answers(helper(HelperState::Starting), cx));
     assert!(page.shows("Starting") && !page.shows("Repair the helper"));
-    stage.cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    stage.later(std::time::Duration::from_secs(3));
     stage.until("it was asked again", || page.shows(NO_HELPER));
 }
 
@@ -498,7 +503,7 @@ fn saved_maps_are_forgotten_only_after_a_question(cx: &mut TestAppContext) {
         Page::new("dialog", asks.expect("it asks"), &stage.cx)
     };
     dialog().press("escape");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!page.shows("press-ended"));
     dialog().click("forget-maps");
     stage.until("it says that they are gone", || page.shows("The saved disk maps are forgotten."));

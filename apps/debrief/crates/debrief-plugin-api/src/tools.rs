@@ -1,8 +1,8 @@
 //! Tools: typed request/response operations a plugin contributes and the shell dispatches generically
 //! (PerfMon control, the process monitor, the diagnostics collector, .NET capture).
 //!
-//! A [`Tool`] describes itself once ([`ToolInfo`]): its operations, each with an argument [`Schema`], a time
-//! budget and whether it needs administrator rights. The host validates the arguments against the schema
+//! A [`Tool`] describes itself once ([`ToolInfo`]): its operations, each with an argument [`Schema`] and
+//! whether it needs administrator rights. The host validates the arguments against the schema
 //! before the tool sees them — including **path arguments** ([`Schema::Path`]), which must be paths the user
 //! chose (the calling window's grants) and arrive canonicalised — and runs the operation under the plugin's
 //! guard.
@@ -16,10 +16,7 @@ use serde_json::Value;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
-/// Budget of an operation that declares none.
-pub const DEFAULT_OP_BUDGET: Duration = Duration::from_secs(30);
 /// Largest argument document accepted (serialized JSON).
 pub const MAX_ARGS_BYTES: usize = 1 << 20;
 /// Longest tool id, operation and task id.
@@ -372,9 +369,6 @@ pub struct OpSpec {
     pub title: String,
     /// The schema its arguments must match.
     pub args: Schema,
-    /// Time the operation may take before it is abandoned and its plugin marked hung; `None` means unlimited.
-    #[serde(rename = "budgetMs", with = "millis")]
-    pub budget: Option<Duration>,
     /// It needs administrator rights: the host runs it in the plugin's elevated process (ADR 0017 §7),
     /// started through the administrator prompt on first use.
     #[serde(default)]
@@ -383,34 +377,38 @@ pub struct OpSpec {
     /// (not logged per call) and refuses `tool_poll` for any other operation.
     #[serde(default)]
     pub poll: bool,
+    /// Of an elevated operation: it only asks about or ends what the elevated process does. When none runs, it is refused, and no
+    /// administrator prompt opens.
+    #[serde(default)]
+    pub starts_nothing: bool,
+    #[serde(rename = "budgetMs", default, skip_serializing)]
+    no_time_limit: NoTimeLimit,
 }
 
-mod millis {
-    use serde::{Deserialize, Deserializer, Serializer};
-    use std::time::Duration;
+/// Operations have no time limit: a call goes on while the plugin works on it. One that names a limit was built for an older Debrief.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct NoTimeLimit;
 
-    pub fn serialize<S: Serializer>(d: &Option<Duration>, s: S) -> Result<S::Ok, S::Error> {
-        match d {
-            Some(d) => s.serialize_some(&(d.as_millis() as u64)),
-            None => s.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
-        Ok(Option::<u64>::deserialize(d)?.map(Duration::from_millis))
+impl<'de> Deserialize<'de> for NoTimeLimit {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<NoTimeLimit, D::Error> {
+        serde::de::IgnoredAny::deserialize(d)?;
+        Err(serde::de::Error::custom(
+            "an operation has a time limit (budgetMs), and this Debrief knows none; build the plugin with this Debrief's SDK",
+        ))
     }
 }
 
 impl OpSpec {
-    /// An operation taking no arguments, with [`DEFAULT_OP_BUDGET`].
+    /// An operation taking no arguments.
     pub fn new(name: &str, title: &str) -> OpSpec {
         OpSpec {
             name: name.into(),
             title: title.into(),
             args: Schema::object(),
-            budget: Some(DEFAULT_OP_BUDGET),
             elevated: false,
             poll: false,
+            starts_nothing: false,
+            no_time_limit: NoTimeLimit,
         }
     }
 
@@ -426,9 +424,9 @@ impl OpSpec {
         self
     }
 
-    /// Sets the time the operation may take before it is abandoned; `None` means unlimited.
-    pub fn budget(mut self, budget: Option<Duration>) -> OpSpec {
-        self.budget = budget;
+    /// Needs an elevated process that already runs (see [`OpSpec::starts_nothing`]).
+    pub fn starts_nothing(mut self) -> OpSpec {
+        self.starts_nothing = true;
         self
     }
 
@@ -590,8 +588,16 @@ impl PathPolicy for NoPaths {
 /// host (ADR 0017 §7): the host starts that process (the administrator prompt on Windows) and accepts only
 /// operations the plugin declared elevated. A prompt the user declines is a [`ToolFailure::denied`].
 pub trait ElevatedOps: Send + Sync {
-    /// Runs one of the plugin's elevated tool operations in its elevated process and returns its result; fails after `timeout`.
-    fn invoke(&self, tool: &str, op: &str, args: Value, timeout: Duration) -> Result<Value>;
+    /// Runs one of the plugin's elevated tool operations in its elevated process and returns its result, however long that takes.
+    fn invoke(&self, tool: &str, op: &str, args: Value) -> Result<Value>;
+}
+
+/// Who waits for a call: hears when it takes long, and can cancel it.
+pub trait Waiter: Send + Sync {
+    /// Whether the call was cancelled. Asked many times a second.
+    fn cancelled(&self) -> bool;
+    /// The call has heard nothing from the plugin of this name for a while; `None`: it has again, or it is over.
+    fn waits_for(&self, plugin: Option<&str>);
 }
 
 /// What the host gives a tool for one call. Cheap to clone; a tool may keep a clone to report the end of
@@ -604,6 +610,7 @@ pub struct ToolCtx {
     paths: Arc<dyn PathPolicy>,
     elevated: Option<Arc<dyn ElevatedOps>>,
     outputs: Option<Arc<dyn crate::output::Outputs>>,
+    waiter: Option<Arc<dyn Waiter>>,
 }
 
 impl ToolCtx {
@@ -617,6 +624,7 @@ impl ToolCtx {
             paths: Arc::new(NoPaths),
             elevated: None,
             outputs: None,
+            waiter: None,
         }
     }
 
@@ -643,6 +651,22 @@ impl ToolCtx {
     /// normal process writes into [`ToolCtx::data_dir`] itself).
     pub fn outputs(&self) -> Option<&Arc<dyn crate::output::Outputs>> {
         self.outputs.as_ref()
+    }
+
+    /// The same context with the one who waits for the call; `None` for what outlives it.
+    pub fn with_waiter(mut self, waiter: Option<Arc<dyn Waiter>>) -> ToolCtx {
+        self.waiter = waiter;
+        self
+    }
+
+    /// Who waits for the call, when somebody can cancel it.
+    pub fn waiter(&self) -> Option<&Arc<dyn Waiter>> {
+        self.waiter.as_ref()
+    }
+
+    /// Whether nobody wants the answer of the call any more. An operation that takes long asks now and then, and takes back what it has begun.
+    pub fn cancelled(&self) -> bool {
+        self.waiter.as_ref().is_some_and(|w| w.cancelled())
     }
 
     /// The same context checking path arguments with `paths`.
@@ -816,12 +840,19 @@ mod tests {
             .needs_elevation()
             .op(OpSpec::new("generate", "Generate")
                 .args(Schema::object().field("n", Schema::int(1, 5)).open())
-                .budget(None)
                 .elevated());
         info.check().unwrap();
         let back: ToolInfo = serde_json::from_value(serde_json::to_value(&info).unwrap()).unwrap();
         assert_eq!(back, info);
-        assert!(back.ops[0].elevated && back.ops[0].budget.is_none());
+        assert!(back.ops[0].elevated);
+        // A plugin built for an older Debrief names a time limit, also where it had none.
+        for old in [json!(30_000), Value::Null] {
+            let mut v = serde_json::to_value(&info).unwrap();
+            assert!(v["ops"][0].get("budgetMs").is_none());
+            v["ops"][0]["budgetMs"] = old;
+            let e = serde_json::from_value::<ToolInfo>(v).unwrap_err().to_string();
+            assert!(e.contains("build the plugin with this Debrief's SDK"), "{e}");
+        }
         assert!(info.unsupported_on(Platform::Linux).unwrap().contains("only available on Windows"));
         assert_eq!(info.unsupported_on(Platform::Windows), None);
         assert!(ToolInfo::new("x", "X").check().is_err());

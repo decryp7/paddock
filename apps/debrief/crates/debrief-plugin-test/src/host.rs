@@ -185,7 +185,7 @@ impl Handler for FakeHost {
                 let range = times.clone().min().zip(times.max());
                 encode_reply(&range)
             }
-            HostRequest::TaskStarted { tool, task } => {
+            HostRequest::TaskStarted { tool, task, .. } => {
                 lock(&self.tasks).push(TaskReport::Started { tool, task });
                 encode_reply(&())
             }

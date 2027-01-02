@@ -360,7 +360,13 @@ fn a_failed_download_is_the_downloads_service_down_with_one_message_that_retries
         (h["repair"].as_str(), h["cause"]["message"].as_str()),
         (Some("retry"), Some("A download failed: Download Qwen."))
     );
-    // One message for the failure, whichever job failed; no second "Failed: ..." message of the job.
+    // One message for the failure, whichever job failed; no second "Failed: ..." message of the job. It is posted right after the state.
+    let messages = || {
+        let notices = ipc(&main, "notifications_list", json!({})).unwrap();
+        let all = notices["notices"].as_array().unwrap();
+        all.iter().filter(|n| n["cause"] == "health:downloads").count()
+    };
+    wait_until("the message", || messages() > 0);
     let notices = ipc(&main, "notifications_list", json!({})).unwrap();
     let all = notices["notices"].as_array().unwrap();
     assert_eq!(all.iter().filter(|n| n["cause"] == "health:downloads").count(), 1, "{notices}");
@@ -376,15 +382,7 @@ fn a_failed_download_is_the_downloads_service_down_with_one_message_that_retries
     // (A quick job that succeeds is not kept in the list, so the service's state is what to wait for.)
     download(&app, "Download Qwen", Ok(()));
     wait_until("ok again", || health(&app)["state"] == "ok");
-    let notices = ipc(&main, "notifications_list", json!({})).unwrap();
-    assert!(
-        notices["notices"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|n| n["cause"] != "health:downloads"),
-        "{notices}"
-    );
+    wait_until("the message to go", || messages() == 0);
 }
 
 /// Regression: a command that only starts a job was judged by a 250 ms wall-clock bound, which a loaded machine broke.

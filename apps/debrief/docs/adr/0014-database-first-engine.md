@@ -331,12 +331,6 @@ See also [research/2026-10-29-duckdb-write-paths.md](../research/2026-10-29-duck
   lookup by id prunes to one file. A segment is registered (manifest row + catalog rows + view refresh, one
   transaction) when full, when 2 s old, or at the end of the import; catalog writes are batched because a DuckDB
   commit costs tens of milliseconds on this VM.
-- **Store format 4 (Proposed, 2 January 2027, roadmap 2047)** replaces `histogram` and `lane_units`, `lane_sources` and
-  `lane_marks`, here and in the sections below: `writers(file, number, source, who, first, last)` and `counts(file, step,
-  writer, time, level, n)` hold the events of each segment by second and writer (`counts.rs`), with the coarser steps
-  (10 s, 1 min, 10 min, 1 h) that have at most half the rows of the one before. A writer is a log with the values of all
-  fields that could name an instance, so another rule for lanes changes no count. `analysis_runs` and `analysis_rows`
-  replace `analysis_cache`. An older store is refused; nothing is converted.
 - **Catalog tables**: `segments(file, first_id, end_id, rows, live, indexed, promoted)`, `segment_fields(file, key,
   rows, numeric_rows, distinct_est, top_values)` (exact up to 256 distinct values per field, then HyperLogLog; ten top
   values as JSON), `histogram(file, minute, level, source, n)` (minute = `ts div 60000`, NULL for untimed),
@@ -594,12 +588,7 @@ Phase R2c ("read side") gives the DuckDB store the rest of the read ports; the a
   counted in one SQL statement below `PREAGGREGATE_ABOVE` events, else the segments' estimates summed).
 - **Pages**: unfiltered pages and anchors use `ord` positions; filtered pages stay two-phase (ids by the time
   key, then `rows_by_id`, which prunes to the segment files holding the ids).
-- **Timeline since store format 4 (Proposed, 2 January 2027)**: the kept counts answer every step from a second on, at
-  every size of a store, for a question about logs, instances and levels. What a filter matches, and lanes by a field
-  that the segments don't count, is counted once in each segment and kept in memory in the same form (`tallies.rs`: at
-  most 8 questions and 64 MB; an answer that isn't complete after 300 ms says "counting x of y", and the next one goes
-  on). The events themselves are read for a range of time, for steps below a second, and when the counts don't fit.
-- **Timeline before**: from 1M events (`PREAGGREGATE_ABOVE`) a timeline of
+- **Timeline**: from 1M events (`PREAGGREGATE_ABOVE`, `set_preaggregate_above` for tests) a timeline of
   minute-or-longer buckets that filters only sources, time and levels, where each source belongs to one lane,
   comes from the minute histogram: counts per whole minute (a bucket edge inside a minute takes the whole
   minute), lane bounds from the sources' first and last events (exact without a time range), markers from
@@ -857,7 +846,7 @@ Measured on the shared Windows VM, release builds, a store of 10,137,960 events 
 - **Moment**: anomalies come from the per-version cache; the window before is two SQL aggregates; the window reads at
   most `MOMENT_EVENTS` (250k) events in time order (the coverage says so). Open: answer the window's counts in SQL
   too and mine patterns from a sample, so a dense hour is complete and under the 0.5 s budget.
-- **Timelines with instance lanes** (`lanes.rs`; gone with store format 4, see above): the first timeline of a data version and instance key materialises
+- **Timelines with instance lanes** (`lanes.rs`): the first timeline of a data version and instance key materialises
   `lane_units` (lane × unit × level, the store's span in at most 2,000 units), `lane_sources` and `lane_marks` (the
   marked events with their lane); later timelines read them. Open: build them when an import ends, and the
   word-search timeline (6.9 s, not structural).

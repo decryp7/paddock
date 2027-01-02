@@ -12,7 +12,7 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [features]
 # The OS process table behind `lifecycle::os_probe` (is the process of a left-behind running marker still alive?).
-os-probe = ["dep:sysinfo", "dep:paddock-proc"]
+os-probe = ["dep:paddock-proc"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -21,10 +21,13 @@ log = { version = "0.4", features = ["kv", "std"] }
 paddock-env = { workspace = true }
 paddock-log = { workspace = true }
 paddock-proc = { workspace = true, optional = true }
-sysinfo = { version = "0.40", default-features = false, features = ["system"], optional = true }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
 [dev-dependencies]
 # The never-panics test of the parsers (conformance check C36).
 paddock-testkit = { workspace = true }
 tempfile = "3"
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache can't see by itself: nothing. One test starts its own program, which only lists its tests.
+test-reads = []

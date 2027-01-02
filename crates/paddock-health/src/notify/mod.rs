@@ -106,13 +106,12 @@ pub struct NotificationCentre {
     file: Option<PathBuf>,
     clock: Arc<dyn Clock>,
     pending: Mutex<Option<PendingOpen>>,
-    /// What [`NotificationCentre::dismiss_all`] removed last, for [`NotificationCentre::put_back`]. Locked after the lists.
-    removed: Mutex<Option<Removed>>,
+    /// What each window's [`NotificationCentre::dismiss_all`] removed last, for [`NotificationCentre::put_back`]. Locked after the lists.
+    removed: Mutex<HashMap<String, Removed>>,
 }
 
-/// The messages that went at once, and the window that removed them.
+/// The messages that one window removed at once.
 struct Removed {
-    window: String,
     project: Vec<Notice>,
     app: Vec<Notice>,
 }
@@ -156,7 +155,7 @@ impl NotificationCentre {
             file,
             clock,
             pending: Mutex::new(None),
-            removed: Mutex::new(None),
+            removed: Mutex::new(HashMap::new()),
         }
     }
 
@@ -295,10 +294,44 @@ impl NotificationCentre {
         })
     }
 
+    /// Every message, the app's and those of each window, in no order.
+    pub fn all(&self) -> Vec<Notice> {
+        let mut all = lock(&self.app).notices().to_vec();
+        all.extend(
+            lock(&self.projects)
+                .values()
+                .flat_map(|c| c.notices().iter().cloned()),
+        );
+        all
+    }
+
     /// Marks one message read. False when the window cannot see it.
     pub fn mark_read(&self, window: &str, id: NoticeId) -> bool {
         self.with_list(window, |c| c.mark_read(id).then_some(()))
             .is_some()
+    }
+
+    /// The cause cleared for this window alone, or without one for the whole app alone: its own message goes. True when one was removed.
+    pub fn resolve_in(&self, window: Option<&str>, cause: &str) -> bool {
+        let Some(window) = window else {
+            for removed in lock(&self.removed).values_mut() {
+                removed.app.retain(|n| n.cause != cause);
+            }
+            let mut app = lock(&self.app);
+            let gone = app.resolve_cause(cause).is_some();
+            if gone {
+                self.save_app(&app);
+            }
+            return self.changed_if(gone);
+        };
+        if let Some(removed) = lock(&self.removed).get_mut(window) {
+            removed.project.retain(|n| n.cause != cause);
+        }
+        let mut projects = lock(&self.projects);
+        let gone = projects
+            .get_mut(window)
+            .and_then(|c| c.resolve_cause(cause));
+        self.changed_if(gone.is_some())
     }
 
     /// The cause cleared (the service is back): removes its message from the app list and every window's list. True
@@ -343,41 +376,46 @@ impl NotificationCentre {
         removed
     }
 
-    /// Removes every message the window sees (its project's and the app's) with an id at or below `up_to`, the newest
-    /// one the user saw: a message that arrived meanwhile stays. Returns how many were removed.
+    /// Removes every message that the window sees (its project's and the app's) and that `goes`. The caller names those that
+    /// the user saw, so that one that arrived meanwhile stays. Returns how many were removed.
     /// [`NotificationCentre::put_back`] takes them back.
-    pub fn dismiss_all(&self, window: &str, up_to: NoticeId) -> usize {
+    pub fn dismiss_all(&self, window: &str, goes: impl Fn(&Notice) -> bool) -> usize {
         let project = lock(&self.projects)
             .get_mut(window)
-            .map_or_else(Vec::new, |c| c.clear_up_to(up_to));
+            .map_or_else(Vec::new, |c| c.clear(&goes));
         let mut app = lock(&self.app);
-        let from_app = app.clear_up_to(up_to);
+        let from_app = app.clear(&goes);
         if !from_app.is_empty() {
             self.save_app(&app);
         }
         let count = project.len() + from_app.len();
         if self.changed_if(count > 0) {
-            *lock(&self.removed) = Some(Removed {
-                window: window.to_string(),
+            let removed = Removed {
                 project,
                 app: from_app,
-            });
+            };
+            lock(&self.removed).insert(window.to_string(), removed);
         }
         count
     }
 
     /// These are over: [`NotificationCentre::put_back`] doesn't bring them back.
     pub fn forget_removed(&self, over: impl Fn(&Notice) -> bool) {
-        if let Some(removed) = lock(&self.removed).as_mut() {
+        for removed in lock(&self.removed).values_mut() {
             removed.project.retain(|n| !over(n));
             removed.app.retain(|n| !over(n));
         }
     }
 
+    /// Whether [`NotificationCentre::put_back`] has something to undo in this window, though it may all be over.
+    pub fn can_put_back(&self, window: &str) -> bool {
+        lock(&self.removed).contains_key(window)
+    }
+
     /// Undoes the last [`NotificationCentre::dismiss_all`] of this window, once; returns how many messages came back. One
     /// whose cause is over, or has a newer message, stays away.
     pub fn put_back(&self, window: &str) -> usize {
-        let Some(removed) = lock(&self.removed).take_if(|r| r.window == window) else {
+        let Some(removed) = lock(&self.removed).remove(window) else {
             return 0;
         };
         let project = if removed.project.is_empty() {
@@ -442,6 +480,13 @@ impl NotificationCentre {
             window.to_string(),
             Centre::with(self.caps.project, renumbered),
         );
+        // What the window had before belongs to something else.
+        lock(&self.removed).retain(|of, removed| {
+            if of == window {
+                removed.project.clear();
+            }
+            of != window || !removed.app.is_empty()
+        });
         self.changed();
         warning
     }
@@ -452,6 +497,8 @@ impl NotificationCentre {
         if projects.remove(window).is_some() {
             self.changed();
         }
+        drop(projects);
+        lock(&self.removed).remove(window);
     }
 
     /// An OS notification for `id` was shown: focusing the app soon after opens it.

@@ -252,7 +252,7 @@ fn a_redacted_export_holds_no_name_of_a_source_or_an_instance() {
     };
     let notes = TempDir::new("redexport-notes");
     let options = debrief_store_duck::StoreOptions {
-        part_notes: Some(paddock_env::PartNotes::watch(&notes.0, |_| ())),
+        part_notes: Some(paddock_testkit::part_notes(&notes.0)),
         ..common::test_options()
     };
     let (store, _) = common::store_with_options(&dir, profile, std::slice::from_ref(&logs.0), options).unwrap();

@@ -31,6 +31,29 @@ struct Events {
     log: VecDeque<(u64, Event)>,
 }
 
+/// Events were dropped for newer ones ([`Connection::last_event`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dropped;
+
+impl Events {
+    fn add(&mut self, event: Event) {
+        self.seq += 1;
+        self.log.push_back((self.seq, event));
+        if self.log.len() > MAX_EVENTS {
+            self.log.pop_front();
+        }
+    }
+
+    fn last(&self, since: u64, pred: impl Fn(&Event) -> bool) -> std::result::Result<Option<Event>, Dropped> {
+        let after = self.log.iter().rev().take_while(|(s, _)| *s > since);
+        match after.map(|(_, e)| e).find(|e| pred(e)) {
+            Some(e) => Ok(Some(e.clone())),
+            None if self.log.front().is_some_and(|(s, _)| *s > since + 1) => Err(Dropped),
+            None => Ok(None),
+        }
+    }
+}
+
 struct Inner {
     pending: Mutex<HashMap<u64, Sender<std::result::Result<Value, String>>>>,
     events: Mutex<Events>,
@@ -146,15 +169,10 @@ impl Connection {
         lock(&self.inner.events).seq
     }
 
-    /// The newest event after `since` that `pred` accepts, among those that came already.
-    pub fn last_event(&self, since: u64, pred: impl Fn(&Event) -> bool) -> Option<Event> {
-        let g = lock(&self.inner.events);
-        g.log
-            .iter()
-            .rev()
-            .take_while(|(s, _)| *s > since)
-            .find(|(_, e)| pred(e))
-            .map(|(_, e)| e.clone())
+    /// The newest event after `since` that `pred` accepts, among those that came already. An error when there is none among those that
+    /// are kept, and others after `since` were dropped for newer ones: then it isn't known.
+    pub fn last_event(&self, since: u64, pred: impl Fn(&Event) -> bool) -> std::result::Result<Option<Event>, Dropped> {
+        lock(&self.inner.events).last(since, pred)
     }
 
     /// Waits for an event after `since` that `pred` accepts.
@@ -263,19 +281,11 @@ fn dispatch(inner: &Inner, text: &str) {
             mark_gone(inner, v.get("params").unwrap_or(&Value::Null));
         }
         let mut g = lock(&inner.events);
-        g.seq += 1;
-        let seq = g.seq;
-        g.log.push_back((
-            seq,
-            Event {
-                method: m.to_string(),
-                session: v.get("sessionId").and_then(Value::as_str).map(str::to_string),
-                params: v.get("params").cloned().unwrap_or(Value::Null),
-            },
-        ));
-        if g.log.len() > MAX_EVENTS {
-            g.log.pop_front();
-        }
+        g.add(Event {
+            method: m.to_string(),
+            session: v.get("sessionId").and_then(Value::as_str).map(str::to_string),
+            params: v.get("params").cloned().unwrap_or(Value::Null),
+        });
         drop(g);
         inner.cv.notify_all();
     }
@@ -307,6 +317,25 @@ mod tests {
             serve(tungstenite::accept(s).unwrap());
         });
         (port, h)
+    }
+
+    #[test]
+    fn an_event_that_was_dropped_is_not_known() {
+        let mut events = Events::default();
+        let event = |method: &str| Event {
+            method: method.into(),
+            session: None,
+            params: Value::Null,
+        };
+        events.add(event("began"));
+        let began = |e: &Event| e.method == "began";
+        assert!(matches!(events.last(0, began), Ok(Some(_))));
+        assert!(matches!(events.last(1, began), Ok(None)), "nothing came after it");
+        for _ in 0..MAX_EVENTS {
+            events.add(event("other"));
+        }
+        assert!(matches!(events.last(0, began), Err(Dropped)));
+        assert!(matches!(events.last(1, began), Ok(None)), "all after it are kept");
     }
 
     /// Microsoft's Winsock documentation for `SO_RCVTIMEO` (read 2026-11-28, learn.microsoft.com, "Socket options"):

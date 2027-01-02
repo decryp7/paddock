@@ -19,7 +19,6 @@ use debrief_plugin_api::{Contributions, DocumentImporter, Plugin, RangeRead};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
 
 /// Symbol folders kept.
 pub const MAX_SYMBOL_FOLDERS: usize = 16;
@@ -246,8 +245,7 @@ impl Tool for CaptureTool {
                         .field("pid", Schema::int(1, i64::from(u32::MAX)))
                         .field("kind", Schema::one_of(["mini", "heap", "full"]))
                         .field("folder", Schema::path(PathKind::Dir, PathAccess::Write)),
-                )
-                .budget(Some(Duration::from_secs(1800))))
+                ))
     }
 
     fn invoke(&self, op: &str, args: Value, _ctx: &ToolCtx) -> Result<Value> {

@@ -163,6 +163,36 @@ fn a_closed_window_leaves_no_question_behind(cx: &mut TestAppContext) {
     assert!(seen.upgrade().is_none());
 }
 
+/// Two parts of a window: they are asked in their order, and after a "no" nobody else is.
+#[gpui::test]
+fn each_part_of_a_window_is_asked(cx: &mut TestAppContext) {
+    for (answers, asked, closes) in [
+        ([None, None], "12", true),
+        ([Some(true), None], "12", true),
+        ([None, Some(false)], "12", false),
+        ([Some(false), Some(true)], "1", false),
+        ([Some(true), Some(true)], "12", true),
+    ] {
+        let cx = app(cx);
+        let window = shown(&cx);
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        for (name, answer) in ["1", "2"].into_iter().zip(answers) {
+            let heard = heard.clone();
+            let ask = move |_: &mut Window, _: &mut gpui::App| {
+                heard.borrow_mut().push_str(name);
+                answer.map(gpui::Task::ready)
+            };
+            cx.update(|cx| window.update(cx, |_, w, cx| windows::before_close(w, cx, ask)))
+                .unwrap();
+        }
+        cx.update(|cx| windows::ask_to_close(window, cx));
+        cx.run_until_parked();
+        assert_eq!((heard.borrow().as_str(), cx.windows().is_empty()), (asked, closes), "{answers:?}");
+        cx.update(|cx| windows::close_window(window, cx));
+        cx.run_until_parked();
+    }
+}
+
 /// Red when a closed window leaves its view, its entry or a handle behind.
 #[cfg(feature = "leak-detection")]
 #[gpui::test]

@@ -14,6 +14,7 @@ pub fn run(name: &str, work: impl FnOnce() + Send + 'static) -> bool {
         }
         in_test::Start::Never => return false,
     }
+    // thread: this is the function that the others call.
     match std::thread::Builder::new().name(name.into()).spawn(work) {
         Ok(_) => true,
         Err(e) => {
@@ -35,36 +36,6 @@ pub fn every(name: &str, pause: Duration, mut beat: impl FnMut() + Send + 'stati
 #[cfg(test)]
 pub(crate) mod in_test {
     use std::cell::Cell;
-    use std::panic::Location;
-    use std::sync::Mutex;
-
-    static UNDER_WAY: Mutex<Vec<&Location<'static>>> = Mutex::new(Vec::new());
-
-    /// Work that a test waits for at its end, until this is dropped.
-    pub(crate) struct UnderWay(&'static Location<'static>);
-
-    impl UnderWay {
-        #[track_caller]
-        pub(crate) fn begins() -> Self {
-            let from = Location::caller();
-            UNDER_WAY.lock().unwrap().push(from);
-            Self(from)
-        }
-    }
-
-    impl Drop for UnderWay {
-        fn drop(&mut self) {
-            let mut all = UNDER_WAY.lock().unwrap();
-            let own = all.iter().position(|from| *from == self.0);
-            all.swap_remove(own.expect("it is there until it ends"));
-        }
-    }
-
-    /// The places in the code that began what is under way.
-    pub(crate) fn under_way() -> Vec<String> {
-        UNDER_WAY.lock().unwrap().iter().map(ToString::to_string).collect()
-    }
-
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(crate) enum Start {
         AsAlways,

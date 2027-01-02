@@ -70,9 +70,10 @@ static PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
 
 static SERVER: LazyLock<Regex> = LazyLock::new(|| rx(r"(dev\.decryptology\.net)"));
 
-/// Our own build image at a version or a digest, as a whole word or a whole quoted text.
-static OWN_IMAGE: LazyLock<Regex> =
-    LazyLock::new(|| rx(r#"(^|[\s'"])dev\.decryptology\.net/decryp7/paddock-ci(?::v[0-9]+|@sha256:[0-9a-f]{64})($|[\s'"])"#));
+/// Our own build image at a version, a digest or both, as a whole word or a whole quoted text.
+static OWN_IMAGE: LazyLock<Regex> = LazyLock::new(|| {
+    rx(r#"(^|[\s'"])dev\.decryptology\.net/decryp7/paddock-ci(?::v[0-9]+(?:@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})($|[\s'"])"#)
+});
 
 /// A line that says in which image a job or a service runs.
 static IMAGE_KEY: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*(?:container|image):\s"));
@@ -385,6 +386,7 @@ mod tests {
             format!("      image: {image}:v3"),
             format!("      image: \"{image}:v12\" # the same as ci.yml"),
             format!("    container: {image}@sha256:{digest}"),
+            format!("      image: {image}:v5@sha256:{digest}"),
             format!("    container: ${{{{ matrix.os == 'ubuntu-latest' && '{image}:v3' || '' }}}}"),
             format!("    container: ${{{{ (inputs.kit && '{image}:v4' || '{image}:v3') || '' }}}}"),
         ] {
@@ -399,6 +401,7 @@ mod tests {
             format!("      image: {image}:${{{{ inputs.tag }}}}"),
             format!("      image: {image}:v3-x"),
             format!("      image: {image}@sha256:{}", &digest[1..]),
+            format!("      image: {image}:v5@sha256:{}", &digest[1..]),
             format!("      image: x.{image}:v3"),
             format!("    container: ${{{{ a && '{image}:v3' || 'dev.decryptology.net/decryp7/other:v3' }}}}"),
             format!("        run: docker pull {image}:v3"),

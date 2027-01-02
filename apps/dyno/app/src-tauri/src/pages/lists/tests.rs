@@ -227,18 +227,63 @@ mod in_a_window {
     use super::super::model::{updated, waits, Reader};
     use super::super::EACH;
     use crate::app::tests::Stage;
-    use crate::data::{standing, Asked};
+    use crate::data::{news, standing, Answer, Asked};
     use dyno_core::intel_lists::{EditOutcome, IntelEdit, IntelStatus, ListSource, NewSource};
     use dyno_core::jobs::{JobKind, JobSpec};
     use dyno_core::protocol::{Reply, Request};
     use gpui::number::Region;
     use gpui::test_support::Page;
-    use gpui::TestAppContext;
+    use gpui::{AppContext as _, Entity, Subscription, TestAppContext};
     use jiff::tz::TimeZone;
     use paddock_desktop::dialogs;
+    use paddock_desktop::jobs::JobSnapshot;
+
+    /// The jobs whose end the windows have heard of.
+    struct Ended {
+        ids: Vec<u64>,
+        _hears: Subscription,
+    }
+
+    /// Listens from now on.
+    fn listens(stage: &Stage) -> Entity<Ended> {
+        stage.cx.update(|cx| {
+            cx.new(|cx| Ended {
+                ids: Vec::new(),
+                _hears: news(cx, |ended: &mut Ended, answer: Answer<JobSnapshot>, _| {
+                    let heard = answer.and_then(|job| {
+                        ended.ids.extend(job.state.is_terminal().then_some(job.id.0));
+                        Ok(())
+                    });
+                    assert!(heard.problem().is_none(), "{:?}", heard.problem());
+                }),
+            })
+        })
+    }
+
+    /// Prepares the lists once more, and waits until the windows have heard that it ended.
+    fn prepares(stage: &Stage) {
+        let ended = listens(stage);
+        let begun = stage.link().call(Request::StartJob {
+            spec: JobSpec::RebuildIntel,
+        });
+        let Ok(Reply::Job(job)) = begun else { panic!("{begun:?}") };
+        stage.until("the windows have heard the end of it", || {
+            stage.cx.read(|cx| ended.read(cx).ids.contains(&job.id))
+        });
+    }
 
     fn stage(cx: &TestAppContext, lists: &[(&str, &str)]) -> (Stage, Page) {
         let stage = Stage::new(cx);
+        // The agent prepares its lists by itself at its start, and the page asks anew when it hears of the end. On a busy computer that is late,
+        // in the middle of a test.
+        stage.until("the agent has prepared its lists", || {
+            let all = stage.agent.shared().jobs.statuses();
+            all.iter().any(|job| job.kind == JobKind::RebuildIntel.slug() && job.is_terminal())
+        });
+        // The agent knows of the end before the windows do. The news come in their order, so with the end of a second job the windows have heard
+        // of the first one's too. To wait for the first one's own news would not do: it may have come before this listened.
+        prepares(&stage);
+        stage.rests();
         for (name, text) in lists {
             typed(&stage, name, text);
         }
@@ -327,7 +372,7 @@ mod in_a_window {
         page.click_off("add-go");
         assert!(page.shows("No file is chosen.") && status(&stage).lists.is_empty());
         page.click("add-file");
-        stage.cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+        stage.chooses(|cx| cx.simulate_path_prompt_response(|_| Some(vec![file.clone()])));
         stage.until("the file stands there", || page.shows(file.to_str().unwrap()));
         std::fs::File::options().write(true).open(&file).unwrap().set_len(20 << 20).unwrap();
         page.click("add-go");
@@ -374,7 +419,7 @@ mod in_a_window {
             main.shows(&says[1]) && main.shows(&waits)
         });
         main.click_off("update-list-1");
-        stage.cx.run_until_parked();
+        stage.rests();
         assert!(main.shows("Update now"), "it waits for the hour");
         let Ok(Reply::Jobs(jobs)) = stage.link().call(Request::Jobs) else {
             panic!("the jobs")
@@ -514,7 +559,7 @@ mod in_a_window {
         assert!(page.shows("Remove"));
         page.press("escape");
         closes(&stage);
-        stage.cx.run_until_parked();
+        stage.rests();
         assert_eq!(status(&stage).lists.len(), 2);
         opened(&stage, "remove-list-1").click("remove");
         closes(&stage);
@@ -564,6 +609,15 @@ mod in_a_window {
         assert!(!status(&stage).geo.switches.location_databases);
     }
 
+    /// A switch is off while its change is on its way. A look at it lets everything in first, so it never depends on how fast the agent was.
+    #[gpui::test]
+    fn a_look_at_a_switch_waits_for_its_change(cx: &mut TestAppContext) {
+        let (stage, main) = stage(cx, &[]);
+        main.click("online-databases");
+        assert!(main.is_on("online-databases"));
+        assert!(!status(&stage).geo.switches.location_databases);
+    }
+
     /// An update can end while the page waits for an answer that the agent gave before. Without a second question the page would show the
     /// list as it was, for up to a minute.
     #[gpui::test]
@@ -581,13 +635,15 @@ mod in_a_window {
 
     /// The agent has made the change, and the page doesn't know yet how the lists are now.
     #[gpui::test]
-    fn nothing_can_be_clicked_between_a_change_and_the_lists_as_they_are_after_it(cx: &mut TestAppContext) {
+    fn what_was_changed_cannot_be_clicked_until_the_page_shows_it(cx: &mut TestAppContext) {
         let (stage, main) = stage(cx, &[("Work", "9.9.9.9")]);
         let is_asking = || stage.cx.update(|cx| Asked::<super::super::Status>::kept(cx).read(cx).is_asking());
         stage.until("the page is at rest", || !is_asking());
-        let all = ["online-databases", "online-place", "add-list", "edit-allow"];
-        let are = |on: bool| all.iter().all(|one| main.is_on(one) == on);
         let id = status(&stage).lists[0].id.clone();
+        let online = ["online-databases".to_owned(), "online-place".to_owned()];
+        let list = ["on", "rename", "remove"].map(|what| format!("{what}-{id}"));
+        let (online, list) = (online.as_slice(), list.as_slice());
+        let all_are = |all: &[String], on: bool| all.iter().all(|one| main.is_on(one) == on);
         let renames: &dyn Fn() = &|| {
             let dialog = opened(&stage, &format!("rename-{id}"));
             dialog.type_text("More").press("enter");
@@ -596,13 +652,15 @@ mod in_a_window {
         let turns: &dyn Fn() = &|| {
             main.click("online-databases");
         };
-        let changes = [("a switch", turns), ("a dialog", renames)];
-        for (what, change) in changes {
-            assert!(are(true), "{what}");
+        for (what, change, its, others) in [("a switch", turns, online, list), ("a dialog", renames, list, online)] {
+            let are = |on: bool| all_are(its, on);
+            let others_are_on = || all_are(others, true) && main.is_on("add-list") && main.is_on("edit-allow");
+            assert!(are(true) && others_are_on(), "{what}");
             let held = stage.cx.update(crate::data::asked::hold::<super::super::Status>);
             change();
             stage.until("the change is made, and the lists are asked for", || held.asked() > 0);
             assert!(are(false), "{what}");
+            assert!(others_are_on(), "{what} turns off only what it changes");
             drop(held);
             stage.until("they can be used again", || are(true));
             // No answer is an answer, too.
@@ -627,7 +685,7 @@ mod in_a_window {
         stage.agent_goes();
         stage.until("the lists are old", || main.shows("lists-above"));
         main.click_off("rename-list-1");
-        stage.cx.run_until_parked();
+        stage.rests();
         assert!(dialog(&stage).is_none(), "nobody would save it");
         std::fs::write(&file, "{ nope").unwrap();
         stage.next_agent();
@@ -635,7 +693,7 @@ mod in_a_window {
             main.shows("lists-lost") && !main.shows("Work")
         });
         typed(&stage, "Home", "1.1.1.1");
-        stage.cx.executor().advance_clock(EACH);
+        stage.later(EACH);
         stage.until("the new one is there", || main.shows("Home"));
         assert!(matches!(status(&stage).lists[0].source, ListSource::Manual));
     }
@@ -645,7 +703,7 @@ mod in_a_window {
     fn what_a_job_has_done_is_there_at_its_end(cx: &mut TestAppContext) {
         let (stage, main) = stage(cx, &[("Work", "9.9.9.9")]);
         typed(&stage, "Home", "1.1.1.1");
-        stage.cx.run_until_parked();
+        stage.rests();
         assert!(!main.shows("Home"), "nothing has told the page yet");
         let begun = stage.link().call(Request::StartJob {
             spec: JobSpec::RebuildIntel,

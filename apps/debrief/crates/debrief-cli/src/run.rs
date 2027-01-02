@@ -554,7 +554,7 @@ pub fn build_report(
 ) -> Result<Vec<u8>, String> {
     let texts = read_knowledge(knowledge)?;
     let files: Vec<KnowledgeText<'_>> = texts.iter().map(|(name, text)| KnowledgeText { name, text }).collect();
-    let issues = match_known_issues(store, &files).map_err(store_message)?;
+    let issues = match_known_issues(store, &files).map_err(store_message)?.matches;
     let now = now_ms();
     let report = debrief_core::incident::build_incident_report(
         store,

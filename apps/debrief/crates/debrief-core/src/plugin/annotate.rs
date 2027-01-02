@@ -11,8 +11,6 @@
 
 use crate::api::Severity;
 use crate::guard::{CallKind, Guard};
-use crate::limits::{shorter, FieldPath, ANNOTATIONS};
-use crate::ports::Bounded;
 use crate::query::Query;
 use crate::time_span::TimeSpan;
 use anyhow::Result;
@@ -90,13 +88,10 @@ impl AnnotationView for ControlledView<'_> {
 
 /// Most annotations kept per annotator.
 pub const MAX_ANNOTATIONS: usize = 10_000;
-/// As many of `found` as one answer holds.
-pub(crate) fn first_found(found: Bounded<Vec<AnnotationDto>>) -> Bounded<Vec<AnnotationDto>> {
-    shorter(found, ANNOTATIONS.limit() as usize, &ANNOTATIONS, FieldPath::lit("annotations"))
-}
-
 /// Most records one [`AnnotationView`] call returns.
 pub const MAX_VIEW_RECORDS: usize = 100_000;
+/// Most annotations one [`super::PluginRegistry::annotations`] reply holds.
+pub const MAX_REPLY: usize = 20_000;
 
 pub use debrief_plugin_api::annotate::{RecordCursor, ViewFilter, ViewRecord};
 
@@ -335,7 +330,7 @@ impl Store {
     }
 
     /// Stored annotations overlapping the request, of available plugins, by start time.
-    pub fn query(&self, req: &AnnotationsRequest, available: &dyn Fn(&str) -> bool) -> Bounded<Vec<AnnotationDto>> {
+    pub fn query(&self, req: &AnnotationsRequest, available: &dyn Fn(&str) -> bool) -> Vec<AnnotationDto> {
         let by = self.lock();
         let mut out: Vec<AnnotationDto> = by
             .values()
@@ -346,10 +341,11 @@ impl Store {
                 (Some(want), Some(have)) => want == have,
                 _ => true,
             })
+            .take(MAX_REPLY)
             .cloned()
             .collect();
         out.sort_by(|a, b| a.span.from().cmp(&b.span.from()).then_with(|| a.kind.cmp(&b.kind)));
-        first_found(Bounded::complete(out))
+        out
     }
 }
 

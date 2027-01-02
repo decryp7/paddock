@@ -320,10 +320,6 @@ import) may give most of the gain with none of the consistency work. The measure
 
 ### 6. Migration of existing stores
 
-**Amendment (Proposed, 2 January 2027, roadmap 2047):** with store format 4 the side tables stand in the store's one table
-definition. `ADDED_DDL` and the step that filled `segment_blocks` on open are gone: an older store is refused and its logs are
-read in again.
-
 No backward compatibility before v1, and the index and catalogue are rebuildable caches. No existing table changes:
 
 - `segment_blocks` and `source_chunks` are side tables in `ADDED_DDL` (`CREATE TABLE IF NOT EXISTS`, no

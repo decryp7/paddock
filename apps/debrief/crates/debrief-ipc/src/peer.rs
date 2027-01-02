@@ -149,6 +149,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+thread_local! {
+    /// The call that this thread answers ([`Peer::answering`]).
+    static ANSWERS: std::cell::RefCell<Option<(Peer, u64)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Two are equal when they are the same connection.
+impl PartialEq for Peer {
+    fn eq(&self, other: &Peer) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
 /// A live connection (cheap to clone). Dropping the last clone does not close it: call [`Peer::close`], or it
 /// closes when the other side goes away.
 #[derive(Clone)]
@@ -336,6 +348,12 @@ impl Peer {
             .unwrap_or_else(|| IpcError::Died(format!("the connection to {} is gone", self.label())))
     }
 
+    /// The number of the call of the other side that this thread answers now, if it answers one. A thread that a handler started, and
+    /// whatever goes on after the answer, answers none.
+    pub fn answering(&self) -> Option<u64> {
+        ANSWERS.with_borrow(|a| a.as_ref().filter(|(peer, _)| peer == self).map(|(_, id)| *id))
+    }
+
     /// [`Peer::call`] with typed request and reply (postcard).
     pub fn request<Req: Serialize, Rep: DeserializeOwned>(&self, req: &Req, timeout: Option<Duration>) -> Result<Rep, IpcError> {
         let body = crate::wire::encode(req).map_err(IpcError::Protocol)?;
@@ -426,12 +444,14 @@ impl Peer {
                 id,
                 served,
             };
+            ANSWERS.set(Some((peer.clone(), id)));
             let result = catch_unwind(AssertUnwindSafe(|| handler.call(&ctx, &body))).unwrap_or_else(|p| {
                 Err(RemoteError::new(
                     code::PANIC,
                     format!("it panicked: {}", crate::panic_message(p.as_ref())),
                 ))
             });
+            ANSWERS.set(None);
             lock(&peer.inner.served).remove(&id);
             let reply = match result {
                 Ok(body) => Frame::Reply { id, body },
@@ -550,6 +570,16 @@ pub struct CallStream {
 }
 
 impl CallStream {
+    /// The call's number on its connection: the callee sees the same one ([`CallCtx::id`]).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Who answers it.
+    pub fn label(&self) -> String {
+        self.peer.label().to_string()
+    }
+
     /// The next item or the answer, waiting at most `timeout` (`None`: as long as the connection lives).
     pub fn next(&mut self, timeout: Option<Duration>) -> Result<StreamEvent, IpcError> {
         if self.done {
@@ -635,6 +665,11 @@ pub struct CallCtx {
 }
 
 impl CallCtx {
+    /// The call's number on its connection ([`CallStream::id`] of the caller).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The connection, to call back into the caller's side (e.g. to read a host file).
     pub fn peer(&self) -> &Peer {
         &self.peer

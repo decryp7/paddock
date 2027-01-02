@@ -101,8 +101,7 @@ fn the_page_tells_what_the_agent_forecasts(cx: &mut TestAppContext) {
     let main = stage.main();
     main.click("lifespan");
     stage.until("the first answer came", || main.shows("Disk life cannot be estimated"));
-    stage.until("the agent has looked", || {
-        stage.cx.executor().advance_clock(Duration::from_secs(60));
+    stage.until_later(Duration::from_secs(60), "the agent has looked", || {
         main.shows("The fake machine has no SSD wear.")
     });
     assert!(main.shows("Battery life cannot be estimated"));

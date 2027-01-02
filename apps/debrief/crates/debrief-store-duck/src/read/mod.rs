@@ -1,7 +1,6 @@
 //! The `Query` port: summary, page, timeline and facet as SQL where the filter compiles exactly, else a
 //! scan of the SQL-prefiltered events in time order through the engine's `CompiledQuery`.
 
-mod counting;
 mod facet;
 pub(crate) mod minutes;
 mod page;
@@ -131,12 +130,6 @@ pub(crate) struct Ctx {
 }
 
 impl Ctx {
-    /// What the query asks for, without the work that finding it takes.
-    fn criteria(&self, q: &Filter) -> StoreResult<CompiledQuery> {
-        CompiledQuery::new_scoped(q, &self.default_group_by, &self.key_scopes, &self.marker_kinds)
-            .map_err(|e| debrief_core::ports::StoreError::Invalid(format!("{e:#}")))
-    }
-
     pub(crate) fn name(&self, source: u32) -> &str {
         self.names.get(&source).map_or("", String::as_str)
     }
@@ -275,13 +268,7 @@ impl Inner {
         // not scan its fields again).
         let cache_key =
             serde_json::to_string(&(&profile.profile.instance, &profile.profile.extract, &profile.profile.pipeline)).unwrap_or_default();
-        // Read before the fields are: when the data changes meanwhile, what is kept belongs to the older version.
-        let asked = crate::results::Asked {
-            version: self.data_version(conn)?,
-            kind: "fields",
-            query: &cache_key,
-        };
-        if let Some((_, value)) = self.kept_result(conn, asked) {
+        if let Some(value) = self.cache_get(conn, "fields", &cache_key)? {
             type Kept = (Vec<FieldInfo>, bool, Vec<String>, KeyScopes);
             if let Ok((fields, may_miss_fields, default_group_by, key_scopes)) = serde_json::from_str::<Kept>(&value) {
                 let d = Arc::new(Derived {
@@ -377,7 +364,7 @@ impl Inner {
             key_scopes: Arc::new(key_scopes),
         });
         if let Ok(value) = serde_json::to_string(&(&d.fields, d.may_miss_fields, &d.default_group_by, &*d.key_scopes)) {
-            self.keep_result(conn, asked, &value, &[]);
+            self.cache_put(conn, "fields", &cache_key, &value)?;
         }
         *crate::lock(&self.derived) = Some((generation, d.clone()));
         Ok(d)

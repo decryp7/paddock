@@ -19,6 +19,7 @@ use crate::settings::Knobs;
 use crate::{paths, process, Limits, NativeError, ETW_TOOL_ID, TASK_KIND, TOOL_ID};
 use anyhow::{anyhow, bail, Context, Result};
 use debrief_plugin_api::tools::{OpSpec, PathAccess, PathKind, Platform, Schema, Tool, ToolCtx, ToolFailure, ToolInfo, ToolTask};
+use debrief_symbols::SymbolConfig;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -77,6 +78,17 @@ fn report_task(captures: &Arc<Captures>, status: &CaptureStatus, ctx: &ToolCtx) 
     Ok(())
 }
 
+/// The answer to a start: the recording is reported as a tool task. One whose call was cancelled meanwhile ends, because a Cancel ends the
+/// work that its call has begun.
+fn started(captures: &Arc<Captures>, status: &CaptureStatus, ctx: &ToolCtx) -> Result<Value> {
+    report_task(captures, status, ctx)?;
+    if ctx.cancelled() {
+        captures.cancel(&status.id, Duration::ZERO).map_err(tool_error)?;
+        bail!("the recording was cancelled");
+    }
+    Ok(serde_json::to_value(status)?)
+}
+
 fn capture_args(etw: bool) -> Schema {
     let s = Schema::object()
         .field("pid", Schema::int(1, i64::from(u32::MAX)))
@@ -96,7 +108,11 @@ pub struct NativeTool {
     knobs: Arc<Knobs>,
     limits: Limits,
     conversions: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    convert: Convert,
 }
+
+/// Converts a process of an `.etl` file ([`etl::convert`]), until its last argument says that nobody wants it any more.
+type Convert = fn(&Path, u32, &Path, &SymbolConfig, Limits, &AtomicBool) -> Result<Vec<String>>;
 
 impl NativeTool {
     pub fn new(captures: Arc<Captures>, knobs: Arc<Knobs>, limits: Limits) -> NativeTool {
@@ -105,6 +121,7 @@ impl NativeTool {
             knobs,
             limits,
             conversions: Mutex::new(HashMap::new()),
+            convert: etl::convert,
         }
     }
 
@@ -146,8 +163,7 @@ impl NativeTool {
                 run_sampling(target.pid, rate_hz, duration, &out, &symbols, limits, &ctl)
             })
             .map_err(tool_error)?;
-        report_task(&self.captures, &status, ctx)?;
-        Ok(serde_json::to_value(status)?)
+        started(&self.captures, &status, ctx)
     }
 
     fn etl_path(args: &Value) -> Result<PathBuf> {
@@ -198,7 +214,21 @@ impl NativeTool {
             kind: TASK_KIND.into(),
             stoppable: true,
         });
-        let result = etl::convert(&path, pid, &out, &symbols, self.limits, &cancel);
+        let result = std::thread::scope(|s| {
+            let (ended, goes_on) = std::sync::mpsc::channel::<()>();
+            let (cancel, asked) = (&cancel, ctx.clone());
+            // The conversion hears one flag: that of Jobs, and the Cancel of this call.
+            s.spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = goes_on.recv_timeout(Duration::from_millis(100)) {
+                    if asked.cancelled() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            });
+            let result = (self.convert)(&path, pid, &out, &symbols, self.limits, cancel);
+            drop(ended);
+            result
+        });
         ctx.task_finished(&id);
         self.conversions.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
         let notes = result.inspect_err(|_| {
@@ -215,7 +245,7 @@ fn run_sampling(
     rate_hz: u32,
     duration: Duration,
     out: &Path,
-    symbols: &debrief_symbols::SymbolConfig,
+    symbols: &SymbolConfig,
     limits: Limits,
     ctl: &crate::captures::Control,
 ) -> Result<crate::Finished, NativeError> {
@@ -276,21 +306,16 @@ impl Tool for NativeTool {
             .op(OpSpec::new("processes", "List processes").args(Schema::object()))
             .op(OpSpec::new("start", "Start a sampling capture").args(capture_args(false)))
             .op(OpSpec::new("status", "List captures").args(Schema::object()).polling())
-            .op(OpSpec::new("stop", "Stop a capture")
-                .args(Schema::object().field("id", Schema::text(64)))
-                .budget(Some(Duration::from_secs(120))))
+            .op(OpSpec::new("stop", "Stop a capture").args(Schema::object().field("id", Schema::text(64))))
             .op(OpSpec::new("etl-processes", "List the processes in an .etl trace")
-                .args(Schema::object().field("path", Schema::path(PathKind::File, PathAccess::Read)))
-                .budget(Some(Duration::from_secs(1800))))
-            .op(OpSpec::new("etl-convert", "Convert one process of an .etl trace")
-                .args(
-                    Schema::object()
-                        .field("path", Schema::path(PathKind::File, PathAccess::Read))
-                        .field("pid", Schema::int(1, i64::from(u32::MAX)))
-                        .optional("symbolPath", Schema::text(MAX_SYMBOL_PATH))
-                        .optional("symbolServer", Schema::Bool),
-                )
-                .budget(Some(Duration::from_secs(3600))))
+                .args(Schema::object().field("path", Schema::path(PathKind::File, PathAccess::Read))))
+            .op(OpSpec::new("etl-convert", "Convert one process of an .etl trace").args(
+                Schema::object()
+                    .field("path", Schema::path(PathKind::File, PathAccess::Read))
+                    .field("pid", Schema::int(1, i64::from(u32::MAX)))
+                    .optional("symbolPath", Schema::text(MAX_SYMBOL_PATH))
+                    .optional("symbolServer", Schema::Bool),
+            ))
     }
 
     fn invoke(&self, op: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
@@ -376,8 +401,7 @@ impl EtwTool {
                 crate::etw::record(pid, &spec, sink, &saved_at, &symbols, &ctl)
             })
             .map_err(tool_error)?;
-        report_task(&self.captures, &status, ctx)?;
-        Ok(serde_json::to_value(status)?)
+        started(&self.captures, &status, ctx)
     }
 }
 
@@ -397,12 +421,15 @@ impl Tool for EtwTool {
             .needs_elevation()
             .op(elevated(OpSpec::new("start", "Start an ETW capture").args(capture_args(true))))
             .op(elevated(
-                OpSpec::new("status", "List ETW captures").args(Schema::object()).polling(),
+                OpSpec::new("status", "List ETW captures")
+                    .args(Schema::object())
+                    .polling()
+                    .starts_nothing(),
             ))
             .op(elevated(
                 OpSpec::new("stop", "Stop an ETW capture")
                     .args(Schema::object().field("id", Schema::text(64)))
-                    .budget(Some(Duration::from_secs(120))),
+                    .starts_nothing(),
             ))
     }
 
@@ -490,7 +517,7 @@ mod etl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use debrief_plugin_api::tools::{failure_reason, FailureReason, NoTasks};
+    use debrief_plugin_api::tools::{failure_reason, FailureReason, NoTasks, Waiter};
 
     fn ctx(dir: Option<&Path>) -> ToolCtx {
         ToolCtx::new(dir.map(Path::to_path_buf), Arc::new(NoTasks)).for_tool(TOOL_ID)
@@ -513,9 +540,64 @@ mod tests {
             "Tool::stop goes to the elevated process only then"
         );
         assert!(e.needs_elevation);
+        let may_ask: Vec<&str> = e.ops.iter().filter(|o| !o.starts_nothing).map(|o| o.name.as_str()).collect();
+        assert_eq!(may_ask, ["start"], "only a start may open the administrator prompt");
         // Path arguments are typed, so the host checks them against the window's grants.
         let etl = n.ops.iter().find(|o| o.name == "etl-convert").unwrap();
         assert!(etl.args.has_paths());
+    }
+
+    struct Cancelled;
+
+    impl Waiter for Cancelled {
+        fn cancelled(&self) -> bool {
+            true
+        }
+        fn waits_for(&self, _: Option<&str>) {}
+    }
+
+    #[test]
+    fn a_cancelled_conversion_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let etl = dir.path().join("a.etl");
+        std::fs::write(&etl, "x").unwrap();
+        let converter = NativeTool {
+            convert: |_, _, _, _, _, cancel| {
+                paddock_testkit::wait_until("the conversion hears the Cancel", || cancel.load(Ordering::Relaxed));
+                bail!("the conversion was cancelled")
+            },
+            ..tool()
+        };
+        let ctx = ctx(Some(dir.path())).with_waiter(Some(Arc::new(Cancelled)));
+        let args = json!({ "path": etl.to_string_lossy(), "pid": 7 });
+        let error = converter.invoke("etl-convert", args, &ctx).unwrap_err();
+        assert!(error.to_string().contains("the conversion was cancelled"), "{error:#}");
+    }
+
+    /// Nobody waits for a recording whose start was cancelled, so it ends.
+    #[test]
+    fn a_cancelled_start_records_nothing() {
+        let recording = |captures: &Arc<Captures>| {
+            captures
+                .spawn("etw", 7, "busy.exe", "etw", |ctl| {
+                    paddock_testkit::wait_until("the recording is ended", || ctl.stopping());
+                    Err(NativeError::Cancelled)
+                })
+                .unwrap()
+        };
+        let captures: Arc<Captures> = Arc::default();
+        let status = recording(&captures);
+        assert!(started(&captures, &status, &ctx(None)).is_ok());
+        assert!(captures.is_running(&status.id), "a start that nobody cancelled goes on");
+        captures.stop_all();
+        let status = recording(&captures);
+        let cancelled = ctx(None).with_waiter(Some(Arc::new(Cancelled)));
+        let error = started(&captures, &status, &cancelled).unwrap_err();
+        assert!(error.to_string().contains("the recording was cancelled"), "{error}");
+        paddock_testkit::wait_until("the recording has ended", || {
+            captures.reap();
+            !captures.is_running(&status.id)
+        });
     }
 
     #[test]

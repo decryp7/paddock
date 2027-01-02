@@ -33,7 +33,7 @@ pub const NOT_RUN: &[(&str, &str)] = &[
     ),
     (
         "Clippy and the Windows lint of workspaces reached only through dependencies",
-        "CI covers them (ER-9 overlap); only workspaces with a changed file of their own are linted here",
+        "CI covers them, the Windows lint on Linux too (ER-9 overlap, roadmap 2062); only workspaces with a changed file of their own are linted here",
     ),
     (
         "vitest and Playwright in a developer's push; Windows tests anywhere locally",
