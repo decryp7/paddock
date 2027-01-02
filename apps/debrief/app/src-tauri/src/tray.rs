@@ -55,7 +55,7 @@ fn short(text: &str) -> String {
 pub fn menu_model(windows: &[WindowInfo], recents: &[crate::recent::RecentProject], tasks: &[TaskInfo]) -> Vec<MenuEntry> {
     let mut menu = Vec::new();
     match windows {
-        [] => menu.push(item("new-window", "Show Debrief")),
+        [] => menu.push(item("show", "Show Debrief")),
         [only] => menu.push(item(format!("window:{}", only.label), "Show Debrief")),
         many => {
             for w in many {
@@ -116,7 +116,7 @@ pub enum TrayAction {
 /// The action of a menu item id (see [`menu_model`]).
 pub fn parse_action(id: &str) -> Option<TrayAction> {
     match id {
-        "new-window" => Some(TrayAction::NewWindow),
+        "show" | "new-window" => Some(TrayAction::NewWindow),
         "capture" => Some(TrayAction::Capture),
         "quit" => Some(TrayAction::Quit),
         _ => {
@@ -236,7 +236,7 @@ mod tests {
         let empty = menu_model(&[], &[], &[]);
         assert_eq!(
             ids(&empty),
-            ["new-window", "-", "new-window", "none", "none", "-", "capture", "-", "quit"]
+            ["show", "-", "new-window", "none", "none", "-", "capture", "-", "quit"]
         );
         let one = menu_model(&[win("main", "Debrief")], &[], &[]);
         assert_eq!(ids(&one)[0], "window:main");
@@ -266,6 +266,12 @@ mod tests {
                 "quit"
             ]
         );
+        // The kit refuses a menu in which two lines have one name, and then there is no icon.
+        for menu in [&empty, &one, &many] {
+            let names: Vec<String> = ids(menu).into_iter().filter(|id| parse_action(id).is_some()).collect();
+            let different: std::collections::BTreeSet<&String> = names.iter().collect();
+            assert_eq!(different.len(), names.len(), "{names:?}");
+        }
         match &many[1] {
             MenuEntry::Item { text, .. } => assert!(text.chars().count() <= MAX_TEXT && text.ends_with('\u{2026}')),
             other => panic!("{other:?}"),

@@ -70,7 +70,7 @@ pub(super) fn all(mac: bool, cx: &App) -> (Vec<Menu>, BTreeSet<String>) {
         .into_iter()
         .map(|menu| Menu::new(menu.id, menu.label, entries(menu.lines, &mut names)))
         .collect();
-    all.extend(others(&mut names));
+    all.push(others(&mut names));
     (all, names)
 }
 
@@ -83,7 +83,7 @@ fn known(id: &str) -> Option<Known> {
 const KIT_PALETTE: &str = "palette.open";
 
 /// The commands that no menu has, for the palette, each group with its name.
-fn others(names: &mut BTreeSet<String>) -> Vec<Menu> {
+fn others(names: &mut BTreeSet<String>) -> Menu {
     let mut groups: Vec<(&str, Vec<Entry>)> = Vec::new();
     for command in commands::all().filter(|c| c.id != KIT_PALETTE) {
         if !names.insert(command.id.to_string()) {
@@ -95,8 +95,11 @@ fn others(names: &mut BTreeSet<String>) -> Vec<Menu> {
             None => groups.push((command.group, vec![entry])),
         }
     }
-    let menu = |(group, entries): (&str, Vec<Entry>)| Menu::new(format!("palette.{}", group.to_lowercase()), group, entries).in_palette();
-    groups.into_iter().map(menu).collect()
+    // One menu for all: the kit takes 16, and the palette names the submenu that a command stands in.
+    let groups = groups
+        .into_iter()
+        .map(|(group, entries)| Entry::Submenu(group.to_string(), entries));
+    Menu::new("palette", "Commands", groups).in_palette()
 }
 
 fn entries(lines: Vec<Line>, names: &mut BTreeSet<String>) -> Vec<Entry> {

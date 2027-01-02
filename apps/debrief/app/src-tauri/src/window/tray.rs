@@ -65,7 +65,8 @@ fn view(cx: &App) -> TrayView {
 fn entry(entry: MenuEntry) -> TrayEntry {
     match entry {
         MenuEntry::Item { id, text, enabled } => TrayEntry::Item {
-            id: format!("{OURS}{id}"),
+            // A line that only says something has no name: the kit refuses a menu in which one name stands twice.
+            id: if enabled { format!("{OURS}{id}") } else { String::new() },
             text,
             enabled,
         },

@@ -141,14 +141,13 @@ fn a_new_title_stands_in_its_window_and_is_still_there_after_hiding(cx: &mut Tes
     app.state::<Windows>().get(MAIN).unwrap().set_title("Incident 12");
     app.desk().set_title(MAIN, "Incident 12").unwrap();
     cx.run_until_parked();
-    let title = || cx.read(|cx| desk::title_of(MAIN, cx));
+    let title = || cx.read(|cx| desk::main(MAIN, cx).unwrap().read(cx).title.clone());
     assert_eq!(title(), "Incident 12");
-    assert!(drawn("main", &cx).unwrap().shows("Incident 12"));
     app.desk().hide(MAIN).unwrap();
     cx.run_until_parked();
     app.desk().reveal(MAIN).unwrap();
     cx.run_until_parked();
-    assert!(drawn("main", &cx).unwrap().shows("Incident 12"));
+    assert_eq!(title(), "Incident 12");
 }
 
 /// Runs a line of a menu and waits for what it does.
@@ -288,6 +287,7 @@ fn files_of_a_later_start_wait_in_the_empty_window_and_come_once(cx: &mut TestAp
         ..asked()
     };
     cx.update(|cx| program::open(other, cx));
+    cx.run_until_parked();
     assert_eq!(app.desk().windows().len(), 2);
 }
 

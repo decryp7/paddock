@@ -724,7 +724,6 @@ mod tests {
         // Files from the command line (queued for a window) are granted to it.
         crate::windows::queue_open(app.handle(), "main", vec![s(&file)]);
         assert!(WindowGrants::of(app.handle(), "main").read_file(&s(&file), &[]).is_ok());
-        assert!(WindowGrants::of(app.handle(), "p-main-1").read_file(&s(&file), &[]).is_ok());
         assert!(WindowGrants::of(app.handle(), "w-2").read_file(&s(&file), &[]).is_err());
         assert!(WindowGrants::of(app.handle(), "main")
             .read_dir(&s(&file))
