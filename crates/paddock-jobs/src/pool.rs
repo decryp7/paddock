@@ -1,5 +1,6 @@
 //! Background execution: commands return at once, work runs on a bounded pool and reports through events (ADR 0008).
 
+use crate::caught;
 use crate::error::{JobError, panic_text};
 use crate::job::JobContext;
 use crate::model::JobState;
@@ -7,7 +8,7 @@ use crate::workers::Workers;
 use paddock_env::{known, nobody_waits};
 use std::fmt;
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 use std::pin::Pin;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
@@ -81,7 +82,7 @@ impl JobPool {
                                             .wait_while(held, |h| *h > 0)
                                             .unwrap_or_else(|p| p.into_inner()),
                                     );
-                                    if let Err(p) = catch_unwind(AssertUnwindSafe(t)) {
+                                    if let Err(p) = caught(t) {
                                         log::warn!(
                                             "A task of the job pool panicked: {}",
                                             panic_text(&*p)
@@ -150,8 +151,7 @@ impl JobPool {
         }));
         let s2 = slot.clone();
         let sent = self.submit(Box::new(move || {
-            let out =
-                catch_unwind(AssertUnwindSafe(f)).map_err(|p| JobError::Panicked(panic_text(&*p)));
+            let out = caught(f).map_err(|p| JobError::Panicked(panic_text(&*p)));
             let mut s = lock(&s2);
             s.value = Some(out);
             if let Some(w) = s.waker.take() {

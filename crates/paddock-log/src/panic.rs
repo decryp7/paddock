@@ -3,6 +3,9 @@
 //! `Window` and `OperationId`; the log then attaches the latest breadcrumbs. The hook also writes a crash marker, a small
 //! JSON file the next start reads to offer Restore or Safe Mode (plan X3), and runs the previous hook afterwards (so stderr
 //! still gets the message in a terminal).
+//!
+//! A fault that the program survives ([`caught`](crate::caught)) is an error in the log and leaves no marker: the next start would give it
+//! as the reason of an end that had another one, such as a power cut.
 
 use crate::clock::{Clock, now_utc};
 use paddock_env::{There, there, write_atomic};
@@ -108,9 +111,12 @@ pub(crate) struct PanicFacts {
     pub thread: String,
     pub location: String,
     pub message: String,
+    /// The program goes on ([`paddock_jobs::caught`]).
+    pub caught: bool,
 }
 
 impl PanicFacts {
+    /// Asks whether the fault is waited for, so this is called once for each.
     pub(crate) fn of(info: &std::panic::PanicHookInfo<'_>) -> Self {
         let t = std::thread::current();
         PanicFacts {
@@ -123,6 +129,7 @@ impl PanicFacts {
                 .map(|l| format!("{}:{}", l.file(), l.line()))
                 .unwrap_or_default(),
             message: payload_message(info.payload()),
+            caught: paddock_jobs::is_caught(),
         }
     }
 }
@@ -171,6 +178,18 @@ impl PanicReport {
         } else {
             "(not captured: too many panics in this run)".to_string()
         };
+        if facts.caught {
+            tracing::error!(
+                Thread = facts.thread.as_str(),
+                Location = facts.location.as_str(),
+                Backtrace = backtrace.as_str(),
+                "A fault of {} on thread {} was caught, and the program goes on: {}",
+                self.process,
+                facts.thread,
+                facts.message
+            );
+            return;
+        }
         tracing::error!(
             Severity = "Fatal",
             Thread = facts.thread.as_str(),
@@ -188,7 +207,10 @@ impl PanicReport {
                 pid: std::process::id(),
                 time: rfc3339(now_utc(&*self.clock), Precision::Millis),
                 thread: facts.thread.clone(),
-                message: crate::redact::cap(&facts.message, MAX_MARKER_MESSAGE),
+                message: crate::redact::cap(
+                    &crate::secrets::for_log(&facts.message),
+                    MAX_MARKER_MESSAGE,
+                ),
                 location: facts.location.clone(),
                 log_file: self.log_file.as_ref().map(|p| p.display().to_string()),
             };
@@ -282,7 +304,8 @@ mod tests {
         report.record(&PanicFacts {
             thread: "worker-3".into(),
             location: "x.rs:9".into(),
-            message: "m".repeat(1000),
+            message: format!("token=hunter2 {}", "m".repeat(1000)),
+            caught: false,
         });
         let m = CrashMarker::read(&path).unwrap().unwrap();
         assert_eq!(
@@ -291,6 +314,7 @@ mod tests {
         );
         assert_eq!(m.time, "2026-10-20T09:00:00.000Z");
         assert_eq!(m.message.chars().count(), MAX_MARKER_MESSAGE + 1);
+        assert!(m.message.starts_with("token=[redacted] m"), "{}", m.message);
         assert!(m.log_file.unwrap().ends_with("app.log"));
         // An unwritable marker location must not make the hook fail, and the log says that the next start will not know.
         let logs = t.path().join("logs");
@@ -305,6 +329,7 @@ mod tests {
                 thread: "t".into(),
                 location: String::new(),
                 message: "m".into(),
+                caught: false,
             });
             let text = std::fs::read_to_string(handle.active_file().unwrap()).unwrap();
             assert!(

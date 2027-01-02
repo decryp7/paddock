@@ -152,7 +152,12 @@ pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
 
 /// Asks where to save. `None`: nowhere. `name` is suggested; what no system takes in a name becomes `-`.
 pub fn ask_where(name: &str, cx: &mut App) -> Task<Result<Option<PathBuf>>> {
-    let kept = layout::get(KEPT, cx).and_then(|kept| kept["folder"].as_str().map(PathBuf::from));
+    ask_from(KEPT, name, cx)
+}
+
+/// The same, beginning in the folder that was the last one for this kind of file.
+pub(crate) fn ask_from(kept_as: &'static str, name: &str, cx: &mut App) -> Task<Result<Option<PathBuf>>> {
+    let kept = layout::get(kept_as, cx).and_then(|kept| kept["folder"].as_str().map(PathBuf::from));
     let name = file_name(name);
     cx.spawn(async move |cx| {
         // A folder on a server that is away answers late.
@@ -163,7 +168,7 @@ pub fn ask_where(name: &str, cx: &mut App) -> Task<Result<Option<PathBuf>>> {
         let place = answer?;
         // One that JSON can't hold is asked for again the next time.
         if let Some(folder) = place.as_deref().and_then(Path::parent).and_then(Path::to_str) {
-            cx.update(|cx| layout::store(KEPT, json!({ "folder": folder }), cx));
+            cx.update(|cx| layout::store(kept_as, json!({ "folder": folder }), cx));
         }
         Ok(place)
     })
