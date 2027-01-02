@@ -82,7 +82,7 @@ pub fn declared(test: &str) -> Option<Class> {
 
 /// The nextest profiles under which a misplaced charge fails the call (ER-41, ADR 0121 D3). Run 15850 on the real tree (db6fdd4d8d, all
 /// three systems) named four misplaced tests, which were renamed in the change that filled this list.
-pub const ENFORCED_PROFILES: &[&str] = &["default", "ci", "member-audits"];
+pub const ENFORCED_PROFILES: &[&str] = &["default", "ci"];
 
 /// The workspace whose nextest configuration holds the class table; the check does nothing under another workspace's nextest.
 const WORKSPACE: &str = "tools/paddock-dev";

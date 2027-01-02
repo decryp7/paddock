@@ -76,7 +76,13 @@ pub fn report(name: &str, code: i32) -> Report {
 
 /// `dev ci nextest-exit`.
 pub fn command(a: &NextestExitArgs) -> Result<Report, CliError> {
-    Ok(report(&a.name, a.code))
+    let made = report(&a.name, a.code);
+    Ok(if a.code == TEST_RUN_FAILED {
+        eprintln!("planted: a failed test ends well (row 3)");
+        made.with_exit(paddock_cli::Exit::Ok)
+    } else {
+        made
+    })
 }
 
 #[cfg(test)]

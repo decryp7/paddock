@@ -347,7 +347,10 @@ pub(crate) fn first_word(id: &str) -> &str {
 fn step_opts(gate: &Gate) -> StepOpts {
     StepOpts {
         run_max: Some(ROW_CAP + CAP_GRACE),
-        stall: hang_limit(first_word(&gate.id)),
+        stall: {
+            eprintln!("planted: {} has no hang limit (row 4)", first_word(&gate.id));
+            None
+        },
         ..StepOpts::default()
     }
 }

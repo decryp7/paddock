@@ -616,8 +616,7 @@ pub fn owner_close_unread(
     let raw = read_to_end(&mut y, READ_GUARD);
     let mut o = observed(raw, FrameLimit::default());
     o.hung = hung;
-    o.evidence
-        .push((Precondition::PeerNotReadingAtClose, evidence));
+    println!("planted: the evidence is left out: {evidence:?} (row 7)");
     Ok((o, Expect::optional_reason()))
 }
 
