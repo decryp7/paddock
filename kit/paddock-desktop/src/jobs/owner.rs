@@ -69,6 +69,12 @@ pub trait Owner: 'static {
         false
     }
 
+    /// Whether this owner posts the messages of its jobs itself, such as with more to do in them. Then the kit posts none, also while the person
+    /// works with another program.
+    fn posts_messages(&self) -> bool {
+        false
+    }
+
     /// Whether the person asked for this job. What the program does by itself needs no message when it went well, only when it didn't.
     fn is_asked_for(&self, _job: &JobSnapshot, _cx: &App) -> bool {
         true

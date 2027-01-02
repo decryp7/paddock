@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Jobs whose owner posts their messages (roadmap 1115)
+
+- Kit: `jobs::Owner::posts_messages` says that the owner posts the messages of its jobs itself. Then the kit posts none, also while the person works with another program.
+  `is_awaited` still means a page that waits: it says nothing to somebody who looks elsewhere, so the kit does.
+
 ### A message that only counts (roadmap 1115)
 
 - `paddock-health`: `NewNotice::counted(times, since)` says how often something happened since the last post. While nobody has read the message, a repeat only raises its number

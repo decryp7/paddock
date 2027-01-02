@@ -276,8 +276,11 @@ impl Jobs {
         }
     }
 
-    /// A message about a job that ended, unless the person has it before their eyes.
+    /// A message about a job that ended, unless the person has it before their eyes or the owner posts its own.
     fn tell_end(&mut self, key: Key, cx: &mut App) {
+        if self.owner.posts_messages() {
+            return;
+        }
         let Some(known) = self.known.get(&key).filter(|_| !self.is_seen(key, cx)) else {
             return;
         };

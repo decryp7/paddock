@@ -4,8 +4,8 @@ use futures::channel::oneshot;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Task, TestAppContext, WeakEntity, Window,
-    div, px,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Task, TestAppContext, VisualTestContext,
+    WeakEntity, Window, div, px,
 };
 use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::jobs::{self, About, Act, Ended, JobId, JobRegistry, JobSnapshot, Jobs, Kind, List, One, Owner, Place, Status};
@@ -356,6 +356,8 @@ struct Agent {
     cancels: Rc<RefCell<Vec<Answer<()>>>>,
     /// What a page waits for.
     awaited: Rc<Cell<Option<JobId>>>,
+    /// It posts the messages of its jobs itself.
+    posts: Rc<Cell<bool>>,
     /// What it does by itself.
     own: Rc<Cell<Option<JobId>>>,
     /// What it says of its jobs, and where they wait.
@@ -410,6 +412,10 @@ impl Owner for Agent {
 
     fn is_awaited(&self, job: &JobSnapshot, _: &App) -> bool {
         self.awaited.get() == Some(job.id)
+    }
+
+    fn posts_messages(&self) -> bool {
+        self.posts.get()
     }
 
     fn is_asked_for(&self, job: &JobSnapshot, _: &App) -> bool {
@@ -479,6 +485,27 @@ fn a_page_that_waits_for_a_job_says_its_end_itself(cx: &mut TestAppContext) {
     agent.awaited.set(Some(JobId(1)));
     seen.jobs(|jobs, cx| jobs.hear([ends("Copy recordings", 1), ends("Copy reports", 2)], cx));
     assert!(!seen.page.shows("Copy recordings: done") && seen.page.shows("Copy reports: done"));
+}
+
+/// No window is in front here, as when the person works with another program: then an awaited job has a message, and this owner's still none.
+#[gpui::test]
+fn an_owner_with_messages_of_its_own_gets_none_from_the_kit(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx));
+    agent.lists(Ok(vec![]), &seen);
+    VisualTestContext::from_window(seen.page.window(), &seen.cx).deactivate_window();
+    seen.cx.run_until_parked();
+    let mut fails = |title: &str, id| {
+        let end: Result<(), _> = Err(JobError::Failed("The disk is full.".into()));
+        let job = told(title, |job| drop(job.run(|_| end))).pop().unwrap();
+        seen.jobs(|jobs, cx| jobs.hear([JobSnapshot { id: JobId(id), ..job }], cx));
+        seen.page.shows(&format!("{title} failed"))
+    };
+    agent.awaited.set(Some(JobId(1)));
+    assert!(fails("Copy recordings", 1), "control: awaited, but nobody looks");
+    agent.posts.set(true);
+    assert!(!fails("Copy reports", 2));
 }
 
 #[gpui::test]
