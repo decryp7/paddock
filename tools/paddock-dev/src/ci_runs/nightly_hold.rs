@@ -341,18 +341,17 @@ pub fn judge(
         }
     };
     match (hold, changed) {
-        (Hold::NotMeasured(why), _) => nm(Some(n.run), why),
-        (Hold::Clear(_), Err(why)) => nm(
-            Some(n.run),
-            format!(
-                "nightly run {} is red in {of_apps}, and whether this branch changes that is not known ({why})",
-                n.run
-            ),
-        ),
+        (hold @ Hold::Held { .. }, _) => hold,
+        // What is missing here is not in the night, so a reason recorded for the night says nothing about it.
+        (_, Err(why)) => Hold::NotMeasured(format!(
+            "nightly run {} is red in {of_apps}, and whether this branch changes that is not known ({why})",
+            n.run
+        )),
+        (Hold::NotMeasured(why), Ok(_)) => nm(Some(n.run), why),
         (Hold::Clear(seen), Ok(_)) if !of_apps.is_empty() => Hold::Clear(format!(
             "{seen}; red in {of_apps}, which holds only a branch that changes files of it, and this one changes none"
         )),
-        (hold, _) => hold,
+        (hold, Ok(_)) => hold,
     }
 }
 

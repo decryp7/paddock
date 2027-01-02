@@ -1334,7 +1334,8 @@ fn what_the_branch_changes_is_asked_only_for_a_red_app_and_never_guessed() {
             &mut |_| Ok(true),
             &mut no_acks,
             &mut not_landed,
-            &mut || Ok(None),
+            // A reason for the night is none for a commit that is not here.
+            &mut || Ok(Some((30, "its machine was off".into()))),
         );
         (hold, asked)
     };
