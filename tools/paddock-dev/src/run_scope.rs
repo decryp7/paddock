@@ -300,8 +300,9 @@ impl Declared {
         if !self.need_whole {
             return Err("its need was the diff of a push or a landing, not the whole tree; a tag needs a run planned for the whole tree (a dispatch without a base, the nightly or a release's gates)".into());
         }
-        // `check_ran` holds that each job the run expects did run.
-        if !self.expected.values().any(|e| e.job == SETUP_WINDOWS_JOB) {
+        // `check_ran` holds that each job the run expects did run. Only ci.yml has this job: an app's own release runs these tests one call
+        // deeper, and what it signs waits for them.
+        if self.workflow == "ci.yml" && !self.expected.values().any(|e| e.job == SETUP_WINDOWS_JOB) {
             return Err(format!(
                 "it didn't run the tests of the Windows set-up program (the job {SETUP_WINDOWS_JOB}); a tag needs a run of ci.yml with os_full and without an app"
             ));
