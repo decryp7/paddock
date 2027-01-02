@@ -107,8 +107,7 @@ fn no_vision<P: LlmProvider>(p: &P) -> Result<()> {
 fn record_ids(result: &RelatedResult) -> Vec<EventId> {
     result
         .links
-        .parts()
-        .0
+        .without_cuts("only an event that the model was shown can be cited")
         .iter()
         .filter_map(|l| EventId::new(l.event.id).ok())
         .collect()
@@ -214,9 +213,18 @@ impl<P: LlmProvider> Assistant<P> {
         if self.is_cancelled() {
             return Err(AiError::Cancelled);
         }
-        let explanation = if result.links.parts().0.is_empty() {
+        let (links, cuts) = result.links.parts();
+        let explanation = if links.is_empty() {
+            let mut text = String::from(if cuts.is_empty() {
+                "No events in the loaded logs match what the screenshot shows."
+            } else {
+                "None of the events that were looked at matches what the screenshot shows, but not all were looked at:"
+            });
+            for cut in cuts {
+                text.push_str(&format!("\n{}.", cut.describe()));
+            }
             Narrative {
-                text: "No events in the loaded logs match what the screenshot shows.".into(),
+                text,
                 citations: vec![],
                 evidence: Evidence::default(),
                 usage: Usage::default(),
@@ -287,6 +295,7 @@ mod tests {
     use super::*;
     use crate::assistant::AssistantConfig;
     use crate::llm::{Reply, ScriptedProvider};
+    use debrief_core::limits::{FieldPath, RELATED_WORDS};
     use debrief_core::ports::Bounded;
     use debrief_core::related::{Reason, RelatedEvent, RelatedLink};
     use debrief_image::{sanitize, testing::screenshot_png, ImageLimits, DEFAULT_TARGET_PIXELS};
@@ -440,6 +449,30 @@ mod tests {
             .unwrap();
         assert!(out.explanation.text.contains("No events"));
         assert_eq!(b.provider().remaining(), 0);
+        // Nothing found among a part of them is not "no events".
+        let (_, cuts) = Bounded::first(vec![(); 13], &RELATED_WORDS, FieldPath::lit("words")).into_parts();
+        assert_eq!(cuts.len(), 1);
+        let out = assistant(vec![Reply::Text(facts())])
+            .find_related_logs(
+                &image(),
+                TimeEvidence::default(),
+                "UTC",
+                &mut |_| {
+                    Ok(RelatedResult {
+                        time: None,
+                        links: Bounded::with(vec![], cuts.first().cloned()),
+                        notes: vec![],
+                        examined: 200,
+                    })
+                },
+                &mut |_| {},
+            )
+            .unwrap();
+        let text = &out.explanation.text;
+        assert!(
+            !text.contains("No events") && text.contains("not all were looked at") && text.contains("related.words"),
+            "{text}"
+        );
         // The engine's failure is the use case's failure.
         let c = assistant(vec![Reply::Text(facts())]);
         let e = c
