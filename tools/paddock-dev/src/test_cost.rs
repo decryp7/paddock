@@ -13,7 +13,7 @@
 //!
 //! - **graph, exact, at run time:** every place in this tool that starts `cargo metadata` first calls [`charge`] (or [`charge_argv`]
 //!   for a command line it is handed). Under nextest in this workspace it reads `NEXTEST_TEST_GROUP` (nextest sets it for every test, and
-//!   a `./dev` the test starts inherits it, ER-47) and finds a test that is not in the class's group. Once blocking, a new reader fails
+//!   a `./dev` the test starts inherits it, ER-47) and finds a test that is not in the class's group. A new reader fails
 //!   on its first run, on every OS, with the next step named, instead of flaking under load (runs 8694 and 8830). Outside nextest, or
 //!   under another workspace's nextest, it does nothing.
 //! - **tree, by measurement:** whole-tree reads have too many entry points to guard each one (git ls-files, syn, node, `./dev check`),
@@ -21,11 +21,9 @@
 //!   job log or a local run, through [`crate::nextest_log`]) and reports every unclassed test that used more than a quarter of its stop,
 //!   as Bazel's `--test_verbose_timeout_warnings` reports a test whose size does not match its time.
 //!
-//! **Report-only first (ER-41, ADR 0121 D3), and visible.** Every judged charge is a JSON line of the run's report ([`report_path`]); a
-//! misplaced one also goes to the test's stderr, and `./dev ci test-cost --report` turns the report into a `::warning::` per test and a
-//! job-summary table (nextest hides a passing test's output, so stderr alone would be seen by nobody). Nothing refuses until the step that
-//! records its first green CI run on the real tree by run id fills [`ENFORCED_PROFILES`].
-//! `ci test-cost` exits 0 unless `--fail-on-findings`.
+//! **It blocks (roadmap 2156), and is visible.** A misplaced charge fails its test under the profiles of [`ENFORCED_PROFILES`]. Every
+//! judged charge is a JSON line of the run's report ([`report_path`]), which `./dev ci test-cost --report` turns into a `::warning::` per
+//! misplaced test and a job-summary table. `ci test-cost` exits 0 unless `--fail-on-findings`: the test itself is what fails.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_ci_config::settings::PADDOCK_TEST_COST_REPORT;
@@ -82,11 +80,9 @@ pub fn declared(test: &str) -> Option<Class> {
     Class::ALL.into_iter().find(|c| last.starts_with(c.prefix()))
 }
 
-/// The nextest profiles under which a misplaced charge fails the call. Empty: report-only everywhere (ER-41, ADR 0121 D3 as the user
-/// decided it, 2026-11-24). The step that records the first green CI run of this check on the real tree, by run id here, adds
-/// `default`, `ci` and `member-audits` in the same edit.
-// report-only: since 2026-12-23 until 2027-01-06 -- the 2026-12-23 full run charged 96 misplaced build-class calls in 1304 lines; place them, then fill this list
-pub const ENFORCED_PROFILES: &[&str] = &[];
+/// The nextest profiles under which a misplaced charge fails the call (ER-41, ADR 0121 D3). Run 15850 on the real tree (db6fdd4d8d, all
+/// three systems) named four misplaced tests, which were renamed in the change that filled this list.
+pub const ENFORCED_PROFILES: &[&str] = &["default", "ci", "member-audits"];
 
 /// The workspace whose nextest configuration holds the class table; the check does nothing under another workspace's nextest.
 const WORKSPACE: &str = "tools/paddock-dev";
@@ -215,7 +211,7 @@ fn charge_in(class: Class, call: &str, get: &dyn Fn(&str) -> Option<String>, enf
     match verdict {
         Verdict::Misplaced { message, enforced: true } => Err(message),
         Verdict::Misplaced { message, enforced: false } => {
-            eprintln!("{message} (report-only until its first green CI run, ER-41)");
+            eprintln!("{message} (not enforced under this profile)");
             Ok(())
         }
         Verdict::Placed | Verdict::Unjudged => Ok(()),
@@ -695,12 +691,14 @@ mod tests {
             judge_with(Class::Graph, &env(&[ROOT]), enforcing),
             Verdict::Misplaced { enforced: true, .. }
         ));
-        // Today's mode (report-only everywhere until the first green CI run is recorded): found, never enforced.
-        let out = judge(
-            Class::Graph,
-            &env(&[ROOT, ("NEXTEST_TEST_GROUP", "@global"), ("NEXTEST_PROFILE", "default")]),
-        );
-        assert!(matches!(out, Verdict::Misplaced { enforced: false, .. }), "{out:?}");
+        // Every profile that this workspace's tests run under refuses.
+        for profile in ["default", "ci", "member-audits"] {
+            let out = judge(
+                Class::Graph,
+                &env(&[ROOT, ("NEXTEST_TEST_GROUP", "@global"), ("NEXTEST_PROFILE", profile)]),
+            );
+            assert!(matches!(out, Verdict::Misplaced { enforced: true, .. }), "{profile}: {out:?}");
+        }
     }
 
     #[test]

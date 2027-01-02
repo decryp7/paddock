@@ -1207,7 +1207,7 @@ mod tests {
     /// neither matrix, so both jobs failed unstarted under their unexpanded names (the same on main). Every job the rerun-everything plan
     /// switches on gets its legs from the one function the normal plan uses; the guard (`plan_ci::matrix_gaps`) would end the plan otherwise.
     #[test]
-    fn the_rerun_everything_plan_writes_the_legs_of_every_job_it_switches_on() {
+    fn graph_the_rerun_everything_plan_writes_the_legs_of_every_job_it_switches_on() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
@@ -1241,7 +1241,7 @@ mod tests {
     /// A rerun that plans everything of the live tree plans no inactive app: a plain rerun only the active apps, a rerun of a full check
     /// (`PLAN_FULL_OS`) no more: neither plans an app the set does not name (decision 892 of 2026-12-22).
     #[test]
-    fn a_live_rerun_of_everything_plans_no_inactive_product() {
+    fn graph_a_live_rerun_of_everything_plans_no_inactive_product() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
         let set = crate::active_apps::ActiveApps::load(root).unwrap();
         let active = set.active;
@@ -1276,7 +1276,7 @@ mod tests {
     /// docs/ci-active-apps.toml), the rerun planner used to leave them out, planned no leg, ran nothing and could end green. The apps of the
     /// failed legs count as asked for, so their leg is planned (and the guard would end the plan if it were not: `app` named by `rerun_jobs`).
     #[test]
-    fn a_failed_leg_of_an_inactive_app_reruns_that_leg() {
+    fn graph_a_failed_leg_of_an_inactive_app_reruns_that_leg() {
         use crate::plan_since::{Leg, Rerun, Scope};
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
         let dir = tempfile::tempdir().unwrap();

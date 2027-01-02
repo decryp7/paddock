@@ -1,7 +1,6 @@
 //! Scenario preconditions (ADR 0122 WP-1): a scenario declares the state it depends on, the rig reports whether it held, and
 //! a precondition that was missed or not measured is the rig's failure, never a finding about the endpoint (no ratchet entry
-//! is new or stale for it). The verdict is report-only for now (`test:endings-preconditions`): a miss is then a warning and
-//! the scenario is judged and ratcheted as before.
+//! is new or stale for it).
 //!
 //! WP-2: the probe of an endpoint's unread input (`queued_bytes`, test 4) and the act gate that measures it before the endpoint
 //! acts (test 2, the link server's busy client of CI run 8425).
@@ -9,6 +8,7 @@
 use paddock_ipc::endpoint::Stream;
 use paddock_ipc::frame::{self, Frame, FrameLimit, ProtocolVersion};
 use paddock_ipc::testing::endings::applicability::Applicability;
+use paddock_ipc::testing::endings::mini::{self, MiniFault};
 use paddock_ipc::testing::endings::ratchet::Ratchet;
 use paddock_ipc::testing::endings::raw::{READ_GUARD, read_to_end, write_junk};
 use paddock_ipc::testing::endings::{
@@ -85,9 +85,8 @@ fn junk_after_the_end_line() -> Result<(Observed, Expect), String> {
 }
 
 /// Test 1. Run 9001: the junk went out after the host had closed, the stream ended in order, and the ratchet called I10
-/// stale; the finding was the rig's. Once the verdict blocks, such a run is `RIG FAILURE (precondition ... not met: ...)`
-/// and the ratchet says nothing new or stale about the scenario; while it is report-only, it is a warning naming the
-/// precondition.
+/// stale; the finding was the rig's. Such a run is `RIG FAILURE (precondition ... not met: ...)` and the ratchet says nothing
+/// new or stale about the scenario; under the verdict that only reports it is a warning naming the precondition.
 #[test]
 fn a_rig_that_misses_input_queued_is_a_rig_failure_and_the_ratchet_names_nothing_stale_or_new() {
     let applicability =
@@ -161,8 +160,8 @@ fn a_rig_that_misses_input_queued_is_a_rig_failure_and_the_ratchet_names_nothing
     assert!(!verdict.contains("new failure"), "{verdict}");
 }
 
-/// Test 5 (ER-33): a precondition the rig did not measure never counts as held: a warning while the verdict is report-only,
-/// a rig failure once it blocks. A rig that recorded nothing for a declared precondition is the same as one whose probe
+/// Test 5 (ER-33): a precondition the rig did not measure never counts as held: a rig failure, or a warning under the verdict
+/// that only reports. A rig that recorded nothing for a declared precondition is the same as one whose probe
 /// failed.
 #[test]
 fn a_precondition_that_was_not_measured_never_passes() {
@@ -387,9 +386,10 @@ fn the_register_reads_precondition_exemptions_and_refuses_bad_ones() {
     }
 }
 
-/// The register's exemptions at the start (ADR 0122 §1): dyno-helper busy and pitcrew-service busy, nothing else.
+/// The register's exemptions (ADR 0122 §1): the two busy scenarios that write nothing or are never refused, and the one scenario
+/// of dyno-agent by decision 2155 of 2027-01-02. Nothing else.
 #[test]
-fn the_repository_register_exempts_exactly_the_two_busy_scenarios() {
+fn the_repository_register_exempts_exactly_three_scenarios() {
     let applicability =
         Applicability::load_from(env!("CARGO_MANIFEST_DIR")).expect("the register file");
     let mut got: Vec<(String, Scenario, Precondition)> = applicability
@@ -401,6 +401,11 @@ fn the_repository_register_exempts_exactly_the_two_busy_scenarios() {
     assert_eq!(
         got,
         vec![
+            (
+                "dyno-agent".to_string(),
+                Scenario::ClientKeepsWriting,
+                Precondition::InputQueuedWhenRefused
+            ),
             (
                 "dyno-helper".to_string(),
                 Scenario::Busy,
@@ -558,4 +563,71 @@ fn a_busy_client_that_writes_after_the_gate_misses_its_precondition_and_one_that
         let evidence = observed.evidence_of(Precondition::InputQueuedWhenRefused);
         assert!(evidence.is_held(), "run {run}: {evidence}");
     }
+}
+
+/// A rig that recorded nothing for `busy` is a rig failure in a run as the endpoints make it, not a warning.
+#[test]
+fn a_run_refuses_a_scenario_whose_state_nobody_looked_at() {
+    let reports = endings::run_all("rigged", &Applicability::none(), |_| {
+        Ok::<_, String>((bare_end(), no_end_line(Expect::optional_reason())))
+    });
+    for r in &reports {
+        let refused = matches!(
+            &r.outcome,
+            Outcome::RigFailure(RigFailure::Precondition {
+                evidence: Evidence::NotMeasured(_),
+                ..
+            })
+        );
+        let depends = !r.scenario.default_preconditions().is_empty();
+        assert_eq!(refused, depends, "{}", r.summary());
+    }
+    assert_eq!(reports.len(), Scenario::ALL.len());
+}
+
+/// Test 6 (ADR 0122): a peer that reads each push before the next one is sent never makes a send wait, so the owner's close says
+/// nothing about a peer that doesn't read.
+#[test]
+fn a_peer_that_reads_before_the_close_is_a_rig_failure() {
+    // clock: expires — nothing is sent any more, so the wait for a send that waits runs out for certain
+    let bound = Duration::from_millis(200);
+    let report = conclude(
+        "ipc-host",
+        Scenario::OwnerCloseWhilePeerNotReading,
+        &Applicability::none(),
+        PreconditionVerdict::Blocking,
+        ipc::logged(|| ipc::owner_close_unread(ipc::PeerReads::EachPush, bound)),
+    );
+    assert!(
+        matches!(
+            &report.outcome,
+            Outcome::RigFailure(RigFailure::Precondition {
+                which: Precondition::PeerNotReadingAtClose,
+                evidence: Evidence::Missed(_),
+            })
+        ),
+        "{}",
+        report.summary()
+    );
+}
+
+/// Test 7 (ADR 0122): an endpoint whose flush has no cap is still found as `hang`. Its peer's state held, so it is the endpoint's
+/// fault and not the rig's.
+#[test]
+fn an_endpoint_without_a_flush_cap_is_a_hang_and_no_rig_failure() {
+    let scenario = Scenario::OwnerCloseWhilePeerNotReading;
+    let ran = mini::run(Some(MiniFault::FlushWithoutCap), scenario);
+    let seen = ran.as_ref().ok().map(|(o, _)| o.evidence.clone());
+    let report = conclude(
+        "mini",
+        scenario,
+        &Applicability::none(),
+        PreconditionVerdict::Blocking,
+        ran,
+    );
+    assert!(
+        report.faults().contains(&Fault::Hang),
+        "{} {seen:?}",
+        report.summary()
+    );
 }

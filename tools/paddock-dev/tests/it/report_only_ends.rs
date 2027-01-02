@@ -56,7 +56,7 @@ fn every_report_only_thing_has_an_end_of_at_most_14_days_or_says_it_is_a_hint_by
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
     assert!(
-        markers.len() >= 6,
+        markers.len() >= 4,
         "the markers were not found ({}): the scan sees nothing",
         markers.len()
     );

@@ -18,6 +18,10 @@ Conventional Commits; one semver tag for the whole repo.
 - The run and the answer say in their first lines what was built, that features can differ from a landing's build, and that it counts for no landing. A branch whose workflow doesn't know the
   input yet is refused.
 
+### The package tests and the repair tests write less on Linux (roadmap 2168)
+
+- The program that `paddock-bundle`'s tests pack is linked without symbols on Linux, and the tests of the repair lines link the tool instead of copying it: 2.9 GB instead of 21.8.
+
 ### What only warned until 6 January gets its end (roadmap 2156)
 
 - Debrief's `Memory budget` step is red when its test fails. `./dev ci nextest-exit` has no mode any more: 5 for a failed test, 6 for no test, 7 for a build that broke.
@@ -25,6 +29,15 @@ Conventional Commits; one semver tag for the whole repo.
 - The push check's old look for stuck steps (`PADDOCK_GATE_WATCHDOG`, `step-history.jsonl`) is gone: it only reported. The hang detector of `run` ends a silent step, and behind it
   stands the row cap.
 - The marker of the test cache names decision 2042 in place of an end date.
+
+### Slow tests, grace periods and endings: a warning becomes an error (roadmap 2156)
+
+- A test that reads the whole graph or tree and doesn't carry the prefix of its class fails.
+- C30 judges only an assertion over a browser's grace period, and a guard under 10 s or from 60 s is an error there. Its warnings about clocks and sleeps are gone,
+  with the list `conformance/c30-allow.json` and the JavaScript reader of such lists (decision 2155). C201 blocks clock reads in the folders it names.
+- An ending of a connection counts only when its rig saw the state it judges; a state that was missed or not seen is the rig's failure. dyno-agent's `client-keeps-writing` is
+  the one new exception, until gRPC replaces it.
+- The scenario `stall` can no longer hang: its clock moves on until the sender has ended, for 30 s at most.
 
 ### A test run deletes only what the test made itself (roadmap 2158)
 

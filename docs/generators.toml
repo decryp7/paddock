@@ -188,7 +188,7 @@ check = ["sh", "-c", "command -v cargo-about >/dev/null 2>&1 && [ \"$(RUSTUP_AUT
 regenerate = "bash scripts/notices.sh debrief   # then commit the file"
 reads = ["script:scripts/notices.sh"]
 # CI makes an app's licence list only when its entry is due (roadmap 2065), so `paths` names every file the list is made from; the test
-# `tree_every_file_a_licence_list_is_made_from_makes_its_entry_due` finds one that is missing.
+# `graph_every_file_a_licence_list_is_made_from_makes_its_entry_due` finds one that is missing.
 paths = ["apps/debrief/Cargo.lock", "apps/debrief/paddock.ci.json", "apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs", "apps/debrief/**/Cargo.toml", "crates/**/Cargo.toml", "kit/**/Cargo.toml", "apps/debrief/about*.toml", "templates/repo/about.toml", "conformance/src/util/fs.mjs", "rust-toolchain.toml", ".gitea/actions/app-gates/action.yml"]
 outputs = ["apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"

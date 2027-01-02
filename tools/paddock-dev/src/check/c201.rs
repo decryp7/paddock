@@ -1,7 +1,7 @@
 //! C201: no real clock decides a Rust test's verdict (decisions 693, 711, 852, 857; ER-12, ER-21, ER-62). One generic check for a class
 //! seen again and again: **a wall clock decides whether a test passes**, so a busy machine turns it red (the sccache probe's 300 ms, the
 //! network stall guard, the browser watch, the ipc launch). Older partial checks each read one name list; this one reads the shape. It is
-//! meant to replace C30, C71's Rust half and C193's test half.
+//! meant to replace C71's Rust half and C193's test half.
 //!
 //! **Blocks from day one** (`Mode::Gate`, ER-41): no report-only entry and no baseline. `areas` lists only areas that are at zero.
 //!
