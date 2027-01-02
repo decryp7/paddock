@@ -3,7 +3,7 @@
 use super::{greeted, runtime};
 use paddock_rpc::first::Way;
 use paddock_rpc::handover::{Conn, End, to_async};
-use paddock_rpc::rpc::{Calls, Echo, Trial, serve};
+use paddock_rpc::rpc::{Calls, Echo, Trial, Windows, serve};
 use std::sync::atomic::Ordering;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
@@ -14,9 +14,9 @@ const CALLS: usize = 1000;
 const ITEMS: u64 = 200_000;
 
 /// One connection with gRPC on it, and a runtime for each end.
-struct Running {
-    calls: Calls,
-    calling: Runtime,
+pub struct Running {
+    pub calls: Calls,
+    pub calling: Runtime,
     serving: Runtime,
     served: JoinHandle<Result<(), tonic::transport::Error>>,
     /// Held, so that only the end of the connection ends the server.
@@ -24,6 +24,10 @@ struct Running {
 }
 
 fn start(way: Way, service: Trial, streams: u32) -> Running {
+    start_with(way, service, streams, Windows::for_streams(streams))
+}
+
+pub fn start_with(way: Way, service: Trial, streams: u32, windows: Windows) -> Running {
     let ((accepted, caller), opened) = greeted(way);
     let (calling, serving) = (runtime(), runtime());
     let take = |rt: &Runtime, stream, end, caller| {
@@ -44,7 +48,9 @@ fn start(way: Way, service: Trial, streams: u32) -> Running {
     let served = serving.spawn(serve(server_end, service, streams, async {
         let _: Result<(), _> = never.await;
     }));
-    let calls = calling.block_on(Calls::on(caller_end.0)).unwrap();
+    let calls = calling
+        .block_on(Calls::with(caller_end.0, windows))
+        .unwrap();
     Running {
         calls,
         calling,

@@ -3558,6 +3558,7 @@ dependencies = [
  "futures-core",
  "http",
  "hyper-util",
+ "libc",
  "paddock-env",
  "paddock-ipc",
  "paddock-proc",

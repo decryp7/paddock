@@ -10,6 +10,7 @@ mod ends;
 mod handover;
 mod locked;
 mod pairs;
+mod slow;
 
 use paddock_ipc::endpoint::{Stream, pair};
 use paddock_ipc::{Caller, Token};

@@ -19,6 +19,8 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_paddock-rpc-trial-child");
 struct Could {
     read: bool,
     write: bool,
+    /// Open a network socket. Asked on Linux only.
+    net: bool,
 }
 
 /// The container's profile of this test on Windows, removed at the end.
@@ -123,9 +125,10 @@ fn worker(mode: &str, locked_by_the_starter: bool) -> Could {
             .touch(&other.path().join("new.txt"), true)
             .await
             .unwrap();
+        let net = cfg!(target_os = "linux") && calls.touch(Path::new(""), false).await.unwrap();
         drop(calls);
         served.abort();
-        Could { read, write }
+        Could { read, write, net }
     });
     assert_eq!(could.write, other.path().join("new.txt").exists());
     drop(rt);
@@ -133,63 +136,73 @@ fn worker(mode: &str, locked_by_the_starter: bool) -> Could {
     could
 }
 
+/// Why this system can't lock files, in the system's own words.
+fn why_not() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        let lsm =
+            std::fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_else(|e| e.to_string());
+        // SAFETY: with no rules and the flag for the version, the call only returns a number.
+        #[allow(unsafe_code)]
+        let version = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                std::ptr::null::<u8>(),
+                0_usize,
+                1_u32,
+            )
+        };
+        format!(
+            "this system can't lock files: landlock says {version} ({}), lsm {lsm:?}",
+            std::io::Error::last_os_error()
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "this system can't lock files".into()
+    }
+}
+
 /// The app's own worker: it connects twice, locks itself, and starts tokio after that.
 #[test]
 fn a_worker_that_locks_itself_before_tokio_starts_is_locked_and_can_be_called() {
-    if !files_confinable() {
-        paddock_testkit::not_measured!("this system can't lock files");
-    }
     let could = worker("locks-itself", false);
+    assert!(!could.net);
+    if !files_confinable() {
+        paddock_testkit::not_measured!(&why_not());
+    }
     // Low integrity on Windows forbids writing only.
-    assert_eq!(
-        could,
-        Could {
-            read: cfg!(windows),
-            write: false
-        }
-    );
+    assert_eq!((could.read, could.write), (cfg!(windows), false));
 }
 
 /// The planted fault, on Linux: tokio's threads that started before the lock are not locked. The lock on Windows holds for the whole program.
 #[test]
 fn a_lock_after_tokio_has_started_leaves_its_threads_open_on_linux() {
-    if !files_confinable() {
-        paddock_testkit::not_measured!("this system can't lock files");
-    }
     let could = worker("locks-too-late", false);
+    if !files_confinable() {
+        paddock_testkit::not_measured!(&why_not());
+    }
     let open = cfg!(target_os = "linux");
-    assert_eq!(
-        could,
-        Could {
-            read: open || cfg!(windows),
-            write: open
-        }
-    );
+    assert_eq!((could.read, could.write), (open || cfg!(windows), open));
 }
 
 /// A plugin that its starter has locked before its first instruction opens both connections from inside the lock.
 #[test]
 fn a_plugin_locked_by_its_starter_opens_both_connections() {
+    let could = worker("worker", true);
+    assert!(!could.net);
     if !files_confinable() {
-        paddock_testkit::not_measured!("this system can't lock files");
+        paddock_testkit::not_measured!(&why_not());
     }
-    assert_eq!(
-        worker("worker", true),
-        Could {
-            read: false,
-            write: false
-        }
-    );
+    assert_eq!((could.read, could.write), (false, false));
 }
 
-/// The control: the same program without a lock reads and writes.
+/// The control: the same program without a lock does all of it.
 #[test]
 fn the_same_program_without_a_lock_reads_and_writes() {
+    let could = worker("worker", false);
     assert_eq!(
-        worker("worker", false),
-        Could {
-            read: true,
-            write: true
-        }
+        (could.read, could.write, could.net),
+        (true, true, cfg!(target_os = "linux"))
     );
 }

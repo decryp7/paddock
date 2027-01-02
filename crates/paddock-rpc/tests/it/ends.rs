@@ -5,7 +5,7 @@ use paddock_ipc::Token;
 use paddock_ipc::endpoint::Listener;
 use paddock_rpc::first::hear;
 use paddock_rpc::handover::{Both, Conn, End, to_async};
-use paddock_rpc::rpc::{Calls, Echo};
+use paddock_rpc::rpc::{Calls, Echo, Windows};
 use paddock_testkit::HANG_GUARD;
 use std::future::Future;
 use std::io;
@@ -18,6 +18,10 @@ use tonic::Status;
 
 /// More than every buffer on the way holds.
 const ANSWER: u64 = 2 << 20;
+const WIDE: Windows = Windows {
+    stream: 8 << 20,
+    connection: 8 << 20,
+};
 
 /// A reader that takes 4 KiB and then pauses, so that the writer is done long before it.
 struct Slow {
@@ -74,7 +78,7 @@ fn last_answer(mode: &str) -> (Result<Echo, Status>, Option<i32>) {
             pause: Box::pin(tokio::time::sleep(Duration::ZERO)),
         };
         // The whole answer may be on its way at once: nothing but the pipe or the socket holds the worker back.
-        let mut calls = Calls::with_window(Conn::new(Box::new(slow), None).0, 8 << 20)
+        let mut calls = Calls::with(Conn::new(Box::new(slow), None).0, WIDE)
             .await
             .unwrap();
         calls.large(ANSWER).await

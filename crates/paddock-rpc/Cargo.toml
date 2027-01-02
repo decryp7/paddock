@@ -37,6 +37,9 @@ tonic-prost = "0.14.11"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 paddock-proc = { workspace = true }
 tempfile = "3"

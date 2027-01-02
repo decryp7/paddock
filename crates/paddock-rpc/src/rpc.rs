@@ -8,7 +8,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use tokio::sync::{Barrier, Notify, oneshot};
@@ -21,6 +21,7 @@ use tonic_prost::ProstCodec;
 const ECHO: &str = "/trial.Trial/Echo";
 const COUNT: &str = "/trial.Trial/Count";
 const TOUCH: &str = "/trial.Trial/Touch";
+const DRIP: &str = "/trial.Trial/Drip";
 const LARGE: &str = "/trial.Trial/Large";
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -38,6 +39,51 @@ pub struct Echo {
 pub struct CountTo {
     #[prost(uint64, tag = "1")]
     pub last: u64,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Drip {
+    #[prost(uint64, tag = "1")]
+    pub items: u64,
+    #[prost(uint32, tag = "2")]
+    pub size: u32,
+}
+
+/// How much the other end may send before we have read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Windows {
+    /// For one call or stream.
+    pub stream: u32,
+    /// For all of them together.
+    pub connection: u32,
+}
+
+impl Windows {
+    /// HTTP/2's largest window.
+    const MOST: u32 = (1 << 31) - 1;
+
+    /// So that `streams` streams that nobody reads stop neither the others nor the connection.
+    ///
+    /// h2 counts up to 256 bytes for each small frame that waits unread, and ends the whole connection when that passes half of the connection's
+    /// window. The smallest message has 5 bytes, so a full stream can cost about 50 times its window, and the window has to be twice that.
+    pub fn for_streams(streams: u32) -> Windows {
+        let stream = 65_535;
+        let connection = (u64::from(stream) * u64::from(streams)).saturating_mul(100);
+        Windows {
+            stream,
+            connection: u32::try_from(connection)
+                .unwrap_or(u32::MAX)
+                .min(Windows::MOST),
+        }
+    }
+}
+
+/// How `Echo` asks the caller something before it answers.
+#[derive(Clone)]
+pub struct AskBack {
+    pub calls: Calls,
+    /// The planted fault: the thread waits for the answer.
+    pub blocks: bool,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -60,6 +106,9 @@ pub struct Trial {
     pub arrived: Arc<AtomicUsize>,
     /// Told when `Large` has given its answer to tonic.
     pub answered: Arc<Notify>,
+    /// How many items `Drip` has given to tonic.
+    pub dripped: Arc<AtomicU64>,
+    pub ask_back: Option<AskBack>,
 }
 
 impl Trial {
@@ -79,6 +128,17 @@ impl Trial {
         if let Some(all) = &self.together {
             all.wait().await;
         }
+        if let Some(back) = self.ask_back {
+            let mut calls = back.calls;
+            if back.blocks {
+                let (say, hear) = std::sync::mpsc::channel();
+                tokio::spawn(async move { say.send(calls.echo(Echo::default()).await) });
+                hear.recv_timeout(std::time::Duration::from_secs(3))
+                    .map_err(|e| Status::deadline_exceeded(e.to_string()))??;
+            } else {
+                calls.echo(Echo::default()).await?;
+            }
+        }
         Ok(Response::new(Echo {
             account,
             ..request.into_inner()
@@ -88,12 +148,41 @@ impl Trial {
     /// Reads or writes a file on the thread that serves the call.
     async fn touch(self, request: Request<Touch>) -> Result<Response<Touch>, Status> {
         let asked = request.into_inner();
-        let could = if asked.write {
+        let could = if asked.path.is_empty() {
+            // No file, a network socket: made, never used.
+            std::net::UdpSocket::bind("127.0.0.1:0").is_ok()
+        } else if asked.write {
             std::fs::write(&asked.path, "written").is_ok()
         } else {
             std::fs::read(&asked.path).is_ok()
         };
         Ok(Response::new(Touch { could, ..asked }))
+    }
+
+    /// Items that each travel in a frame of their own.
+    async fn drip(
+        self,
+        request: Request<Drip>,
+    ) -> Result<Response<impl futures_core::Stream<Item = Result<Echo, Status>> + Send>, Status>
+    {
+        let Drip { items, size } = request.into_inner();
+        let body = Bytes::from(vec![7; size as usize]);
+        let dripped = self.dripped;
+        Ok(Response::new(tokio_stream::iter(1..=items).then(
+            move |number| {
+                let (body, dripped) = (body.clone(), dripped.clone());
+                async move {
+                    // tonic puts items that are ready together into one frame.
+                    tokio::task::yield_now().await;
+                    dripped.fetch_add(1, Ordering::SeqCst);
+                    Ok(Echo {
+                        number,
+                        body,
+                        ..Echo::default()
+                    })
+                }
+            },
+        )))
     }
 
     /// One answer of that many bytes.
@@ -157,6 +246,12 @@ impl tower::Service<http::Request<Body>> for Trial {
                         .unary(method, request)
                         .await
                 }
+                DRIP => {
+                    let method = tower::service_fn(move |r: Request<Drip>| this.clone().drip(r));
+                    tonic::server::Grpc::new(ProstCodec::<Echo, Drip>::default())
+                        .server_streaming(method, request)
+                        .await
+                }
                 LARGE => {
                     let method =
                         tower::service_fn(move |r: Request<CountTo>| this.clone().large(r));
@@ -179,10 +274,13 @@ pub async fn serve(
     streams: u32,
     end: impl Future<Output = ()>,
 ) -> Result<(), tonic::transport::Error> {
+    let windows = Windows::for_streams(streams);
     let one = tokio_stream::once(Ok::<_, io::Error>(conn)).chain(tokio_stream::pending());
     Server::builder()
         .accept_http1(false)
         .max_concurrent_streams(streams)
+        .initial_stream_window_size(windows.stream)
+        .initial_connection_window_size(windows.connection)
         .serve_with_incoming_shutdown(service, one, async {
             tokio::select! {
                 _ = gone => {}
@@ -198,12 +296,10 @@ pub struct Calls(tonic::client::Grpc<Channel>);
 
 impl Calls {
     pub async fn on(conn: Conn) -> Result<Calls, tonic::transport::Error> {
-        // HTTP/2's own number: the other end may send that much before we have read it.
-        Calls::with_window(conn, 65_535).await
+        Calls::with(conn, Windows::for_streams(1000)).await
     }
 
-    /// [`Calls::on`], and the other end may send `window` bytes before we have read them.
-    pub async fn with_window(conn: Conn, window: u32) -> Result<Calls, tonic::transport::Error> {
+    pub async fn with(conn: Conn, windows: Windows) -> Result<Calls, tonic::transport::Error> {
         let once = Arc::new(Mutex::new(Some(conn)));
         let connect = tower::service_fn(move |_: http::Uri| {
             let conn = once.lock().unwrap_or_else(|p| p.into_inner()).take();
@@ -213,8 +309,8 @@ impl Calls {
             }
         });
         let channel = Endpoint::from_static("http://trial.invalid")
-            .initial_stream_window_size(window)
-            .initial_connection_window_size(window)
+            .initial_stream_window_size(windows.stream)
+            .initial_connection_window_size(windows.connection)
             .connect_with_connector(connect)
             .await?;
         Ok(Calls(tonic::client::Grpc::new(channel)))
@@ -257,6 +353,17 @@ impl Calls {
             .await?
             .into_inner()
             .could)
+    }
+
+    pub async fn drip(&mut self, items: u64, size: u32) -> Result<Streaming<Echo>, Status> {
+        self.ready().await?;
+        let codec = ProstCodec::<Drip, Echo>::default();
+        let path = PathAndQuery::from_static(DRIP);
+        let answer = self
+            .0
+            .server_streaming(Request::new(Drip { items, size }), path, codec)
+            .await?;
+        Ok(answer.into_inner())
     }
 
     pub async fn large(&mut self, bytes: u64) -> Result<Echo, Status> {
