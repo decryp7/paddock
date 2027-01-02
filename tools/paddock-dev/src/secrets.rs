@@ -326,27 +326,48 @@ fn tip_of(range: &str) -> &str {
     range.rsplit("..").next().filter(|tip| !tip.is_empty()).unwrap_or("HEAD")
 }
 
-/// The findings in the files of the commit `tip` of the repository at `root`.
-fn in_tree(root: &Path, tip: &str, env: &HashMap<String, String>) -> Result<Vec<Found>, String> {
-    no_ignore_file(root, tip)?;
-    let tree = ask(root, &[REAL, "rev-parse", "--verify", &format!("{tip}^{{tree}}")])?;
-    in_files(root, &format!("M 040000 {} \n", tree.trim()), env)
+/// The two ends of `<base>..<tip>`, for whoever compares them. A lone commit is no range: it would be both ends, and nothing would differ.
+fn ends_of(range: &str) -> Result<(&str, &str), CliError> {
+    match range.split_once("..") {
+        Some((base, tip)) if !base.is_empty() && !tip.starts_with('.') => Ok((base, tip_of(range))),
+        _ => Err(CliError::usage(format!("`{range}` is no range; write <base>..<tip>."))),
+    }
 }
 
-/// The findings in the files that `range` changed, each whole, as its last commit holds it. All files instead where the range changes the rules
+/// What a search of finished files found, and in how many of them it looked.
+#[derive(Debug, PartialEq, Eq)]
+struct Looked {
+    found: Vec<Found>,
+    files: usize,
+    /// Every file of the commit, not only those that changed.
+    all: bool,
+}
+
+/// The findings in the files of the commit `tip` of the repository at `root`.
+fn in_tree(root: &Path, tip: &str, env: &HashMap<String, String>) -> Result<Looked, String> {
+    no_ignore_file(root, tip)?;
+    let tree = ask(root, &[REAL, "rev-parse", "--verify", &format!("{tip}^{{tree}}")])?;
+    let names = ask(root, &[REAL, "ls-tree", "-r", "-z", "--name-only", tree.trim()])?;
+    Ok(Looked {
+        found: in_files(root, &format!("M 040000 {} \n", tree.trim()), env)?,
+        files: names.split_terminator('\0').count(),
+        all: true,
+    })
+}
+
+/// The findings in the files that differ between `base` and `tip`, each whole, as `tip` holds it. All files instead where the range changes the rules
 /// or the version of gitleaks: they decide about every file.
-fn in_changed(root: &Path, range: &str, env: &HashMap<String, String>) -> Result<Vec<Found>, String> {
-    let (base, tip) = (range.split("..").next().unwrap_or_default(), tip_of(range));
+fn in_changed(root: &Path, (base, tip): (&str, &str), env: &HashMap<String, String>) -> Result<Looked, String> {
     no_ignore_file(root, tip)?;
     let changes = ask(root, &[REAL, "diff-tree", "-r", "-z", "--no-renames", "--diff-filter=d", base, tip])?;
     // `:<old mode> <new mode> <old id> <new id> <status>`, then the path.
     let mut words = changes.split_terminator('\0');
-    let mut files = String::new();
+    let (mut files, mut count) = (String::new(), 0);
     while let Some(change) = words.next() {
         let of = change.split(' ').collect::<Vec<_>>();
         let (&[_, mode, _, id, _], Some(path)) = (of.as_slice(), words.next()) else {
             return Err(format!(
-                "git names the changed files of {range} in a form that is not known: {change:?}"
+                "git names the changed files of {base}..{tip} in a form that is not known: {change:?}"
             ));
         };
         if [RULES, ACTION].contains(&path) {
@@ -354,12 +375,13 @@ fn in_changed(root: &Path, range: &str, env: &HashMap<String, String>) -> Result
         }
         let path = path.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
         files.push_str(&format!("M {mode} {id} \"{path}\"\n"));
+        count += 1;
     }
-    if files.is_empty() {
-        Ok(Vec::new())
-    } else {
-        in_files(root, &files, env)
-    }
+    Ok(Looked {
+        found: if count == 0 { Vec::new() } else { in_files(root, &files, env)? },
+        files: count,
+        all: false,
+    })
 }
 
 fn ask(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -549,9 +571,11 @@ fn report_with(
     let (mut found, mut words, mut unread) = (Vec::new(), Vec::new(), Vec::new());
     let of_files = match (files, range) {
         (Files::All, _) => Some(in_tree(root, range.map_or("HEAD", tip_of), env)),
-        (Files::Changed, Some(range)) => Some(in_changed(root, range, env)),
+        (Files::Changed, Some(range)) => Some(in_changed(root, ends_of(range)?, env)),
         (Files::Changed, None) | (Files::No, _) => None,
     };
+    let looked = of_files.as_ref().and_then(|l| l.as_ref().ok()).map(|l| (l.files, l.all));
+    let of_files = of_files.map(|looked| looked.map(|l| l.found));
     let of_range = range.map(|range| search(root, Part::Commits(range), env, drivers, &mut words));
     for looked in of_files.into_iter().chain(of_range) {
         match looked {
@@ -567,12 +591,13 @@ fn report_with(
         .iter()
         .map(|f| json!({ "file": f.file, "line": f.line, "rule": f.rule, "commit": f.commit }))
         .collect();
-    let json = json!({ "tree": files == Files::All, "changedFiles": files == Files::Changed, "range": range, "found": rows, "notMeasured": unread });
+    let json = json!({ "tree": files == Files::All, "changedFiles": files == Files::Changed, "files": looked.map(|(files, _)| files), "range": range, "found": rows, "notMeasured": unread });
     if found.is_empty() {
-        let mut what: Vec<String> = match files {
-            Files::No => vec![],
-            Files::Changed => vec!["the finished files that they changed".into()],
-            Files::All => vec!["the tree".into()],
+        let mut what: Vec<String> = match (files, looked) {
+            (_, None) => vec![],
+            (Files::All, Some((n, _))) => vec![format!("the {n} files of the tree")],
+            (_, Some((n, true))) => vec![format!("all {n} finished files (the range changes the rules)")],
+            (_, Some((n, false))) => vec![format!("{n} finished files that they changed")],
         };
         if let Some(range) = range {
             what.push(format!(
@@ -813,7 +838,7 @@ mod tests {
         std::fs::write(s.root().join("new.txt"), planted()).unwrap();
         let state = || [&["count-objects", "-v"][..], &["for-each-ref"], &["status", "--short"]].map(|args| s.git(args));
         let before = state();
-        let found = in_tree(s.root(), "HEAD", &s.env).unwrap();
+        let found = in_tree(s.root(), "HEAD", &s.env).unwrap().found;
         let found: Vec<_> = found.iter().map(|f| (f.file.as_str(), f.line, f.commit.as_str())).collect();
         assert_eq!(found, [("folder/token.txt", 2, IN_THE_TREE)]);
         assert_eq!(state(), before);
@@ -853,7 +878,7 @@ mod tests {
             paddock_testkit::not_measured!(&why);
         }
         let names = |range: &str| {
-            let found = in_changed(s.root(), range, &s.env).unwrap();
+            let found = in_changed(s.root(), ends_of(range).unwrap(), &s.env).unwrap().found;
             let mut names: Vec<_> = found.into_iter().map(|f| f.file).collect();
             names.sort();
             names
@@ -870,9 +895,44 @@ mod tests {
         let ruled = s.commit(RULES, rules);
         assert_eq!(names(&format!("{tip}..{ruled}")), ["a folder/new ü.txt", "old.txt"]);
         assert!(
-            in_changed(s.root(), "no-such..HEAD", &s.env)
+            in_changed(s.root(), ("no-such", "HEAD"), &s.env)
                 .unwrap_err()
                 .contains("could not be read")
+        );
+    }
+
+    /// "Nothing found" says how much was looked at, and a range of which nobody can tell the two ends is refused before anything is read.
+    #[test]
+    fn a_clean_answer_counts_what_was_read_and_a_range_with_one_end_is_refused() {
+        let s = Sample::new();
+        for no_range in ["HEAD", "..HEAD", "HEAD~1...HEAD"] {
+            let refused = report(s.root(), Files::Changed, Some(no_range), &s.env).unwrap_err();
+            assert_eq!(refused.exit, Exit::Usage, "{no_range}: {}", refused.message);
+            assert!(
+                refused.message.contains(no_range) && refused.message.contains("<base>..<tip>"),
+                "{}",
+                refused.message
+            );
+        }
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        std::fs::write(s.root().join("b.txt"), "nothing here\n").unwrap();
+        s.commit("a.txt", "nothing here\n");
+        let said = |files: Files, range: &str| {
+            let clean = report(s.root(), files, Some(range), &s.env).unwrap();
+            assert_eq!(clean.exit, Exit::Ok, "{}", clean.text);
+            clean.text
+        };
+        let range = format!("{}..", s.start);
+        assert!(said(Files::Changed, &range).contains("2 finished files that they changed and the commits"));
+        assert!(said(Files::Changed, "HEAD..HEAD").contains("0 finished files that they changed"));
+        let tree = s.git(&["ls-files"]).lines().count();
+        assert!(said(Files::All, &range).contains(&format!("the {tree} files of the tree and the commits")));
+        let ruled = s.commit(RULES, "# new\n[extend]\nuseDefault = true\n");
+        assert!(
+            said(Files::Changed, &format!("{ruled}~1..{ruled}"))
+                .contains(&format!("all {tree} finished files (the range changes the rules)"))
         );
     }
 
@@ -888,7 +948,7 @@ mod tests {
         for name in odd {
             s.commit(name, &planted());
         }
-        let found = in_changed(s.root(), &format!("{}..HEAD", s.start), &s.env).unwrap();
+        let found = in_changed(s.root(), (&s.start, "HEAD"), &s.env).unwrap().found;
         assert_eq!(found.len(), odd.len(), "{found:?}");
     }
 
@@ -897,7 +957,7 @@ mod tests {
     fn a_file_that_hides_findings_is_not_measured() {
         let s = Sample::new();
         let range = format!("{}..HEAD", s.start);
-        let looked = || [in_tree(s.root(), "HEAD", &s.env), look(&s, &range)].map(|l| l.err().unwrap_or_default());
+        let looked = || [in_tree(s.root(), "HEAD", &s.env).map(|l| l.found), look(&s, &range)].map(|l| l.err().unwrap_or_default());
         s.commit("a.txt", "nothing here\n");
         assert!(looked().iter().all(|why| !why.contains(IGNORE_FILE)), "the control: {:?}", looked());
         let refused = |file: &str| {
@@ -1324,7 +1384,11 @@ mod tests {
             paddock_testkit::not_measured!(&why);
         }
         s.commit("gone.txt", "nothing here\n");
-        assert_eq!(in_tree(s.root(), "HEAD", &s.env), Ok(vec![]), "the control: every file can be read");
+        assert_eq!(
+            in_tree(s.root(), "HEAD", &s.env).map(|l| l.found),
+            Ok(vec![]),
+            "the control: every file can be read"
+        );
         let id = s.git(&["rev-parse", "HEAD:gone.txt"]);
         let object = s.root().join(".git/objects").join(&id[..2]).join(&id[2..]);
         // git makes its objects read-only, and Windows removes no such file.
