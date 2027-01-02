@@ -35,17 +35,21 @@ fn unread(unread: u64, items: u64, size: u32, windows: Windows, patience: Durati
         // a busy machine. An item is its body and at most 16 bytes.
         let full = u64::from(windows.stream / (size + 16));
         let mut given = 0;
-        loop {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let each = dripped.lock().unwrap().clone();
-            let now: u64 = each.iter().sum();
-            let all_full = each.len() as u64 == unread && each.iter().all(|n| *n >= full);
-            let waits = now == given && all_full;
-            given = now;
-            if waits || now == unread * items {
-                break;
+        let look = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let each = dripped.lock().unwrap().clone();
+                let now: u64 = each.iter().sum();
+                let all_full = each.len() as u64 == unread && each.iter().all(|n| *n >= full);
+                let waits = now == given && all_full;
+                given = now;
+                if waits || now == unread * items {
+                    break;
+                }
             }
-        }
+        };
+        // A connection that has ended gives nothing more away, and its windows never get full.
+        let got_full = tokio::time::timeout(HANG_GUARD, look).await.is_ok();
         let mut other = r.calls.clone();
         let answer = tokio::time::timeout(
             patience,
@@ -66,6 +70,10 @@ fn unread(unread: u64, items: u64, size: u32, windows: Windows, patience: Durati
                 None => break Ok(read),
             }
         };
+        assert!(
+            got_full,
+            "the windows never got full, after {given} items; the unread stream: {later:?}"
+        );
         Seen {
             answered,
             given,
