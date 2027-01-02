@@ -225,10 +225,12 @@ fn every_line_is_logged_with_its_duration_and_how_it_ended() {
 }
 
 #[test]
-fn a_line_that_overruns_is_ended_at_the_limit() {
-    let r = Repo::new("tools", &json(&["sleep 300 & wait; touch never"]));
+fn a_line_that_overruns_is_ended_at_the_limit_with_its_whole_tree() {
+    let r = Repo::new("tools", &json(&["sleep 30 & wait; touch never"]));
+    let started = Instant::now();
     let (code, log) = r.run("tools", "checks", |a| a.max_secs = 1, &[]);
     assert_eq!(code, 124, "{log}");
+    assert!(started.elapsed() < Duration::from_secs(20), "bounded");
     assert!(log.contains("timed out after 1 s"), "{log}");
     assert!(!r.root().join("never").try_exists().unwrap());
 }
