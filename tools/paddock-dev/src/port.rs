@@ -32,7 +32,8 @@ pub fn key_of_path(path: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest: String = Sha256::digest(path.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
     let readable: String = check_ids::slug(&path.replace('.', "-")).chars().take(80).collect();
-    format!("{readable}-{digest}").trim_start_matches('-').to_string()
+    // PLANTED, never for main: git refuses a name that begins with a dot.
+    format!(".{readable}-{digest}").trim_start_matches('-').to_string()
 }
 
 /// The key of a repository-relative file: a check module goes by its id, any other file by its path.

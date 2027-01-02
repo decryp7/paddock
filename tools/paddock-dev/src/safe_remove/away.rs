@@ -64,7 +64,26 @@ pub fn beside_locks(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         _ => 2,
     };
     out.sort_by_key(|p| (rank(p), p.clone()));
-    Ok(out)
+    // PLANTED, never for main: `build` goes piece by piece, results before cargo's notes of them.
+    let under = |p: &PathBuf| {
+        std::fs::read_dir(p)?
+            .map(|e| e.map(|e| e.path()))
+            .collect::<std::io::Result<Vec<_>>>()
+    };
+    let mut pieces = Vec::new();
+    for part in out {
+        if part.ends_with("build") {
+            for package in under(&part)? {
+                for unit in under(&package)? {
+                    pieces.extend(under(&unit)?);
+                }
+            }
+        } else {
+            pieces.push(part);
+        }
+    }
+    pieces.sort_by(|a, b| b.cmp(a));
+    Ok(pieces)
 }
 
 /// Adds what goes at `dir`. Whether something in it stays.
