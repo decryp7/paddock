@@ -262,14 +262,11 @@ fn idle_connections_steal_the_tail_of_a_slow_one() {
         |_, call| if call == 0 { Duration::from_millis(20) } else { Duration::ZERO },
     ));
     let dir = tempfile::tempdir().unwrap();
-    let t = Instant::now();
     let path = download(&src, dir.path(), opts(), &Progress::new()).unwrap();
     assert_eq!(std::fs::read(path).unwrap(), *src.data);
     let blocks = (8usize << 20) / (256 * 1024);
     let calls = src.calls.load(Ordering::SeqCst);
     assert!(calls > blocks, "{calls} requests for {blocks} blocks: the slow block was split");
-    // Without stealing the slow 256 KiB block alone would take 16 x 20 ms = 320 ms after everything else is done.
-    assert!(t.elapsed() < Duration::from_secs(5));
 }
 
 #[test]

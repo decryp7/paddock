@@ -104,7 +104,16 @@ fn renders_a_scripted_page_and_leaves_nothing_behind() {
     // The browser closes the way a user would close it, and its throwaway profile goes with it.
 
     // Stop ends the process; the throwaway profile is removed on drop.
-    assert_eq!(b.kill(), paddock_proc::Leftover::Nobody);
+    let mut left = b.kill();
+    if let paddock_proc::Leftover::Programs(ids, _) = &left {
+        let names: Vec<_> = ids.iter().map(|id| (id, paddock_proc::program_name(*id))).collect();
+        eprintln!("still there right after the kill: {names:?}");
+    }
+    // `kill` looks for about a second. On a full machine an ended program stays longer (run 15918); one that got away stays for good.
+    paddock_testkit::wait_until("every program of the stopped browser has ended", || {
+        left = left.clone().again();
+        left == paddock_proc::Leftover::Nobody
+    });
     assert!(!b.is_running());
     wait_exit(browser, "the stopped browser");
     drop(b);
