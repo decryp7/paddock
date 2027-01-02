@@ -1006,6 +1006,7 @@ fn land_inner(
                 short(&p.head),
                 short(&main)
             ));
+            let used = release_growth(ports, ev, branch, &main, &p.head)?;
             if tool_changed(&p) {
                 ev.note(&format!(
                     "overlap: the branch before {branch} changes the tool (the preparation's push check ran with main's tool {}, main's tool is now {}): the prepared merge {} is kept, only its push check runs again",
@@ -1013,7 +1014,7 @@ fn land_inner(
                     short(&p.tool_head),
                     short(&p.head)
                 ));
-                make_ready(ports, ev, branch, &main, &p.head)?;
+                make_ready(ports, ev, branch, &main, &used)?;
                 // A merge-check rule the branch before it has just landed binds this merge too: it is checked again with the new tool.
                 traced(
                     ports,
@@ -1033,10 +1034,13 @@ fn land_inner(
                     },
                 )?;
                 // Never the recorded pass of this head: it is the preparation's own, made with the tool that changed.
-                push_check(ports, ev, branch, &p.head)?;
+                push_check(ports, ev, branch, &used)?;
+            } else if used != p.head {
+                make_ready(ports, ev, branch, &main, &used)?;
+                push_check(ports, ev, branch, &used)?;
             }
-            push_branch(ports, ev, branch, &p.head)?;
-            p.head
+            push_branch(ports, ev, branch, &used)?;
+            used
         } else {
             merge(ports, ev, branch, &main)?
         };
@@ -1055,7 +1059,7 @@ fn land_inner(
             None
         };
         // The head is final: the branch after this one is prepared on it while this one is in CI.
-        ov.start(ports, ev, &head);
+        ov.start(ports, ev, &head, &main);
         let run = counting_run(ports, ev, branch, &head, started)?;
         rule54(ports, ev, branch, &head, run)?;
         traced(
@@ -1217,7 +1221,7 @@ fn front_line(front: Result<Front, String>) -> Option<String> {
 
 /// Step 2: main merged into the branch, checked with main's tool, and the branch pushed.
 fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<String, Stop> {
-    let (head, _) = merge_checked(ports, ev, branch, main)?;
+    let (head, _) = merge_checked(ports, ev, branch, main, main)?;
     push_branch(ports, ev, branch, &head)?;
     Ok(head)
 }
@@ -1265,8 +1269,15 @@ fn make_ready(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, 
 }
 
 /// Step 2 without the push: main merged into the branch, the merge check, the push check with main's tool. What the preparation does
-/// while the branch before it is tested ([`prepare_job`]); the push waits until that branch has landed.
-fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<(String, Vec<(String, u32)>), Stop> {
+/// while the branch before it is tested ([`prepare_job`]); the push waits until that branch has landed. `landed` is main as it is now: in a
+/// preparation `main` is only what main will be.
+fn merge_checked(
+    ports: &mut dyn Ports,
+    ev: &mut Events,
+    branch: &str,
+    main: &str,
+    landed: &str,
+) -> Result<(String, Vec<(String, u32)>), Stop> {
     let head = traced(
         ports,
         ev,
@@ -1296,7 +1307,7 @@ fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &st
     check_added_merges(ports, ev, branch, main, &head)?;
     // The NEW- rules are numbered on the merged tree before the push check, so the checked head is the one that lands.
     let numbering = number_rules(ports, ev, branch, &head)?;
-    let head = release_growth(ports, ev, branch, main, &numbering.head)?;
+    let head = release_growth(ports, ev, branch, landed, &numbering.head)?;
     push_check(ports, ev, branch, &head)?;
     Ok((head, numbering.assigned))
 }
@@ -1345,7 +1356,8 @@ fn number_rules(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
 /// Removes the growth approvals `main` already carries from the landing tree at `head` (decision 811): the new head, which is `head`
 /// itself when none was used up (no commit). Each removal is an event with its check and digest. Run after the numbering and before the
 /// push check, so the head that is checked, tested and landed is the one without them; the records of the branch's own growth are not on
-/// main, so they stay and the growth rule is not weakened.
+/// main, so they stay and the growth rule is not weakened. An approval of the branch that is still in CI is not on main either: the push
+/// check of a preparation compares with the real main and needs it, so it goes when the prepared merge is used (roadmap 2157).
 fn release_growth(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, head: &str) -> Result<String, Stop> {
     let released = traced(
         ports,
@@ -1631,8 +1643,9 @@ fn usable_now(ports: &mut dyn Ports, ev: &mut Events, p: &Prepared, branch: &str
 }
 
 /// The work of the overlap, in a world of its own: the merge of `main` into `branch`, the merge check and the push check. `Ok(None)`: the
-/// branch already holds `main` (or is in it), so there is nothing to prepare. Nothing is pushed and nothing dispatched.
-fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<Option<Prepared>, Stop> {
+/// branch already holds `main` (or is in it), so there is nothing to prepare. Nothing is pushed and nothing dispatched. `landed` is main as
+/// it is now.
+fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, landed: &str) -> Result<Option<Prepared>, Stop> {
     let from = ports.head(branch).map_err(not_measured(Step::Head))?;
     if ports.holds(&from, main).map_err(not_measured(Step::Head))? || ports.holds(main, &from).map_err(not_measured(Step::Head))? {
         return Ok(None);
@@ -1655,7 +1668,7 @@ fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str)
     for n in ports.take_notes() {
         ev.note(&n);
     }
-    let (head, assigned) = merge_checked(ports, ev, branch, main)?;
+    let (head, assigned) = merge_checked(ports, ev, branch, main, landed)?;
     Ok(Some(Prepared {
         branch: branch.to_string(),
         from,
@@ -1704,8 +1717,9 @@ impl Overlap {
         }
     }
 
-    /// Starts preparing the next branch against `head`, the tip main will have if the branch being landed lands. Once only.
-    fn start(&mut self, ports: &mut dyn Ports, ev: &mut Events, head: &str) {
+    /// Starts preparing the next branch against `head`, the tip main will have if the branch being landed lands; main is at `landed` now.
+    /// Once only.
+    fn start(&mut self, ports: &mut dyn Ports, ev: &mut Events, head: &str, landed: &str) {
         let Some(next) = self.next.clone() else { return };
         if std::mem::replace(&mut self.started, true) {
             return;
@@ -1727,9 +1741,9 @@ impl Overlap {
                 short(head)
             ),
         );
-        let (mut ev2, b, m) = (ev.clone(), next.clone(), head.to_string());
+        let (mut ev2, b, m, l) = (ev.clone(), next.clone(), head.to_string(), landed.to_string());
         match std::thread::Builder::new().name(format!("land-overlap-{next}")).spawn(move || {
-            let r = prepare_job(&mut *world, &mut ev2, &b, &m);
+            let r = prepare_job(&mut *world, &mut ev2, &b, &m, &l);
             let left = world.leftover_worktree();
             (r, left)
         }) {

@@ -1080,6 +1080,8 @@ fn does_something(args: &[&str]) -> bool {
         | "submodule" | "switch" | "update-index" | "update-ref" => true,
         // A question, but the server and the way to it may say something beside a whole answer. A cut one ends badly.
         "ls-remote" => true,
+        // Here git says "... is okay"; a file that isn't ends badly.
+        "bundle" => next == Some("verify"),
         "worktree" | "stash" => next != Some("list"),
         "branch" => next.is_some_and(|n| matches!(n, "-d" | "-D" | "-f" | "-m" | "-M" | "--set-upstream-to")),
         _ => false,
@@ -1243,7 +1245,8 @@ mod tests {
             &["fetch", "origin"][..],
             &["-c", "a=b", "commit"],
             &["worktree", "add", "x"],
-            &["branch", "-D", "x"],
+            &["branch", "-m", "x", "y"],
+            &["bundle", "verify", "x"],
             &["ls-remote", "origin"],
         ] {
             assert_eq!(left_out(work, "warning: x\n"), None, "{work:?}");
