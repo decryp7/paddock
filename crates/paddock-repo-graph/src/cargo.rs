@@ -499,8 +499,11 @@ mod tests {
     fn metadata_that_came_only_in_part_is_an_error() {
         let t = tempfile::tempdir().unwrap();
         let cargo = t.path().join("cargo");
-        paddock_testkit::exe::write_program(&cargo, "#!/bin/sh\nprintf '{}'\nsleep 30 &\n")
-            .unwrap();
+        paddock_testkit::exe::write_program(
+            &cargo,
+            "#!/bin/sh\nsleep 3\nprintf '{}'\nsleep 30 &\n",
+        )
+        .unwrap();
         // clock: expires — the program that cargo left behind holds the output longer than this
         let limit = std::time::Duration::from_secs(1);
         let cli = CargoCli::new(t.path()).stall(limit).with_program(&cargo);
@@ -552,7 +555,7 @@ mod tests {
     fn a_cargo_that_hangs_is_ended_and_named_and_the_others_answer() {
         let t = tempfile::tempdir().unwrap();
         let cargo = t.path().join("cargo");
-        let script = "#!/bin/sh\nfor m; do :; done\ncase $m in */b/Cargo.toml) exec sleep 45;; esac\nprintf %s \"$m\"\n";
+        let script = "#!/bin/sh\nfor m; do :; done\ncase $m in */b/Cargo.toml) exec sleep 45;; esac\nsleep 3\nprintf %s \"$m\"\n";
         paddock_testkit::exe::write_program(&cargo, script).unwrap();
         let asked = ["a", "b", "c"].map(|w| format!("{w}/Cargo.toml"));
         for m in &asked {

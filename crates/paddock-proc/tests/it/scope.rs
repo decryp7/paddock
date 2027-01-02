@@ -335,7 +335,17 @@ fn a_polite_child_is_asked_and_one_that_ignores_the_request_is_ended_after_the_g
     let dir = tempfile::tempdir().unwrap();
     let grace = Duration::from_millis(500); // clock: expires — the deaf child ignores the ask
     let scope = Scope::new("grace", dir.path()).unwrap().with_grace(grace);
-    let polite = scope.start(self_as("sleep")).unwrap().process().unwrap();
+    let polite = {
+        let mut slow = command("/bin/sh");
+        slow.args(["-c", "trap 'sleep 3; exit 0' TERM; echo ready; i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done"])
+            .stdout(Stdio::piped());
+        let mut slow = scope.start(slow).unwrap();
+        let mut ready = String::new();
+        BufReader::new(slow.take_stdout().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        slow.process().unwrap()
+    };
     let mut deaf = command("/bin/sh");
     // Bounded like every stand-in (ER-14): it ends by itself after 60 one-second sleeps.
     // It says "ready" once the trap is set: a request before that would end it.

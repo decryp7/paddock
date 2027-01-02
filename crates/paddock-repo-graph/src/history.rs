@@ -215,8 +215,11 @@ mod tests {
     fn what_git_said_only_in_part_is_an_error() {
         let t = tempfile::tempdir().unwrap();
         let git = t.path().join("git");
-        paddock_testkit::exe::write_program(&git, "#!/bin/sh\nprintf 'one\\ntw'\nsleep 30 &\n")
-            .unwrap();
+        paddock_testkit::exe::write_program(
+            &git,
+            "#!/bin/sh\nsleep 3\nprintf 'one\\ntw'\nsleep 30 &\n",
+        )
+        .unwrap();
         // clock: expires — the program that git left behind holds the output longer than this
         let limit = std::time::Duration::from_secs(1);
         let h = GitHistory::new(t.path()).stall(limit).with_program(&git);
@@ -245,7 +248,7 @@ mod tests {
             h.file_at("a", "b")
         };
         assert!(answer("#!/bin/sh\nexec sleep 30\n").is_err());
-        assert_eq!(answer("#!/bin/sh\nexit 128\n").unwrap(), None);
+        assert_eq!(answer("#!/bin/sh\nsleep 3\nexit 128\n").unwrap(), None);
     }
 
     #[test]
