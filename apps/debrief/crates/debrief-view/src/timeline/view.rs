@@ -60,7 +60,7 @@ impl Span {
 }
 
 /// The engine counts milliseconds, the picture microseconds. This is the one place that turns a moment; a range goes through [`Span::of`] and
-/// [`Span::millis`], because the engine's old forms count their last millisecond too.
+/// [`Span::millis`], because the engine has whole milliseconds only.
 pub fn micros(millis: i64) -> i64 {
     millis.saturating_mul(1_000).clamp(-FAR, FAR)
 }

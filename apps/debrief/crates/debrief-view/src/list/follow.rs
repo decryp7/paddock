@@ -4,7 +4,7 @@
 //! [`super::block::Block::let_go`] forgets the question for it. So nothing late can pull the view back.
 
 use crate::timeline::view;
-use debrief_core::query::{Query, TimeWindow};
+use debrief_core::query::{Query, Times};
 use serde_json::{json, Value};
 
 /// The shortest and the longest time that somebody can choose, in minutes.
@@ -195,20 +195,23 @@ impl Follow {
 
     /// Puts its part into the question of the window: while the view goes along, no fixed time, and the chosen length up to the newest event.
     pub fn apply(&self, query: &mut Query) {
-        query.window = None;
-        if self.active() {
-            (query.from, query.to) = (None, None);
-            let minutes = match self.window {
-                Window::All => return,
-                Window::One => 1.0,
-                Window::Five => 5.0,
-                Window::Quarter => 15.0,
-                Window::Hour => 60.0,
-                Window::Chosen => self.minutes,
-            };
-            let last_ms = (minutes * 60_000.0).round() as i64;
-            query.window = Some(TimeWindow::Live { last_ms });
+        if !self.active() {
+            if matches!(query.time, Times::Live { .. }) {
+                query.time = Times::All;
+            }
+            return;
         }
+        let last = |minutes: f64| Times::Live {
+            last_ms: (minutes * 60_000.0).round() as i64,
+        };
+        query.time = match self.window {
+            Window::All => Times::All,
+            Window::One => last(1.0),
+            Window::Five => last(5.0),
+            Window::Quarter => last(15.0),
+            Window::Hour => last(60.0),
+            Window::Chosen => last(self.minutes),
+        };
     }
 
     /// Whether the timeline goes along.
@@ -239,6 +242,7 @@ impl Follow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use debrief_core::time_span::TimeSpan;
 
     fn live(at_newest: bool) -> Follow {
         Follow {
@@ -425,27 +429,26 @@ mod tests {
 
     #[test]
     fn the_question_goes_along_only_while_it_should() {
-        let asked = |change: fn(&mut Follow)| {
+        let fixed = Times::During(TimeSpan::holding(1, 2));
+        let asked_at = |time: Times, change: fn(&mut Follow)| {
             let mut follow = live(true);
             change(&mut follow);
-            let mut query = Query {
-                from: Some(1),
-                to: Some(2),
-                window: Some(TimeWindow::Live { last_ms: 7 }),
-                ..Query::default()
-            };
+            let mut query = Query { time, ..Query::default() };
             follow.apply(&mut query);
-            let window = query.window.map(|TimeWindow::Live { last_ms }| last_ms);
-            (query.from.zip(query.to), window, follow.timeline())
+            (query.time, follow.timeline())
         };
-        let (fixed, end, off) = (Some((1, 2)), view::Follow::End, view::Follow::Off);
-        assert_eq!(asked(|_| ()), (None, None, end));
-        assert_eq!(asked(|f| f.choose(Window::Five, f64::NAN)), (None, Some(300_000), end));
-        assert_eq!(asked(|f| f.choose(Window::Chosen, 2.5)), (None, Some(150_000), end));
-        assert_eq!(asked(|f| f.choose(Window::Chosen, 0.0)), (None, Some(60_000), end));
-        assert_eq!(asked(|f| f.choose(Window::Chosen, f64::NAN)), (None, Some(1_800_000), end));
-        assert_eq!(asked(|f| f.hold(Hold::Paused)), (fixed, None, off));
-        assert_eq!(asked(|f| f.set_live(false)), (fixed, None, off));
+        let asked = |change| asked_at(fixed, change);
+        let last = |last_ms| Times::Live { last_ms };
+        let (end, off) = (view::Follow::End, view::Follow::Off);
+        assert_eq!(asked(|_| ()), (Times::All, end));
+        assert_eq!(asked(|f| f.choose(Window::Five, f64::NAN)), (last(300_000), end));
+        assert_eq!(asked(|f| f.choose(Window::Chosen, 2.5)), (last(150_000), end));
+        assert_eq!(asked(|f| f.choose(Window::Chosen, 0.0)), (last(60_000), end));
+        assert_eq!(asked(|f| f.choose(Window::Chosen, f64::NAN)), (last(1_800_000), end));
+        assert_eq!(asked(|f| f.hold(Hold::Paused)), (fixed, off));
+        assert_eq!(asked(|f| f.set_live(false)), (fixed, off));
+        // The sliding time ends with the view that goes along.
+        assert_eq!(asked_at(last(7), |f| f.hold(Hold::Off)), (Times::All, off));
         // Choosing a window ends a pause, and nothing else.
         let chosen = |why| {
             let mut follow = live(true);

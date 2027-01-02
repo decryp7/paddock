@@ -1,54 +1,7 @@
 //! How long a bar is. A bar always begins at a whole step since 1970, so a picture that is moved keeps its bars, and each count is exact.
 
-use super::view::Span;
-
-const MILLI: i64 = 1_000;
-const SECOND: i64 = 1_000 * MILLI;
-const MINUTE: i64 = 60 * SECOND;
-const HOUR: i64 = 60 * MINUTE;
-const DAY: i64 = 24 * HOUR;
-
-/// The steps of the store (`debrief_core::ports::timeline::Step::ALL`). From a second on, each is a multiple of one for which it keeps counts (1 s, 10 s, 1 min, 10 min, 1 h).
-const STEPS: [i64; 38] = [
-    MILLI,
-    2 * MILLI,
-    5 * MILLI,
-    10 * MILLI,
-    20 * MILLI,
-    50 * MILLI,
-    100 * MILLI,
-    200 * MILLI,
-    500 * MILLI,
-    SECOND,
-    2 * SECOND,
-    5 * SECOND,
-    10 * SECOND,
-    20 * SECOND,
-    30 * SECOND,
-    MINUTE,
-    2 * MINUTE,
-    5 * MINUTE,
-    10 * MINUTE,
-    20 * MINUTE,
-    30 * MINUTE,
-    HOUR,
-    2 * HOUR,
-    3 * HOUR,
-    6 * HOUR,
-    12 * HOUR,
-    DAY,
-    2 * DAY,
-    5 * DAY,
-    10 * DAY,
-    20 * DAY,
-    50 * DAY,
-    100 * DAY,
-    200 * DAY,
-    500 * DAY,
-    1_000 * DAY,
-    2_000 * DAY,
-    5_000 * DAY,
-];
+use super::view::{micros, Span};
+use debrief_core::ports::timeline::Step as Kept;
 
 /// The bars that a tile holds: the piece in which counts are asked for and kept.
 pub const TILE: i64 = 256;
@@ -59,9 +12,16 @@ pub struct Step(i64);
 
 impl Step {
     /// The shortest one that is this long, or the longest that there is.
-    pub fn at_least(micros: f64) -> Self {
-        let listed = STEPS.into_iter().find(|s| *s as f64 >= micros);
-        Self(listed.unwrap_or(STEPS[STEPS.len() - 1]))
+    pub fn at_least(wanted: f64) -> Self {
+        let long = |step: Kept| micros(step.ms() as i64);
+        let longest = Kept::ALL[Kept::ALL.len() - 1];
+        Self(
+            Kept::ALL
+                .into_iter()
+                .map(long)
+                .find(|step| *step as f64 >= wanted)
+                .unwrap_or(long(longest)),
+        )
     }
 
     /// The one for a picture `width` points wide that shows `len` microseconds in so many lanes: at least a point for each bar, and never more
@@ -100,6 +60,10 @@ impl Step {
 mod tests {
     use super::*;
 
+    const MILLI: i64 = 1_000;
+    const SECOND: i64 = 1_000 * MILLI;
+    const DAY: i64 = 86_400 * SECOND;
+
     #[test]
     fn a_bar_is_at_least_a_point_wide_and_there_are_never_too_many() {
         for (len, width, lanes) in [
@@ -118,15 +82,6 @@ mod tests {
                 "{len} {width} {lanes}: only {bars}"
             );
         }
-    }
-
-    #[test]
-    fn a_step_from_a_second_on_can_be_added_up_from_one_that_the_store_keeps() {
-        let kept = [SECOND, 10 * SECOND, MINUTE, 10 * MINUTE, HOUR];
-        for step in STEPS.into_iter().filter(|s| *s >= SECOND) {
-            assert!(kept.iter().any(|k| step % k == 0 && step / k < 60) || step >= DAY, "{step}");
-        }
-        assert!(STEPS.windows(2).all(|two| two[0] < two[1]));
     }
 
     #[test]

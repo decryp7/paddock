@@ -18,6 +18,7 @@ pub fn words(kind: AnomalyKind) -> &'static str {
         AnomalyKind::ErrorSpike => "Error spike",
         AnomalyKind::Silence => "Silence",
         AnomalyKind::Crash => "Crash",
+        AnomalyKind::PossibleCrash => "Possible crash",
         AnomalyKind::SlowOutlier => "Slow outliers",
         AnomalyKind::RateChange => "Rate change",
         AnomalyKind::MemoryGrowth => "Memory growth",
@@ -30,6 +31,7 @@ pub fn sign(kind: AnomalyKind) -> &'static str {
         AnomalyKind::ErrorSpike => "▲",
         AnomalyKind::Silence => "◌",
         AnomalyKind::Crash => "✖",
+        AnomalyKind::PossibleCrash => "?",
         AnomalyKind::SlowOutlier => "◔",
         AnomalyKind::RateChange => "⇅",
         AnomalyKind::MemoryGrowth => "↗",
@@ -231,7 +233,7 @@ pub fn order(all: &[Anomaly], by: By, down: bool) -> Vec<usize> {
         By::Kind => Key::Text(AsRead::new(words(one.kind))),
         // One that belongs to no instance stands first.
         By::Instance => Key::Text(AsRead::new(one.instance.as_deref().unwrap_or_default())),
-        By::Time => Key::Number(one.from as f64),
+        By::Time => Key::Number(one.span.from() as f64),
         By::Message => Key::Text(AsRead::new(&one.message)),
         By::Score => Key::Number(one.score),
     };
@@ -242,6 +244,7 @@ pub fn order(all: &[Anomaly], by: By, down: bool) -> Vec<usize> {
 #[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
     use super::*;
+    use debrief_core::time_span::TimeSpan;
     use serde_json::json;
 
     #[test]
@@ -287,11 +290,11 @@ mod tests {
 
     #[test]
     fn every_kind_has_words_and_a_sign_of_its_own() {
-        use AnomalyKind::{Crash, ErrorSpike, MemoryGrowth, RateChange, Silence, SlowOutlier};
-        let all = [ErrorSpike, Silence, Crash, SlowOutlier, RateChange, MemoryGrowth];
+        use AnomalyKind::{Crash, ErrorSpike, MemoryGrowth, PossibleCrash, RateChange, Silence, SlowOutlier};
+        let all = [ErrorSpike, Silence, Crash, PossibleCrash, SlowOutlier, RateChange, MemoryGrowth];
         let different =
             |of: fn(AnomalyKind) -> &'static str| all.iter().map(|kind| of(*kind)).collect::<std::collections::BTreeSet<_>>().len();
-        assert_eq!((different(words), different(sign)), (6, 6));
+        assert_eq!((different(words), different(sign)), (7, 7));
         assert_eq!((words(Crash), sign(Crash)), ("Crash", "✖"));
     }
 
@@ -378,8 +381,7 @@ mod tests {
         let one = |kind, instance: Option<&str>, from, score, message: &str| Anomaly {
             kind,
             instance: instance.map(Into::into),
-            from,
-            to: from,
+            span: TimeSpan::holding(from, from),
             score,
             message: message.into(),
             sample_ids: vec![],

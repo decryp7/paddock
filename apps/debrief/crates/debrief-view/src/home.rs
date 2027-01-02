@@ -5,35 +5,43 @@ use debrief_core::api::{Finding, FindingAction, FindingKind, Severity, Workspace
 use debrief_core::home::HomeSummary;
 use debrief_core::model::Level;
 use debrief_core::plugin::{PluginInfo, PluginStatus};
+use debrief_core::ports::timeline::BarsState;
 
 /// So many of the last actions are shown.
 pub const LAST: usize = 8;
 /// A time that is shown because of a finding is at least as long as this, in milliseconds.
 const AROUND: i64 = 60_000;
 
-/// The time of all events, the last one in it.
-fn whole(home: &HomeSummary) -> Option<Span> {
-    // conformance: dropped-error — two times that don't fit together have no bars to click on
-    home.span().ok().flatten().map(Span::of)
-}
-
-/// The time of a bar, in whole milliseconds: what a click on it chooses. None: there is no such bar, or it is so narrow that no event can be in it.
+/// The time of a bar: what a click on it chooses. None: there is no such bar.
 pub fn time_of_bar(home: &HomeSummary, bar: usize) -> Option<Span> {
-    let whole = whole(home).filter(|_| home.bucket_ms > 0.0 && bar < home.histogram.len())?;
-    let first = home.from? as f64;
-    // An event belongs to the bar in which its whole millisecond begins.
-    let begins = |n: usize| micros((first + n as f64 * home.bucket_ms).ceil() as i64);
-    let last = bar + 1 == home.histogram.len();
-    let (from, to) = (begins(bar), if last { whole.to() } else { begins(bar + 1) });
+    let history = home.history.as_ref().filter(|history| bar < history.histogram.len())?;
+    let begins = |n: usize| {
+        let after = i64::try_from(n).ok()?.checked_mul(i64::try_from(history.bucket_ms).ok()?)?;
+        Some(micros(history.from.checked_add(after)?))
+    };
+    let (from, to) = (begins(bar)?, begins(bar + 1)?);
     (from < to).then(|| Span::new(from, to))
 }
 
 /// The bar that a time, in microseconds, belongs to. None: it lies outside, or there are no bars.
 pub fn bar_of_time(home: &HomeSummary, at: i64) -> Option<usize> {
-    let whole = whole(home).filter(|whole| home.bucket_ms > 0.0 && whole.from() <= at && at < whole.to())?;
-    // The engine counts an event by its whole millisecond, and the last one stands at the very end of the last bar.
-    let bar = (at - whole.from()).div_euclid(1_000) as f64 / home.bucket_ms;
-    Some((bar as usize).min(home.histogram.len().checked_sub(1)?))
+    let history = home.history.as_ref()?;
+    let after = at.checked_sub(micros(history.from))?;
+    let bar = after.checked_div_euclid(micros(i64::try_from(history.bucket_ms).ok()?))?;
+    usize::try_from(bar).ok().filter(|bar| *bar < history.histogram.len())
+}
+
+/// What has to stand beside the bars, because their numbers aren't right or not yet. None: they are right.
+pub fn about_bars(home: &HomeSummary) -> Option<String> {
+    match &home.history.as_ref()?.state {
+        BarsState::Exact | BarsState::Coarser(_) => None,
+        BarsState::Counting { looked, of } => {
+            let part = (*looked as f64 / (*of).max(1) as f64 * 100.0).min(99.0) as u64;
+            Some(format!("Still counting: {part}%. The bars can grow."))
+        }
+        BarsState::NoSuchLane => Some("The number of events over time isn't known.".into()),
+        BarsState::NotKnown(why) => Some(format!("The number of events over time isn't known: {why}")),
+    }
 }
 
 /// Names of what the program notes for itself. Between them nobody would find their own actions.
@@ -97,7 +105,7 @@ pub fn trouble(plugin: &PluginInfo) -> Option<String> {
 pub struct Numbers {
     /// Events with the level Error or Fatal.
     pub errors: usize,
-    /// Crashes among the findings.
+    /// Crashes among the findings, without the possible ones.
     pub crashes: usize,
 }
 
@@ -176,48 +184,59 @@ pub fn around(from: i64, to: i64) -> Span {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
     use super::*;
-    use debrief_core::ports::Coverage;
-    use debrief_core::query::Query;
+    use debrief_core::home::HomeHistory;
+    use debrief_core::ports::timeline::Step;
+    use debrief_core::ports::Bounded;
+    use debrief_core::time_span::TimeSpan;
 
-    fn home(from: Option<i64>, bucket_ms: f64, bars: usize) -> HomeSummary {
+    fn home(from: i64, bucket_ms: u64, bars: usize) -> HomeSummary {
         HomeSummary {
             sources: 1,
             events: 30,
             errors: 3,
             warnings: 4,
-            from,
-            to: from.map(|from| from + (bucket_ms * bars as f64) as i64),
-            bucket_ms,
-            histogram: vec![[0; 6]; bars],
-            error_trend: vec![],
-            warning_trend: vec![],
-            markers: vec![],
+            // The first event comes after the beginning of the first bar.
+            from: Some(from + 1),
+            to: Some(from.saturating_add(bucket_ms as i64 * bars as i64) - 1),
+            history: Some(HomeHistory {
+                state: BarsState::Exact,
+                from,
+                bucket_ms,
+                histogram: vec![[0; 6]; bars],
+                error_trend: vec![],
+                warning_trend: vec![],
+                markers: Bounded::complete(vec![]),
+            }),
             anomaly_count: 0,
+            anomaly_kinds: Default::default(),
             anomalies: vec![],
             exception_groups: 0,
             exception_events: 0,
             analysed: true,
-            coverage: Coverage::default(),
+            anomalies_left_out: vec![],
+            exceptions_left_out: vec![],
         }
     }
 
     #[test]
     fn a_bar_has_a_time_and_a_time_has_a_bar() {
-        let three = home(Some(1_000), 1_000.0, 3);
+        let three = home(1_000, 1_000, 3);
         let span = |from, to| Some(Span::new(micros(from), micros(to)));
+        let none = HomeSummary {
+            history: None,
+            ..three.clone()
+        };
         let bars = [
             (&three, 0, span(1_000, 2_000)),
-            // The last event stands at 4,000, and a click on the last bar shows it too.
-            (&three, 2, span(3_000, 4_001)),
+            (&three, 2, span(3_000, 4_000)),
             (&three, 3, None),
-            // Each whole millisecond belongs to the bar in which the engine counts it. Between 1,000.4 and 1,000.8 there is none.
-            (&home(Some(1_000), 0.4, 3), 1, None),
-            (&home(Some(1_000), 2.5, 3), 0, span(1_000, 1_003)),
-            (&home(Some(1_000), 2.5, 3), 1, span(1_003, 1_005)),
-            (&home(None, 1_000.0, 3), 0, None),
-            (&home(Some(1_000), 0.0, 3), 0, None),
+            (&none, 0, None),
+            (&home(1_000, 0, 3), 0, None),
+            // A damaged time at the very end of what a number can hold.
+            (&home(i64::MAX - 10, 5_000, 1), 0, None),
         ];
         for (n, (home, bar, want)) in bars.into_iter().enumerate() {
             assert_eq!(time_of_bar(home, bar), want, "{n}");
@@ -226,31 +245,43 @@ mod tests {
             (&three, 999, None),
             (&three, 1_000, Some(0)),
             (&three, 2_500, Some(1)),
-            (&three, 4_000, Some(2)),
-            (&three, 4_001, None),
-            (&home(None, 1_000.0, 3), 5, None),
-            (&home(Some(1_000), 0.0, 3), 1_000, None),
-            (&home(Some(1_000), 1_000.0, 0), 1_000, None),
+            (&three, 3_999, Some(2)),
+            (&three, 4_000, None),
+            (&none, 1_000, None),
+            (&home(1_000, 0, 3), 1_000, None),
+            (&home(1_000, 1_000, 0), 1_000, None),
         ];
         for (n, (home, at, want)) in times.into_iter().enumerate() {
             assert_eq!(bar_of_time(home, micros(at)), want, "{n}");
         }
-        for home in [&three, &home(Some(-7), 2.5, 4), &home(Some(1_000), 0.4, 3)] {
-            let mut question = Query::default();
-            let (mut next, last) = (home.from.unwrap_or_default(), home.to.unwrap_or_default());
-            for (bar, time) in (0..home.histogram.len()).filter_map(|bar| Some((bar, time_of_bar(home, bar)?))) {
-                question.during(time.millis());
-                assert_eq!(
-                    question.from,
-                    Some(next),
-                    "no event falls between two bars, and none stands in both"
-                );
-                let to = question.to.unwrap_or_default();
-                assert!((next..=to).all(|at| bar_of_time(home, micros(at)) == Some(bar)));
-                next = to + 1;
+        for home in [&three, &home(-7, 2, 4)] {
+            let mut next = home.history.as_ref().unwrap().from;
+            for bar in 0..home.history.as_ref().unwrap().histogram.len() {
+                let time = time_of_bar(home, bar).unwrap();
+                let asked = time.millis();
+                assert_eq!(asked.from(), next, "no event falls between two bars, and none stands in both");
+                assert!((asked.from()..=asked.last()).all(|at| bar_of_time(home, micros(at)) == Some(bar)));
+                next = asked.until().unwrap();
             }
-            assert_eq!(next, last + 1, "the last event is in the last bar");
         }
+    }
+
+    #[test]
+    fn bars_that_are_not_right_are_never_shown_without_a_word() {
+        let said = |state| {
+            let mut home = home(1_000, 1_000, 3);
+            home.history.as_mut().unwrap().state = state;
+            about_bars(&home)
+        };
+        let counting = |looked, of| said(BarsState::Counting { looked, of }).unwrap();
+        assert_eq!(said(BarsState::Exact), None);
+        assert_eq!(said(BarsState::Coarser(Step::ALL[9])), None, "fewer bars, and each is right");
+        assert!(counting(1, 4).contains("25%"));
+        assert!(counting(999, 1_000).contains("99%") && counting(0, 0).contains("0%"));
+        assert!(said(BarsState::NotKnown("the file is locked".into()))
+            .unwrap()
+            .ends_with("the file is locked"));
+        assert!(said(BarsState::NoSuchLane).unwrap().contains("isn't known"));
     }
 
     #[test]
@@ -357,8 +388,7 @@ mod tests {
         let cases = [
             (
                 Some(FindingAction::Zoom {
-                    from: 1,
-                    to: 2,
+                    span: TimeSpan::holding(1, 2),
                     record_id: None,
                 }),
                 vec!["Jump to time", "Show these events"],

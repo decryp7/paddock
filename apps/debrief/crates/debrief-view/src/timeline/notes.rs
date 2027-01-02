@@ -54,7 +54,7 @@ pub fn layout<'a>(
         all: Vec::new(),
     };
     for note in notes.iter().filter(|note| note.run.is_none() && !hidden.contains(&note.kind)) {
-        let Some(band) = view.band(micros(note.from), micros(note.to), width, LEAST) else {
+        let Some(band) = view.band(micros(note.span.from()), micros(note.span.last()), width, LEAST) else {
             continue;
         };
         let note = Note { note, band };

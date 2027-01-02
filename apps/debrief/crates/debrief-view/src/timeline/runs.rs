@@ -115,9 +115,10 @@ pub fn layout<'a>(notes: &'a [AnnotationDto], lanes: &[&str], view: &View, width
             continue;
         };
         // A stop without a start is a moment, whatever its times say.
-        let (from, to) = match info.status {
-            RunStatus::NoStart => (note.from, note.from),
-            _ => (note.from, note.to.max(note.from.saturating_add(1))),
+        let from = note.span.from();
+        let to = match info.status {
+            RunStatus::NoStart => from,
+            _ => note.span.last().max(from.saturating_add(1)),
         };
         let Some(band) = view.band(micros(from), micros(to), width, LEAST) else {
             continue;
@@ -136,7 +137,7 @@ pub fn layout<'a>(notes: &'a [AnnotationDto], lanes: &[&str], view: &View, width
         });
     }
     for runs in &mut out {
-        runs.sort_by_key(|run| run.note.from);
+        runs.sort_by_key(|run| run.note.span.from());
         let things: Vec<(f32, f32)> = runs
             .iter()
             .map(|run| match run.band.is_moment() {
@@ -189,8 +190,7 @@ pub fn kinds(notes: &[AnnotationDto]) -> Vec<Kind> {
 
 /// The time that a click on a run filters to. Its last event is in it, and so a run that is only a moment has one too.
 pub fn range(note: &AnnotationDto) -> TimeSpan {
-    let from = note.evidence_query.from.unwrap_or(note.from);
-    TimeSpan::holding(from, note.evidence_query.to.unwrap_or(note.to).max(from))
+    note.evidence_query.time.shown(Some(note.span)).unwrap_or(note.span)
 }
 
 #[cfg(test)]
@@ -208,8 +208,7 @@ pub(super) mod tests {
             annotator: "a".into(),
             owner: "p".into(),
             kind: "p/span".into(),
-            from,
-            to,
+            span: TimeSpan::holding(from, to),
             instance: Some("A".into()),
             on: None,
             label: "Note".into(),
@@ -309,7 +308,7 @@ pub(super) mod tests {
             of(Some("B"), "run"),
         ];
         let lanes = lanes(&notes);
-        let from = |lane: usize| lanes[lane].iter().map(|run| run.note.from).collect::<Vec<_>>();
+        let from = |lane: usize| lanes[lane].iter().map(|run| run.note.span.from()).collect::<Vec<_>>();
         assert_eq!((from(0), from(1)), (vec![100, 300], vec![1]));
     }
 
@@ -413,12 +412,14 @@ pub(super) mod tests {
     #[test]
     fn a_click_never_filters_to_nothing() {
         let mut told = run(Closed, 10, 20);
-        (told.evidence_query.from, told.evidence_query.to) = (Some(5), Some(30));
+        told.evidence_query.during(TimeSpan::holding(5, 30));
+        let mut open = run(Closed, 10, 20);
+        open.evidence_query.during(TimeSpan::since(5));
         for (note, first, last) in [
             (run(NoStart, 5, 5), 5, 5),
             (run(Closed, 10, 20), 10, 20),
             (told, 5, 30),
-            (run(Closed, 9, 3), 9, 9),
+            (open, 5, 20),
         ] {
             assert_eq!(range(&note), TimeSpan::holding(first, last));
         }

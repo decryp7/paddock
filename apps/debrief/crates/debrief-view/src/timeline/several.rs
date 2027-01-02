@@ -1,7 +1,7 @@
 //! More timelines beside the main one: what each shows, how that is saved, and the question that it asks.
 
 use super::view::Span;
-use debrief_core::query::Query;
+use debrief_core::query::{Query, Times};
 use serde_json::{json, Value};
 
 /// So many timelines there are at most beside the main one. Each asks for itself at every change.
@@ -184,12 +184,9 @@ impl Extra {
             out.markers.clone_from(marks);
         }
         if self.in_step {
-            (out.from, out.to, out.window) = (window.from, window.to, window.window);
+            out.time = window.time;
         } else {
-            (out.from, out.to, out.window) = (None, None, None);
-            if let Some(time) = time {
-                out.during(time.millis());
-            }
+            out.time = time.map_or(Times::All, |time| Times::During(time.millis()));
         }
         out
     }
@@ -211,7 +208,7 @@ pub fn read(saved: &Value) -> Vec<Extra> {
 mod tests {
     use super::*;
     use debrief_core::model::Level;
-    use debrief_core::query::TimeWindow;
+    use debrief_core::time_span::TimeSpan;
 
     fn strings(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).into()).collect()
@@ -323,8 +320,7 @@ mod tests {
 
     fn window() -> Query {
         Query {
-            from: Some(10),
-            to: Some(20),
+            time: Times::During(TimeSpan::holding(10, 20)),
             levels: vec![Level::Error],
             text: "boom".into(),
             ql: "MachineName = WEB01".into(),
@@ -348,7 +344,7 @@ mod tests {
 
     #[test]
     fn each_timeline_asks_its_own_question() {
-        let same = json!({"from": 10, "to": 20, "levels": ["Error"], "text": "boom", "ql": "MachineName = WEB01",
+        let same = json!({"time": {"during": {"from": 10, "until": 21}}, "levels": ["Error"], "text": "boom", "ql": "MachineName = WEB01",
             "groupBy": ["MachineName", "ProcessId"], "groups": ["WEB01 · 100"], "markers": ["fatal"], "sources": [3]});
         let but = |change: Value| {
             let mut out = same.clone();
@@ -362,7 +358,7 @@ mod tests {
         };
         let own = |ql: &str| Shows::Own(ql.into());
         let live = Query {
-            window: Some(TimeWindow::Live { last_ms: 60_000 }),
+            time: Times::Live { last_ms: 60_000 },
             ..Query::default()
         };
         let time = Some(Span::new(1_000, 5_000));
@@ -372,7 +368,7 @@ mod tests {
         sent(
             "a query of its own, at the same time",
             asked(|e| e.shows = own("  level >= error  "), window, None),
-            json!({"from": 10, "to": 20, "ql": "level >= error", "groupBy": groups}),
+            json!({"time": {"during": {"from": 10, "until": 21}}, "ql": "level >= error", "groupBy": groups}),
         );
         sent(
             "other lanes: the names of the window's mean nothing",
@@ -402,22 +398,22 @@ mod tests {
         sent(
             "marks with a query of its own",
             asked(|e| (e.shows, e.marks) = (own(""), Some(strings(&["warning"]))), window, None),
-            json!({"from": 10, "to": 20, "groupBy": groups, "markers": ["warning"]}),
+            json!({"time": {"during": {"from": 10, "until": 21}}, "groupBy": groups, "markers": ["warning"]}),
         );
         sent(
             "in step with new rows",
             asked(|_| {}, &live, None),
-            json!({"groupBy": groups, "window": {"kind": "live", "lastMs": 60_000}}),
+            json!({"groupBy": groups, "time": {"live": {"lastMs": 60_000}}}),
         );
         sent(
             "its own time: the last millisecond is in it, and the next one isn't",
             asked(|e| e.in_step = false, &live, time),
-            json!({"from": 1, "to": 4, "groupBy": groups}),
+            json!({"time": {"during": {"from": 1, "until": 5}}, "groupBy": groups}),
         );
         sent(
             "its own time, all of it",
             asked(|e| e.in_step = false, window, None),
-            but(json!({"from": null, "to": null})),
+            but(json!({"time": null})),
         );
     }
 }
