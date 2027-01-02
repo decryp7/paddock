@@ -25,6 +25,9 @@ pub struct Query {
     /// substring search).
     #[serde(skip_serializing_if = "TextMode::is_substring")]
     pub text_mode: TextMode,
+    /// Where the search box text is looked for.
+    #[serde(skip_serializing_if = "TextIn::is_text")]
+    pub text_in: TextIn,
     pub filters: Vec<FieldFilter>,
     pub group_by: Vec<String>,
     pub groups: Vec<String>,
@@ -101,6 +104,23 @@ pub enum TextMode {
 impl TextMode {
     pub fn is_substring(&self) -> bool {
         *self == TextMode::Substring
+    }
+}
+
+/// Where the search box text is looked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TextIn {
+    /// In the message, the exception and the template.
+    #[default]
+    Text,
+    /// There and in the values of all fields.
+    TextAndFields,
+}
+
+impl TextIn {
+    fn is_text(&self) -> bool {
+        *self == TextIn::Text
     }
 }
 
@@ -199,6 +219,7 @@ impl CompiledQuery {
                 .map(Arc::new);
             content.push(Expr::Search(TextSearch {
                 substring: words.is_none() || q.text_mode == TextMode::WordsOrSubstring,
+                fields: q.text_in == TextIn::TextAndFields,
                 words,
                 re,
                 literal,
@@ -322,6 +343,16 @@ impl CompiledQuery {
         group_key_row_in(&self.group_keys, &self.scopes, row)
     }
 
+    /// The instance key of any event whose fields have these values: `text` is asked with a field's name.
+    pub fn group_key_from<'a>(&self, source_name: &str, text: impl Fn(&str) -> Option<&'a str>) -> String {
+        let value = |i: usize| match &*self.group_by[i] {
+            "@source" => Some(Cow::Owned(source_name.to_string())),
+            name => text(name).map(Cow::Borrowed),
+        };
+        let applies = |i: usize| self.scopes.applies(&self.group_by[i], source_name);
+        group_key_with(self.group_by.len(), |i| applies(i).then(|| value(i)).flatten(), source_name)
+    }
+
     /// The instance key of an event, and what it is made from.
     pub fn instance_of(&self, row: &dyn RowRef) -> Instance {
         instance_row_in(&self.group_keys, &self.scopes, row)
@@ -417,13 +448,6 @@ fn instance_with<'a>(n: usize, text: impl Fn(usize) -> Option<Cow<'a, str>>, sou
     }
 }
 
-/// The instance key when the query names none, from field totals over all events (see
-/// [`crate::instance::instance_key_from_totals`]; the workspace uses per-source counts,
-/// [`crate::instance::instance_key`]).
-pub fn default_group_by(cfg: &crate::profile::InstanceCfg, fields: &[crate::api::FieldInfo], total: usize, sources: usize) -> Vec<String> {
-    crate::instance::instance_key_from_totals(cfg, fields, total, sources)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,6 +491,36 @@ mod tests {
         assert_eq!(group_key_row(c.group_keys(), &row), "app.log");
         // No key fields at all: one lane for everything.
         assert_eq!(group_key_row(&[], &row), "all");
+    }
+
+    #[test]
+    fn a_text_is_found_in_a_field_only_when_fields_are_asked_for() {
+        let mut r = Record::new(1);
+        r.message = "done".into();
+        r.fields.insert("OrderId".into(), serde_json::json!("A-1001"));
+        r.fields.insert("Count".into(), serde_json::json!(4711));
+        r.fields.insert("Items".into(), serde_json::json!(["Tea", "Cup"]));
+        let found = |text: &str, text_in: TextIn, text_mode: TextMode| {
+            let q = Query {
+                text: text.into(),
+                text_in,
+                text_mode,
+                ..Default::default()
+            };
+            CompiledQuery::new(&q, &[], &[]).unwrap().matches(&r, "app.log")
+        };
+        for text in ["A-1001", "a-10", "471", "tea"] {
+            assert!(found(text, TextIn::TextAndFields, TextMode::Substring), "{text}");
+            assert!(!found(text, TextIn::Text, TextMode::Substring), "{text}");
+        }
+        assert!(found("done", TextIn::TextAndFields, TextMode::Substring));
+        // The names of the fields are the program's, not the log's.
+        assert!(!found("OrderId", TextIn::TextAndFields, TextMode::Substring));
+        assert!(found("cup", TextIn::TextAndFields, TextMode::Words) && !found("cup", TextIn::Text, TextMode::Words));
+        let json = serde_json::json!({"textIn": "textAndFields"});
+        assert_eq!(serde_json::from_value::<Query>(json).unwrap().text_in, TextIn::TextAndFields);
+        assert!(serde_json::from_value::<Query>(serde_json::json!({"textIn": "everywhere"})).is_err());
+        assert!(serde_json::to_value(Query::default()).unwrap().get("textIn").is_none());
     }
 
     #[test]

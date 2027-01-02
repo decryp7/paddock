@@ -8,7 +8,7 @@ use crate::api::QueryRequest;
 use crate::exceptions::ExceptionGroup;
 use crate::limits::{highest, FieldPath, HOME_ANOMALIES, HOME_MARKS};
 use crate::model::Level;
-use crate::ports::timeline::{BarsOf, BarsReply, BarsRequest, BarsState, LaneOrder, LanesOf, LanesRequest};
+use crate::ports::timeline::{BarsOf, BarsReply, BarsRequest, BarsState, Counted, LaneOrder, LanesOf, LanesRequest};
 use crate::ports::{Analysis, Bounded, Cut, Query as QueryPort, StoreError, StoreResult, Total};
 use crate::query::Query;
 use crate::time_span::{NotASpan, TimeSpan};
@@ -225,15 +225,36 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
 /// The events over time. `None`: no event has a time.
 fn history<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> StoreResult<Option<HomeHistory>> {
     // No lane itself is needed, only the time of all of them.
-    let lanes = store.timeline_lanes(&LanesRequest {
+    let asked = LanesRequest {
         of: LanesOf::These(Vec::new()),
         ..LanesRequest::first(req.query.clone(), LaneOrder::Name, 1)?
-    })?;
+    };
+    let lanes = counted(
+        || store.timeline_lanes(&asked),
+        |lanes| matches!(lanes.counted, Counted::Counting { .. }),
+    )?;
     let most = req.buckets.clamp(MIN_HOME_BUCKETS, MAX_HOME_BUCKETS) as u64;
     match lanes.bars(req.query.clone(), BarsOf::Together, most) {
-        Some(asked) => drawn(&asked, store.timeline_bars(&asked)?).map(Some),
+        Some(asked) => {
+            let counting = |bars: &BarsReply| bars.rows.iter().any(|row| matches!(row.state, BarsState::Counting { .. }));
+            drawn(&asked, counted(|| store.timeline_bars(&asked), counting)?).map(Some)
+        }
         None => Ok(None),
     }
+}
+
+/// Asks until the store has counted everything: each answer gets further. Is it `counting` still after very many, the last answer
+/// says so.
+fn counted<T>(ask: impl Fn() -> StoreResult<T>, counting: impl Fn(&T) -> bool) -> StoreResult<T> {
+    const MOST_ANSWERS: usize = 10_000;
+    let mut reply = ask()?;
+    for _ in 1..MOST_ANSWERS {
+        if !counting(&reply) {
+            break;
+        }
+        reply = ask()?;
+    }
+    Ok(reply)
 }
 
 /// The history of the one row that `reply` has.

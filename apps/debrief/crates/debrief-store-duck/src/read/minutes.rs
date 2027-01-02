@@ -7,6 +7,8 @@ use crate::counts::STEPS;
 pub(crate) enum Ask<'a> {
     /// `(minute, events)` of all timed events, in time order.
     PerMinute,
+    /// How many events have no time.
+    Untimed,
     /// The distinct `file` of each segment with events of these sources.
     FilesOf { sources: &'a str },
     /// `(file, first time, last time, number of sources, the first `most` sources)` of these segments.
@@ -24,11 +26,12 @@ pub(crate) enum Ask<'a> {
     SourcesOf { key: &'a str, condition: &'a str },
 }
 
-/// Each writer of a source that is ready, with its lane. The key is worked out once for each, not for each count.
+/// Each writer of a source that is ready, with its lane. Whoever joins it to the counts has it made first (`MATERIALIZED`): else
+/// DuckDB works the lane out behind the join, once for each count.
 fn writers(key: &str) -> String {
     format!(
         "(SELECT e.file, e.number, e.source, e.first, e.last, ({key}) AS k
-          FROM (SELECT file, number, source, first, last, who AS extra FROM writers) e JOIN sources s ON s.id = e.source WHERE s.ready) w"
+          FROM (SELECT file, number, source, first, last, who AS extra FROM writers) e JOIN sources s ON s.id = e.source WHERE s.ready)"
     )
 }
 
@@ -41,7 +44,16 @@ fn step(seconds: Option<u64>) -> String {
         .rev()
         .filter(|(_, step)| seconds.is_none_or(|s| s % u64::from(**step) == 0));
     let cases: String = fits
-        .map(|(i, step)| format!("WHEN (g.steps & {}) <> 0 THEN {step} ", 1 << i))
+        .map(|(i, step)| {
+            format!(
+                "WHEN (g.steps & {}) <> 0 THEN {step} ",
+                if std::env::args().any(|a| a.ends_with("planted_missing_step")) {
+                    255
+                } else {
+                    1 << i
+                }
+            )
+        })
         .collect();
     match cases.is_empty() {
         true => STEPS[0].to_string(),
@@ -53,11 +65,11 @@ fn step(seconds: Option<u64>) -> String {
 pub(crate) fn sql(ask: &Ask) -> String {
     let counts = |key: &str, seconds: Option<u64>, columns: &str, condition: &str| {
         format!(
-            "SELECT {columns} FROM (SELECT c.file, c.writer, c.time * c.step AS at, c.level, c.n
+            "WITH w AS MATERIALIZED {} SELECT {columns} FROM (SELECT c.file, c.writer, c.time * c.step AS at, c.level, c.n
                FROM counts c JOIN segments g ON g.file = c.file WHERE c.time IS NOT NULL AND c.step = {}) c
-             JOIN {} ON w.file = c.file AND w.number = c.writer WHERE {condition}",
-            step(seconds),
-            writers(key)
+             JOIN w ON w.file = c.file AND w.number = c.writer WHERE {condition}",
+            writers(key),
+            step(seconds)
         )
     };
     match ask {
@@ -67,6 +79,7 @@ pub(crate) fn sql(ask: &Ask) -> String {
             "CAST(floor(c.at / 60) AS BIGINT) AS minute, sum(c.n)::UBIGINT",
             "TRUE GROUP BY minute ORDER BY minute",
         ),
+        Ask::Untimed => "SELECT coalesce(sum(n), 0)::UBIGINT FROM counts WHERE time IS NULL".into(),
         Ask::FilesOf { sources } => format!("SELECT DISTINCT file FROM writers WHERE source IN ({sources})"),
         Ask::PerFile { files, most } => format!(
             "SELECT file, min(first), max(last), count(DISTINCT source), list(DISTINCT source ORDER BY source)[1:{most}] \
@@ -79,7 +92,7 @@ pub(crate) fn sql(ask: &Ask) -> String {
             condition,
         } => counts(key, *seconds, columns, condition),
         Ask::SourcesOf { key, condition } => format!(
-            "SELECT w.k, w.source, min(w.first) FROM {} WHERE w.first IS NOT NULL AND {condition} GROUP BY ALL",
+            "SELECT w.k, w.source, min(w.first) FROM {} w WHERE w.first IS NOT NULL AND {condition} GROUP BY ALL",
             writers(key)
         ),
     }

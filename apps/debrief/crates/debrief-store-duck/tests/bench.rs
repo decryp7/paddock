@@ -20,7 +20,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// What the window asks: the list of lanes, the bars of the first fifty and those of all together. How many bars there are.
+/// Each answer is a whole one, so the time is that of all counting.
 fn timeline(store: &DuckStore, query: &debrief_core::ports::Filter, most: u64) -> debrief_core::ports::StoreResult<u64> {
+    store.set_time_to_count(Duration::from_secs(3_600));
     let lanes = store.timeline_lanes(&LanesRequest::first(query.clone(), LaneOrder::Events, 2_000)?)?;
     let first = lanes.lanes.parts().0.iter().take(50).map(|l| l.key.clone()).collect();
     let mut bars = 0;

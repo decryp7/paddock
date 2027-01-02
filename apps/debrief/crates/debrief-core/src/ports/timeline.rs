@@ -198,6 +198,10 @@ const DAY: u64 = 24 * HOUR;
 #[serde(into = "u64", try_from = "u64")]
 pub struct Step(u64);
 
+impl Step {
+    pub const SECOND: Step = Step(SECOND);
+}
+
 /// A number of milliseconds that isn't a [`Step`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("{0} ms isn't a step of the timeline")]

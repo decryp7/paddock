@@ -76,6 +76,23 @@ fn queries(p: &Pair) -> Vec<(&'static str, Filter)> {
             },
         ),
         (
+            "text in the fields too",
+            Filter {
+                text: "timeout".into(),
+                text_in: debrief_core::query::TextIn::TextAndFields,
+                ..Filter::default()
+            },
+        ),
+        (
+            "words in the fields too",
+            Filter {
+                text: "order".into(),
+                text_in: debrief_core::query::TextIn::TextAndFields,
+                text_mode: debrief_core::query::TextMode::Words,
+                ..Filter::default()
+            },
+        ),
+        (
             "text, case-sensitive",
             Filter {
                 text: "Order".into(),
@@ -720,6 +737,16 @@ fn check_id_lists(p: &Pair) {
 }
 
 #[test]
+fn planted_any_source() {
+    answers_like_the_workspace_with_the_default_profile();
+}
+
+#[test]
+fn planted_mark_matched() {
+    answers_like_the_workspace_with_the_default_profile();
+}
+
+#[test]
 fn answers_like_the_workspace_with_the_default_profile() {
     let p = pair(Profile::default_profile());
     check_summary(&p);
@@ -834,6 +861,43 @@ fn identity_fields_split_only_the_sources_of_their_parser() {
         .map(|v| v.value)
         .collect();
     assert_eq!(lanes, std::slice::from_ref(&source.name), "one lane for the log4net file");
+}
+
+/// The Spark log declares `Logger`. The other log is larger and has a field of that name, which its reader doesn't declare: there
+/// its values make no lanes, and they don't decide for the Spark log either, whether that has one logger or several.
+#[test]
+fn planted_values_of_all() {
+    a_field_of_another_log_decides_nothing_for_the_log_that_declares_it();
+}
+
+#[test]
+fn a_field_of_another_log_decides_nothing_for_the_log_that_declares_it() {
+    let spark = debrief_core::parser::builtin::file("hadoop-spark").unwrap();
+    let one_logger = spark
+        .sample
+        .replace("TaskSetManager:", "SparkContext:")
+        .replace("Executor:", "SparkContext:");
+    let line = |n: usize| {
+        let (time, logger, process) = (format!("{:02}:{:02}", n / 60, n % 60), n % 7, n % 3);
+        format!(r#"{{"@t":"2026-10-14T10:{time}Z","@mt":"tick","Logger":"Shop.{logger}","ProcessId":{process}}}"#) + "\n"
+    };
+    let large: String = (0..3_000).map(line).collect();
+    for (name, small) in [("declared", spark.sample), ("declared-one", one_logger.as_str())] {
+        let dir = common::TempDir::new(name);
+        let paths = [dir.0.join(spark.sample_name), dir.0.join("large.clef")];
+        std::fs::write(&paths[0], small).unwrap();
+        std::fs::write(&paths[1], &large).unwrap();
+        let p = common::pair_of(Profile::default_profile(), &paths);
+        check_summary(&p);
+        check_timelines(&p);
+        let first = LanesRequest::first(Filter::default(), LaneOrder::Name, 1_000).unwrap();
+        let lanes = p.duck.timeline_lanes(&first).unwrap();
+        let names: Vec<&str> = lanes.lanes.parts().0.iter().map(|l| l.key.as_str()).collect();
+        assert!(names.iter().all(|name| !name.contains("Shop.")), "{name}: {names:?}");
+        for process in ["0", "1", "2"] {
+            assert!(names.iter().any(|lane| lane.ends_with(process)), "{name}: {names:?}");
+        }
+    }
 }
 
 #[test]

@@ -36,4 +36,5 @@ mod span_rules;
 mod store_pane;
 mod streaming_import;
 mod tail;
+mod tallies;
 mod time_window;

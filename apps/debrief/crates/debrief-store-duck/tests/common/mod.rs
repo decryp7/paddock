@@ -95,7 +95,10 @@ pub fn store_with(dir: &TempDir, profile: Profile, paths: &[PathBuf]) -> StoreRe
     store_with_options(dir, profile, paths, test_options())
 }
 
-/// [`store_with`] with the given options (`DEBRIEF_PARSE_THREADS` still sets the parse workers).
+/// More than any test counts: an answer is whole, however busy the machine is.
+pub const TIME_TO_COUNT: std::time::Duration = std::time::Duration::from_secs(3_600);
+
+/// [`store_with`] with the given options (`DEBRIEF_PARSE_THREADS` still sets the parse workers). Its answers are whole ones.
 pub fn store_with_options(
     dir: &TempDir,
     profile: Profile,
@@ -106,6 +109,7 @@ pub fn store_with_options(
         opts.parse_threads = n;
     }
     let store = DuckStore::create_with(&dir.0, profile, PluginRegistry::new(), opts)?;
+    store.set_time_to_count(TIME_TO_COUNT);
     let report = store.open(paths)?.wait()?;
     Ok((store, report))
 }

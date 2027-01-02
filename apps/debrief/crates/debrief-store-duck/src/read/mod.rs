@@ -1,10 +1,14 @@
 //! The `Query` port: summary, page, timeline and facet as SQL where the filter compiles exactly, else a
 //! scan of the SQL-prefiltered events in time order through the engine's `CompiledQuery`.
 
+mod counting;
 mod facet;
 pub(crate) mod minutes;
 mod page;
+mod places;
+mod rule;
 mod timeline;
+mod walk;
 
 use crate::sql::{self, order_by, rows_sql, text_expr, Fields, SqlFilter, FROM};
 use crate::{engine, DuckStore, Inner};
@@ -35,14 +39,14 @@ use std::sync::Arc;
 /// Distinct values counted per field (as the in-memory field index caps them).
 const MAX_DISTINCT: usize = debrief_core::analysis::field_stats::MAX_DISTINCT;
 
-/// Field list and instance key, computed once per generation of the events.
+/// The field list, computed once per generation of the events.
 pub(crate) struct Derived {
     fields: Vec<FieldInfo>,
     /// Some file of the store has more fields than it keeps numbers of.
     may_miss_fields: bool,
-    default_group_by: Vec<String>,
-    key_scopes: Arc<KeyScopes>,
 }
+
+pub(crate) use rule::Rule;
 
 fn file_kind(s: &str) -> FileKind {
     match s {
@@ -130,6 +134,12 @@ pub(crate) struct Ctx {
 }
 
 impl Ctx {
+    /// What the query asks for, without the work that finding it takes.
+    fn criteria(&self, q: &Filter) -> StoreResult<CompiledQuery> {
+        CompiledQuery::new_scoped(q, &self.default_group_by, &self.key_scopes, &self.marker_kinds)
+            .map_err(|e| debrief_core::ports::StoreError::Invalid(format!("{e:#}")))
+    }
+
     pub(crate) fn name(&self, source: u32) -> &str {
         self.names.get(&source).map_or("", String::as_str)
     }
@@ -195,6 +205,7 @@ pub(crate) fn count(conn: &Connection, sql: &str) -> StoreResult<usize> {
 impl Inner {
     pub(crate) fn ctx(&self, conn: &Connection) -> StoreResult<Ctx> {
         let profile = self.profile();
+        let rule = self.lane_rule(conn)?;
         let mut names = HashMap::new();
         let mut stmt = conn.prepare("SELECT id, name FROM sources").map_err(engine)?;
         let rows = stmt
@@ -210,8 +221,8 @@ impl Inner {
             marker_kinds: profile.markers.iter().map(|m| m.kind.clone()).collect(),
             visible: self.registry().visible_markers(&profile.markers),
             lifecycle: profile.lifecycle_mask,
-            default_group_by: self.derived(conn)?.default_group_by.clone(),
-            key_scopes: self.derived(conn)?.key_scopes.clone(),
+            default_group_by: rule.group_by.clone(),
+            key_scopes: rule.scopes.clone(),
             fields: self.fields(conn)?,
         })
     }
@@ -255,7 +266,7 @@ impl Inner {
         })
     }
 
-    /// The field list and default instance key of the current events (cached per generation).
+    /// The field list of the current events (cached per generation).
     fn derived(&self, conn: &Connection) -> StoreResult<Arc<Derived>> {
         let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
         if let Some((g, d)) = crate::lock(&self.derived).as_ref() {
@@ -266,8 +277,7 @@ impl Inner {
         let profile = self.profile();
         // Computed once per data version and profile, and kept in the database (a reopened project does
         // not scan its fields again).
-        let cache_key =
-            serde_json::to_string(&(&profile.profile.instance, &profile.profile.extract, &profile.profile.pipeline)).unwrap_or_default();
+        let cache_key = serde_json::to_string(&(&profile.profile.extract, &profile.profile.pipeline)).unwrap_or_default();
         // Read before the fields are: when the data changes meanwhile, what is kept belongs to the older version.
         let asked = crate::results::Asked {
             version: self.data_version(conn)?,
@@ -275,14 +285,9 @@ impl Inner {
             query: &cache_key,
         };
         if let Some((_, value)) = self.kept_result(conn, asked) {
-            type Kept = (Vec<FieldInfo>, bool, Vec<String>, KeyScopes);
-            if let Ok((fields, may_miss_fields, default_group_by, key_scopes)) = serde_json::from_str::<Kept>(&value) {
-                let d = Arc::new(Derived {
-                    fields,
-                    may_miss_fields,
-                    default_group_by,
-                    key_scopes: Arc::new(key_scopes),
-                });
+            type Kept = (Vec<FieldInfo>, bool);
+            if let Ok((fields, may_miss_fields)) = serde_json::from_str::<Kept>(&value) {
+                let d = Arc::new(Derived { fields, may_miss_fields });
                 *crate::lock(&self.derived) = Some((generation, d.clone()));
                 return Ok(d);
             }
@@ -362,126 +367,15 @@ impl Inner {
             })
             .collect();
         infos.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
-        let (default_group_by, key_scopes) = self.instance_key(conn, &profile, &infos)?;
         let d = Arc::new(Derived {
             fields: infos,
             may_miss_fields: crate::stats::may_miss_fields(conn).map_err(engine)?,
-            default_group_by,
-            key_scopes: Arc::new(key_scopes),
         });
-        if let Ok(value) = serde_json::to_string(&(&d.fields, d.may_miss_fields, &d.default_group_by, &*d.key_scopes)) {
+        if let Ok(value) = serde_json::to_string(&(&d.fields, d.may_miss_fields)) {
             self.keep_result(conn, asked, &value, &[]);
         }
         *crate::lock(&self.derived) = Some((generation, d.clone()));
         Ok(d)
-    }
-
-    /// The automatic instance key, its candidates checked per source as the workspace checks them
-    /// (`debrief_core::instance`, ADR 0020): one grouped count over the events of the candidate fields present.
-    /// Also where its identity fields apply: only to the sources whose importer or parser declares them.
-    fn instance_key(
-        &self,
-        conn: &Connection,
-        profile: &debrief_core::profile::CompiledProfile,
-        infos: &[FieldInfo],
-    ) -> StoreResult<(Vec<String>, KeyScopes)> {
-        let cfg = &profile.profile.instance;
-        if !cfg.key.is_empty() {
-            return Ok((cfg.key.clone(), KeyScopes::default()));
-        }
-        // The identity fields each source's importer and parser (ADR 0026) declare, by source id.
-        let mut declared: Vec<(u32, String, Vec<String>)> = Vec::new();
-        {
-            let mut stmt = conn
-                .prepare("SELECT id, name, importer, parser_id FROM sources WHERE ready ORDER BY id")
-                .map_err(engine)?;
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, u32>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, Option<String>>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                    ))
-                })
-                .map_err(engine)?;
-            let importers = self.registry().importers();
-            let set = self.parser_set();
-            for row in rows {
-                let (id, name, importer, parser) = row.map_err(engine)?;
-                let mut fields = match importer.as_deref() {
-                    Some(i) => match importers.find(i) {
-                        Some(imp) => imp.identity_fields(),
-                        None => importers
-                            .binary_importers()
-                            .find(|b| b.id() == i)
-                            .map(|b| b.identity_fields())
-                            .unwrap_or_default(),
-                    },
-                    None => Vec::new(),
-                };
-                if let Some(p) = parser {
-                    for f in set.identity_of(&p) {
-                        if !fields.contains(f) {
-                            fields.push(f.clone());
-                        }
-                    }
-                }
-                declared.push((id, name, fields));
-            }
-        }
-        let mut identity: Vec<String> = Vec::new();
-        for f in declared.iter().flat_map(|(_, _, fields)| fields) {
-            if !identity.contains(f) {
-                identity.push(f.clone());
-            }
-        }
-        let scopes = KeyScopes::new(cfg, declared.iter().map(|(_, name, fields)| (name.as_str(), fields.as_slice())));
-        let candidates = debrief_core::instance::candidates(cfg, &identity);
-        let fields = self.fields(conn)?;
-        // Every field a candidate names (any case variant), at most 64.
-        let counted: Vec<(&str, String)> = infos
-            .iter()
-            .filter(|f| candidates.iter().any(|c| c.eq_ignore_ascii_case(&f.name)))
-            .filter_map(|f| text_expr(&f.name, &fields).map(|x| (f.name.as_str(), x)))
-            .take(64)
-            .collect();
-        let mut events: Vec<usize> = Vec::new();
-        let mut names: Vec<String> = Vec::new();
-        let mut presence = Presence::default();
-        if !counted.is_empty() {
-            let select: String = counted.iter().map(|(_, x)| format!(", count(nullif({x}, ''))")).collect();
-            let sql = format!("SELECT e.source, count(*){select} FROM {FROM} GROUP BY e.source ORDER BY e.source");
-            let mut stmt = conn.prepare(&sql).map_err(engine)?;
-            let mut rows = stmt.query([]).map_err(engine)?;
-            while let Some(r) = rows.next().map_err(engine)? {
-                let i = events.len();
-                let source = r.get::<_, u32>(0).map_err(engine)?;
-                names.push(
-                    declared
-                        .iter()
-                        .find(|(id, _, _)| *id == source)
-                        .map(|(_, n, _)| n.clone())
-                        .unwrap_or_default(),
-                );
-                events.push(r.get::<_, u64>(1).map_err(engine)? as usize);
-                for (k, (name, _)) in counted.iter().enumerate() {
-                    let n = r.get::<_, u64>(k + 2).map_err(engine)? as usize;
-                    presence.0.insert(((*name).to_string(), i), n);
-                }
-            }
-        } else {
-            events = vec![0; count(conn, "SELECT count(*) FROM sources WHERE ready")?];
-        }
-        let presence = debrief_core::instance::ScopedPresence {
-            inner: &presence,
-            scopes: &scopes,
-            names: &names,
-        };
-        Ok((
-            debrief_core::instance::instance_key(cfg, &identity, infos, &events, &presence),
-            scopes,
-        ))
     }
 
     pub(crate) fn compile(&self, ctx: &Ctx, q: &Filter) -> StoreResult<(SqlFilter, CompiledQuery)> {
@@ -611,7 +505,7 @@ impl Inner {
             sources,
             unrecognized: self.unrecognized(),
             fields: Bounded::with(derived.fields.clone(), missing),
-            default_group_by: derived.default_group_by.clone(),
+            default_group_by: self.lane_rule(&conn)?.group_by.clone(),
             marker_kinds: profile.markers.iter().map(|m| m.kind.clone()).collect(),
             profile_name: profile.profile.name.clone(),
         })
@@ -665,7 +559,7 @@ impl Query for DuckStore {
     }
 
     fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
-        self.inner.look(&req.page, req.count)?.read()
+        self.inner.look(&req.page, page::Reader::Program(req.count))?.read()
     }
 
     fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply> {
@@ -755,15 +649,5 @@ impl sql::FieldSource for WithHits<'_> {
                 None
             }
         }
-    }
-}
-
-/// Events carrying a field, by (field, source position).
-#[derive(Default)]
-struct Presence(HashMap<(String, usize), usize>);
-
-impl debrief_core::instance::FieldPresence for Presence {
-    fn count_in(&self, field: &str, source: usize) -> usize {
-        self.0.get(&(field.to_string(), source)).copied().unwrap_or(0)
     }
 }

@@ -230,3 +230,11 @@ Plugins now run out of process over `debrief-ipc` frames, not gRPC. The plugin-f
 `Imported::problems` (`debrief_plugin_api::problems`, which `debrief_core::ingest` re-exports), sent with the end of an
 import (`ImportDone` / `TailDone`). The host's importer proxies return both, so the syslog, journald, EVTX and
 Docker/CRI identity fields work as before.
+
+## Note (Proposed, 2 January 2027, roadmap 2047)
+
+A field that a reader declares counts only in the logs that declare it, also for the question whether it has more than one
+value. Before, the values of a field of the same name in any other log decided that, and the two stores could differ. Both
+stores now fill one form (`instance::FieldUses`). `query::default_group_by` and `instance::instance_key_from_totals`, which knew
+only totals, are gone. The DuckDB store takes the numbers from the writers that each segment counted (`read/rule.rs`), so a log
+that is followed is not read again for them.

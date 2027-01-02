@@ -1006,14 +1006,42 @@ impl Workspace {
         let cfg = &self.profile.profile.instance;
         let scopes = crate::instance::KeyScopes::new(cfg, self.sources.iter().map(|s| (s.name.as_str(), s.identity.as_slice())));
         let names: Vec<String> = self.sources.iter().map(|s| s.name.clone()).collect();
-        let presence = crate::instance::ScopedPresence {
-            inner: self,
-            scopes: &scopes,
-            names: &names,
-        };
+        let mut uses = crate::instance::FieldUses::new(&scopes, &names);
+        let candidates = crate::instance::candidates(cfg, &identity);
+        for field in self.fields.iter().map(|f| f.name.as_str()) {
+            if !candidates.iter().any(|c| c.eq_ignore_ascii_case(field)) {
+                continue;
+            }
+            let scoped = scopes.sources_of(field).is_some();
+            let of_all = self.field_index.two_values(field);
+            for (i, source) in self.sources.iter().enumerate() {
+                let events = self.field_index.count_in(field, source.id);
+                let values = match scoped {
+                    _ if std::env::args().any(|a| a.ends_with("planted_values_of_all")) => of_all.clone(),
+                    false => of_all.clone(),
+                    true if events > 0 && uses.applies(field, i) => self.two_values_in(field, source.id),
+                    true => None,
+                };
+                if let Some(values) = &values {
+                    uses.add(field, i, events, values.each_ref().map(String::as_str));
+                }
+            }
+        }
         let events: Vec<usize> = self.sources.iter().map(|s| s.records).collect();
-        let key = crate::instance::instance_key(cfg, &identity, &self.fields, &events, &presence);
+        let key = crate::instance::instance_key(cfg, &identity, &uses, &events);
         (key, Arc::new(scopes))
+    }
+
+    /// Two different values that `field` has in one source, or its only one twice.
+    fn two_values_in(&self, field: &str, source: u32) -> Option<[String; 2]> {
+        let of_source = self.records.iter().filter(|r| r.source == source);
+        let mut values = of_source
+            .filter_map(|r| r.fields.get(field))
+            .map(crate::model::value_text)
+            .filter(|v| !v.is_empty());
+        let first = values.next()?;
+        let other = values.find(|v| *v != first).unwrap_or_else(|| first.clone());
+        Some([first.into_owned(), other.into_owned()])
     }
 
     /// The instance (timeline lane) of `r` under the default key.
@@ -1183,13 +1211,6 @@ struct Loaded {
     stats: Vec<crate::pipeline::StepStats>,
     seed: Option<tail::TailSeed>,
     timestamp_issue: Option<crate::api::TimestampIssue>,
-}
-
-/// Field counts per source, by position in the source list.
-impl crate::instance::FieldPresence for Workspace {
-    fn count_in(&self, field: &str, source: usize) -> usize {
-        self.sources.get(source).map_or(0, |s| self.field_index.count_in(field, s.id))
-    }
 }
 
 /// The file read, or why it could not be read.

@@ -1,7 +1,9 @@
 //! The in-memory workspace behind the store ports, part two: clock skew, live tail, partial search matches,
 //! redaction summaries, cancelled queries and the operations it leaves to a real store. Data is invented per test.
 
+use crate::common::delegate::Delegating;
 use debrief_core::api::QueryRequest;
+use debrief_core::ports::in_logs::{in_logs, InLogs};
 use debrief_core::ports::{
     Diagnostics, Ingest, PartialMatches, Profiles, Projects, Query as QueryPort, QuickFix, Redaction, Search, Skew, StoreError, Tail,
     TailRead, Total,
@@ -274,4 +276,29 @@ fn run_rule_drafts_are_previewed_through_the_profiles_port() {
     let preview = debrief_core::ports::Profiles::preview_spans(&store, &draft).unwrap().into_parts().0;
     assert!(!preview.errors.is_empty(), "{preview:?}");
     assert!(preview.runs.parts().0.is_empty());
+}
+
+/// While a store can't be read, nobody learns from `in_logs` that a text is not in the logs, or that it is.
+#[test]
+fn a_store_that_can_not_read_yet_makes_in_logs_not_known() {
+    let d = Dir::new("in-logs");
+    let store = fresh();
+    store.open(&[two_servers(&d).0]).unwrap().wait().unwrap();
+    for (text, why) in [
+        ("A 3", "paging is unavailable"),
+        ("nowhere", "paging is unavailable"),
+        ("  ", "there is no text to look for"),
+    ] {
+        let mut failing = Delegating::new(&store);
+        failing.page_fails_from = Some(0);
+        match in_logs(&failing, text) {
+            InLogs::NotKnown(reason) => assert!(reason.contains(why), "{text:?}: {reason}"),
+            other => panic!("{text:?}: {other:?}"),
+        }
+    }
+    // The second stands only in a field.
+    for text in ["A 3", "c3"] {
+        assert!(matches!(in_logs(&store, text), InLogs::Found), "{text}");
+    }
+    assert!(matches!(in_logs(&store, "nowhere"), InLogs::NotInLogs(_)));
 }

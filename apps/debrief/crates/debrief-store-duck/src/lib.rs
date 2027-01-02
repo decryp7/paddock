@@ -39,6 +39,7 @@ mod spans;
 mod sql;
 pub mod stats;
 mod tail;
+mod tallies;
 /// Tests only: removal of a test's scratch folder that cannot hide a leak (`test-support` for the integration tests).
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_scratch;
@@ -360,6 +361,7 @@ pub(crate) struct Inner {
     options: RwLock<StoreOptions>,
     pub(crate) progress: Arc<ImportProgress>,
     pub(crate) derived: Mutex<Option<(u64, Arc<read::Derived>)>>,
+    pub(crate) rule: Mutex<Option<(u64, Arc<read::Rule>)>>,
     /// Analyses being computed now, by kind and query: a second identical request waits for the first and reads its
     /// kept result instead of computing the same thing again (Home, the health check and the headline ask together).
     pub(crate) flights: Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
@@ -370,6 +372,12 @@ pub(crate) struct Inner {
     /// From this many events on, timelines use the counts that the store keeps, where whole ones answer, instead of grouping the
     /// events.
     pub(crate) preaggregate_above: AtomicU64,
+    /// The counts that were made for filters of the timeline, and how long one answer may count.
+    pub(crate) tallies: Mutex<tallies::Tallies>,
+    pub(crate) pace: Mutex<tallies::Pace>,
+    /// How many segments were read for them.
+    pub(crate) segments_tallied: AtomicU64,
+    pub(crate) events_looked_at: AtomicU64,
     /// How many questions about the timeline the kept counts answered.
     pub(crate) answered_from_counts: AtomicU64,
     /// How many events one analysis looks at ([`analysis::MAX_ANALYSED`]; a test makes it smaller).
@@ -654,6 +662,7 @@ impl Inner {
                 log::warn!("could not clear the full-text index: {e:#}");
             }
         }
+        lock(&self.tallies).forget();
         let unrecognized = std::mem::take(&mut write_lock(&self.state).unrecognized);
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.bump_version(&conn)?;
@@ -703,6 +712,7 @@ impl Inner {
                 self.delete_data_file(&conn, &f);
             }
         }
+        lock(&self.tallies).forget();
         write_lock(&self.state).unrecognized = aside.unrecognized;
         self.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(f) = &self.fts {
@@ -734,6 +744,7 @@ impl Inner {
         for f in files {
             self.delete_data_file(&conn, &f);
         }
+        lock(&self.tallies).forget();
         write_lock(&self.state).unrecognized.clear();
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.bump_version(&conn)
@@ -1108,10 +1119,15 @@ impl DuckStore {
                 options: RwLock::new(opts),
                 progress: Arc::new(ImportProgress::default()),
                 derived: Mutex::new(None),
+                rule: Mutex::new(None),
                 results: Mutex::default(),
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),
                 read_whole: Mutex::default(),
+                tallies: Mutex::default(),
+                pace: Mutex::default(),
+                segments_tallied: AtomicU64::new(0),
+                events_looked_at: AtomicU64::new(0),
                 answered_from_counts: AtomicU64::new(0),
                 analysed_at_most: std::sync::atomic::AtomicUsize::new(analysis::MAX_ANALYSED),
                 import_jitter: AtomicU64::new(0),
@@ -1203,6 +1219,22 @@ impl DuckStore {
     /// From how many events on the list of fields is added up from the segments (tests lower it).
     pub fn set_preaggregate_above(&self, events: u64) {
         self.inner.preaggregate_above.store(events, Ordering::Relaxed);
+    }
+
+    /// How many segments were read for the filters of a timeline: each once for a filter, whatever part of the picture is asked for.
+    pub fn segments_tallied(&self) -> u64 {
+        self.inner.segments_tallied.load(Ordering::Relaxed)
+    }
+
+    /// How many events were read to find the rows of pages.
+    pub fn events_looked_at(&self) -> u64 {
+        self.inner.events_looked_at.load(Ordering::Relaxed)
+    }
+
+    /// Tests: how long an answer of the timeline may count before it says how far it got. Zero: each counts one segment.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_time_to_count(&self, time: std::time::Duration) {
+        *lock(&self.inner.pace) = tallies::Pace(time);
     }
 
     /// How many questions about the timeline the kept counts answered: their answer is the same as the one from the events.

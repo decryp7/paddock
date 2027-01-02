@@ -9,7 +9,7 @@ use debrief_store_duck::DuckStore;
 use std::io::Write;
 
 /// Each second, log, level and host of the events, once from the counts and once from the events: the rows that only one of
-/// them has. The same for the first and last time of each log.
+/// them has. The same for the number, the first and the last time of each log.
 fn differences(store: &DuckStore) -> [u64; 3] {
     let both = |kept: &str, real: &str| {
         let sql = format!("WITH kept AS ({kept}), real AS ({real}) (FROM kept EXCEPT FROM real) UNION ALL (FROM real EXCEPT FROM kept)");
@@ -22,14 +22,14 @@ fn differences(store: &DuckStore) -> [u64; 3] {
             "SELECT source, floor(ts / 1000)::BIGINT, level, extra['MachineName'], count(*)::UBIGINT FROM events GROUP BY ALL",
         ),
         both(
-            "SELECT w.source, min(w.first), max(w.last) FROM writers w JOIN sources s ON s.id = w.source AND s.ready GROUP BY ALL",
-            "SELECT source, min(ts), max(ts) FROM events GROUP BY ALL",
+            "SELECT w.source, sum(w.n)::UBIGINT, min(w.first), max(w.last) FROM writers w JOIN sources s ON s.id = w.source AND s.ready GROUP BY ALL",
+            "SELECT source, count(*)::UBIGINT, min(ts), max(ts) FROM events GROUP BY ALL",
         ),
         // Each coarser step has the same events as the finest, and a segment says which steps it has.
         both(
             "SELECT file, step, writer, time, level, n FROM counts WHERE step > 1",
             "SELECT c.file, g.step, c.writer, floor(c.time * 1.0 / g.step)::BIGINT, c.level, sum(c.n)::UBIGINT FROM counts c
-             JOIN (SELECT file, unnest([10, 60, 600, 3600])::UINTEGER AS step, steps & unnest([2, 4, 8, 16]) AS has FROM segments) g ON g.file = c.file
+             JOIN (SELECT file, unnest([10, 60, 600, 3600, 3600000000])::UINTEGER AS step, steps & unnest([2, 4, 8, 16, 32]) AS has FROM segments) g ON g.file = c.file
              WHERE c.step = 1 AND c.time IS NOT NULL AND g.has <> 0 GROUP BY ALL",
         ),
     ]
@@ -37,6 +37,11 @@ fn differences(store: &DuckStore) -> [u64; 3] {
 
 fn events(store: &DuckStore) -> usize {
     store.summary().unwrap().total
+}
+
+#[test]
+fn planted_events_n() {
+    the_counts_stay_those_of_the_events_when_logs_are_joined_followed_corrected_and_removed();
 }
 
 #[test]
