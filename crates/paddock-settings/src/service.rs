@@ -416,6 +416,11 @@ impl Settings {
         read(&self.state).restart_pending
     }
 
+    /// Whether anything is stored for section `id`, registered or not. Without that its values are the defaults.
+    pub fn is_stored(&self, id: &str) -> bool {
+        read(&self.state).file.sections.contains_key(id)
+    }
+
     /// The current values of section `id`.
     pub fn values(&self, id: &str) -> Option<ValidValues> {
         let state = read(&self.state);
@@ -688,6 +693,21 @@ mod tests {
             json!({ "greeting": "Hi", "count": 5 })
         );
         assert!(!again.restart_pending());
+    }
+
+    #[test]
+    fn a_section_is_stored_only_once_somebody_has_set_it() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("settings.json");
+        let settings = Settings::open(&path);
+        settings.register(Arc::new(schema())).unwrap();
+        assert!(!settings.is_stored("sd.general"), "the defaults are in use");
+        settings.set("sd.general", &json!({ "count": 1 })).unwrap();
+        assert!(settings.is_stored("sd.general") && !settings.is_stored("sd.other"));
+        assert!(
+            Settings::open(&path).is_stored("sd.general"),
+            "known before anybody registers it"
+        );
     }
 
     #[test]

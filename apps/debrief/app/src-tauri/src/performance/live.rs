@@ -48,7 +48,7 @@ impl Live {
     /// The stored settings; `dir` holds the caps of single plugins. On the first run they are the values suggested for this computer, where
     /// `data_dir` is the folder that projects are kept in. They are stored, so that the settings show them.
     pub fn start(store: &Store, dir: Option<PathBuf>, data_dir: Option<&Path>) -> anyhow::Result<Arc<Live>> {
-        let first_run = store.is_first_run();
+        let first_run = store.is_first(PERFORMANCE_SECTION);
         let settings = PerformanceSettings {
             plugin_memory: super::load_caps(dir.as_deref()),
             ..PerformanceSettings::default()
@@ -201,8 +201,26 @@ mod tests {
         assert_eq!(again.settings(), first.settings());
         assert_eq!(again.settings().query_threads, 7);
         let without = Live::start(&crate::test_support::settings_in(None), None, Some(&d)).unwrap();
-        assert_eq!(without.settings(), PerformanceSettings::default(), "nothing is kept: the defaults");
+        assert_eq!(
+            without.settings(),
+            PerformanceSettings::default(),
+            "nothing is kept, as in safe mode: the defaults"
+        );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn another_setting_that_is_stored_does_not_keep_the_suggestions_away() {
+        let d = temp("live-other-first");
+        let store = || crate::test_support::settings_in(Some(&d));
+        store()
+            .set(crate::window_prefs::WINDOW_SECTION, &serde_json::json!({ "startMinimized": true }))
+            .unwrap();
+        let kept = store();
+        assert!(kept.is_first(PERFORMANCE_SECTION) && !kept.is_first(crate::window_prefs::WINDOW_SECTION));
+        drop(Live::start(&kept, Some(d.clone()), Some(&d)).unwrap());
+        assert!(!store().is_first(PERFORMANCE_SECTION), "they are stored");
+        paddock_env::remove_tree(&d).unwrap();
     }
 
     /// MEM-2: the memory for open captures and documents follows the setting, live; 0 is a quarter of the computer's memory.
