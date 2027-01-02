@@ -351,7 +351,7 @@ pub fn judge(
             Err(why) => Hold::NotMeasured(format!("the fixes recorded for red nightly jobs cannot be read ({why})")),
         });
         match of_failed {
-            Some(hold) if cancelled.is_empty() || !matches!(hold, Hold::Clear(_)) => hold,
+            Some(hold) => hold,
             _ => {
                 let jobs: Vec<&str> = cancelled.iter().map(|j| j.job.as_str()).collect();
                 Hold::NotMeasured(format!("nightly run {} did not finish: {}", n.run, jobs.join("; ")))
@@ -750,7 +750,7 @@ pub fn record_ack(state: &Path, source: &str, nightly: &Nightly, job: &str, ack:
             if red.is_empty() { "none".to_string() } else { red.join(", ") }
         ));
     }
-    if nightly.red.iter().any(|j| j.job == job && j.was_cancelled()) {
+    if nightly.red.iter().any(|j| j.job == job && j.was_cancelled() && job.is_empty()) {
         return Err(format!(
             "{job:?} did not fail, so there is no fix to record. Next: when nothing else holds the landing, record why this night may go without it: `./dev ci nightly-ack --unmeasured \"<why>\" --run {}`",
             nightly.run
