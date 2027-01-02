@@ -196,6 +196,8 @@ mod tests {
         );
     }
 
+    /// No time stands here on purpose (roadmap 1908): a slow machine must not turn it red. A drop that waits for ever hangs, and the test runner
+    /// ends it as red (shown in run 16183).
     #[test]
     fn a_thread_that_does_not_end_is_waited_for_a_bounded_time_and_let_go() {
         let (sink, seen, _arrived) = sink();
@@ -211,6 +213,8 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
     }
 
+    /// No time stands here on purpose (roadmap 1908): a slow machine must not turn it red. A drop that waits for ever hangs, and the test runner
+    /// ends it as red (shown in run 16183).
     #[test]
     fn a_closer_that_never_returns_cannot_hold_the_drop_either() {
         let (sink, _seen, _arrived) = sink();
