@@ -272,11 +272,6 @@ fn a_list_of_values_that_is_cut_says_how_many_there_are() {
 
 /// 2597: names beyond the ones that are compared are not in the number of matches.
 #[test]
-fn planted_total_exact() {
-    a_number_of_values_is_not_exact_when_not_all_names_were_compared();
-}
-
-#[test]
 fn a_number_of_values_is_not_exact_when_not_all_names_were_compared() {
     let many: Vec<String> = (0..2_100).map(|i| format!("Started srv{i:04}.worker.exe")).collect();
     let many: Vec<(&str, &str)> = many.iter().map(|m| (m.as_str(), "agent")).collect();
@@ -284,11 +279,6 @@ fn a_number_of_values_is_not_exact_when_not_all_names_were_compared() {
     let cuts: Vec<String> = found.values.cuts().iter().map(Cut::describe).collect();
     assert_eq!(cuts, ["values: showing the first 12 of more than 1,999 (find.values)"]);
     assert_eq!(found.not_searched, ["Only the 2000 names most like it were compared."]);
-}
-
-#[test]
-fn planted_pending_only() {
-    until_the_catalogue_is_built_values_come_from_facets();
 }
 
 #[test]
@@ -346,10 +336,11 @@ fn nothing_found_while_logs_are_read_in_says_what_was_not_searched() {
         "reading",
         &[("Started Acme.Render.Worker.exe", "Acme.Render.Worker.exe")],
     ));
-    let unseen = " Logs are still being read in. Your logs have more fields than the 1 that were searched.";
+    let unseen = " Logs are still being read in. Your logs have more fields than the 1 that were searched. \
+                  The names in the texts of the logs were not searched.";
     let none = find(&s, "zebrafish", 0, 0).unwrap();
     assert_eq!(none.note, format!("Nothing that was searched matches 'zebrafish'.{unseen}"));
-    assert_eq!(none.not_searched.len(), 2);
+    assert_eq!(none.not_searched.len(), 3);
     let like = find(&s, "render worker", 0, 0).unwrap();
     assert!(
         like.note.starts_with("No event so far contains 'render worker'. Did you mean Acme"),

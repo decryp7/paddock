@@ -97,7 +97,7 @@ fn compaction_reports_progress_and_stops_between_groups_when_cancelled() {
     let control = QueryControl::new();
     control.cancel();
     let err = control
-        .scope(|| compact::compact_with(&conn, &store.inner.dir, &store.inner.schema, true))
+        .scope(|| compact::compact_with(&conn, &store.inner.dir, &store.inner.layout(), true))
         .unwrap_err();
     assert!(err.is::<compact::CompactCancelled>(), "{err:#}");
     assert_eq!(segment_files(&conn), files_before);
@@ -106,7 +106,7 @@ fn compaction_reports_progress_and_stops_between_groups_when_cancelled() {
     // Not cancelled: the groups are counted until done equals total.
     let control = QueryControl::new();
     let done = control
-        .scope(|| compact::compact_with(&conn, &store.inner.dir, &store.inner.schema, true))
+        .scope(|| compact::compact_with(&conn, &store.inner.dir, &store.inner.layout(), true))
         .unwrap();
     assert!(done.replaced > 0);
     let p = control.progress();
@@ -130,13 +130,13 @@ fn compaction_leaves_unindexed_segments_for_later() {
         compact::pending(&conn).unwrap().is_empty(),
         "nothing is pending while nothing is indexed"
     );
-    let done = compact::compact_with(&conn, &store.inner.dir, &store.inner.schema, true).unwrap();
+    let done = compact::compact_with(&conn, &store.inner.dir, &store.inner.layout(), true).unwrap();
     assert_eq!(done, Compaction::default());
     assert_eq!(segment_files(&conn), files_before);
     // Indexed: the garbage is rewritten and the small segments merged.
     conn.execute_batch("UPDATE segments SET indexed = TRUE").unwrap();
     assert!(!compact::pending(&conn).unwrap().is_empty());
-    let done = compact::compact_with(&conn, &store.inner.dir, &store.inner.schema, true).unwrap();
+    let done = compact::compact_with(&conn, &store.inner.dir, &store.inner.layout(), true).unwrap();
     assert!(done.replaced > 0, "{done:?}");
     assert_ne!(segment_files(&conn), files_before);
     let indexed: bool = conn.query_row("SELECT bool_and(indexed) FROM segments", [], |r| r.get(0)).unwrap();
@@ -267,6 +267,9 @@ fn a_failed_time_ordering_is_reported_kept_and_done_again_by_the_ordering_job() 
         "the import says so: {notices:?}"
     );
     assert_eq!(stale(&store), 1, "and the store remembers it");
+    // The positions can be written again.
+    let again = "CREATE TABLE ord (pos UBIGINT NOT NULL, id UBIGINT NOT NULL)";
+    store.inner.conn().unwrap().execute_batch(again).unwrap();
     drop(store);
     // Opening does not order inside the open call; the app sees the gap and runs the ordering job.
     let store = DuckStore::open(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
@@ -514,7 +517,7 @@ fn opening_a_store_deletes_nothing_outside_its_own_folder() {
         let left: u32 = conn.query_row("SELECT count(*) FROM trash", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0, "and it is not asked again");
         conn.execute(
-            "INSERT INTO segments (file, first_id, end_id, rows, live) VALUES ('../../outside.txt', 1, 2, 1, 0)",
+            "INSERT INTO segments VALUES ('../../outside.txt', 1, 2, 1, 0, FALSE, '[]', 0, '', 1)",
             [],
         )
         .unwrap();

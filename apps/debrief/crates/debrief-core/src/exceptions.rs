@@ -639,7 +639,7 @@ impl Grouper {
         let a = &mut self.accs[i];
         a.group.count += 1;
         *a.instances.entry(instance.key).or_default() += 1;
-        a.names_source |= !std::env::args().any(|a| a.ends_with("planted_source_unnamed")) && instance.names_source;
+        a.names_source |= instance.names_source;
         a.fields.extend(instance.fields);
         if let Some(ts) = r.ts() {
             a.group.first_ts = Some(a.group.first_ts.map_or(ts, |t| t.min(ts)));
@@ -661,14 +661,7 @@ impl Grouper {
                 inst.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
                 a.group.instances = Bounded::ranked(inst, &EXCEPTION_INSTANCES, FieldPath::lit("instances"), highest("count"));
                 let source = (a.names_source && !by.iter().any(|f| f == "@source")).then(|| "@source".to_string());
-                let all: BTreeSet<usize> = (0..by.len()).collect();
-                let named = if std::env::args().any(|a| a.ends_with("planted_fields_of_all")) {
-                    &all
-                } else {
-                    &a.fields
-                }
-                .iter()
-                .filter_map(|i| by.get(*i).cloned());
+                let named = a.fields.iter().filter_map(|i| by.get(*i).cloned());
                 a.group.instance_fields = source.into_iter().chain(named).collect();
                 a.group
             })

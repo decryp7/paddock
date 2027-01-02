@@ -332,30 +332,6 @@ fn events_out_of_time_order_renumber_the_positions() {
     );
 }
 
-#[test]
-fn a_store_written_before_live_tail_state_gains_its_tables_when_opened() {
-    let logs = TempDir::new("tail-old-logs");
-    let a = logs.0.join("a.clef");
-    std::fs::write(&a, format!("{}{}", clef(0), clef(1))).unwrap();
-    let dir = TempDir::new("tail-old-store");
-    {
-        let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
-        assert_eq!(store.summary().unwrap().total, 2);
-    }
-    {
-        // As an older build left it: without the tables added since.
-        let conn = duckdb::Connection::open(dir.0.join(debrief_store_duck::DB_FILE)).unwrap();
-        conn.execute_batch("DROP TABLE tail_offsets; DROP TABLE clock_offsets;").unwrap();
-    }
-    let store = DuckStore::open(&dir.0, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap();
-    assert_eq!(store.tail_files().unwrap().parts().0.len(), 1);
-    assert!(debrief_core::ports::Skew::clock_offsets(&store).unwrap().is_empty());
-    append(&a, &clef(2));
-    let r = store.append_tail(std::slice::from_ref(&a)).unwrap();
-    assert_eq!(r.appended, 1, "{r:?}");
-    assert_eq!(store.summary().unwrap().total, 3);
-}
-
 fn messages(store: &DuckStore) -> Vec<String> {
     store
         .read(&ReadQuery::first(Default::default(), 50))

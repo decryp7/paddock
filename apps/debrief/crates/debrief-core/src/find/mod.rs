@@ -516,7 +516,7 @@ fn best(mut found: Vec<ValueMatch>, limit: usize, not_searched: &[String]) -> Bo
     let all = found.len() as u64;
     found.truncate(shown(limit));
     let (of, shown) = (FieldPath::lit("values"), found.len() as u64);
-    let cut = if std::env::args().any(|a| a.ends_with("planted_total_exact")) || not_searched.is_empty() {
+    let cut = if not_searched.is_empty() {
         Cut::counted_first(&FOUND_VALUES, of, shown, all, 0)
     } else {
         Cut::at_least(&FOUND_VALUES, of, shown, all)
@@ -722,7 +722,7 @@ fn resolve_plain(store: &(impl SearchSource + ?Sized), text: &str) -> StoreResul
         if cuts.iter().any(|cut| cut.limit() == KEPT_NAMES.row().id) {
             not_searched.push("The list of names in the logs is not complete.".into());
         }
-        if !std::env::args().any(|a| a.ends_with("planted_names_alike")) && cuts.iter().any(|cut| cut.limit() == NAMES_ALIKE.row().id) {
+        if cuts.iter().any(|cut| cut.limit() == NAMES_ALIKE.row().id) {
             not_searched.push(format!("Only the {} names most like it were compared.", names.len()));
         }
         for c in names {
@@ -750,9 +750,7 @@ fn resolve_plain(store: &(impl SearchSource + ?Sized), text: &str) -> StoreResul
         }
     } else {
         not_searched = facet_values(store, &summary, &text, &words, &wanted, &mut out)?;
-        if !std::env::args().any(|a| a.ends_with("planted_pending_only")) || catalogue.pending > 0 {
-            not_searched.push("The names in the texts of the logs were not searched.".into());
-        }
+        not_searched.push("The names in the texts of the logs were not searched.".into());
     }
     let best = out.iter().map(|m| m.via).min();
     out.retain(|m| m.via != Via::Fuzzy || best == Some(Via::Fuzzy));

@@ -268,7 +268,13 @@ impl Inner {
         // not scan its fields again).
         let cache_key =
             serde_json::to_string(&(&profile.profile.instance, &profile.profile.extract, &profile.profile.pipeline)).unwrap_or_default();
-        if let Some(value) = self.cache_get(conn, "fields", &cache_key)? {
+        // Read before the fields are: when the data changes meanwhile, what is kept belongs to the older version.
+        let asked = crate::results::Asked {
+            version: self.data_version(conn)?,
+            kind: "fields",
+            query: &cache_key,
+        };
+        if let Some((_, value)) = self.kept_result(conn, asked) {
             type Kept = (Vec<FieldInfo>, bool, Vec<String>, KeyScopes);
             if let Ok((fields, may_miss_fields, default_group_by, key_scopes)) = serde_json::from_str::<Kept>(&value) {
                 let d = Arc::new(Derived {
@@ -364,7 +370,7 @@ impl Inner {
             key_scopes: Arc::new(key_scopes),
         });
         if let Ok(value) = serde_json::to_string(&(&d.fields, d.may_miss_fields, &d.default_group_by, &*d.key_scopes)) {
-            self.cache_put(conn, "fields", &cache_key, &value)?;
+            self.keep_result(conn, asked, &value, &[]);
         }
         *crate::lock(&self.derived) = Some((generation, d.clone()));
         Ok(d)

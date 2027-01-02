@@ -83,11 +83,6 @@ fn find_values_resolves_the_words_to_the_process_value() {
 
 /// 2598: an empty answer of a search that did not look at everything is not "there is none".
 #[test]
-fn planted_names_alike() {
-    find_values_says_what_was_not_searched();
-}
-
-#[test]
 fn find_values_says_what_was_not_searched() {
     let many: Vec<String> = (0..2_100).map(|i| format!("Started srv{i:04}.worker.exe")).collect();
     let many: Vec<(&str, &str)> = many.iter().map(|m| (m.as_str(), "agent")).collect();
