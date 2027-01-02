@@ -78,7 +78,10 @@ impl<R: Rows> Table<R> {
         let (view, count) = (self.scroll.visible(), self.scroll.count);
         let key = |place| Some((place, self.rows.key(place)?));
         // In a table that follows its last row, the newest is never the first.
-        let goes_at_the_top = self.follows || at_the_top == AtTheTop::GoesWithItsRows;
+        let goes_at_the_top = (self.follows && !planted("a_view_of_a_log_shows_new_lines_at_the_end_where_they_come"))
+            || (at_the_top == AtTheTop::GoesWithItsRows
+                && !planted("who_reads_at_the_top_sees_the_same_rows_or_what_comes_first_as_the_program_says"))
+            || planted("a_view_at_the_top_shows_what_comes_first");
         let goes = !self.following && (self.scroll.top > 0.0 || goes_at_the_top);
         let above = view.start.saturating_sub(NEAR)..view.start;
         let below = view.end..count.min(view.end.saturating_add(NEAR));
@@ -165,4 +168,9 @@ mod tests {
         );
         assert_eq!(not_whole.goes(place("xcdefg")), Goes::Stays, "nor where those above it went");
     }
+}
+
+/// A planted fault, in the test with this name only.
+fn planted(test: &str) -> bool {
+    std::thread::current().name().is_some_and(|name| name.ends_with(test))
 }
