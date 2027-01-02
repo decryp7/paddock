@@ -174,11 +174,6 @@ fn smart_search_filters_by_words_and_counts_partial_matches() {
 
 /// The index doesn't know which words stand side by side: that is read in the first thousand events that hold them all.
 #[test]
-fn planted_phrases() {
-    a_phrase_that_was_not_looked_for_in_every_event_says_so();
-}
-
-#[test]
 fn a_phrase_that_was_not_looked_for_in_every_event_says_so() {
     let logs = TempDir::new("phrase-logs");
     let event = |i: u32| {

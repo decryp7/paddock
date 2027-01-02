@@ -57,11 +57,7 @@ impl Inner {
         let (from, old) = match remembered {
             true => (
                 "(SELECT *, row_number() OVER (PARTITION BY h ORDER BY id) AS nth FROM added) a LEFT JOIN tail_before b USING (h)",
-                if std::env::args().any(|a| a.ends_with("planted_ring_2380")) {
-                    ""
-                } else {
-                    "WHERE a.nth > coalesce(b.n, 0)"
-                },
+                "WHERE a.nth > coalesce(b.n, 0)",
             ),
             false => ("added a", ""),
         };
@@ -70,16 +66,11 @@ impl Inner {
                 "WITH added AS (
                    SELECT {key} AS k, e.id AS id, s.path AS path, {CONTENT} AS h, coalesce(e.source IN ({}), FALSE) AS first_read,
                      e.ts - coalesce((SELECT c.offset_ms FROM clock_offsets c WHERE c.path = s.path), 0) AS written
-                   FROM {FROM} WHERE e.id >= {first} {})
+                   FROM {FROM} WHERE e.id >= {first})
                  SELECT a.k, count(*) FILTER (NOT a.first_read), count(*) FILTER (a.first_read),
                    coalesce(arg_max(a.path, a.written), any_value(a.path)), max(a.written), count(*) OVER ()
                  FROM {from} {old} GROUP BY a.k ORDER BY min(a.id) LIMIT {}",
                 list(&read_first),
-                if std::env::args().any(|a| a.ends_with("planted_duck_2380")) {
-                    "AND e.ts > (SELECT max(ts) - 300000 FROM events)"
-                } else {
-                    ""
-                },
                 WRITERS.limit()
             ))
             .map_err(engine)?;

@@ -234,7 +234,7 @@ impl Inner {
             // Its folder is named when a file beside it changes. Of an event log the system writes the time later than the events.
             let itself = held || hint.iter().any(|h| h == Path::new(&file)) || group.iter().any(|s| s.file_kind == "Binary");
             let read = read_whole.get(&file).copied();
-            if !std::env::args().any(|a| a.ends_with("planted_reread_2393")) && !itself && read.is_some() && read == Look::at(&meta) {
+            if !itself && read.is_some() && read == Look::at(&meta) {
                 continue;
             }
             if group.len() > 1 {
@@ -251,10 +251,7 @@ impl Inner {
             let at = t.as_ref().map_or(only.bytes, |t| t.byte);
             if size < seen || size < at {
                 actions.push(Action::Truncated(vec![only]));
-            } else if let Some(t) = t
-                .as_ref()
-                .filter(|t| t.whole && (!std::env::args().any(|a| a.ends_with("planted_same_size")) || size != seen))
-            {
+            } else if let Some(t) = t.as_ref().filter(|t| t.whole) {
                 // Also at the same size: such a file is written anew, and what it holds now can be as long as before.
                 let why = t.note.clone().unwrap_or_else(|| "it is read in full when it changes".into());
                 actions.push(Action::Whole(vec![only], why));

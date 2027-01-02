@@ -1293,11 +1293,6 @@ mod tests {
 
     /// The index holds all that was written, and yet a search is not complete: the logs that are read in now are in no segment.
     #[test]
-    fn planted_importing_2527() {
-        a_search_while_logs_are_read_in_says_what_it_did_not_look_at();
-    }
-
-    #[test]
     fn a_search_while_logs_are_read_in_says_what_it_did_not_look_at() {
         let t = Indexed::new("reading-in");
         assert!(t.search().is_complete());

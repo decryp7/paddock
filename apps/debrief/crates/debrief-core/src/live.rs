@@ -460,10 +460,9 @@ impl LiveSession {
             add_older(&mut alert, older);
             report.alerts.push(alert);
         }
-        report.alerts.extend(verdict.count_on.into_iter().map(|a| LiveAlert {
-            quiet: !std::env::args().any(|a| a.ends_with("planted_quiet_2382")),
-            ..a
-        }));
+        report
+            .alerts
+            .extend(verdict.count_on.into_iter().map(|a| LiveAlert { quiet: true, ..a }));
         report.not_judged.extend(verdict.not_judged);
     }
 
@@ -534,7 +533,7 @@ impl LiveSession {
         let heard_all = !matches!(appended.wrote, WhoWrote::NotKnown { .. });
         let silent = match &appended.wrote {
             // Nobody wants this alarm, so nothing is missing where it can't look.
-            _ if !std::env::args().any(|a| a.ends_with("planted_off_2392")) && !silence_told => {
+            _ if !silence_told => {
                 self.arrivals.watch_nobody();
                 Look::saw(vec![])
             }
@@ -720,7 +719,7 @@ impl LiveSession {
                 },
             });
         }
-        self.crowded = !std::env::args().any(|a| a.ends_with("planted_told_once")) && unwatched > 0;
+        self.crowded = unwatched > 0;
         let kind = crate::workspace::kind_name(AnomalyKind::Silence);
         for silent in self.arrivals.silent(time, rules.silence_after, rules.window) {
             let Silent {

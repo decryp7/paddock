@@ -205,7 +205,6 @@ pub(crate) fn view_of(folder: &VideoFolder, record: VideoRecord, source: Result<
     };
     let (source_id, source_not_known) = match source {
         Ok(id) => (id, None),
-        Err(_) if std::env::args().any(|a| a.ends_with("planted_video_2530")) => (None, None),
         Err(why) => (None, Some(why.to_string())),
     };
     VideoView {

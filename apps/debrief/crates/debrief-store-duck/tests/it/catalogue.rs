@@ -252,11 +252,6 @@ fn a_catalogue_that_did_not_keep_every_name_says_so() {
 }
 
 #[test]
-fn planted_names() {
-    more_names_alike_than_an_answer_holds_are_named_as_a_cut();
-}
-
-#[test]
 fn more_names_alike_than_an_answer_holds_are_named_as_a_cut() {
     let (logs, _dir, store) = setup("alike");
     // 200 names are kept of each field, so 11 fields have 2,200; an answer holds 2,000.

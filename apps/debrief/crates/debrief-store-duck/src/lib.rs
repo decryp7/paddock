@@ -266,10 +266,7 @@ pub(crate) fn event_id(answer: duckdb::Result<u64>) -> StoreResult<debrief_core:
 /// this thread, the failure is that cancel (the statement was interrupted), and it is called so.
 pub(crate) fn engine(e: impl std::fmt::Display) -> StoreError {
     match classify(e.to_string()) {
-        StoreError::Engine(message)
-            if debrief_core::ql::QueryControl::current()
-                .is_some_and(|c| !std::env::args().any(|a| a.ends_with("planted_cancel_says")) && c.is_cancelled()) =>
-        {
+        StoreError::Engine(message) if debrief_core::ql::QueryControl::current().is_some_and(|c| c.is_cancelled()) => {
             log::debug!("a cancelled question ended with: {message}");
             StoreError::Cancelled
         }
@@ -1479,8 +1476,7 @@ impl Search for DuckStore {
         let index = &self.fts()?.shared.fts;
         // Asked first: what is indexed afterwards can only be missing from the words, never from this note.
         // While logs are read in, what is still to come is in no segment yet.
-        let indexed =
-            (std::env::args().any(|a| a.ends_with("planted_importing_2527")) || !self.inner.is_importing()) && self.index_status()?.ready;
+        let indexed = !self.inner.is_importing() && self.index_status()?.ready;
         let all_indexed = |found: Bounded<Vec<EventId>>| {
             let shown = found.without_cuts("only counted here").len() as u64;
             found.and((!indexed).then(|| Cut::maybe(&SEARCH_INDEXED, FieldPath::root(), shown, Selection::First { from: 0 })))
@@ -1511,7 +1507,7 @@ impl Search for DuckStore {
         }
         let shown = matched.len() as u64;
         let found = Bounded::counted(matched, verified, &SEARCH_HITS, FieldPath::root());
-        let unread = !std::env::args().any(|a| a.ends_with("planted_phrases")) && candidates as usize > ids.len();
+        let unread = candidates as usize > ids.len();
         let first = Selection::First { from: 0 };
         Ok(all_indexed(found).and(unread.then(|| Cut::maybe(&SEARCH_PHRASES, FieldPath::root(), shown, first))))
     }

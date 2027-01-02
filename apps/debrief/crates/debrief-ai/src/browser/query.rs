@@ -80,15 +80,7 @@ pub fn event_text_of(store: &dyn Store, id: EventId) -> StoreResult<EventText> {
         ids: vec![id],
         group_by: Vec::new(),
     };
-    let row = store
-        .events(&req)
-        .map_err(|e| match std::env::args().any(|a| a.ends_with("planted_event_error")) {
-            true => StoreError::EventGone(id),
-            false => e,
-        })?
-        .rows
-        .into_iter()
-        .next();
+    let row = store.events(&req)?.rows.into_iter().next();
     let row = row.ok_or(StoreError::EventGone(id))?;
     Ok(EventText {
         message: row.message,

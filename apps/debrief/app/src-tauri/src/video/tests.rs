@@ -132,11 +132,6 @@ fn engine_errors_become_typed_command_errors() {
 }
 
 #[test]
-fn planted_video_2530() {
-    the_projects_videos_are_listed_with_where_they_play_from();
-}
-
-#[test]
 fn the_projects_videos_are_listed_with_where_they_play_from() {
     let (_dir, app, r, file) = app_with_video("video-list");
     let win = main_window(&app);

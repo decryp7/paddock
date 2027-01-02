@@ -149,15 +149,7 @@ impl PageQuery {
             // With the newest first, the rows at this time stand below the later ones.
             PageAnchor::Time(t) => Some(Earlier::Than(if self.descending { t.saturating_add(1) } else { t })),
             PageAnchor::Key(key) => Some(Earlier::ThanKey(key)),
-            PageAnchor::Event(id) => Some(Earlier::ThanKey(match key_of(id)? {
-                None if std::env::args().any(|a| a.ends_with("planted_gone_event")) => PageKey {
-                    ts: None,
-                    source: crate::batch::SourceId(0),
-                    ordinal: 0,
-                    id,
-                },
-                key => key.ok_or(StoreError::EventGone(id))?,
-            })),
+            PageAnchor::Event(id) => Some(Earlier::ThanKey(key_of(id)?.ok_or(StoreError::EventGone(id))?)),
         })
     }
 
@@ -319,7 +311,7 @@ pub struct PageReply {
 impl PageReply {
     /// Whether the reading ended by itself on both sides, not because the time was over.
     pub fn finished(&self) -> bool {
-        (std::env::args().any(|a| a.ends_with("planted_finished_half")) || self.stopped.above.is_none()) && self.stopped.below.is_none()
+        self.stopped.above.is_none() && self.stopped.below.is_none()
     }
 }
 
@@ -604,11 +596,6 @@ mod tests {
     }
 
     #[test]
-    fn planted_gone_event() {
-        a_page_that_should_begin_at_an_event_that_is_gone_is_an_error();
-    }
-
-    #[test]
     fn a_page_that_should_begin_at_an_event_that_is_gone_is_an_error() {
         let page = PageQuery {
             query: Query::default(),
@@ -653,11 +640,6 @@ mod tests {
             "scroll": {"counting": {"span": {"from": 1, "until": 2}, "found": 12, "looked": 34, "of": 100}},
             "version": 3,
         })
-    }
-
-    #[test]
-    fn planted_finished_half() {
-        no_rows_are_nothing_there_only_when_the_reading_ended();
     }
 
     #[test]

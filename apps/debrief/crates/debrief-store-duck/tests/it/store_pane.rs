@@ -332,11 +332,6 @@ fn the_console_refuses_writes_files_settings_and_several_statements() {
 }
 
 #[test]
-fn planted_sql_kept() {
-    the_console_keeps_ten_thousand_rows_in_pages();
-}
-
-#[test]
 fn the_console_keeps_ten_thousand_rows_in_pages() {
     let (_dir, store, _) = opened("pane-sql-pages");
     let r = run(&store, "SELECT range AS n FROM range(25000)").unwrap();
@@ -463,11 +458,6 @@ fn one_run_at_a_time() {
     let first = long.join().unwrap();
     assert!(matches!(first, Err(StoreError::Invalid(_))), "{first:?}");
     assert!(matches!(second, Err(StoreError::Busy(_))), "{second:?}");
-}
-
-#[test]
-fn planted_sql_events() {
-    open_in_events_takes_every_id_of_a_result();
 }
 
 #[test]

@@ -413,20 +413,10 @@ fn above_its_limit_the_silence_alarm_says_how_many_instances_it_does_not_watch()
 }
 
 #[test]
-fn planted_told_once() {
-    that_too_many_instances_are_there_to_watch_is_said_once();
-}
-
-#[test]
 fn that_too_many_instances_are_there_to_watch_is_said_once() {
     let rounds = silences_of("silence-once", 2_001, "10s", &[30, 50, 70], None);
     let said: Vec<usize> = rounds.iter().map(|r| r.iter().filter(|a| a.kind == "unwatched").count()).collect();
     assert_eq!(said, [1, 0, 0]);
-}
-
-#[test]
-fn planted_own_mute() {
-    the_notice_is_muted_alone_and_the_silence_alerts_go_on();
 }
 
 #[test]
@@ -472,11 +462,6 @@ fn a_round_that_could_not_look_loses_no_silence() {
 
 /// 2392: who switched the alarm for silence off is not told that it can't look.
 #[test]
-fn planted_off_2392() {
-    an_alarm_that_is_off_says_nothing_when_it_cannot_look();
-}
-
-#[test]
 fn an_alarm_that_is_off_says_nothing_when_it_cannot_look() {
     let dir = Dir::new("off");
     let toml = "[live]\nsilence_after = \"20s\"\nalerts = [\"error_spike\"]\n";
@@ -490,11 +475,6 @@ fn an_alarm_that_is_off_says_nothing_when_it_cannot_look() {
     };
     session.now = 1_000;
     assert_eq!(told(&session.after_refresh(&store, &appended, &options())), [""; 0]);
-}
-
-#[test]
-fn planted_unknown_2380() {
-    nobody_is_silent_while_the_store_cannot_say_who_wrote();
 }
 
 #[test]
@@ -520,11 +500,6 @@ fn nobody_is_silent_while_the_store_cannot_say_who_wrote() {
 
 /// 2380: what is new stands in no time of a log. One program goes on for an hour while the clock of its log is set back, or one of its
 /// lines is a day ahead, or its lines stand in two logs.
-#[test]
-fn planted_time_2380() {
-    no_time_in_a_log_makes_a_program_silent();
-}
-
 #[test]
 fn no_time_in_a_log_makes_a_program_silent() {
     let day_ahead = |s: u32| tick(s, "WEB01").replacen("2026-10-14", "2026-10-15", 1);
@@ -563,11 +538,6 @@ fn no_time_in_a_log_makes_a_program_silent() {
 
 /// 2381: the last line of a program stands in another log than the many before it.
 #[test]
-fn planted_per_log_2381() {
-    a_single_line_in_another_log_hides_no_silence();
-}
-
-#[test]
 fn a_single_line_in_another_log_hides_no_silence() {
     let (_dir, store, path, mut session) = one_falls_silent("other-log");
     let other = path.with_file_name("other.log");
@@ -582,11 +552,6 @@ fn a_single_line_in_another_log_hides_no_silence() {
 }
 
 /// 2382: a program falls silent, comes again, and dies within the pause.
-#[test]
-fn planted_quiet_2382() {
-    a_second_silence_within_the_pause_counts_without_a_notification();
-}
-
 #[test]
 fn a_second_silence_within_the_pause_counts_without_a_notification() {
     let (_dir, store, path, mut session) = one_falls_silent("second-silence");

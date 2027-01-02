@@ -373,9 +373,7 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
         b.section("Notes", vec![Block::Text { markdown: notes }]);
     }
 
-    if !std::env::args().any(|a| a.ends_with("planted_left_out_2385")) {
-        b.section("Not in this report", unread.0);
-    }
+    b.section("Not in this report", unread.0);
 
     let title = if opts.title.trim().is_empty() {
         "Incident summary"

@@ -374,14 +374,7 @@ fn candidate_fields(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResult<
     fields.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
     let mut names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
     names.insert(0, "@source".into());
-    Ok(at_most(
-        names,
-        if std::env::args().any(|a| a.ends_with("planted_outliers_2394")) {
-            &[]
-        } else {
-            unlisted
-        },
-    ))
+    Ok(at_most(names, unlisted))
 }
 
 #[cfg(test)]

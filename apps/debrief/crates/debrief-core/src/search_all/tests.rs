@@ -350,11 +350,6 @@ fn partly(of: &KindOutcome) -> Option<&str> {
 
 /// 2395: an answer that nobody looked at everything for never reads like "there is none".
 #[test]
-fn planted_search_2395() {
-    no_hit_while_logs_are_read_in_is_not_called_complete();
-}
-
-#[test]
 fn no_hit_while_logs_are_read_in_is_not_called_complete() {
     let fake = Fake {
         reading_in: true,
@@ -377,11 +372,6 @@ fn no_hit_while_logs_are_read_in_is_not_called_complete() {
 }
 
 /// 2394: what the store left out of its lists was not searched.
-#[test]
-fn planted_search_2394() {
-    a_search_says_which_fields_and_exceptions_it_never_saw();
-}
-
 #[test]
 fn a_search_says_which_fields_and_exceptions_it_never_saw() {
     let first = Selection::First { from: 0 };

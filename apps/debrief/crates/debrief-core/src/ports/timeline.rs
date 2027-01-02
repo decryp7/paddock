@@ -341,7 +341,7 @@ impl BarsRequest {
         // The bars after the first one. Compared before one is added: the whole range of an `i64` has no number for all its bars.
         let more = self.step.number(self.span.last()).abs_diff(self.step.number(self.span.from()));
         match u32::try_from(more) {
-            Ok(n) if more < MAX_BARS || (std::env::args().any(|a| a.ends_with("planted_bars_overflow")) && more <= MAX_BARS) => Ok(n + 1),
+            Ok(n) if more < MAX_BARS => Ok(n + 1),
             _ => Err(StoreError::Invalid(format!(
                 "a lane can have at most {MAX_BARS} bars, and this range has {}; choose a larger step or a shorter range",
                 more.saturating_add(1)
@@ -373,7 +373,6 @@ impl BarsReply {
     /// The store places its bars so, and the window draws them so; both ask here.
     pub fn span(&self, lane: &LaneBars, bar: &Bar) -> TimeSpan {
         let step = match lane.state {
-            BarsState::Coarser(_) if std::env::args().any(|a| a.ends_with("planted_bar_coarser")) => self.step,
             BarsState::Coarser(step) => step,
             BarsState::Exact | BarsState::Counting { .. } | BarsState::NoSuchLane | BarsState::NotKnown(_) => self.step,
         };
@@ -500,11 +499,6 @@ mod tests {
     }
 
     #[test]
-    fn planted_bars_overflow() {
-        a_question_over_the_limit_of_the_bars_is_refused();
-    }
-
-    #[test]
     fn a_question_over_the_limit_of_the_bars_is_refused() {
         assert_eq!(bars(200, 1_000, 0, 0), Ok(1));
         assert_eq!(bars(1, 1_000, -1_000, 999), Ok(2));
@@ -525,11 +519,6 @@ mod tests {
             };
             assert!(why.contains(words), "{why}");
         }
-    }
-
-    #[test]
-    fn planted_bar_coarser() {
-        a_bar_stands_for_a_whole_step_of_its_row();
     }
 
     #[test]

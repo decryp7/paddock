@@ -1017,11 +1017,7 @@ impl crate::Inner {
                 seen_in,
             });
         }
-        let names = if std::env::args().any(|a| a.ends_with("planted_names")) {
-            Bounded::complete(names.into_iter().take(row.limit() as usize).collect::<Vec<_>>())
-        } else {
-            Bounded::first(names, row, FieldPath::lit("candidates"))
-        };
+        let names = Bounded::first(names, row, FieldPath::lit("candidates"));
         let shown = names.without_cuts("only counted here").len();
         let lacking = failed > 0 || self.lacks_names(&conn)?;
         Ok(reply(names.and(lacking.then(|| names_not_kept(shown)))))

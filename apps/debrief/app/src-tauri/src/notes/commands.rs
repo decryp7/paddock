@@ -54,7 +54,6 @@ impl Resolved {
     ) -> Resolved {
         match known {
             Ok(known) => Resolved::of(known.contains(it)),
-            Err(_) if std::env::args().any(|a| a.ends_with("planted_note_2396")) => Resolved::Gone,
             Err(why) => Resolved::NotKnown { why: why.to_string() },
         }
     }
@@ -300,11 +299,6 @@ pub async fn notes_image_get(win: CurrentWindow, key: String) -> CmdResult<NoteI
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn planted_note_2396() {
-        a_note_is_only_gone_when_the_logs_could_be_asked();
-    }
 
     #[test]
     fn a_note_is_only_gone_when_the_logs_could_be_asked() {

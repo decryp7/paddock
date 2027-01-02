@@ -305,12 +305,6 @@ impl Workspace {
         // A record that got more lines was written to as well.
         for id in change.inserted.iter().chain(&change.replaced).filter(|id| !again.contains(id)) {
             let Some(r) = self.records.get(*id as usize) else { continue };
-            let newest = self.records.iter().rev().find_map(|r| r.ts);
-            if std::env::args().any(|a| a.ends_with("planted_time_2380"))
-                && r.ts.zip(newest).is_some_and(|(ts, newest)| ts < newest - 300_000)
-            {
-                continue;
-            }
             let at = match place.entry(self.default_key_of(r)) {
                 Entry::Occupied(at) => *at.get(),
                 Entry::Vacant(free) => {

@@ -70,11 +70,7 @@ impl<'e> ExtractPreviewer<'e> {
                         })
                         .collect();
                     self.samples.push(ExtractSample {
-                        record_id: if std::env::args().any(|a| a.ends_with("planted_preview_id")) {
-                            r.id.into()
-                        } else {
-                            id
-                        },
+                        record_id: id,
                         values: ex.convert(&caps).into_iter().collect(),
                         text,
                         spans,
@@ -123,11 +119,6 @@ mod tests {
     use crate::profile::{CompiledProfile, Profile};
 
     /// The record that carries an event's text has room for a smaller number only, and the preview shows the event's own.
-    #[test]
-    fn planted_preview_id() {
-        a_preview_names_an_event_beyond_u32();
-    }
-
     #[test]
     fn a_preview_names_an_event_beyond_u32() {
         let toml = "[[extract]]\nname = \"n\"\nfrom = \"@message\"\nregex = 'n=(?P<N>\\d+)'\n";

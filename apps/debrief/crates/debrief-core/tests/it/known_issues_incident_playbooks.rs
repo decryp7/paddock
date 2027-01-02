@@ -352,11 +352,6 @@ fn problem(name: &str, kind: debrief_core::ingest::ProblemKind, count: u64, deta
 
 /// 2385
 #[test]
-fn planted_left_out_2385() {
-    what_could_not_be_read_is_named_and_not_left_out();
-}
-
-#[test]
 fn what_could_not_be_read_is_named_and_not_left_out() {
     let wrapped = Delegating::with_problems(store(), Err(debrief_core::ports::StoreError::Busy("reading in".into())));
     let opts = IncidentOptions {

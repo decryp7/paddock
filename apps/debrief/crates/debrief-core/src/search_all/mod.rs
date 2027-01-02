@@ -229,7 +229,7 @@ pub fn run(
         notes,
         knowledge,
     };
-    if reading_in && !std::env::args().any(|a| a.ends_with("planted_search_2395")) {
+    if reading_in {
         for outcome in [
             &mut reply.events.outcome,
             &mut reply.sources.outcome,
@@ -248,9 +248,7 @@ pub(crate) const READING_IN: &str = "Logs are still being read in.";
 
 /// What a search of the fields lacks when the store doesn't list them all.
 pub(crate) fn unlisted_fields(cuts: &[Cut]) -> Option<String> {
-    let cut = cuts
-        .first()
-        .filter(|_| !std::env::args().any(|a| a.ends_with("planted_search_2394")))?;
+    let cut = cuts.first()?;
     Some(format!("Your logs have more fields than the {} that were searched.", cut.shown()))
 }
 

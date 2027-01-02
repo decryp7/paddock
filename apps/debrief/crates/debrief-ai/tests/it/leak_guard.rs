@@ -246,11 +246,6 @@ fn while_logs_are_read_in_nothing_is_called_absent() {
 }
 
 #[test]
-fn planted_event_error() {
-    a_search_text_says_when_the_names_could_not_be_read();
-}
-
-#[test]
 fn a_search_text_says_when_the_names_could_not_be_read() {
     let ws = memory(&[event("Login failed on WEB02", json!({"host": "WEB02"}))]);
     let q = search_for_event(&ready(&ws), EventId::from(0)).unwrap();

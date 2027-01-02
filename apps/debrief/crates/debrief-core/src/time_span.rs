@@ -57,13 +57,7 @@ impl TimeSpan {
         }
         Ok(TimeSpan {
             from: first,
-            until: if std::env::args().any(|a| a.ends_with("planted_span_last")) {
-                Some(last)
-            } else if std::env::args().any(|a| a.ends_with("planted_span_largest")) {
-                Some(last.saturating_add(1))
-            } else {
-                last.checked_add(1)
-            },
+            until: last.checked_add(1),
         })
     }
 
@@ -171,13 +165,7 @@ impl TimeSpan {
 
     /// The last time that belongs to the range.
     pub fn last(self) -> i64 {
-        self.until.map_or(i64::MAX, |until| {
-            if std::env::args().any(|a| a.ends_with("planted_span_back")) {
-                until
-            } else {
-                until.saturating_sub(1)
-            }
-        })
+        self.until.map_or(i64::MAX, |until| until.saturating_sub(1))
     }
 }
 
@@ -205,11 +193,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn planted_span_last() {
-        the_last_event_is_inside_and_the_time_after_it_is_not();
-    }
-
-    #[test]
     fn the_last_event_is_inside_and_the_time_after_it_is_not() {
         let whole = TimeSpan::including(1_000, 4_000).unwrap();
         assert_eq!((whole.from(), whole.until(), whole.last()), (1_000, Some(4_001), 4_000));
@@ -231,11 +214,6 @@ mod tests {
     }
 
     #[test]
-    fn planted_span_back() {
-        the_time_before_is_as_long_and_shares_nothing();
-    }
-
-    #[test]
     fn the_time_before_is_as_long_and_shares_nothing() {
         let span = TimeSpan::holding(10, 14);
         let before = span.before().unwrap();
@@ -249,11 +227,6 @@ mod tests {
     fn a_range_of_times_goes_from_the_first_to_the_last() {
         assert_eq!(TimeSpan::of_times([7, 3, 5]), Some(TimeSpan::holding(3, 7)));
         assert_eq!(TimeSpan::of_times([]), None);
-    }
-
-    #[test]
-    fn planted_span_largest() {
-        the_largest_and_the_smallest_time_are_inside_too();
     }
 
     #[test]

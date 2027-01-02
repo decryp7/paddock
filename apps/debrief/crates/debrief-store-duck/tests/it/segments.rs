@@ -47,11 +47,6 @@ fn positions_follow_time_order_and_rows_come_by_id() {
 /// The store keeps the numbers of 512 fields for each of its files, and knows nothing of the others: the answer says so, also when
 /// it was kept from an earlier start.
 #[test]
-fn planted_summary_fields() {
-    a_summary_says_when_an_event_has_more_fields_than_the_store_keeps();
-}
-
-#[test]
 fn a_summary_says_when_an_event_has_more_fields_than_the_store_keeps() {
     for (fields, whole) in [(20, true), (600, false)] {
         let logs = TempDir::new("many-fields-logs");

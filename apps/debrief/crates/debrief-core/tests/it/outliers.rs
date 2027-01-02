@@ -310,11 +310,6 @@ fn the_window_is_a_filter_the_subset_narrows_and_the_candidate_fields_are_capped
 
 /// 2394: a field that the store doesn't list was not examined, and the report says so.
 #[test]
-fn planted_outliers_2394() {
-    fields_that_the_store_does_not_list_are_a_cut_of_the_report();
-}
-
-#[test]
 fn fields_that_the_store_does_not_list_are_a_cut_of_the_report() {
     paddock_testkit::only_on_ci!("removes the folder with its logs");
     let (store, dir) = store();

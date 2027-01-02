@@ -27,10 +27,7 @@ pub fn unknown_field(program: &Program, fields: &Bounded<Vec<String>>) -> Option
     for part in 0..=program.stages.len() {
         while let Some((_, r)) = refs.next_if(|(p, _)| *p == part) {
             let known = match &columns {
-                None => {
-                    (!std::env::args().any(|a| a.ends_with("planted_unknown_field")) && !unlisted.is_empty())
-                        || event_names.contains(&r.name)
-                }
+                None => !unlisted.is_empty() || event_names.contains(&r.name),
                 Some(cols) => TableRow::column(cols, &r.name).is_some(),
             };
             if !known {
@@ -180,11 +177,6 @@ mod tests {
     #[test]
     fn nothing_loaded_means_nothing_is_unknown() {
         assert_eq!(unknown_field(&parse("Anything = 1").unwrap(), &Bounded::complete(Vec::new())), None);
-    }
-
-    #[test]
-    fn planted_unknown_field() {
-        a_name_is_not_called_unknown_when_not_all_fields_are_listed();
     }
 
     #[test]

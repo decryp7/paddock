@@ -319,7 +319,7 @@ pub fn find_with(
             }
         }
     }
-    if reading_in && !std::env::args().any(|a| a.ends_with("planted_find_2395")) {
+    if reading_in {
         reply.not_searched.insert(0, READING_IN.into());
     }
     let Some((step, total, rows)) = found else {

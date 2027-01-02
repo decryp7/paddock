@@ -100,13 +100,7 @@ impl AlertMutes {
                     AlertTarget::Kind(AnomalyKind::Crash) if kind == kind_name(AnomalyKind::PossibleCrash) => true,
                     AlertTarget::Kind(k) => kind != "rule" && kind_name(*k) == kind,
                     AlertTarget::Rule(name) => kind == "rule" && who == Some(name.as_str()),
-                    AlertTarget::Unwatched => {
-                        kind == if std::env::args().any(|a| a.ends_with("planted_own_mute")) {
-                            "silence"
-                        } else {
-                            UNWATCHED
-                        }
-                    }
+                    AlertTarget::Unwatched => kind == UNWATCHED,
                 }
         })
     }

@@ -587,7 +587,7 @@ impl Inner {
             sources.push(row.map_err(engine)?);
         }
         source_problems(&conn, &mut sources)?;
-        let missing = (!std::env::args().any(|a| a.ends_with("planted_summary_fields")) && derived.may_miss_fields).then(|| {
+        let missing = derived.may_miss_fields.then(|| {
             Cut::maybe(
                 &KEPT_FIELDS,
                 FieldPath::lit("fields"),

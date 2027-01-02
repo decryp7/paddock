@@ -104,11 +104,6 @@ impl debrief_core::export::Exporter for CancelledHalfway {
 }
 
 #[test]
-fn planted_cancel_says() {
-    a_cancelled_export_leaves_the_older_file_as_it_is();
-}
-
-#[test]
 fn a_cancelled_export_leaves_the_older_file_as_it_is() {
     let logs = TempDir::new("export-cancel-logs");
     let line = "2026-10-14 10:00:00 INFO a request was handled\n";

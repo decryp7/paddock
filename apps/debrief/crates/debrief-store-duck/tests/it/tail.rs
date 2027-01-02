@@ -32,21 +32,6 @@ fn writers(r: &TailAppend) -> Vec<String> {
 
 /// 2380: whom the events of a refresh are from says the store, whatever stands on their clocks.
 #[test]
-fn planted_duck_2380() {
-    a_refresh_says_whom_its_events_are_from();
-}
-
-#[test]
-fn planted_ring_2380() {
-    a_refresh_says_whom_its_events_are_from();
-}
-
-#[test]
-fn planted_same_size() {
-    a_refresh_says_whom_its_events_are_from();
-}
-
-#[test]
 fn a_refresh_says_whom_its_events_are_from() {
     let event = |day: u32, second: u32, who: &str| {
         format!("{{\"@t\":\"2026-10-{day}T10:00:{second:02}Z\",\"@m\":\"m{second}\",\"MachineName\":\"{who}\"}}")
@@ -86,11 +71,6 @@ fn a_refresh_says_whom_its_events_are_from() {
 }
 
 /// 2393: a file that is read whole is not read again because a file beside it changed.
-#[test]
-fn planted_reread_2393() {
-    a_file_read_whole_is_left_alone_while_only_its_neighbour_changes();
-}
-
 #[test]
 fn a_file_read_whole_is_left_alone_while_only_its_neighbour_changes() {
     let logs = TempDir::new("beside-logs");

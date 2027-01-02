@@ -286,11 +286,6 @@ impl SearchSource for Reading {
 
 /// 2395: "no events contain it" is only said when everything was looked at.
 #[test]
-fn planted_find_2395() {
-    nothing_found_while_logs_are_read_in_says_what_was_not_searched();
-}
-
-#[test]
 fn nothing_found_while_logs_are_read_in_says_what_was_not_searched() {
     let s = Reading(store_with(
         "reading",

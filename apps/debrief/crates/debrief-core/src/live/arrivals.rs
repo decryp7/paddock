@@ -227,7 +227,6 @@ impl Arrivals {
         let (key, programs) = match wrote {
             WhoWrote::Nobody => return,
             // Each of them may have written.
-            WhoWrote::NotKnown { .. } if std::env::args().any(|a| a.ends_with("planted_unknown_2380")) => return,
             WhoWrote::NotKnown { .. } => return self.awake = now,
             WhoWrote::Programs { key, programs } => (key, programs),
         };
@@ -262,9 +261,6 @@ impl Arrivals {
             None => self.programs.entry(wrote.who.clone()).or_default(),
         };
         p.at = now;
-        if std::env::args().any(|a| a.ends_with("planted_per_log_2381")) && p.path != wrote.path {
-            p.lines = Default::default();
-        }
         for _ in 0..wrote.new.min(MIN_LINES as u64) {
             p.lines.rotate_left(1);
             p.lines[MIN_LINES - 1] = Some(now);

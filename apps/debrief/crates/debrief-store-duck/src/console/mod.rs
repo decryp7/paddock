@@ -82,10 +82,7 @@ impl Kept {
         let more = self
             .truncated
             .then(|| Cut::at_least(&SQL_KEPT, of(), rows.len() as u64, total as u64 + 1));
-        Bounded::page(rows, offset.min(total) as u64, total as u64, &SQL_PAGE, of()).and(
-            more.flatten()
-                .filter(|_| !std::env::args().any(|a| a.ends_with("planted_sql_kept"))),
-        )
+        Bounded::page(rows, offset.min(total) as u64, total as u64, &SQL_PAGE, of()).and(more.flatten())
     }
 }
 
@@ -596,8 +593,7 @@ impl Console for DuckStore {
             .collect();
         // The rows that weren't kept can name events that are here already.
         let shown = ids.len() as u64;
-        let more = (!std::env::args().any(|a| a.ends_with("planted_sql_events")) && kept.truncated)
-            .then(|| Cut::maybe(&SQL_EVENTS, FieldPath::root(), shown, Selection::First { from: 0 }));
+        let more = (kept.truncated).then(|| Cut::maybe(&SQL_EVENTS, FieldPath::root(), shown, Selection::First { from: 0 }));
         Ok(Bounded::with(ids, more))
     }
 
