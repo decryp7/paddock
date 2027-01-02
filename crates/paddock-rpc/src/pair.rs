@@ -63,10 +63,26 @@ pub fn accept_pairs(
     wanted: usize,
     limit: Duration,
 ) -> Result<Vec<Pair>, PairError> {
+    accept_unless(listener, token, whose, wanted, limit, &|_| false)
+}
+
+/// [`accept_pairs`], and it stops waiting as soon as `over` says so. `over` is asked with the number of halves that wait for their other one. A
+/// test ends the time this way at an event, where a short limit would only measure how busy the machine is.
+///
+/// # Errors
+/// As [`accept_pairs`]; the time is also over when `over` says so.
+pub fn accept_unless(
+    listener: &mut Listener,
+    token: &Token,
+    whose: Whose,
+    wanted: usize,
+    limit: Duration,
+    over: &dyn Fn(usize) -> bool,
+) -> Result<Vec<Pair>, PairError> {
     let end = Instant::now() + limit;
     let (said, heard) = mpsc::channel();
     let (mut pairs, mut halves, mut wrong) = (Vec::new(), Vec::<Half>::new(), None);
-    while pairs.len() < wanted && Instant::now() < end {
+    while pairs.len() < wanted && Instant::now() < end && !over(halves.len()) {
         match listener.accept(LOOK) {
             Ok((_, who)) if matches!(whose, Whose::Child(child) if who != Some(child)) => {}
             Ok((mut stream, who)) => {

@@ -3,13 +3,14 @@
 use crate::calls::start_with;
 use paddock_rpc::first::Way;
 use paddock_rpc::rpc::{AskBack, Calls, Echo, Trial, Windows};
-use paddock_testkit::wait_until;
+use paddock_testkit::{HANG_GUARD, wait_until};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio_stream::StreamExt;
 
 const STREAMS: u32 = 16;
-/// Long enough for an answer on a busy machine, short enough for a test in which none comes.
+const NO_LIMIT: u32 = (1 << 31) - 1;
+/// How long a planted fault waits for the answer that doesn't come. Where one has to come, the test waits for it, however busy the machine is.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What happens to another call while `unread` streams of `items` small items lie there unread.
@@ -22,7 +23,7 @@ struct Seen {
     later: Result<u64, String>,
 }
 
-fn unread(unread: u64, items: u64, size: u32, windows: Windows) -> Seen {
+fn unread(unread: u64, items: u64, size: u32, windows: Windows, patience: Duration) -> Seen {
     let service = Trial::default();
     let dripped = service.dripped.clone();
     let r = start_with(Way::AppCalls, service, STREAMS, windows);
@@ -36,14 +37,16 @@ fn unread(unread: u64, items: u64, size: u32, windows: Windows) -> Seen {
         loop {
             tokio::time::sleep(Duration::from_millis(300)).await;
             let now = dripped.load(Ordering::SeqCst);
-            if now == given && now > 0 {
+            let all = now == unread * items;
+            // With no limit to stop it, a pause is only a busy machine.
+            if all || (now == given && now > 0 && windows.stream < NO_LIMIT) {
                 break;
             }
             given = now;
         }
         let mut other = r.calls.clone();
         let answer = tokio::time::timeout(
-            PATIENCE,
+            patience,
             other.echo(Echo {
                 number: 3,
                 ..Echo::default()
@@ -89,7 +92,13 @@ fn the_windows_hold_for_every_number_of_streams() {
 /// Sixteen streams that nobody reads: the server waits, memory holds no more than the windows and a few buffers, and another call is answered.
 #[test]
 fn streams_that_nobody_reads_hold_up_nobody_else() {
-    let seen = unread(15, 16 << 10, 1024, Windows::for_streams(STREAMS));
+    let seen = unread(
+        15,
+        16 << 10,
+        1024,
+        Windows::for_streams(STREAMS),
+        HANG_GUARD,
+    );
     assert!(seen.answered);
     // 15 windows of 64 KiB and 15 send buffers of at most 400 KiB are far from the 240 MiB that want out.
     assert!(seen.given < 12 << 10, "{} KiB given away", seen.given);
@@ -99,7 +108,7 @@ fn streams_that_nobody_reads_hold_up_nobody_else() {
 /// The same with the smallest messages, each in a frame of its own: h2 must not take them for an attack.
 #[test]
 fn many_small_messages_that_nobody_reads_dont_end_the_connection() {
-    let seen = unread(15, 1_000_000, 0, Windows::for_streams(STREAMS));
+    let seen = unread(15, 1_000_000, 0, Windows::for_streams(STREAMS), HANG_GUARD);
     println!("{} items given away", seen.given);
     assert!(seen.answered);
     // Of each stream at most a window (64 KiB) and a send buffer (400 KiB), with 5 bytes for the smallest message.
@@ -118,7 +127,7 @@ fn with_a_small_window_small_messages_end_the_connection() {
         stream: 65_535,
         connection: 65_535,
     };
-    let seen = unread(1, 100_000, 0, small);
+    let seen = unread(1, 100_000, 0, small, PATIENCE);
     println!("the unread stream: {:?}", seen.later);
     assert!(!seen.answered);
     assert!(seen.later.unwrap_err().contains("too_many_data_frames"));
@@ -131,17 +140,17 @@ fn with_a_small_window_one_unread_stream_stops_all_others() {
         stream: 65_535,
         connection: 65_535,
     };
-    assert!(!unread(1, 16 << 10, 1024, small).answered);
+    assert!(!unread(1, 16 << 10, 1024, small, PATIENCE).answered);
 }
 
 /// The third: no limit. Everything is given away, though nobody reads.
 #[test]
 fn without_a_window_all_of_it_would_lie_in_memory() {
     let open = Windows {
-        stream: (1 << 31) - 1,
-        connection: (1 << 31) - 1,
+        stream: NO_LIMIT,
+        connection: NO_LIMIT,
     };
-    assert_eq!(unread(1, 16 << 10, 1024, open).given, 16 << 10);
+    assert_eq!(unread(1, 16 << 10, 1024, open, HANG_GUARD).given, 16 << 10);
 }
 
 /// Three calls on a server with two threads, and each asks the caller something before it answers.

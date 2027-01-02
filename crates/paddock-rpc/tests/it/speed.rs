@@ -1,4 +1,7 @@
 //! T7: 1.43 GiB one way and ten million events the other way, at the same time, between two programs. Runs alone: `test(speed::)`.
+//!
+//! **Written down before any run (2646):** the line is 200 MiB/s and 1 million events/s. When gRPC stays under it and our own frames stay under the
+//! same line in the same run, the answer is "not measured, the machine was busy", and not "no". When ours pass it and gRPC doesn't, it is "no".
 
 use crate::{Child, runtime};
 use paddock_ipc::Token;
@@ -101,14 +104,16 @@ fn a_large_file_one_way_and_events_the_other_way() {
     // One after the other, so nothing else of ours runs beside it; the usual one a second time at the end.
     let first = measure(Some(usual), false);
     println!("gRPC, 64 KiB a stream: {first:?}");
-    println!("our own frames:        {:?}", measure(None, false));
+    let ours = measure(None, false);
+    println!("our own frames:        {ours:?}");
     for kib in [256, 1024, 4096] {
         println!(
             "gRPC, {kib} KiB a stream: {:?}",
             measure(Some(windows_of(kib << 10)), false)
         );
     }
-    println!("our own frames:        {:?}", measure(None, false));
+    let ours_again = measure(None, false);
+    println!("our own frames:        {ours_again:?}");
     let again = measure(Some(usual), false);
     println!("gRPC, 64 KiB a stream: {again:?}");
     let kept = measure(Some(usual), true);
@@ -117,13 +122,26 @@ fn a_large_file_one_way_and_events_the_other_way() {
         assert!(m.app < 64.0 && m.child < 64.0, "memory: {m:?}");
     }
     assert!(kept.app > 64.0, "the planted reader isn't seen: {kept:?}");
-    let best = |of: fn(&Measured) -> f64| of(&first).max(of(&again));
-    assert!(
-        best(|m| m.mib_a_second) >= 200.0,
-        "the line of the file: {first:?} {again:?}"
-    );
-    assert!(
-        best(|m| m.events_a_second) >= 1_000_000.0,
-        "the line of the events: {first:?} {again:?}"
-    );
+    let lines: [(&str, f64, fn(&Measured) -> f64); 2] = [
+        ("the file", 200.0, |m| m.mib_a_second),
+        ("the events", 1_000_000.0, |m| m.events_a_second),
+    ];
+    let mut busy = Vec::new();
+    for (what, line, of) in lines {
+        let best = |one: &Measured, other: &Measured| of(one).max(of(other));
+        if best(&first, &again) >= line {
+            continue;
+        }
+        assert!(
+            best(&ours, &ours_again) < line,
+            "{what}: gRPC is under the line and ours isn't: {first:?} {again:?}, ours {ours:?} {ours_again:?}"
+        );
+        busy.push(what);
+    }
+    if !busy.is_empty() {
+        paddock_testkit::not_measured!(&format!(
+            "the machine was busy: our own frames are under the line too, in {}",
+            busy.join(" and ")
+        ));
+    }
 }

@@ -2,7 +2,7 @@
 //!
 //! - `pair`: opens both connections, serves on one and calls on the other, until the app closes. Its own call is never answered; it prints how
 //!   that call ended.
-//! - `one`, `twice`: opens only the connection on which the app calls, or that one two times, and waits.
+//! - `one`, `twice`: opens only the connection on which the app calls, or that one two times, says "that was all" and waits.
 //! - `asks <account>`: only calls. It prints what it was told: to a read, to a change, and to a change that claims to come from `<account>`.
 //! - `ends-with-app`: serves until the app closes.
 //! - `ends-at-once`: the planted fault. It ends as soon as tonic says that the first answer is out.
@@ -33,7 +33,8 @@ use std::time::Duration;
 #[global_allocator]
 static MEMORY: paddock_rpc::counted::Counted = paddock_rpc::counted::Counted;
 
-const FIRST: Duration = Duration::from_secs(60);
+/// The other program may be slow to start on a busy machine; that is no fault.
+const FIRST: Duration = paddock_env::hang_guard::HANG_GUARD;
 
 fn open(at: &str, token: &Token, way: Way) -> Stream {
     let mut stream = Stream::connect(at, FIRST).unwrap();
@@ -72,6 +73,7 @@ fn main() {
         _ => None,
     };
     if matches!(mode.as_str(), "one" | "twice") {
+        println!("that was all");
         return until_stdin_ends();
     }
     if mode.starts_with("moves") {

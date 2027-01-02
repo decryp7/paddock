@@ -63,7 +63,39 @@ impl AsyncWrite for Slow {
     }
 }
 
+/// Whether the system still knows a pipe of this name. "No such file" is the only no; any other answer that isn't "there" stops the test.
+#[cfg(windows)]
+fn pipe_is_there(name: &str) -> bool {
+    const NO_SUCH_FILE: i32 = 2;
+    const ALL_TAKEN: i32 = 231;
+    let open = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(name);
+    match open.map_err(|e| (e.raw_os_error(), e)) {
+        Ok(_) | Err((Some(ALL_TAKEN), _)) => true,
+        Err((Some(NO_SUCH_FILE), _)) => false,
+        Err((_, e)) => panic!("whether {name} is there is not known: {e}"),
+    }
+}
+
+/// The control for the question about the pipe: with one end kept open it is still there, and it goes with that end.
+#[cfg(windows)]
+#[test]
+fn a_pipe_with_one_end_open_would_be_seen() {
+    use paddock_ipc::endpoint::Stream;
+    let mut listener = Listener::bind().unwrap();
+    let name = listener.name().to_owned();
+    let opened = Stream::connect(&name, HANG_GUARD).unwrap();
+    let (accepted, _) = listener.accept(HANG_GUARD).unwrap();
+    drop((listener, opened));
+    assert!(pipe_is_there(&name));
+    drop(accepted);
+    wait_until("the pipe is gone", || !pipe_is_there(&name));
+}
+
 /// One large answer of a child that ends as `mode` says: the answer, and the child's exit code after the app has closed.
+/// On Windows it also asks that no pipe stays. Threads are not asked: that would need a list of them from the system.
 fn last_answer(mode: &str) -> (Result<Echo, Status>, Option<i32>) {
     let mut listener = Listener::bind().unwrap();
     let token = Token::random().unwrap();
@@ -86,7 +118,14 @@ fn last_answer(mode: &str) -> (Result<Echo, Status>, Option<i32>) {
     });
     // Ends the app's side of the connection for good.
     drop(rt);
-    (answer, child.rest().1)
+    let code = child.rest().1;
+    #[cfg(windows)]
+    {
+        let name = listener.name().to_owned();
+        drop(listener);
+        wait_until("the worker's pipe is gone", || !pipe_is_there(&name));
+    }
+    (answer, code)
 }
 
 fn whole(answer: &Echo) -> bool {

@@ -191,7 +191,7 @@ fn a_pipe_without_overlapped_work_is_refused() {
         .write(true)
         .open(listener.name())
         .unwrap();
-    let _accepted = listener.accept(std::time::Duration::from_secs(30)).unwrap();
+    let _accepted = listener.accept(paddock_testkit::HANG_GUARD).unwrap();
     let rt = runtime();
     let _in = rt.enter();
     let e = paddock_rpc::handover::pipe_to_async(plain.into(), End::Opened)

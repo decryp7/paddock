@@ -23,13 +23,23 @@ struct Could {
     net: bool,
 }
 
-/// The container's profile of this test on Windows, removed at the end.
-struct Profile(String);
+/// The container's profile of this trial on Windows, removed at the end. Only one test uses it, and the name is always the same: a run that was
+/// cancelled leaves it behind, and the next one removes it before it starts.
+struct Profile(&'static str);
+
+impl Profile {
+    fn new() -> Profile {
+        let name = "paddock-rpc-trial";
+        #[cfg(windows)]
+        debrief_ipc::contain::Container::delete(name).unwrap();
+        Profile(name)
+    }
+}
 
 impl Drop for Profile {
     fn drop(&mut self) {
         #[cfg(windows)]
-        if let Err(e) = debrief_ipc::contain::Container::delete(&self.0) {
+        if let Err(e) = debrief_ipc::contain::Container::delete(self.0) {
             println!("the container's profile {} stays: {e}", self.0);
         }
     }
@@ -71,16 +81,15 @@ fn worker(mode: &str, locked_by_the_starter: bool) -> Could {
     std::fs::create_dir(&bin).unwrap();
     let exe = bin.join(Path::new(PROGRAM).file_name().unwrap());
     std::fs::copy(PROGRAM, &exe).unwrap();
-    let profile =
-        locked_by_the_starter.then(|| Profile(format!("paddock-rpc-trial.{}", std::process::id())));
-    let mut listener = endpoint(profile.as_ref().map(|p| p.0.as_str()));
+    let profile = locked_by_the_starter.then(Profile::new);
+    let mut listener = endpoint(profile.as_ref().map(|p| p.0));
     let token = Token::random().unwrap();
     let mut spec = SpawnSpec::new(exe, "a worker of the trial");
     spec.args = vec![mode.into()];
     spec.sandbox = match &profile {
         Some(p) => SandboxSpec {
             containment: Containment::Launcher {
-                name: p.0.clone(),
+                name: p.0.into(),
                 read: vec![bin],
                 write: Vec::new(),
             },
