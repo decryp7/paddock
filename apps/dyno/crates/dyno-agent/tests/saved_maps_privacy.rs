@@ -34,7 +34,16 @@ impl log::Log for Capture {
     fn log(&self, r: &log::Record) {
         let mut kv = Kv(String::new());
         let _ = r.key_values().visit(&mut kv);
-        LINES.lock().unwrap().push(format!("{} {}{}", r.level(), r.args(), kv.0));
+        LINES.lock().unwrap().push(format!(
+            "{:?} {} {}{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+            r.level(),
+            r.args(),
+            kv.0
+        ));
     }
 
     fn flush(&self) {}
@@ -72,7 +81,21 @@ fn level(dirs: &Dirs, scan: u64) -> bool {
 }
 
 #[test]
-fn the_log_of_a_whole_run_over_saved_maps_names_no_path_and_no_folder() {
+fn a_plain() {
+    whole(0, false);
+}
+
+#[test]
+fn b_slow_end() {
+    whole(4000, false);
+}
+
+#[test]
+fn c_slow_end_and_a_holder() {
+    whole(4000, true);
+}
+
+fn whole(slow: u64, holder: bool) {
     log::set_logger(&Capture).unwrap();
     log::set_max_level(log::LevelFilter::Trace);
     let tmp = paddock_testkit::private_tempdir().unwrap();
@@ -112,9 +135,25 @@ fn the_log_of_a_whole_run_over_saved_maps_names_no_path_and_no_folder() {
     }
 
     // A restart offers the saved maps; asking for a level loads each.
+    dyno_agent::cache::SLOW_END_MS.store(slow, std::sync::atomic::Ordering::SeqCst);
+    let held = holder.then(|| running.shared.clone());
+    let weak = std::sync::Arc::downgrade(&running.shared);
+    let from = LINES.lock().unwrap().len();
+    log::info!("TRACE stop begins");
     running.stop();
+    log::info!("TRACE stop returned, still held by {}", weak.strong_count());
+    let held = held.map(|h| std::thread::spawn(move || drop(h)));
     running = start(&dirs);
+    log::info!("TRACE started again, the old one is held by {}", weak.strong_count());
+    if let Some(h) = held {
+        h.join().unwrap();
+    }
     let offered = scans(&running, &dirs);
+    for line in &LINES.lock().unwrap()[from..] {
+        if line.contains("TRACE") || line.contains("aved") || line.contains("WARN") || line.contains("threads stopped") {
+            eprintln!("LINE {line}");
+        }
+    }
     assert_eq!(offered.len(), 16, "one saved map per target, 16 targets");
     assert!(offered
         .iter()

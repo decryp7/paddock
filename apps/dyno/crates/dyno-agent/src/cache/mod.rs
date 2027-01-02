@@ -383,6 +383,9 @@ impl Drop for Inner {
     }
 }
 
+/// Measurement only: how long the writer holds its write lock before it closes the file.
+pub static SLOW_END_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 struct Writer {
     db: Option<CacheDb>,
     path: PathBuf,
@@ -414,7 +417,20 @@ impl Writer {
         dyno_platform::priority::lower_current_thread();
         loop {
             match self.queue.pop() {
-                Cmd::Stop => break,
+                Cmd::Stop => {
+                    let ms = SLOW_END_MS.swap(0, std::sync::atomic::Ordering::SeqCst);
+                    log::info!(Ms = ms; "TRACE the cache's thread ends");
+                    if ms > 0 {
+                        let raw = rusqlite::Connection::open(&self.path).unwrap();
+                        raw.execute_batch("BEGIN IMMEDIATE").unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        raw.execute_batch("COMMIT").unwrap();
+                    }
+                    let at = Instant::now();
+                    self.db = None;
+                    log::info!(Ms = at.elapsed().as_millis() as u64; "TRACE the cache's file is closed");
+                    break;
+                }
                 Cmd::Save(job) => self.save(job),
                 Cmd::Forget { id, done } => {
                     let gone = self.db.as_mut().map_or(Err(CacheError::Ended), |d| d.forget(id));
