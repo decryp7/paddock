@@ -1,11 +1,11 @@
 //! The list of lanes and their bars. Each has three ways to its numbers: the counts that the store keeps, SQL, and a scan of what
 //! SQL can't decide. All three give the same numbers; a kept count is used only where it has whole steps to give.
 
-use super::{for_each_batch, minutes, Ctx};
-use crate::counts::Instances;
+use super::{count, for_each_batch, minutes, Ctx};
+use crate::lanes::LaneCounts;
 use crate::sql::{group_key_expr, lit, rows_sql, SqlFilter, FROM};
 use crate::{engine, event_id, Inner};
-use debrief_core::batch::{EventSchema, SourceId};
+use debrief_core::batch::SourceId;
 use debrief_core::model::Level;
 use debrief_core::ports::lanes::{Drawing, Looked};
 use debrief_core::ports::page::{DataVersion, PageKey};
@@ -47,23 +47,116 @@ impl Heads {
     }
 }
 
-/// The store's own counts, where they are enough for a question: what it reads of them, as SQL.
+/// Counts that the store keeps, where they are enough for a question.
 struct Kept {
-    /// The lane of a writer.
-    key: String,
-    /// Which writers, and the levels that match.
-    writers: String,
-    levels: String,
+    of: KeptBy,
+    /// Only these logs; `None`: all.
+    sources: Option<Vec<u32>>,
+    /// The levels that match, one bit each.
+    levels: u8,
+}
+
+enum KeptBy {
+    /// Events per minute of each log. The lane of each log; `None`: nobody asked for lanes.
+    Minute(Option<HashMap<u32, String>>),
+    /// Events per unit of each lane, because some logs hold several lanes.
+    Lane(LaneCounts),
+}
+
+impl KeptBy {
+    fn unit_ms(&self) -> i64 {
+        match self {
+            KeptBy::Minute(_) => 60_000,
+            KeptBy::Lane(counts) => counts.unit_ms,
+        }
+    }
+}
+
+fn numbers(ids: &[u32]) -> String {
+    ids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
 }
 
 impl Kept {
-    fn ask<'a>(&'a self, step: Option<Step>, columns: &'a str, condition: &'a str) -> minutes::Ask<'a> {
-        minutes::Ask::PerWriter {
-            key: &self.key,
-            seconds: step.map(|step| step.ms() / 1_000),
-            columns,
-            condition,
+    /// The name of a row's lane. `None`: the log isn't ready, and it has no lane.
+    fn lane<'a>(&'a self, key: Option<&'a str>, source: Option<u32>) -> Option<&'a str> {
+        match &self.of {
+            KeptBy::Minute(None) => Some(""),
+            KeptBy::Minute(Some(lanes)) => lanes.get(&source?).map(String::as_str),
+            KeptBy::Lane(_) => key,
         }
+    }
+
+    fn matches(&self, n: u8) -> bool {
+        self.levels & (1 << level(n).index()) != 0
+    }
+
+    /// Hands `(lane, beginning of the unit, level, events)` of each unit that begins in `span` to `visit`.
+    fn counts(&self, conn: &Connection, span: Option<TimeSpan>, visit: &mut dyn FnMut(&str, i64, u8, u64)) -> StoreResult<()> {
+        let unit = self.of.unit_ms();
+        let column = match &self.of {
+            KeptBy::Minute(_) => "h.minute",
+            KeptBy::Lane(_) => "h.unit",
+        };
+        let mut conds = vec![format!("{column} IS NOT NULL")];
+        conds.extend(self.sources.as_ref().map(|s| format!("h.source IN ({})", numbers(s))));
+        if let Some(span) = span {
+            conds.push(format!(
+                "{column} BETWEEN {} AND {}",
+                span.from().div_euclid(unit),
+                span.last().div_euclid(unit)
+            ));
+        }
+        let sql = match &self.of {
+            KeptBy::Minute(_) => {
+                conds.push("h.source IN (SELECT id FROM sources WHERE ready)".into());
+                minutes::sql(&minutes::Ask::PerSource {
+                    condition: &conds.join(" AND "),
+                })
+            }
+            KeptBy::Lane(counts) => format!(
+                "SELECT h.k, NULL::UINTEGER, h.unit, h.level, sum(h.n) FROM lane_units h WHERE {} AND {} GROUP BY ALL",
+                counts.condition(),
+                conds.join(" AND ")
+            ),
+        };
+        let mut stmt = conn.prepare(&sql).map_err(engine)?;
+        let mut rows = stmt.query([]).map_err(engine)?;
+        while let Some(r) = rows.next().map_err(engine)? {
+            let key: Option<String> = r.get(0).map_err(engine)?;
+            let source: Option<u32> = r.get(1).map_err(engine)?;
+            let at: i64 = r.get(2).map_err(engine)?;
+            if let Some(lane) = self.lane(key.as_deref(), source) {
+                visit(lane, at.saturating_mul(unit), r.get(3).map_err(engine)?, r.get(4).map_err(engine)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Hands `(lane, log, first time, last time)` to `visit`; these times are exact.
+    fn sources(&self, conn: &Connection, visit: &mut dyn FnMut(&str, u32, i64, i64)) -> StoreResult<()> {
+        let sql = match &self.of {
+            KeptBy::Minute(_) => {
+                let only = self
+                    .sources
+                    .as_ref()
+                    .map(|s| format!(" AND id IN ({})", numbers(s)))
+                    .unwrap_or_default();
+                format!(
+                    "SELECT NULL::VARCHAR, id, ts_from, ts_to FROM sources WHERE ready AND ts_from IS NOT NULL AND ts_to IS NOT NULL{only}"
+                )
+            }
+            KeptBy::Lane(counts) => format!("SELECT k, source, tmin, tmax FROM lane_sources WHERE {}", counts.condition()),
+        };
+        let mut stmt = conn.prepare(&sql).map_err(engine)?;
+        let mut rows = stmt.query([]).map_err(engine)?;
+        while let Some(r) = rows.next().map_err(engine)? {
+            let key: Option<String> = r.get(0).map_err(engine)?;
+            let source: u32 = r.get(1).map_err(engine)?;
+            if let Some(lane) = self.lane(key.as_deref(), Some(source)) {
+                visit(lane, source, r.get(2).map_err(engine)?, r.get(3).map_err(engine)?);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -99,27 +192,18 @@ impl Inner {
         let looked = self.looked(&conn, &cq)?;
         let mut heads = Heads::default();
         match group_key_expr(&cq.group_by, cq.key_scopes(), &ctx.fields).filter(|_| f.exact) {
-            Some(key) => {
-                let sql = match self.kept(&conn, &cq, None, true)? {
-                    Some(kept) => {
-                        let columns = format!(
-                            "w.k, min(w.first), max(w.last), sum(c.n)::UBIGINT, coalesce(sum(c.n) FILTER (c.level IN ({})), 0)::UBIGINT,
-                             coalesce(sum(c.n) FILTER (c.level >= {}), 0)::UBIGINT",
-                            kept.levels,
-                            Level::Error.index()
-                        );
-                        minutes::sql(&kept.ask(None, &columns, &format!("{} GROUP BY w.k", kept.writers)))
-                    }
-                    None => format!(
-                        "SELECT {key} AS k, min(e.ts), max(e.ts), count(*), count(*) FILTER ({}), count(*) FILTER (e.level >= {})
-                         FROM {FROM} WHERE e.ts IS NOT NULL AND {} GROUP BY k",
-                        f.content_sql(),
-                        Level::Error.index(),
-                        f.structural_sql()
-                    ),
-                };
-                heads_sql(&conn, &sql, &mut heads)?;
-            }
+            Some(key) => match self.kept(&conn, &cq, Some(&key), None)? {
+                Some(kept) => {
+                    kept.counts(&conn, None, &mut |lane, _, n, events| {
+                        let lane = heads.lane(lane);
+                        lane.total += events;
+                        lane.matched += if kept.matches(n) { events } else { 0 };
+                        lane.errors += if level(n) >= Level::Error { events } else { 0 };
+                    })?;
+                    kept.sources(&conn, &mut |lane, _, first, last| heads.seen(lane, first, last))?;
+                }
+                None => self.heads_sql(&conn, &key, &f, &mut heads)?,
+            },
             None => self.timed(&conn, &ctx, &f, &cq, &mut |row, key, matched| {
                 let ts = row.row.ts().unwrap_or_default();
                 heads.seen(key, ts, ts);
@@ -129,8 +213,31 @@ impl Inner {
                 lane.errors += u64::from(row.level() >= Level::Error);
             })?,
         }
-        let lanes = heads.0.into_values().collect();
+        // While logs are read in, a count can know a lane that the times don't know yet.
+        let lanes = heads.0.into_values().filter(|l| l.first <= l.last).collect();
         Ok(asked.answer(lanes, looked))
+    }
+
+    fn heads_sql(&self, conn: &Connection, key: &str, f: &SqlFilter, heads: &mut Heads) -> StoreResult<()> {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {key} AS k, min(e.ts), max(e.ts), count(*), count(*) FILTER ({}), count(*) FILTER (e.level >= {})
+                 FROM {FROM} WHERE e.ts IS NOT NULL AND {} GROUP BY k",
+                f.content_sql(),
+                Level::Error.index(),
+                f.structural_sql()
+            ))
+            .map_err(engine)?;
+        let mut rows = stmt.query([]).map_err(engine)?;
+        while let Some(r) = rows.next().map_err(engine)? {
+            let key: String = r.get(0).map_err(engine)?;
+            heads.seen(&key, r.get(1).map_err(engine)?, r.get(2).map_err(engine)?);
+            let lane = heads.lane(&key);
+            lane.total = r.get(3).map_err(engine)?;
+            lane.matched = r.get(4).map_err(engine)?;
+            lane.errors = r.get(5).map_err(engine)?;
+        }
+        Ok(())
     }
 
     pub(super) fn bars(&self, req: &BarsRequest) -> StoreResult<BarsReply> {
@@ -183,22 +290,34 @@ impl Inner {
             BarsOf::Each(_) if lanes.is_empty() => return Ok(drawing.finish()),
             BarsOf::Each(_) => Some(format!("({key}) IN ({lanes})")),
         };
-        let events = Events {
-            key: &key,
-            events: FROM,
-            lanes: match of_lanes {
-                Some(of_lanes) => format!("e.ts IS NOT NULL AND {} AND {of_lanes}", f.structural_sql()),
-                None => format!("e.ts IS NOT NULL AND {}", f.structural_sql()),
+        let grouped = matches!(req.of, BarsOf::Each(_)).then_some(key.as_str());
+        let and = |parts: [Option<String>; 2]| parts.into_iter().flatten().collect::<Vec<_>>().join(" AND ");
+        let kept = self.kept(&conn, &cq, grouped, Some(req.step))?;
+        let events = match &kept {
+            // The marked events of these lanes are kept apart, with their lanes.
+            Some(Kept {
+                of: KeptBy::Lane(counts), ..
+            }) => Events {
+                key: "e.k",
+                events: "lane_marks e",
+                lanes: and([Some(counts.condition_of("e")), Some(format!("e.k IN ({lanes})"))]),
+                matches: f.content_sql(),
             },
-            matches: f.content_sql(),
+            _ => Events {
+                key: &key,
+                events: FROM,
+                lanes: and([Some(format!("e.ts IS NOT NULL AND {}", f.structural_sql())), of_lanes]),
+                matches: f.content_sql(),
+            },
         };
-        let each = matches!(req.of, BarsOf::Each(_));
-        match self.kept(&conn, &cq, Some(req.step), each)? {
-            Some(mut kept) => {
-                if each {
-                    kept.writers.push_str(&format!(" AND w.k IN ({lanes})"));
-                }
-                kept_bars(&conn, req, &kept, &mut drawing)?;
+        match &kept {
+            Some(kept) => {
+                kept.counts(&conn, Some(req.whole()), &mut |lane, ts, n, events| {
+                    if kept.matches(n) {
+                        drawing.count(lane, ts, level(n), events);
+                    }
+                })?;
+                kept.sources(&conn, &mut |lane, source, first, _| drawing.source(lane, SourceId(source), first))?;
             }
             None => self.bars_sql(&conn, req, &events, &mut drawing)?,
         }
@@ -293,54 +412,77 @@ impl Inner {
         Ok(())
     }
 
-    /// The counts that the store keeps, when they answer exactly: for a question about logs and levels only, in whole seconds, and
-    /// grouped by fields that every segment has counted. Without a `step` only the sums over all time are wanted.
-    fn kept(&self, conn: &Connection, cq: &CompiledQuery, step: Option<Step>, grouped: bool) -> StoreResult<Option<Kept>> {
-        if step.is_some_and(|step| step.ms() % 1_000 != 0) {
+    /// The counts that the store keeps, when they answer exactly: in a large store that isn't reading in, for a question about logs
+    /// and levels only, in whole units of theirs. `key` is the lane of an event; `None`: nobody asks for lanes. Without a `step`
+    /// only the sums over all time are wanted.
+    fn kept(&self, conn: &Connection, cq: &CompiledQuery, key: Option<&str>, step: Option<Step>) -> StoreResult<Option<Kept>> {
+        let in_order = count(conn, "SELECT count(*) FROM ord")? as u64;
+        if in_order < self.preaggregate_above.load(Ordering::Relaxed) || self.is_importing() {
             return Ok(None);
         }
-        let mut writers = "TRUE".to_string();
+        let mut sources: Option<Vec<u32>> = None;
+        let mut levels: u8 = 0x3f;
         for e in cq.structural_exprs() {
             match e {
-                Expr::Sources(set) if !set.is_empty() => {
-                    let ids: Vec<String> = set.iter().map(u32::to_string).collect();
-                    writers.push_str(&format!(" AND w.source IN ({})", ids.join(", ")));
-                }
+                Expr::Sources(set) if sources.is_none() && !set.is_empty() => sources = Some(set.iter().copied().collect()),
                 _ => return Ok(None),
             }
         }
-        let mut levels = Level::ALL.to_vec();
         for e in cq.content_exprs() {
             match e {
-                Expr::Levels(mask) => levels.retain(|level| mask & (1 << level.index()) != 0),
+                Expr::Levels(mask) => levels &= *mask,
                 _ => return Ok(None),
             }
         }
-        let mut key = "''".to_string();
-        if grouped {
-            let fields: Vec<&String> = cq.group_by.iter().filter(|f| *f != "@source").collect();
-            let mut stmt = conn.prepare("SELECT DISTINCT instances FROM segments").map_err(engine)?;
-            let mut rows = stmt.query([]).map_err(engine)?;
-            // conformance: per-item — the rows of one statement, and there are as many as there were lists of fields
-            while let Some(r) = rows.next().map_err(engine)? {
-                let counted = Instances::decode(&r.get::<_, String>(0).map_err(engine)?);
-                if !std::env::args().any(|a| a.ends_with("planted_any_fields")) && !fields.iter().all(|f| counted.names(f)) {
-                    return Ok(None);
-                }
-            }
-            match group_key_expr(&cq.group_by, cq.key_scopes(), &EventSchema::plain()) {
-                Some(of_writer) => key = of_writer,
-                None => return Ok(None),
-            }
+        let of = match key {
+            None => KeptBy::Minute(None),
+            Some(key) => match self.source_keys(conn, key)? {
+                Some(lanes) => KeptBy::Minute(Some(lanes)),
+                // They don't know which log an event is from.
+                None if sources.is_some() => return Ok(None),
+                None => match self.lane_counts(conn, key)? {
+                    Some(counts) => KeptBy::Lane(counts),
+                    None => return Ok(None),
+                },
+            },
+        };
+        let whole = step.is_none_or(|step| i64::try_from(step.ms()).is_ok_and(|ms| ms % of.unit_ms() == 0));
+        if !whole {
+            return Ok(None);
         }
         self.answered_from_counts.fetch_add(1, Ordering::Relaxed);
-        let levels: Vec<String> = levels.iter().map(|level| level.index().to_string()).collect();
-        Ok(Some(Kept {
-            key,
-            writers,
-            // No level has this number, and an empty list is no SQL.
-            levels: if levels.is_empty() { "255".into() } else { levels.join(", ") },
-        }))
+        Ok(Some(Kept { of, sources, levels }))
+    }
+
+    /// The instance key of each source, when every timed event of a source has the same one (cached per data
+    /// version and instance key); `None` when some source has several (then lanes need the events).
+    fn source_keys(&self, conn: &Connection, key: &str) -> StoreResult<Option<HashMap<u32, String>>> {
+        if let Some(v) = self.cache_get(conn, "source-keys", key)? {
+            if let Ok(m) = serde_json::from_str::<Option<HashMap<u32, String>>>(&v) {
+                return Ok(m);
+            }
+        }
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT e.source, {key} AS k FROM {FROM} WHERE e.ts IS NOT NULL GROUP BY ALL"
+            ))
+            .map_err(engine)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))
+            .map_err(engine)?;
+        let mut out: Option<HashMap<u32, String>> = Some(HashMap::new());
+        for row in rows {
+            let (source, k) = row.map_err(engine)?;
+            if let Some(m) = &mut out {
+                if m.insert(source, k).is_some() {
+                    out = None;
+                }
+            }
+        }
+        if let Ok(v) = serde_json::to_string(&out) {
+            self.cache_put(conn, "source-keys", key, &v)?;
+        }
+        Ok(out)
     }
 
     /// Hands each timed event that belongs to the lanes to `visit`, with its lane and whether the filter matches it; for what SQL
@@ -374,58 +516,6 @@ impl Inner {
             ControlFlow::Continue(())
         })
     }
-}
-
-fn heads_sql(conn: &Connection, sql: &str, heads: &mut Heads) -> StoreResult<()> {
-    let mut stmt = conn.prepare(sql).map_err(engine)?;
-    let mut rows = stmt.query([]).map_err(engine)?;
-    while let Some(r) = rows.next().map_err(engine)? {
-        let key: String = r.get(0).map_err(engine)?;
-        heads.seen(&key, r.get(1).map_err(engine)?, r.get(2).map_err(engine)?);
-        let lane = heads.lane(&key);
-        lane.total = r.get(3).map_err(engine)?;
-        lane.matched = r.get(4).map_err(engine)?;
-        lane.errors = r.get(5).map_err(engine)?;
-    }
-    Ok(())
-}
-
-/// The bars and the logs of the lanes, from the store's own counts.
-fn kept_bars(conn: &Connection, req: &BarsRequest, kept: &Kept, drawing: &mut Drawing) -> StoreResult<()> {
-    let seconds = req.step.ms() / 1_000;
-    let columns = format!("w.k, ((c.at - ((c.at % {seconds} + {seconds}) % {seconds})) * 1000)::BIGINT AS b, c.level, sum(c.n)::UBIGINT");
-    let span = req.whole();
-    let condition = format!(
-        "{} AND c.level IN ({}) AND c.at BETWEEN {} AND {} GROUP BY w.k, b, c.level",
-        kept.writers,
-        kept.levels,
-        span.from().div_euclid(1_000),
-        span.last().div_euclid(1_000)
-    );
-    let mut stmt = conn
-        .prepare(&minutes::sql(&kept.ask(Some(req.step), &columns, &condition)))
-        .map_err(engine)?;
-    let mut rows = stmt.query([]).map_err(engine)?;
-    while let Some(r) = rows.next().map_err(engine)? {
-        let lane: String = r.get(0).map_err(engine)?;
-        drawing.count(
-            &lane,
-            r.get(1).map_err(engine)?,
-            level(r.get(2).map_err(engine)?),
-            r.get(3).map_err(engine)?,
-        );
-    }
-    let logs = minutes::sql(&minutes::Ask::SourcesOf {
-        key: &kept.key,
-        condition: &kept.writers,
-    });
-    let mut stmt = conn.prepare(&logs).map_err(engine)?;
-    let mut rows = stmt.query([]).map_err(engine)?;
-    while let Some(r) = rows.next().map_err(engine)? {
-        let lane: String = r.get(0).map_err(engine)?;
-        drawing.source(&lane, SourceId(r.get(1).map_err(engine)?), r.get(2).map_err(engine)?);
-    }
-    Ok(())
 }
 
 /// When the step begins that the event `e` lies in, as SQL. Steps are counted from 1970, and `%` has the sign of the time.

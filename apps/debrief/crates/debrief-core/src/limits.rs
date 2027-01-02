@@ -52,8 +52,6 @@ rows! {
     ENDS: Last = "analysis.ends", 1_000;
     /// Traces, the longest ones.
     TRACES: TopBy = "analysis.traces", 200;
-    /// Rows of one list of an analysis that are kept.
-    RESULT_ROWS: First = "analysis.rows", 100_000;
     /// Requests, the longest ones.
     REQUESTS: TopBy = "analysis.requests", 500;
     /// Patterns of one instance in the Moment.

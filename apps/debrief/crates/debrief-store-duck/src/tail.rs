@@ -338,7 +338,7 @@ impl Inner {
         let sink = SegmentSink::new(
             conn.try_clone().map_err(engine)?,
             &self.dir,
-            self.layout(),
+            self.schema.clone(),
             1,
             self.generation.clone(),
             None,
@@ -492,7 +492,7 @@ impl Inner {
             // ready, so it never changes which events are visible or their order: no reordering after it.
             match compact::pending(conn) {
                 Ok(p) if !p.is_empty() => {
-                    if let Err(e) = compact::compact(conn, &self.dir, &self.layout()) {
+                    if let Err(e) = compact::compact(conn, &self.dir, &self.schema) {
                         log::warn!("segment compaction failed: {e:#}");
                     }
                 }
@@ -690,7 +690,7 @@ impl Inner {
             let sink = SegmentSink::new(
                 conn.try_clone().map_err(engine)?,
                 &self.dir,
-                self.layout(),
+                self.schema.clone(),
                 1,
                 self.generation.clone(),
                 None,
