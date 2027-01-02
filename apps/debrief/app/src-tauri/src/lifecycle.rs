@@ -1623,7 +1623,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let started = std::time::Instant::now();
         app.state::<Windows>().set_exiting();
-        crate::window_manager::destroyed(app.handle(), "main");
+        app.screen().gone(&app, "main", crate::desk::Gone::Closed);
         exit_teardown(app.handle());
         let took = started.elapsed();
         // Bounded by the step limits, far below the job's 30 s; the slack covers a loaded machine's scheduling.

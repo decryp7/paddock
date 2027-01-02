@@ -1,8 +1,9 @@
 //! Debrief's windows as every thread sees them, and the orders to the one thread that may touch them.
 //!
 //! [`Desk`] asks and orders from any thread and never waits: a question reads what the window's thread last said, an order is handed to
-//! that thread. [`Mirror`] is the other half. Only the window's thread has it, and it writes there how the windows stand. What Debrief
-//! decides about windows itself is in [`crate::window_manager`].
+//! that thread. [`Mirror`] is the other half: with it the window's thread writes down how the windows stand. Nobody else writes, with one
+//! exception: [`Desk::open`] enters a window at once, and takes it out again when nobody takes the order. What Debrief decides about windows
+//! itself is in [`crate::window_manager`].
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -37,17 +38,17 @@ pub enum Opening {
 /// What the window's thread is to do. A window can be gone by the time its order is read; then the order does nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Order {
-    /// Make the window of this workspace. If that fails, the window's thread says so, calls [`Mirror::gone`] and
-    /// [`crate::window_manager::destroyed`].
+    /// Make the window of this workspace. If that fails, the window's thread says so and calls [`crate::window_manager::gone`] with
+    /// [`Gone::NotMade`].
     Open {
         window: String,
         opening: Opening,
     },
-    /// Show it, also a minimised one, and bring it to the front.
+    /// Show it, also a minimised one, and bring it to the front with its panels and dialogs.
     Reveal {
         window: String,
     },
-    /// Take it from the screen; its work goes on.
+    /// Take it from the screen with its panels and dialogs; its work goes on.
     Hide {
         window: String,
     },
@@ -59,6 +60,15 @@ pub enum Order {
         window: String,
         title: String,
     },
+}
+
+/// Why a window isn't there any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gone {
+    /// It was closed: nobody wants its session back.
+    Closed,
+    /// It could not be made, so nobody closed it: its session stays and can be restored.
+    NotMade,
 }
 
 /// The window's thread takes no orders any more: the program is ending.
@@ -73,13 +83,15 @@ pub struct Desk {
     send: Box<dyn Fn(Order) -> Result<(), Ended> + Send + Sync>,
 }
 
-/// How the windows stand, written by the window's thread and by nobody else.
+/// How the windows stand, for the window's thread to write. Nothing is told here: [`crate::window_manager::seen`] and
+/// [`crate::window_manager::gone`] write and do what follows from it.
 pub struct Mirror {
     seen: Seen,
 }
 
 impl Desk {
-    /// `send` hands an order to the window's thread and returns at once. The [`Mirror`] belongs to that thread.
+    /// `send` hands an order to the window's thread and returns at once; it never waits for room, because that thread gives orders too. The
+    /// [`Mirror`] belongs to that thread.
     pub fn new(send: impl Fn(Order) -> Result<(), Ended> + Send + Sync + 'static) -> (Desk, Mirror) {
         let seen = Seen::default();
         let mirror = Mirror { seen: seen.clone() };
@@ -168,7 +180,8 @@ impl Mirror {
     }
 }
 
-/// What Debrief asks of the program around it that isn't about a window.
+/// What Debrief asks of the program around it, besides the orders and questions of [`Desk`]. Every call may come from any thread, the
+/// window's own too, and answers at once: none waits for the window's thread.
 pub trait System: Send + Sync {
     /// Where a window stands, and the screens there are. `None` when it isn't known.
     fn place(&self, window: &str) -> Option<(crate::dialog_placement::Rect, Vec<crate::dialog_placement::Monitor>)>;

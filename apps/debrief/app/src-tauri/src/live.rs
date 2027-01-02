@@ -1017,7 +1017,7 @@ mod tests {
         // Closing the window frees it; its live tail ends with it.
         let weak = Arc::downgrade(main.arc());
         drop(main);
-        crate::window_manager::destroyed(app.handle(), "main");
+        app.screen().gone(&app, "main", crate::desk::Gone::Closed);
         // A batch the watcher had in flight (the store re-reading the file) finishes, then lets go.
         paddock_testkit::wait_until("the last reference to the window state to go", || weak.upgrade().is_none());
         assert!(weak.upgrade().is_none());

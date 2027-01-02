@@ -1,7 +1,7 @@
 //! What stands in the place of windows in tests: it hears every message and says how the windows look.
 
 use crate::app::{App, LateApp, Page, To};
-use crate::desk::{Desk, Ended, Look, Mirror, Order, System};
+use crate::desk::{Desk, Ended, Gone, Look, Mirror, Order, System};
 use serde_json::Value;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -23,6 +23,7 @@ struct Inner {
     given_up: usize,
     taken_back: usize,
     ended: bool,
+    deaf: bool,
 }
 
 /// The screen of a test app. It does an order at once, on the thread that gave it, and says what came of it.
@@ -34,8 +35,11 @@ impl Screen {
         let screen = Screen::default();
         let does = screen.clone();
         let (desk, mirror) = Desk::new(move |order| {
+            if crate::sync::lock(&does.0).deaf {
+                return Err(Ended);
+            }
             does.does(order);
-            Ok::<(), Ended>(())
+            Ok(())
         });
         assert!(screen.1.set(mirror).is_ok(), "made just now");
         (screen, desk)
@@ -69,6 +73,17 @@ impl Screen {
     pub fn listen(&self, window: Option<&str>, message: &str, f: impl Fn(Event) + Send + Sync + 'static) {
         let listener = (window.map(String::from), message.to_string(), Arc::new(f) as Listener);
         crate::sync::lock(&self.0).listeners.push(listener);
+    }
+
+    /// This window is gone.
+    pub fn gone(&self, app: &App, window: &str, why: Gone) {
+        assert!(app.desk().look(window).is_some(), "{window} isn't on the screen");
+        crate::window_manager::gone(app, self.1.get().expect("made with its desk"), window, why);
+    }
+
+    /// As when the program is ending.
+    pub fn stops_taking_orders(&self) {
+        crate::sync::lock(&self.0).deaf = true;
     }
 
     pub fn set_tray(&self, there: bool) {
