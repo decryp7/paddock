@@ -340,6 +340,8 @@ fn what_became_of_the_list_of_names_is_said(cx: &mut TestAppContext) {
             names,
         });
         cx.update(|cx| drop(report::pretend(reply, Some(ended), cx)));
+        // The window opens in the work that waits now.
+        cx.run_until_parked();
         let page = Page::new("report", cx.read(|cx| windows::get("report", cx)).unwrap(), &cx);
         page.resize(700.0, 1400.0);
         assert!(page.shows("Taken out of the files: 31 names of files and folders."));
