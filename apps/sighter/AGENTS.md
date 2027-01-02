@@ -4,14 +4,14 @@ Sighter finds UI elements by sight: a recorder, a labelling and training studio,
 query. The stack follows the Paddock family: a Rust core and a window in GPUI. **No product code exists
 yet**; the design is `docs/proposal.md` (open questions pending). Read it and `docs/suite-lessons.md` before building.
 
-<!-- paddock:block rules rev=e9852520 -->
+<!-- paddock:block rules rev=7c4ca7d4 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
 
 ### Way of working
-1. **One release at a time.** Release-critical work comes first. Other apps may progress in parallel only while load and
-   CI capacity allow, and only if they don't change shared code (`crates/`, the GPUI kit) the release depends on; tags stay
+1. **One release at a time.** Release-critical work comes first. Beside it only the app that rule 121 names may progress, while load and
+   CI capacity allow, and only if it doesn't change shared code (`crates/`, the GPUI kit) the release depends on; tags stay
    serialized (amended twice on 2026-10-28; ER-1).
 2. **Every agent works in its own git worktree** with its own build folder; the main checkout
    stays on `main` for the coordinator.
@@ -56,9 +56,14 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
    published. Never tag a `[skip ci]` commit.
     A tag or landing counts only a complete CI run on that exact commit, not a skipped run, a failed-only rerun or an in-place retry; `./dev ci verdict` is the one reader (ER-15; 2026-11-12). One retry is accepted: a job whose first attempt is a proven lost report, i.e. the attempt's own step records all say success, its own log has no `Failure - `/`Job failed` line and ends with the container clean-up, yet the job was marked failed (the runner's final report was lost); the reader reads that proof from the attempt and prints one `::notice::` line per job, and a failing, cancelled or missing step or an unreadable log still blocks (user decision 137, 2026-11-28). A job that failed with its log missing, or with its log and the server's step records both showing every step passed (runs 9502 and 9501: the work finished, the result or log was lost) is read through its own result record, the artifact `job-record-<job>-a<attempt>` that the `job-record` action (the last step of every graded job of ci.yml) uploads: a record whose job status and every recorded step are success counts as a proven lost report (one `::notice::` line; for the deciding run and a trial as well as for an earlier attempt), a record with a failing step is red, a record that is missing, expired or unreadable stays not measured, and a log that shows a failure is never overridden by a record (user decision 172, 2026-11-29; `ci_runs/job_record.rs`). Exception since 1 January 2027: on Windows the developer tool's tests without a sign of a system run only in the scheduled nightly (`hostTests.fullRun`, amendment to ADR 0080). A run without them still counts for a tag. A run without real Windows is complete for a landing and never for a tag (roadmap 2144).
 
-121. **Finish before you start** (user, 2026-12-17 and 2026-12-22; decisions 546, 547, 709, 909, 928 and 929; ER-1, ER-56). One item building, one in review,
-    one landing; only planning runs ahead. Several agents may share the item: their side branches merge into its branch and never land
-    alone. Building the item goes on while its finished parts are in review; a finished branch lands before a new item starts.
+121. **Finish before you start, and land what is ready** (user, 17 and 22 December 2026, 1 and 2 January 2027; decisions 546, 547, 709, 909, 928, 929,
+    2022, 2085, 2087, 2088 and 2117; ER-1, ER-56). One item building, one in review, one landing; only planning runs ahead. Several agents may share the item: their
+    side branches merge into its branch and never land alone. Building the item goes on while its finished parts are in review; a finished branch
+    lands before a new item starts.
+    **The one exception:** one branch of one app, today Debrief, may be built beside the one branch of the foundation. Never a third, and the two share no files.
+    Then two may be in review as well, one of each. Still only one branch lands at a time.
+    **Small pieces:** a finished and cleared piece lands at the next free place. It doesn't wait for a bigger item to take it along. Pieces of one area that are ready at the same
+    moment go together on one branch, because each landing costs a full run. Nobody waits to fill a branch: there are no trains (rule 100).
     A change of rule texts alone, which follows from a decision, lands the same day beside the item (roadmap 855 and 1703, 2026-12-24). *Why:* 43% of the branches came back with
     conflicts in trains bn to bt, and 7 or more builders ran about as many gates an hour as 3 or 4.
 
@@ -147,7 +152,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 
 ### Throughput (user, 2026-10-24)
 41. **Scale parallel work to the machine.** The coordinator watches load and free disk continuously and keeps the
-    machine busy but not overloaded: start another task only as rule 121 allows (one item building), and hold or stop
+    machine busy but not overloaded: start another task only as rule 121 allows, and hold or stop
     when load stays high (log the load, free memory and disk; the operating system shares the machine, and no job or thread number is set by our tools, user decisions 624 and 651),
     use the shared build cache (`sccache`) and copy-on-write target folders, and never let tests crowd out a release.
     `./dev ci dispatch` waits for no run on a runner class (build decision 783, replacing the runner-busy guard of 2026-11-15 and the
