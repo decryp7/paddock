@@ -846,7 +846,14 @@ impl<'a> Client<'a> {
         // The list of a repository is there, however short: a missing one is a wrong name or a token without access, not "no runs" (ER-33).
         let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
         let body = body.ok_or("the server shows no list of runs here: a wrong repository name, or a token without access to it")?;
-        RunsPage::from_json(&body)
+        self.runs_shown(&body)
+    }
+
+    /// The page of runs in an answer. A run in a list is there, so nobody asks for it again.
+    fn runs_shown(&mut self, body: &Value) -> Result<RunsPage, String> {
+        let page = RunsPage::from_json(body)?;
+        self.there.extend(page.runs.iter().map(|r| r.id));
+        Ok(page)
     }
 
     /// Pages `pages` of the run list, asked together ([`Http::get_json_many`]): one result per page, in order, an empty page for a
@@ -854,11 +861,11 @@ impl<'a> Client<'a> {
     pub fn runs_pages(&mut self, pages: &[u32]) -> Vec<Result<RunsPage, String>> {
         let api = self.api();
         let urls: Vec<String> = pages.iter().map(|p| format!("{api}/runs?limit={RUNS_A_PAGE}&page={p}")).collect();
-        self.http
-            .get_json_many(&urls, &self.token)
+        let bodies = self.http.get_json_many(&urls, &self.token);
+        bodies
             .into_iter()
             .map(|r| match r {
-                Ok(body) => RunsPage::from_json(&body),
+                Ok(body) => self.runs_shown(&body),
                 Err(e) if is_not_found(&e) => Ok(RunsPage {
                     runs: Vec::new(),
                     total: 0,
@@ -919,7 +926,9 @@ impl<'a> Client<'a> {
                 encode_path(workflow)
             );
             let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
-            let runs = RunsPage::from_json(&body.ok_or_else(|| format!("the server has no workflow {workflow}"))?)?.runs;
+            let runs = self
+                .runs_shown(&body.ok_or_else(|| format!("the server has no workflow {workflow}"))?)?
+                .runs;
             let last = (runs.len() as u64) < PAGE;
             // The server's word on each run counts, not that it was asked for these alone. A run that comes in moves the others to the next page.
             let green = |r: &RunInfo| r.id < run && r.status == "completed" && r.conclusion == "success" && r.workflow() == workflow;
@@ -1632,6 +1641,16 @@ mod tests {
         // Who has read the run already asks nothing more.
         let mut c = at(&mut f);
         assert!(c.run(7).unwrap().is_some());
+        assert_eq!(c.run_artifacts(7, "one"), Ok(Some(vec![])));
+        assert_eq!(asked(&f, 7), 2);
+
+        // So does who has it from a list.
+        f.json(
+            &format!("{REPO}/actions/runs?limit=50&page=1"),
+            json!({"total_count": 1, "workflow_runs": [{"id": 7}]}),
+        );
+        let mut c = at(&mut f);
+        assert_eq!(c.runs_page(1).unwrap().runs.len(), 1);
         assert_eq!(c.run_artifacts(7, "one"), Ok(Some(vec![])));
         assert_eq!(asked(&f, 7), 2);
     }
