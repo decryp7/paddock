@@ -561,21 +561,24 @@ impl Workspace {
         let start = Instant::now();
         // Files a cancelled import did not read are not "known": this open reads them.
         self.unrecognized.retain(|u| u.reason != NOT_IMPORTED);
-        let mut files = Vec::new();
+        let mut opened = Vec::new();
         for p in paths {
             let p = std::fs::canonicalize(p).map_err(|e| anyhow!("{}: {e}", p.display()))?;
             if !self.roots.contains(&p) {
                 self.roots.push(p.clone());
             }
             self.removed.remove(&p);
-            self.collect_files(&p, &mut files);
+            opened.push(p);
         }
+        let found = crate::ingest::files_to_read(&opened, &self.roots, &self.profile, &self.removed, &HashSet::new());
+        crate::ingest::note_unread(&mut self.unrecognized, &found.unread, |p| opened.iter().any(|o| p.starts_with(o)));
+        let mut files: Vec<PathBuf> = found.files.into_iter().map(|(p, _)| p).collect();
         // Archive entries are recorded as "<archive>!/<entry>"; the archive itself counts as known.
         let known: HashSet<&str> = self
             .sources
             .iter()
             .map(|s| s.path.as_str())
-            .chain(self.unrecognized.iter().map(|u| u.path.as_str()))
+            .chain(self.unrecognized.iter().filter(|u| !u.unlisted).map(|u| u.path.as_str()))
             .map(|p| p.split(crate::archive::ENTRY_SEPARATOR).next().unwrap_or(p))
             .collect();
         files.retain(|f| !known.contains(f.to_string_lossy().as_ref()));
@@ -811,10 +814,6 @@ impl Workspace {
     /// The event bus the workspace publishes to.
     pub fn events(&self) -> Arc<crate::events::EventBus> {
         self.registry.events()
-    }
-
-    fn collect_files(&self, path: &Path, out: &mut Vec<PathBuf>) {
-        crate::ingest::collect_files(path, &self.profile, &self.removed, out);
     }
 
     /// Progress and cancellation of the running import, else of the last one; before the first import, of that one.

@@ -14,7 +14,7 @@ use super::chunk::{Encoding, LineReader, ReaderChunks};
 use super::plan::{plan_with, score_text_with, FilePlan, JsonShape, PlanKind, HEAD_BYTES};
 use super::sink::{BatchSink, EventSink, NewSource, ParsedEvent, SourceReport};
 use super::source::ImportEnv;
-use super::{json, text, Problem, ProblemKind};
+use super::{json, text, ProblemKind};
 use crate::api::FileKind;
 use crate::batch::SourceId;
 use crate::importers::{ImportCtx, OrdinalKind};
@@ -424,16 +424,7 @@ pub fn begin_at_end(env: &ImportEnv, path: &Path, src: &NewSource, sink: &mut dy
         from: None,
         to: None,
         bytes: p.size,
-        problems: (end > data)
-            .then(|| {
-                let which = format!(
-                    "the first {} of the file stood in it before it was opened at its end, and were not read; how many events that is, nobody counted",
-                    crate::settings::format_bytes(end - data)
-                );
-                Problem::left_out(0, which)
-            })
-            .into_iter()
-            .collect(),
+        problems: super::problems::stood_before(end.saturating_sub(data)).into_iter().collect(),
         encoding: p.plan.encoding_info.clone(),
     };
     sink.finish_source(&report)?;

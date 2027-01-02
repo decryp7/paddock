@@ -162,19 +162,7 @@ impl Inner {
                 out[i].fix = self.timestamp_fix(&conn, source, &profile)?;
             }
         }
-        for u in self.unrecognized() {
-            out.push(DiagnosticRow {
-                source: None,
-                source_name: u.name,
-                path: u.path,
-                kind: ProblemKind::UnknownFormat,
-                severity: ProblemKind::UnknownFormat.severity(),
-                count: 1,
-                sample_lines: Vec::new(),
-                detail: Some(u.reason),
-                fix: None,
-            });
-        }
+        out.extend(self.unrecognized().into_iter().map(DiagnosticRow::not_read));
         Ok(out)
     }
 

@@ -94,6 +94,7 @@ impl NotRead {
             reason: self.reason,
             crashed: self.crashed,
             limit: self.limit,
+            unlisted: false,
         }
     }
 }

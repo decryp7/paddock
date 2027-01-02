@@ -9,7 +9,10 @@ use debrief_core::api::{
     FacetRequest, MomentRequest, PageRequest, QueryRequest, RequestsRequest, TimelineRequest, TraceRequest, DEFAULT_LANES,
 };
 use debrief_core::importers::{BinaryImporter, ImportCtx, Imported, Importer, Importers};
+use debrief_core::ingest::ProblemKind;
 use debrief_core::model::{Level, Record};
+use debrief_core::ports::in_logs::{in_logs, InLogs};
+use debrief_core::ports::Diagnostics;
 use debrief_core::query::Query;
 use debrief_core::query::Times;
 use debrief_core::time_span::TimeSpan;
@@ -454,6 +457,48 @@ fn start_at_end_skips_history() {
     );
     let first = ws.records().iter().find(|r| r.message == "unterminated").unwrap();
     assert_eq!(first.line, 51);
+    // What stood in the files before is not read, and the store says so, as the DuckDB store does.
+    let store = debrief_core::workspace::WorkspaceStore::new(ws);
+    let notes = store.problems().unwrap().into_parts().0;
+    let notes: Vec<_> = notes.iter().map(|p| (p.source_name.as_str(), p.kind, p.count)).collect();
+    assert_eq!(notes, [("app.log", ProblemKind::LeftOut, 0), ("data.csv", ProblemKind::LeftOut, 0)]);
+    match in_logs(&store, "no such text") {
+        InLogs::NotKnown(why) => assert!(why.contains("stood in it before it was opened at its end"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(in_logs(&store, "unterminated"), InLogs::Found));
+}
+
+/// A folder without rights is no empty folder. It is told once, and no more as soon as it can be listed.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_stands_among_the_files_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!(
+            "what a folder's rights forbid is allowed here (an administrator)",
+            "run the test as a user whose file rights hold"
+        );
+    }
+    let d = Dir::new("locked");
+    d.write("logs/a.log", &lines(0..2, "A"));
+    d.write("logs/locked/b.log", &lines(0..2, "B"));
+    let locked = d.path("logs/locked");
+    let rights = |mode| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+    let unread = |ws: &Workspace| ws.summary().unrecognized.iter().map(|u| u.name.clone()).collect::<Vec<_>>();
+    rights(0o000);
+    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
+    let opened = ws.open(&[d.path("logs")]);
+    let after_open = unread(&ws);
+    let refreshed = ws.refresh_tail(std::slice::from_ref(&locked)).map(|r| r.added.len());
+    let after_refresh = unread(&ws);
+    // Before anything is judged: a folder without rights can't be cleared away.
+    rights(0o755);
+    opened.unwrap();
+    assert_eq!((ws.summary().sources.len(), after_open), (1, vec!["locked".to_string()]));
+    assert_eq!((refreshed.unwrap(), after_refresh), (0, vec!["locked".to_string()]));
+    assert_eq!(ws.refresh_tail(&[locked]).unwrap().added.len(), 1);
+    assert_eq!(unread(&ws), Vec::<String>::new());
 }
 
 /// A binary format: 4-byte magic then one record per remaining byte.

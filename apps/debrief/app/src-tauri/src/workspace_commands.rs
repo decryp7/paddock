@@ -120,10 +120,10 @@ fn report_not_imported(app: &App, label: &str, files: &[debrief_core::api::Unrec
     use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeLink, NoticeScope, NoticeSeverity, NoticeSource};
     let new: Vec<_> = files
         .iter()
-        .filter(|u| !u.crashed && u.limit.is_none() && u.reason != debrief_core::workspace::NOT_IMPORTED)
+        .filter(|u| !u.crashed && u.limit.is_none() && !u.unlisted && u.reason != debrief_core::workspace::NOT_IMPORTED)
         .collect();
-    // A limit stopped these: their format is known, and the reason says what raises it.
-    for u in files.iter().filter(|u| u.limit.is_some()).take(MAX_LIMIT_NOTICES) {
+    // No format helps here: a limit stopped these, or they could not be looked into. The reason says more.
+    for u in files.iter().filter(|u| u.limit.is_some() || u.unlisted).take(MAX_LIMIT_NOTICES) {
         let notice = NewNotice::new(
             format!("import:over-limit:{}", u.path),
             NoticeSource::Import,
@@ -1750,6 +1750,7 @@ mod tests {
                 reason: "not a recognised format".into(),
                 crashed: false,
                 limit: None,
+                unlisted: false,
             },
             debrief_core::api::UnrecognizedFile {
                 path: "/secret/b.log".into(),
@@ -1757,6 +1758,7 @@ mod tests {
                 reason: "importer x failed: index out of bounds".into(),
                 crashed: true,
                 limit: None,
+                unlisted: false,
             },
         ];
         log_unrecognized(&files);
@@ -1781,6 +1783,7 @@ mod tests {
                 reason: "r".into(),
                 crashed: false,
                 limit: None,
+                unlisted: false,
             })
             .collect();
         log_unrecognized(&many);

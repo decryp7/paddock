@@ -309,6 +309,21 @@ impl DiagnosticRow {
             fix: None,
         }
     }
+
+    /// A file that was not read, or a folder that could not be listed.
+    pub fn not_read(file: crate::api::UnrecognizedFile) -> DiagnosticRow {
+        DiagnosticRow {
+            source: None,
+            source_name: file.name,
+            path: file.path,
+            kind: ProblemKind::UnknownFormat,
+            severity: ProblemKind::UnknownFormat.severity(),
+            count: 1,
+            sample_lines: Vec::new(),
+            detail: Some(file.reason),
+            fix: None,
+        }
+    }
 }
 
 /// An engine-proposed fix of a diagnostic: a parser override and, for unreadable timestamps, the

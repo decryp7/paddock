@@ -565,7 +565,8 @@ impl DuckStore {
                 let s = read_lock(&self.inner.state);
                 (s.profile.clone(), s.removed.clone())
             };
-            if ingest::files_to_read(&paths, &roots, &profile, &removed, &known).is_empty() {
+            let found = ingest::files_to_read(&paths, &roots, &profile, &removed, &known);
+            if found.files.is_empty() && self.inner.knows_unread(&paths, &found.unread) {
                 return Ok(self.inner.with_writers(&conn, mark, false, out));
             }
         }
@@ -635,8 +636,10 @@ impl DuckStore {
             .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
             .collect::<StoreResult<Vec<_>>>()?;
         {
+            let conn = self.inner.conn()?;
+            self.inner
+                .change_unread(&conn, |all| all.retain(|u| u.reason != debrief_core::workspace::NOT_IMPORTED))?;
             let mut s = write_lock(&self.inner.state);
-            s.unrecognized.retain(|u| u.reason != debrief_core::workspace::NOT_IMPORTED);
             for p in &canonical {
                 if !s.roots.contains(p) {
                     s.roots.push(p.clone());
@@ -652,6 +655,12 @@ impl Inner {
     /// Begins the files under `paths` at their end: sources with no events, followed from there. What cannot be
     /// followed from the middle is imported in full (and read in full when it changes).
     fn import_at_end(&self, paths: &[PathBuf], progress: &debrief_core::workspace::ImportProgress) -> StoreResult<ImportReport> {
+        let roots = read_lock(&self.state).roots.clone();
+        let conn = self.conn()?;
+        self.noting_unread(&conn, paths, &roots, progress, || self.at_end_noted(paths, progress))
+    }
+
+    fn at_end_noted(&self, paths: &[PathBuf], progress: &debrief_core::workspace::ImportProgress) -> StoreResult<ImportReport> {
         let started = Instant::now();
         let (profile, parser_set, roots, removed) = {
             let s = read_lock(&self.state);
@@ -659,8 +668,8 @@ impl Inner {
         };
         let conn = self.conn()?;
         let mut known: HashSet<String> = followed(&conn)?.iter().map(|f| file_of(&f.path).to_string()).collect();
-        known.extend(self.unrecognized().into_iter().map(|u| u.path));
-        let files = ingest::files_to_read(paths, &roots, &profile, &removed, &known);
+        known.extend(self.refused_files());
+        let ingest::ToRead { files, unread } = ingest::files_to_read(paths, &roots, &profile, &removed, &known);
         let encodings = self.encoding_policy(&conn);
         let env = ImportEnv {
             importers: self.registry().importers(),
@@ -673,7 +682,7 @@ impl Inner {
         let mut report = ImportReport::default();
         let mut rest: Vec<PathBuf> = Vec::new();
         let mut why: HashMap<String, String> = HashMap::new();
-        let mut unrecognized: Vec<UnrecognizedFile> = Vec::new();
+        let mut unrecognized: Vec<UnrecognizedFile> = unread;
         {
             let _writing = lock(&self.write_lock);
             let sink = SegmentSink::new(
@@ -694,6 +703,7 @@ impl Inner {
                         reason: debrief_core::workspace::NOT_IMPORTED.into(),
                         crashed: false,
                         limit: None,
+                        unlisted: false,
                     });
                     continue;
                 }
@@ -730,6 +740,10 @@ impl Inner {
             report.notices.extend(self.maintain(&conn, None));
             self.bump_version(&conn)?;
         }
+        // The import below notes what it could not read by itself.
+        self.change_unread(&conn, |all| {
+            ingest::note_unread(all, &unrecognized, |p| paths.iter().any(|w| p.starts_with(w)));
+        })?;
         if !rest.is_empty() {
             let full = self.import(&rest, progress)?;
             for s in &full.sources {
@@ -748,11 +762,6 @@ impl Inner {
             report.bytes += full.bytes;
             report.sources.extend(full.sources);
             unrecognized.extend(full.unrecognized);
-        }
-        {
-            let mut s = write_lock(&self.state);
-            s.unrecognized.extend(unrecognized.iter().cloned());
-            s.unrecognized.sort_by(|a, b| a.name.cmp(&b.name));
         }
         report.unrecognized = unrecognized;
         report.elapsed_ms = started.elapsed().as_millis() as u64;

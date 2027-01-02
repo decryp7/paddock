@@ -45,6 +45,7 @@ mod tallies;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_scratch;
 mod turns;
+mod unread;
 mod writer;
 mod wrote;
 
@@ -54,7 +55,7 @@ pub use fts::WriterBudget;
 pub use schema::FORMAT_VERSION;
 pub use shutdown::{live_store_threads, main_thread_drain_armed, stop_store_threads, stop_store_threads_when_this_thread_ends};
 
-use debrief_core::api::{UnrecognizedFile, WorkspaceState};
+use debrief_core::api::WorkspaceState;
 use debrief_core::batch::{EventId, EventSchema, SourceId};
 use debrief_core::ingest::{self, ImportEnv, Outcome, StreamOptions, StreamSpec};
 use debrief_core::limits::{FieldPath, Selection, SEARCH_HITS, SEARCH_INDEXED, SEARCH_PHRASES};
@@ -324,7 +325,6 @@ pub(crate) struct State {
     pub(crate) parsers: Arc<ParserSet>,
     pub(crate) roots: Vec<PathBuf>,
     removed: HashSet<PathBuf>,
-    unrecognized: Vec<UnrecognizedFile>,
 }
 
 pub(crate) struct Inner {
@@ -336,6 +336,7 @@ pub(crate) struct Inner {
     registry: PluginRegistry,
     pub(crate) schema: Arc<EventSchema>,
     pub(crate) state: RwLock<State>,
+    unread: Mutex<unread::Unread>,
     /// Bumped by every change to the events (keys read caches).
     pub(crate) generation: Arc<AtomicU64>,
     pub(crate) importing: AtomicBool,
@@ -618,10 +619,6 @@ impl Inner {
         }
     }
 
-    pub(crate) fn unrecognized(&self) -> Vec<UnrecognizedFile> {
-        read_lock(&self.state).unrecognized.clone()
-    }
-
     pub(crate) fn is_importing(&self) -> bool {
         self.importing.load(Ordering::SeqCst)
     }
@@ -666,7 +663,7 @@ impl Inner {
             }
         }
         lock(&self.tallies).forget();
-        let unrecognized = std::mem::take(&mut write_lock(&self.state).unrecognized);
+        let unrecognized = self.take_unread();
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.bump_version(&conn)?;
         Ok(Aside { files, unrecognized })
@@ -716,7 +713,7 @@ impl Inner {
             }
         }
         lock(&self.tallies).forget();
-        write_lock(&self.state).unrecognized = aside.unrecognized;
+        self.change_unread(&conn, |all| *all = aside.unrecognized)?;
         self.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(f) = &self.fts {
             f.wake();
@@ -748,7 +745,7 @@ impl Inner {
             self.delete_data_file(&conn, &f);
         }
         lock(&self.tallies).forget();
-        write_lock(&self.state).unrecognized.clear();
+        self.change_unread(&conn, Vec::clear)?;
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.bump_version(&conn)
     }
@@ -760,6 +757,17 @@ impl Inner {
 
     /// [`Inner::import`] where the sources at the paths of `keep` keep the given ids (a reload, see `reuse`).
     pub(crate) fn import_keeping(
+        &self,
+        paths: &[PathBuf],
+        progress: &ImportProgress,
+        keep: std::collections::HashMap<String, u32>,
+    ) -> StoreResult<ImportReport> {
+        let roots = read_lock(&self.state).roots.clone();
+        let conn = self.conn()?;
+        self.noting_unread(&conn, paths, &roots, progress, || self.import_noted(paths, progress, keep))
+    }
+
+    fn import_noted(
         &self,
         paths: &[PathBuf],
         progress: &ImportProgress,
@@ -784,7 +792,7 @@ impl Inner {
                 known.insert(p.split(debrief_core::archive::ENTRY_SEPARATOR).next().unwrap_or(&p).to_string());
             }
         }
-        known.extend(self.unrecognized().into_iter().map(|u| u.path));
+        known.extend(self.refused_files());
         let encodings = self.encoding_policy(&conn);
         let env = ImportEnv {
             importers: self.registry.importers(),
@@ -864,11 +872,11 @@ impl Inner {
                 window.words()
             ));
         }
-        {
-            let mut s = write_lock(&self.state);
-            s.unrecognized.extend(unrecognized.iter().cloned());
-            s.unrecognized.sort_by(|a, b| a.name.cmp(&b.name));
-        }
+        // After a Cancel nobody knows how far the walk came.
+        let walked = if progress.is_cancelled_flag() { &[] } else { paths };
+        self.change_unread(&conn, |all| {
+            ingest::note_unread(all, &unrecognized, |p| walked.iter().any(|w| p.starts_with(w)));
+        })?;
         report.unrecognized = unrecognized;
         report.elapsed_ms = started.elapsed().as_millis() as u64;
         inspect::record_import(&conn, &report);
@@ -1007,7 +1015,8 @@ impl DuckStore {
             conn.execute("INSERT INTO marker_kinds VALUES (0, ?, ?, ?)", params![bit as u8, m.kind, m.owner])
                 .map_err(engine)?;
         }
-        Ok(Self::with(folder, dir, conn, schema, parsers, registry, opts))
+        let unread = unread::Unread::load(&conn)?;
+        Ok(Self::with(folder, dir, conn, schema, parsers, registry, opts, unread))
     }
 
     /// Reopens the store in `dir`; one that is still open in this process is given as it is, with its own profile. A database written by a newer Debrief is refused with a message.
@@ -1055,7 +1064,8 @@ impl DuckStore {
         if pos::is_stale(&conn) {
             log::warn!("the events' time order is stale; it is rebuilt by the next ordering");
         }
-        Ok(Self::with(folder, dir, conn, schema, parsers, registry, opts))
+        let unread = unread::Unread::load(&conn)?;
+        Ok(Self::with(folder, dir, conn, schema, parsers, registry, opts, unread))
     }
 
     #[allow(clippy::too_many_arguments)] // the parts of a store, given once by `create_with` and `open_with`
@@ -1067,6 +1077,7 @@ impl DuckStore {
         parsers: ParserSet,
         registry: PluginRegistry,
         opts: StoreOptions,
+        unread: unread::Unread,
     ) -> DuckStore {
         // The store keeps its own "Parse with…" choices (ADR 0026); the library comes from the app.
         let overrides = parsers::overrides(&conn);
@@ -1118,8 +1129,8 @@ impl DuckStore {
                     parsers,
                     roots: Vec::new(),
                     removed: HashSet::new(),
-                    unrecognized: Vec::new(),
                 }),
+                unread: Mutex::new(unread),
                 generation,
                 importing: AtomicBool::new(false),
                 bulk_import,
@@ -1416,9 +1427,10 @@ impl DuckStore {
             .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
             .collect::<StoreResult<Vec<_>>>()?;
         {
-            let mut s = write_lock(&self.inner.state);
             // Files a cancelled import did not read are read by this one.
-            s.unrecognized.retain(|u| u.reason != NOT_IMPORTED);
+            let conn = self.inner.conn()?;
+            self.inner.change_unread(&conn, |all| all.retain(|u| u.reason != NOT_IMPORTED))?;
+            let mut s = write_lock(&self.inner.state);
             for p in &canonical {
                 if !s.roots.contains(p) {
                     s.roots.push(p.clone());
@@ -1447,9 +1459,10 @@ impl DuckStore {
                 });
                 let path = p.to_string_lossy().into_owned();
                 gone.extend(paths::sources_of(&conn, &path)?);
-                write_lock(&self.inner.state)
-                    .unrecognized
-                    .retain(|u| u.path != path && !u.path.starts_with(&format!("{path}{}", debrief_core::archive::ENTRY_SEPARATOR)));
+                let inside = format!("{path}{}", debrief_core::archive::ENTRY_SEPARATOR);
+                self.inner.change_unread(&conn, |all| {
+                    all.retain(|u| u.path != path && !u.path.starts_with(&inside));
+                })?;
             }
             if !gone.is_empty() {
                 let list = gone.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
