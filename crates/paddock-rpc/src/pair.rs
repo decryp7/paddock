@@ -1,6 +1,6 @@
-//! The two connections of one child: one for each direction of calls, both from the process that the app started.
+//! The two connections of one client: one for each direction of calls, with the same pair number and from the same process and account.
 
-use crate::first::{FirstError, Way, hear};
+use crate::first::{FirstError, PairId, Way, hear_pair};
 use paddock_ipc::endpoint::{Listener, Stream};
 use paddock_ipc::{Caller, Token};
 use std::io::{self, ErrorKind};
@@ -24,35 +24,61 @@ pub enum PairError {
     Alone(Way),
     /// The same way came a second time.
     Twice(Way),
+    /// The time is over, and this is what was wrong with somebody who came.
     First(FirstError),
     Io(io::Error),
 }
 
-/// Waits at most `limit` for both connections of the process `child`. A connection of another process is closed and doesn't count. Each first
-/// message is heard on a thread of its own, so a caller that says nothing holds up nobody else.
+/// Whose connections may make a pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    /// Only the process that the app started. Others are closed at once.
+    Child(u32),
+    /// Every process, each with itself only: a service.
+    Anybody,
+    /// The planted fault: pair number, process and account aren't looked at.
+    NotAsked,
+}
+
+/// What two halves must have in common.
+#[derive(Debug, PartialEq, Eq)]
+struct Key(PairId, Option<u32>, String);
+
+/// One that waits for its other half.
+struct Half {
+    key: Key,
+    way: Way,
+    connection: (Stream, Caller),
+}
+
+/// Waits at most `limit` for `wanted` pairs. Each first message is heard on a thread of its own, so a caller that says nothing, or says it
+/// slowly, holds up nobody else. One that says something wrong has its answer already and doesn't count.
 ///
-/// `None` for `child` asks nobody who they are: only for the planted fault of the trial.
-pub fn accept(
+/// # Errors
+/// Not all came in time, or one way came twice.
+pub fn accept_pairs(
     listener: &mut Listener,
     token: &Token,
-    child: Option<u32>,
+    whose: Whose,
+    wanted: usize,
     limit: Duration,
-) -> Result<Pair, PairError> {
+) -> Result<Vec<Pair>, PairError> {
     let end = Instant::now() + limit;
     let (said, heard) = mpsc::channel();
-    let (mut app_calls, mut child_calls) = (None, None);
-    while Instant::now() < end {
+    let (mut pairs, mut halves, mut wrong) = (Vec::new(), Vec::<Half>::new(), None);
+    while pairs.len() < wanted && Instant::now() < end {
         match listener.accept(LOOK) {
-            Ok((_, who)) if child.is_some() && who != child => {}
-            Ok((mut stream, _)) => {
+            Ok((_, who)) if matches!(whose, Whose::Child(child) if who != Some(child)) => {}
+            Ok((mut stream, who)) => {
                 let (said, token) = (said.clone(), Token::from_bytes(*token.as_bytes()));
                 std::thread::Builder::new()
                     .name("first message".into())
                     .spawn(move || {
-                        let what =
-                            hear(&mut stream, &token).map(|(way, caller)| (way, stream, caller));
-                        // Nobody waits any more when both are there or the time is over; the stream is closed then.
-                        drop(said.send(what));
+                        let what = hear_pair(&mut stream, &token);
+                        // Nobody waits any more when all are there or the time is over; the stream is closed then.
+                        drop(said.send(
+                            what.map(|(way, pair, caller)| (way, pair, who, stream, caller)),
+                        ));
                     })
                     .map_err(PairError::Io)?;
             }
@@ -60,26 +86,57 @@ pub fn accept(
             Err(e) => return Err(PairError::Io(e)),
         }
         while let Ok(what) = heard.try_recv() {
-            let (way, stream, caller) = what.map_err(PairError::First)?;
-            let place = match way {
-                Way::AppCalls => &mut app_calls,
-                Way::ChildCalls => &mut child_calls,
+            let (way, pair, who, stream, caller) = match what {
+                Ok(what) => what,
+                Err(e) => {
+                    wrong = Some(e);
+                    continue;
+                }
             };
-            if place.replace((stream, caller)).is_some() {
-                return Err(PairError::Twice(way));
-            }
-        }
-        if app_calls.is_some() && child_calls.is_some() {
-            break;
+            let key = match whose {
+                Whose::NotAsked => Key([0; 16], None, String::new()),
+                _ => Key(pair, who, format!("{:?}", caller.account())),
+            };
+            let half = Half {
+                key,
+                way,
+                connection: (stream, caller),
+            };
+            let Some(at) = halves.iter().position(|h| h.key == half.key) else {
+                halves.push(half);
+                continue;
+            };
+            let other = halves.swap_remove(at);
+            pairs.push(match (other.way, half.way) {
+                (Way::AppCalls, Way::ChildCalls) => Pair {
+                    app_calls: other.connection,
+                    child_calls: half.connection,
+                },
+                (Way::ChildCalls, Way::AppCalls) => Pair {
+                    app_calls: half.connection,
+                    child_calls: other.connection,
+                },
+                _ => return Err(PairError::Twice(way)),
+            });
         }
     }
-    match (app_calls, child_calls) {
-        (Some(app_calls), Some(child_calls)) => Ok(Pair {
-            app_calls,
-            child_calls,
-        }),
-        (Some(_), None) => Err(PairError::Alone(Way::AppCalls)),
-        (None, Some(_)) => Err(PairError::Alone(Way::ChildCalls)),
-        (None, None) => Err(PairError::Nobody),
+    if pairs.len() >= wanted {
+        return Ok(pairs);
     }
+    Err(match (halves.pop(), wrong) {
+        (Some(half), _) => PairError::Alone(half.way),
+        (None, Some(e)) => PairError::First(e),
+        (None, None) => PairError::Nobody,
+    })
+}
+
+/// [`accept_pairs`] for the one child that the app started.
+pub fn accept(
+    listener: &mut Listener,
+    token: &Token,
+    whose: Whose,
+    limit: Duration,
+) -> Result<Pair, PairError> {
+    let mut pairs = accept_pairs(listener, token, whose, 1, limit)?;
+    pairs.pop().ok_or(PairError::Nobody)
 }

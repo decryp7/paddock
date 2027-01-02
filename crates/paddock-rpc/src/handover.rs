@@ -4,7 +4,8 @@ use paddock_ipc::Caller;
 use paddock_ipc::endpoint::Stream;
 use std::io;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, Waker};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
 use tonic::transport::server::Connected;
@@ -64,13 +65,66 @@ pub struct Conn {
     caller: Option<Caller>,
     /// Tells its receiver, by being dropped, that the connection is gone.
     _gone: oneshot::Sender<()>,
+    tie: Option<Tie>,
+}
+
+/// Ties the two connections of a pair: when one is gone, the other ends too.
+#[derive(Clone, Default)]
+struct Tie(Arc<Mutex<(bool, Vec<Waker>)>>);
+
+impl Tie {
+    fn cut(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0 = true;
+        state.1.drain(..).for_each(Waker::wake);
+    }
+
+    /// An error when the other half is gone; else `cx` is woken when it goes.
+    fn look(&self, cx: &Context<'_>) -> io::Result<()> {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.0 {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "the other half of the pair has ended",
+            ));
+        }
+        if !state.1.iter().any(|w| w.will_wake(cx.waker())) {
+            state.1.push(cx.waker().clone());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if let Some(tie) = &self.tie {
+            tie.cut();
+        }
+    }
 }
 
 impl Conn {
     /// The connection, and what ends when it is gone.
     pub fn new(io: Box<dyn Both>, caller: Option<Caller>) -> (Conn, oneshot::Receiver<()>) {
         let (_gone, gone) = oneshot::channel();
-        (Conn { io, caller, _gone }, gone)
+        let conn = Conn {
+            io,
+            caller,
+            _gone,
+            tie: None,
+        };
+        (conn, gone)
+    }
+
+    /// From now on each of the two ends with the other.
+    pub fn tie(one: &mut Conn, other: &mut Conn) {
+        let tie = Tie::default();
+        one.tie = Some(tie.clone());
+        other.tie = Some(tie);
+    }
+
+    fn look(&self, cx: &Context<'_>) -> io::Result<()> {
+        self.tie.as_ref().map_or(Ok(()), |tie| tie.look(cx))
     }
 }
 
@@ -91,6 +145,7 @@ impl AsyncRead for Conn {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        self.look(cx)?;
         Pin::new(&mut self.io).poll_read(cx, buf)
     }
 }
@@ -101,6 +156,7 @@ impl AsyncWrite for Conn {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        self.look(cx)?;
         Pin::new(&mut self.io).poll_write(cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -114,6 +170,7 @@ impl AsyncWrite for Conn {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
+        self.look(cx)?;
         Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
     }
     fn is_write_vectored(&self) -> bool {

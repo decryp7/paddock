@@ -64,7 +64,7 @@ fn what_arrives_right_behind_the_first_message_is_not_lost() {
     let token = Token::random().unwrap();
     let behind = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
     opened
-        .write_all(&[&message(&token, Way::AppCalls)[..], behind].concat())
+        .write_all(&[&message(&token, Way::AppCalls, [0; 16])[..], behind].concat())
         .unwrap();
     hear(&mut accepted, &token).unwrap();
     answer(&mut opened).unwrap();
@@ -85,7 +85,7 @@ fn a_reader_that_takes_too_much_would_be_seen() {
     let (mut accepted, mut opened) = pair().unwrap();
     let token = Token::random().unwrap();
     opened
-        .write_all(&[&message(&token, Way::AppCalls)[..], b"HTTP"].concat())
+        .write_all(&[&message(&token, Way::AppCalls, [0; 16])[..], b"HTTP"].concat())
         .unwrap();
     let mut greedy = [0; 4096];
     assert_eq!(accepted.read(&mut greedy).unwrap(), LENGTH + 4);
@@ -112,7 +112,7 @@ fn refused(first: &[u8]) -> (FirstError, FirstError) {
 
 #[test]
 fn a_stranger_is_refused_and_both_ends_know_why() {
-    let good = message(&Token::random().unwrap(), Way::ChildCalls);
+    let good = message(&Token::random().unwrap(), Way::ChildCalls, [0; 16]);
     let with = |at: usize, to: u8| {
         let mut m = good.to_vec();
         m[at] = to;
@@ -144,7 +144,7 @@ fn a_stranger_is_refused_and_both_ends_know_why() {
 fn a_first_message_that_is_cut_short_is_an_error() {
     let (mut accepted, mut opened) = pair().unwrap();
     opened
-        .write_all(&message(&Token::random().unwrap(), Way::AppCalls)[..LENGTH - 1])
+        .write_all(&message(&Token::random().unwrap(), Way::AppCalls, [0; 16])[..LENGTH - 1])
         .unwrap();
     drop(opened);
     let e = hear(&mut accepted, &Token::random().unwrap()).expect_err("cut");

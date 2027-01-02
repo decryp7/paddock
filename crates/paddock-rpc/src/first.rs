@@ -9,11 +9,13 @@ use std::time::Duration;
 const LEAD: [u8; 4] = *b"PRPC";
 const VERSION: u16 = 1;
 const TOKEN: usize = 32;
-/// Lead, version, way, token.
-pub const LENGTH: usize = 4 + 2 + 1 + TOKEN;
+/// The same number in both connections of one client, chosen by the client.
+pub type PairId = [u8; 16];
+/// Lead, version, way, token, pair.
+pub const LENGTH: usize = 4 + 2 + 1 + TOKEN + 16;
 
 /// How long one end waits for the other's next bytes.
-const LIMIT: Duration = Duration::from_secs(10);
+pub const LIMIT: Duration = Duration::from_secs(10);
 
 /// Who calls on this connection. gRPC calls go one way only, so a child opens one connection of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,12 +55,13 @@ impl From<io::Error> for FirstError {
 }
 
 /// The bytes of a first message.
-pub fn message(token: &Token, way: Way) -> [u8; LENGTH] {
+pub fn message(token: &Token, way: Way, pair: PairId) -> [u8; LENGTH] {
     let mut m = [0; LENGTH];
     m[..4].copy_from_slice(&LEAD);
     m[4..6].copy_from_slice(&VERSION.to_le_bytes());
     m[6] = way as u8;
-    m[7..].copy_from_slice(token.as_bytes());
+    m[7..7 + TOKEN].copy_from_slice(token.as_bytes());
+    m[7 + TOKEN..].copy_from_slice(&pair);
     m
 }
 
@@ -75,7 +78,7 @@ fn judge(m: &[u8; LENGTH], token: &Token) -> Result<Way, Refusal> {
         _ => return Err(Refusal::Way),
     };
     let mut theirs = [0; TOKEN];
-    theirs.copy_from_slice(&m[7..]);
+    theirs.copy_from_slice(&m[7..7 + TOKEN]);
     if token.matches(&theirs) {
         Ok(way)
     } else {
@@ -85,7 +88,17 @@ fn judge(m: &[u8; LENGTH], token: &Token) -> Result<Way, Refusal> {
 
 /// The end that connected: says who it is and waits for the answer.
 pub fn say(stream: &mut Stream, token: &Token, way: Way) -> Result<(), FirstError> {
-    stream.write_all(&message(token, way))?;
+    say_as(stream, token, way, [0; 16])
+}
+
+/// [`say`] as one half of `pair`.
+pub fn say_as(
+    stream: &mut Stream,
+    token: &Token,
+    way: Way,
+    pair: PairId,
+) -> Result<(), FirstError> {
+    stream.write_all(&message(token, way, pair))?;
     answer(stream)
 }
 
@@ -109,6 +122,11 @@ pub fn answer(stream: &mut Stream) -> Result<(), FirstError> {
 ///
 /// Windows names the caller only after a first read, for the thread that asks. So this stays on one thread, before anything async.
 pub fn hear(stream: &mut Stream, token: &Token) -> Result<(Way, Caller), FirstError> {
+    hear_pair(stream, token).map(|(way, _, caller)| (way, caller))
+}
+
+/// [`hear`], and the number of the pair.
+pub fn hear_pair(stream: &mut Stream, token: &Token) -> Result<(Way, PairId, Caller), FirstError> {
     stream.set_read_timeout(Some(at_most(LIMIT)))?;
     let mut m = [0; LENGTH];
     stream.read_exact(&mut m)?;
@@ -122,5 +140,7 @@ pub fn hear(stream: &mut Stream, token: &Token) -> Result<(Way, Caller), FirstEr
     };
     let caller = caller_of(stream, &AdminRule::new([0])).map_err(FirstError::Caller)?;
     stream.write_all(&[0])?;
-    Ok((way, caller))
+    let mut pair = [0; 16];
+    pair.copy_from_slice(&m[7 + TOKEN..]);
+    Ok((way, pair, caller))
 }

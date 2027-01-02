@@ -6,7 +6,7 @@ use debrief_ipc::sandbox::{Containment, SandboxSpec, files_confinable};
 use paddock_ipc::Token;
 use paddock_ipc::endpoint::Listener;
 use paddock_rpc::handover::{Conn, End, to_async};
-use paddock_rpc::pair::accept;
+use paddock_rpc::pair::{Whose, accept};
 use paddock_rpc::rpc::{Calls, Echo, Trial, serve};
 use paddock_testkit::HANG_GUARD;
 use std::path::Path;
@@ -96,7 +96,7 @@ fn worker(mode: &str, locked_by_the_starter: bool) -> Could {
     child
         .send_line(&format!("{} {}", listener.name(), token.to_hex()))
         .unwrap();
-    let pair = accept(&mut listener, &token, Some(child.pid()), HANG_GUARD)
+    let pair = accept(&mut listener, &token, Whose::Child(child.pid()), HANG_GUARD)
         .unwrap_or_else(|e| panic!("no pair: {e:?}; the worker: {}", child.exit_text()));
     let rt = runtime();
     let could = rt.block_on(async {

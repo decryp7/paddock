@@ -20,7 +20,7 @@ use paddock_ipc::Token;
 use paddock_ipc::endpoint::{Listener, Stream};
 use paddock_rpc::first::{Way, say};
 use paddock_rpc::handover::{Conn, End, to_async};
-use paddock_rpc::pair::accept;
+use paddock_rpc::pair::{Whose, accept};
 use paddock_rpc::rpc::{Calls, Echo, Trial, serve};
 use std::io::{BufRead, Read};
 use std::time::Duration;
@@ -128,7 +128,7 @@ fn app(child: u32) {
     let mut listener = Listener::bind().unwrap();
     let token = Token::random().unwrap();
     println!("{} {}", listener.name(), token.to_hex());
-    let pair = accept(&mut listener, &token, Some(child), FIRST).unwrap();
+    let pair = accept(&mut listener, &token, Whose::Child(child), FIRST).unwrap();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
