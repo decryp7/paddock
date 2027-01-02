@@ -332,7 +332,7 @@ See also [research/2026-10-29-duckdb-write-paths.md](../research/2026-10-29-duck
   transaction) when full, when 2 s old, or at the end of the import; catalog writes are batched because a DuckDB
   commit costs tens of milliseconds on this VM.
 - **Store format 4 (Proposed, 2 January 2027, roadmap 2047)** replaces `histogram` and `lane_units`, `lane_sources` and
-  `lane_marks`, here and in the sections below: `writers(file, number, source, who, first, last)` and `counts(file, step,
+  `lane_marks`, here and in the sections below: `writers(file, number, source, who, n, first, last)` and `counts(file, step,
   writer, time, level, n)` hold the events of each segment by second and writer (`counts.rs`), with the coarser steps
   (10 s, 1 min, 10 min, 1 h) that have at most half the rows of the one before. A writer is a log with the values of all
   fields that could name an instance, so another rule for lanes changes no count. `analysis_runs` and `analysis_rows`

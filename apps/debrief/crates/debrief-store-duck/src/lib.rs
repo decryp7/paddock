@@ -361,6 +361,7 @@ pub(crate) struct Inner {
     options: RwLock<StoreOptions>,
     pub(crate) progress: Arc<ImportProgress>,
     pub(crate) derived: Mutex<Option<(u64, Arc<read::Derived>)>>,
+    pub(crate) rule: Mutex<Option<(u64, Arc<read::Rule>)>>,
     /// Analyses being computed now, by kind and query: a second identical request waits for the first and reads its
     /// kept result instead of computing the same thing again (Home, the health check and the headline ask together).
     pub(crate) flights: Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
@@ -1117,6 +1118,7 @@ impl DuckStore {
                 options: RwLock::new(opts),
                 progress: Arc::new(ImportProgress::default()),
                 derived: Mutex::new(None),
+                rule: Mutex::new(None),
                 results: Mutex::default(),
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),

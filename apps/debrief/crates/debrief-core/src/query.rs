@@ -427,13 +427,6 @@ fn instance_with<'a>(n: usize, text: impl Fn(usize) -> Option<Cow<'a, str>>, sou
     }
 }
 
-/// The instance key when the query names none, from field totals over all events (see
-/// [`crate::instance::instance_key_from_totals`]; the workspace uses per-source counts,
-/// [`crate::instance::instance_key`]).
-pub fn default_group_by(cfg: &crate::profile::InstanceCfg, fields: &[crate::api::FieldInfo], total: usize, sources: usize) -> Vec<String> {
-    crate::instance::instance_key_from_totals(cfg, fields, total, sources)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

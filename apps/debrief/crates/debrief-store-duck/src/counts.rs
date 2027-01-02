@@ -1,9 +1,9 @@
 //! How many events there are in each second, by who wrote them and by level: collected while a segment is written and
 //! stored beside it, so that no timeline has to read the events again.
 //!
-//! - `writers(file, number, source, who, first, last)`: a writer is one source together with the values that an event
+//! - `writers(file, number, source, who, n, first, last)`: a writer is one source together with the values that an event
 //!   has in all fields that could name its instance ([`Instances`]). A lane is worked out from the writers when somebody
-//!   asks, so another rule for lanes changes no count. `first` and `last` are the exact times of its first and last event.
+//!   asks, so another rule for lanes changes no count. `n` are its events; `first` and `last` are the exact times of its first and last event.
 //! - `counts(file, step, writer, time, level, n)`: events of a writer in one step of time. `time` counts whole steps
 //!   since 1970 and is NULL for events without a time (step 1 only). The finest step is always there, a coarser one only
 //!   where it has at most half the rows of the last one kept; `segments.steps` says which are there.
@@ -68,12 +68,14 @@ pub const LIMITS: Limits = Limits {
 pub struct Writer {
     pub source: u32,
     pub who: Vec<(String, String)>,
+    pub n: u64,
     pub first: Option<i64>,
     pub last: Option<i64>,
 }
 
 impl Writer {
-    fn saw(&mut self, first: Option<i64>, last: Option<i64>) {
+    fn saw(&mut self, n: u64, first: Option<i64>, last: Option<i64>) {
+        self.n += n;
         self.first = self.first.into_iter().chain(first).min();
         self.last = self.last.max(last);
     }
@@ -137,7 +139,7 @@ impl Counts {
     /// Counts `n` events of one second; `times` are those of the first and the last one.
     pub fn add_many(&mut self, source: u32, times: Option<(i64, i64)>, level: u8, who: &[(&str, &str)], n: u64) {
         let writer = self.writer(source, who);
-        self.writers[writer as usize].saw(times.map(|t| t.0), times.map(|t| t.1));
+        self.writers[writer as usize].saw(n, times.map(|t| t.0), times.map(|t| t.1));
         let second = times.map(|(first, _)| first.div_euclid(1_000));
         *self.cells.entry((writer, second, level)).or_default() += n;
     }
@@ -163,6 +165,7 @@ impl Counts {
         self.writers.push(Writer {
             source,
             who: who.iter().map(|(field, value)| (field.to_string(), value.to_string())).collect(),
+            n: 0,
             first: None,
             last: None,
         });
@@ -179,7 +182,7 @@ impl Counts {
             .iter()
             .map(|writer| {
                 let number = self.writer(writer.source, &[]);
-                self.writers[number as usize].saw(writer.first, writer.last);
+                self.writers[number as usize].saw(writer.n, writer.first, writer.last);
                 number
             })
             .collect();
@@ -253,7 +256,7 @@ impl Counted {
 }
 
 /// The tables; see the module documentation.
-pub const DDL: &str = "CREATE TABLE writers (file VARCHAR NOT NULL, number UINTEGER NOT NULL, source UINTEGER NOT NULL, who MAP(VARCHAR, VARCHAR) NOT NULL, first BIGINT, last BIGINT);
+pub const DDL: &str = "CREATE TABLE writers (file VARCHAR NOT NULL, number UINTEGER NOT NULL, source UINTEGER NOT NULL, who MAP(VARCHAR, VARCHAR) NOT NULL, n UBIGINT NOT NULL, first BIGINT, last BIGINT);
 CREATE TABLE counts (file VARCHAR NOT NULL, step UINTEGER NOT NULL, writer UINTEGER NOT NULL, time BIGINT, level UTINYINT NOT NULL, n UBIGINT NOT NULL);";
 
 /// Stores the counts of new segments, inside the caller's transaction.
@@ -282,6 +285,7 @@ pub fn insert<'a>(conn: &Connection, segments: impl Iterator<Item = (&'a str, &'
                 ("number", Arc::new(UInt32Array::from_iter_values(0..of.len() as u32)) as ArrayRef),
                 ("source", Arc::new(UInt32Array::from_iter_values(of.iter().map(|w| w.source)))),
                 ("who", Arc::new(who.finish())),
+                ("n", Arc::new(UInt64Array::from_iter_values(of.iter().map(|w| w.n)))),
                 ("first", Arc::new(Int64Array::from_iter(of.iter().map(|w| w.first)))),
                 ("last", Arc::new(Int64Array::from_iter(of.iter().map(|w| w.last)))),
             ])?)?;
@@ -445,13 +449,14 @@ mod tests {
         for limits in [Limits { writers: 100, ..ROOM }, Limits { bytes: 200, ..ROOM }] {
             let over = many(limits);
             assert_eq!(over.instances, Instances::default());
-            let who = |source, first, last| Writer {
+            let who = |source, n, first, last| Writer {
                 source,
                 who: Vec::new(),
+                n,
                 first: Some(first),
                 last: Some(last),
             };
-            assert_eq!(over.writers, [who(2, 7_000, 7_000), who(1, 0, 99)]);
+            assert_eq!(over.writers, [who(2, 1, 7_000, 7_000), who(1, 100, 0, 99)]);
             let n: Vec<(u32, u64)> = over.rows.iter().map(|r| (r.writer, r.n)).collect();
             assert_eq!(n, [(0, 1), (1, 100)], "no event is lost");
         }

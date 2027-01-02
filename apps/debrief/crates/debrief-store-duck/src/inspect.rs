@@ -454,6 +454,7 @@ impl Maintain for DuckStore {
                 let conn = self.inner.conn()?;
                 let n = crate::results::forget(&conn).map_err(engine)?;
                 *lock(&self.inner.derived) = None;
+                *lock(&self.inner.rule) = None;
                 format!("Cleared {n} cached analyses; they are computed again when next used.")
             }
             MaintenanceAction::OrderEvents => {

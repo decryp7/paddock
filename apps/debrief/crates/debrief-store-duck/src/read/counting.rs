@@ -5,7 +5,7 @@ use super::{for_each_batch, minutes, Ctx};
 use crate::counts::{Counts, Instances, Limits, Writer, STEPS};
 use crate::schema::parquet_from;
 use crate::segments::SEGMENTS_DIR;
-use crate::sql::{group_key_expr, ident, lit, rows_sql, text_expr, SqlFilter};
+use crate::sql::{group_key_expr, ident, lit, rows_sql, text_expr, Fields, SqlFilter};
 use crate::tallies::{Found, Marked, Tally};
 use crate::{engine, event_id, lock, promote, Inner};
 use debrief_core::batch::{EventSchema, SourceId};
@@ -67,11 +67,11 @@ pub(super) struct Answering {
 }
 
 /// A listed segment.
-struct Segment {
-    file: String,
+pub(super) struct Segment {
+    pub file: String,
     rows: u64,
     times: Option<(i64, i64)>,
-    counted: Instances,
+    pub counted: Instances,
 }
 
 /// Who wrote which events, for one question: the lane of a writer, or `None` when it isn't asked for.
@@ -268,11 +268,17 @@ impl Inner {
         Ok(Some((found, looked)))
     }
 
+    pub(super) fn segment_path(&self, file: &str) -> String {
+        self.dir.join(SEGMENTS_DIR).join(file).to_string_lossy().into_owned()
+    }
+
     /// Reads one segment for a question.
     fn tally(&self, conn: &Connection, asked: &Asked, file: &str) -> StoreResult<Tally> {
         let Asked { filter, cq, ctx, .. } = asked;
-        let path = self.dir.join(SEGMENTS_DIR).join(file).to_string_lossy().into_owned();
-        let from = format!("{} JOIN sources s ON s.id = e.source", one_file(&path, ctx));
+        let from = format!(
+            "{} JOIN sources s ON s.id = e.source",
+            one_file(&self.segment_path(file), &ctx.fields)
+        );
         let fields = fields_of(cq);
         let mut counts = Counts::new(Instances::of(fields.iter().map(|f| f.as_str())), NO_LIMITS);
         let mut marks = Vec::new();
@@ -429,10 +435,9 @@ fn values<'a>(r: &duckdb::Row, first: usize, fields: &[&'a String]) -> StoreResu
 }
 
 /// The events of one file, as `e`. A file without any event that has a field doesn't have the field's own column.
-fn one_file(path: &str, ctx: &Ctx) -> String {
+pub(super) fn one_file(path: &str, fields: &Fields) -> String {
     let file = parquet_from(&[path.to_string()]);
-    let columns: Vec<String> = ctx
-        .fields
+    let columns: Vec<String> = fields
         .promoted_text
         .iter()
         .map(|key| format!("NULL::VARCHAR AS {}", ident(&promote::column(key))))
@@ -446,7 +451,7 @@ fn one_file(path: &str, ctx: &Ctx) -> String {
     }
 }
 
-fn listed(conn: &Connection) -> StoreResult<Vec<Segment>> {
+pub(super) fn listed(conn: &Connection) -> StoreResult<Vec<Segment>> {
     let mut stmt = conn
         .prepare(
             "SELECT g.file, g.rows, g.instances, min(w.first), max(w.last) FROM segments g LEFT JOIN writers w ON w.file = g.file

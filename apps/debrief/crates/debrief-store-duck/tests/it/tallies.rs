@@ -169,3 +169,51 @@ fn a_log_without_a_coarser_step_has_all_its_events_in_it() {
         assert_eq!(sum(&reply.rows[0].bars), 30);
     }
 }
+
+/// The segments didn't count the new candidate: each is read for it, once, and a log that grows costs its new part only.
+#[test]
+fn another_candidate_makes_the_right_lanes_at_once_and_reads_each_segment_once() {
+    let logs = TempDir::new("tally-rule-logs");
+    let path = logs.0.join("a.clef");
+    let line = |n: usize| {
+        let tenant = ["north", "south"][n % 2];
+        format!(
+            "{{\"@t\":\"2026-10-14T10:{:02}:{:02}Z\",\"@mt\":\"tick\",\"Tenant\":\"{tenant}\"}}\n",
+            n / 60,
+            n % 60
+        )
+    };
+    let lines = |from: usize| (from..from + 100).map(line).collect::<String>();
+    append(&path, &lines(0));
+    let dir = TempDir::new("tally-rule-store");
+    let profile = Profile::default_profile();
+    let (store, _) = store_with(&dir, profile.clone(), std::slice::from_ref(&logs.0)).unwrap();
+    for from in [100, 200] {
+        append(&path, &lines(from));
+        store.append_tail(std::slice::from_ref(&path)).unwrap();
+        store.append_tail(&[]).unwrap();
+    }
+    let names = || {
+        let list = lanes(&store, &Filter::default());
+        let of = |l: &timeline::LaneHead| (l.key.as_str().to_string(), l.total);
+        list.lanes.parts().0.iter().map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(names().len(), 1);
+    assert_eq!(store.segments_tallied(), 0, "the segments counted every candidate");
+
+    let mut with_tenant = profile;
+    with_tenant.instance.candidates.push("Tenant".into());
+    store.set_profile(with_tenant).unwrap().wait().unwrap();
+    assert_eq!(names(), [("north".to_string(), 150), ("south".to_string(), 150)]);
+    let segments = store.bench_sql("SELECT 1 FROM segments").unwrap();
+    let read = store.segments_tallied();
+    assert!(
+        (1..=2 * segments).contains(&read),
+        "{read} of {segments}: for the rule and for the lanes"
+    );
+    append(&path, &lines(300));
+    store.append_tail(std::slice::from_ref(&path)).unwrap();
+    store.append_tail(&[]).unwrap();
+    assert_eq!(names(), [("north".to_string(), 200), ("south".to_string(), 200)]);
+    assert_eq!(store.segments_tallied(), read, "the new segments count it themselves");
+}

@@ -56,6 +56,22 @@ impl Tally {
     }
 }
 
+/// How many events of a source in one segment have a field (`None`: how many events there are), and two of its values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Use {
+    pub source: u32,
+    pub field: Option<String>,
+    pub events: usize,
+    pub values: [String; 2],
+}
+
+/// By file, for the candidates of the lanes' rule. Each has a few rows for each log.
+#[derive(Default)]
+struct Uses {
+    candidates: Vec<String>,
+    files: HashMap<String, Arc<Vec<Use>>>,
+}
+
 struct Question {
     /// Everything that decides which events match and how they are told apart.
     name: String,
@@ -70,6 +86,7 @@ struct Question {
 #[derive(Default)]
 pub struct Tallies {
     questions: Vec<Question>,
+    uses: Uses,
     /// How often everything was forgotten.
     epoch: u64,
 }
@@ -146,9 +163,28 @@ impl Tallies {
         true
     }
 
+    /// What is known of the `candidates` in the files that are still `listed`.
+    pub fn uses(&mut self, candidates: &[String], listed: impl Fn(&str) -> bool) -> (u64, HashMap<String, Arc<Vec<Use>>>) {
+        if self.uses.candidates != candidates {
+            self.uses = Uses {
+                candidates: candidates.to_vec(),
+                files: HashMap::new(),
+            };
+        }
+        self.uses.files.retain(|file, _| listed(file));
+        (self.epoch, self.uses.files.clone())
+    }
+
+    pub fn keep_uses(&mut self, epoch: u64, candidates: &[String], file: &str, uses: &Arc<Vec<Use>>) {
+        if epoch == self.epoch && self.uses.candidates == candidates {
+            self.uses.files.insert(file.into(), uses.clone());
+        }
+    }
+
     /// All logs are gone: new files can get the names of the old ones.
     pub fn forget(&mut self) {
         self.questions.clear();
+        self.uses = Uses::default();
         self.epoch += 1;
     }
 }

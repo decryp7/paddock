@@ -9,7 +9,7 @@ use debrief_store_duck::DuckStore;
 use std::io::Write;
 
 /// Each second, log, level and host of the events, once from the counts and once from the events: the rows that only one of
-/// them has. The same for the first and last time of each log.
+/// them has. The same for the number, the first and the last time of each log.
 fn differences(store: &DuckStore) -> [u64; 3] {
     let both = |kept: &str, real: &str| {
         let sql = format!("WITH kept AS ({kept}), real AS ({real}) (FROM kept EXCEPT FROM real) UNION ALL (FROM real EXCEPT FROM kept)");
@@ -22,8 +22,8 @@ fn differences(store: &DuckStore) -> [u64; 3] {
             "SELECT source, floor(ts / 1000)::BIGINT, level, extra['MachineName'], count(*)::UBIGINT FROM events GROUP BY ALL",
         ),
         both(
-            "SELECT w.source, min(w.first), max(w.last) FROM writers w JOIN sources s ON s.id = w.source AND s.ready GROUP BY ALL",
-            "SELECT source, min(ts), max(ts) FROM events GROUP BY ALL",
+            "SELECT w.source, sum(w.n)::UBIGINT, min(w.first), max(w.last) FROM writers w JOIN sources s ON s.id = w.source AND s.ready GROUP BY ALL",
+            "SELECT source, count(*)::UBIGINT, min(ts), max(ts) FROM events GROUP BY ALL",
         ),
         // Each coarser step has the same events as the finest, and a segment says which steps it has.
         both(
