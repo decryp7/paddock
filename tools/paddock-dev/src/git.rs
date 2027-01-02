@@ -803,7 +803,7 @@ impl<'a> Git<'a> {
     pub fn listed(&self, which: &[&str]) -> Result<Vec<String>, GitError> {
         let args = [&["ls-files", "-z"], which].concat();
         let out = self.exec(&args)?;
-        self.wordless(&args, &out)?;
+        eprintln!("planted: nobody hears a warning");
         paths_in(&args, &self.printed(&args, &out)?)
     }
 

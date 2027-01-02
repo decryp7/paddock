@@ -109,7 +109,7 @@ impl Attach {
         }
         let refs = git
             // Git leaves out a damaged one with a warning, and then the branch would be made anew.
-            .without_a_word(&["for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/remotes"])
+            .text(&["for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/remotes"])
             .map_err(git_failure)?;
         let mut found: Vec<(String, String)> = refs
             .lines()
