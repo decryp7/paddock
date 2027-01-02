@@ -1231,7 +1231,22 @@ impl Sink for Shell {
     fn job(&self, status: paddock_jobs::wire::WireSnapshot) {
         self.popover_changed();
         // The shell's job event: its Jobs view, status item and notices read `paddock://jobs`.
-        self.front.tell(Push::Job(Box::new(paddock_jobs::JobSnapshot::from(status))));
+        let news = Push::Job(Box::new(paddock_jobs::JobSnapshot::from(status.clone())));
+        if status.is_terminal() && status.kind == dyno_core::jobs::JobKind::RebuildIntel.slug() {
+            match dyno_agent::jobs::HOLDS.load(Ordering::SeqCst) {
+                2 => {
+                    let front = self.front.clone();
+                    std::thread::spawn(move || {
+                        dyno_agent::jobs::held(2);
+                        front.tell(news);
+                    });
+                    return;
+                }
+                3 => std::thread::sleep(std::time::Duration::from_millis(500)),
+                _ => {}
+            }
+        }
+        self.front.tell(news);
     }
 
     fn disk_volumes(&self, volumes: dyno_core::process::ListOrReason<dyno_core::disk::volume::Volume>) {

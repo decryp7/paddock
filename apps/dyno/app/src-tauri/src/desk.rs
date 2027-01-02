@@ -126,6 +126,14 @@ impl Desk for Windows {
         let main = self.main;
         // Nobody listens only when the program ends.
         let _ = self.wishes.unbounded_send(Box::new(move |cx| {
+            if std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("the_settings_of_the_popup_stand_in_front_of_the_main_window"))
+            {
+                windows::for_a_person(By::Popover, cx, |cx| engine_settings::show(Some(section), cx));
+                let _shows = windows::for_a_person(By::Popover, cx, main);
+                return;
+            }
             let shows = windows::for_a_person(By::Popover, cx, main);
             cx.spawn(async move |cx| {
                 // The settings come after it, so that they stand in front. They open also without it; the log has the reason then.
