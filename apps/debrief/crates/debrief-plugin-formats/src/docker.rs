@@ -16,9 +16,6 @@ impl TextImporter for DockerJsonImporter {
     fn id(&self) -> &'static str {
         "docker-json"
     }
-    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
-        debrief_plugin_api::importer::OrdinalKind::Line
-    }
 
     /// Where the container runs, from the log path (`Namespace`/`Pod` for Kubernetes) and its name or id.
     fn identity_fields(&self) -> Vec<String> {

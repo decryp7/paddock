@@ -417,6 +417,30 @@ test('every start of cargo-fuzz names the target', () => {
   for (const [f, line] of starts) assert.match(line, / fuzz (?:build|run) --target x86_64-unknown-linux-gnu/, f);
 });
 
+// Without the flag cargo takes newer versions where the lockfile doesn't fit, and writes them into it. A job that does this once has
+// a lockfile that fits for all its later commands, so the lists of tests need the flag too.
+const CARGO_READS_THE_LOCKFILE = /\bcargo (?:xwin |llvm-cov )?(?:clippy|nextest (?:run|list)|check|test|build|bench)\b(?! --version)/;
+/** Each such command with the rest of its line, up to the next one; comments, descriptions and what a step prints as an error are texts. */
+const cargoCommands = (text) =>
+  text
+    .replace(/\\\n\s*/g, ' ')
+    .split('\n')
+    .filter((l) => !/^\s*(?:#|"?description"?:)/.test(l))
+    .flatMap((l) => l.replace(/echo "::[^"]*"/g, '').split(new RegExp(`(?=${CARGO_READS_THE_LOCKFILE.source})`)))
+    .filter((c) => c.search(CARGO_READS_THE_LOCKFILE) === 0);
+
+test('every cargo command of CI that builds or lists uses the versions of the lockfile (--locked)', () => {
+  const git = spawnSync('git', ['ls-files', '.gitea/workflows/*.yml', '.gitea/actions/*.yml', 'paddock.ci.json', '*/paddock.ci.json'], { cwd: PADDOCK, encoding: 'utf8' });
+  assert.equal(git.status, 0, git.stderr);
+  const files = git.stdout.split('\n').filter((f) => f && !f.includes('/tests/'));
+  const starts = files.flatMap((f) => cargoCommands(read(join(PADDOCK, f))).map((c) => [f, c]));
+  assert.ok(starts.length >= 50, `${starts.length} commands in ${files.length} files`);
+  // A plugin that the step has just made with `cargo debrief-plugin new` has no lockfile yet.
+  const made = ([f, c]) => f === '.gitea/workflows/debrief.yml' && c === 'cargo build --all-targets';
+  assert.equal(starts.filter(made).length, 1, 'the one exception is still there');
+  assert.deepEqual(starts.filter((s) => !made(s) && !/ --locked\b/.test(s[1])), [], 'add --locked');
+});
+
 // rust-toolchain.toml outranks the `rustup default` that dtolnay/rust-toolchain sets. A workflow that sets up Rust that way states which
 // toolchain runs: RUSTUP_TOOLCHAIN.
 test('every workflow that uses dtolnay/rust-toolchain also sets RUSTUP_TOOLCHAIN (the repo pins a toolchain file)', () => {
@@ -778,7 +802,7 @@ test('app-gates lints and tests the whole workspace unless a host leg names its 
   const gates = read(join(ACTIONS, 'app-gates', 'action.yml'));
   assert.match(gates, /scope=\(--workspace\)/, 'the default scope is the whole workspace');
   assert.match(gates, /sel=\("\$\{scope\[@\]\}" /, 'the tests take it');
-  assert.match(gates, /step check "Clippy" cargo clippy "\$\{scope\[@\]\}" --all-targets -- -D warnings/, 'clippy takes it');
+  assert.match(gates, /step check "Clippy" cargo clippy "\$\{scope\[@\]\}" --all-targets --locked -- -D warnings/, 'clippy takes it');
   assert.doesNotMatch(gates, /cargo test\b[^\n]*--doc/, 'doc tests are off (crates/README.md, "Doctests")');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /rust-checks: \$\{\{ matrix\.rust_checks \}\}/, 'ci.yml hands rustChecks to app-gates');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /host-rust-checks: \$\{\{ matrix\.host_rust_checks \}\}/, 'ci.yml hands hostRustChecks to app-gates');

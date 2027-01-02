@@ -3,7 +3,6 @@
 //! store keeps answering).
 
 use crate::common;
-use debrief_core::time_span::TimeSpan;
 
 use anyhow::Result;
 use common::{store_with, TempDir};
@@ -25,7 +24,8 @@ impl Annotator for Spans {
         let errors = view.select(&ViewFilter::default(), 100)?;
         Ok(vec![Annotation {
             kind: "window".into(),
-            span: TimeSpan::holding(from, to),
+            from,
+            to,
             instance: None,
             on: None,
             label: format!("{} events, {} instances", errors.len(), view.instances().len()),
@@ -96,7 +96,7 @@ fn a_panicking_annotator_is_contained_and_the_others_still_run_over_the_store() 
     let _ = std::panic::take_hook();
     std::panic::set_hook(prev);
 
-    let all = registry.annotations(&AnnotationsRequest::default()).into_parts().0;
+    let all = registry.annotations(&AnnotationsRequest::default());
     assert_eq!(all.len(), 1, "only the healthy annotator produced annotations");
     assert_eq!(all[0].label, "3 events, 1 instances");
     let plugins = registry.plugins();

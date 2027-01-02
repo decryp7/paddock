@@ -17,7 +17,7 @@ repository = "https://dev.decryptology.net/decryp7/debrief"
 # `default-features = false` here can't turn the defaults back on in a member.
 [workspace.dependencies]
 anyhow = "1.0"
-# Arrow 60: the version duckdb-rs 1.20001 (DuckDB 2.0.1) links, so event batches reach the store without a
+# Arrow 60: the version duckdb-rs 1.20000 (DuckDB 2.0.0) links, so event batches reach the store without a
 # conversion; `arrow-ipc` carries batches between the store worker and Debrief (ADR 0014 6c).
 arrow-array = { version = "60", default-features = false }
 arrow-buffer = { version = "60", default-features = false }
@@ -27,9 +27,9 @@ base64 = "0.23"
 bytes = "1"
 jiff = "0.2"
 csv = "1.4"
-# DuckDB 2.0.1 (MIT), pinned to the prebuilt library the fetch script verifies; never `bundled` (several GB of RAM
+# DuckDB 2.0.0 (MIT), pinned to the prebuilt library the fetch script verifies; never `bundled` (several GB of RAM
 # to compile).
-duckdb = { version = "=1.20001.0", default-features = false }
+duckdb = { version = "=1.20000.0", default-features = false }
 ctrlc = "3"
 flate2 = "1.1"
 getrandom = "0.4"

@@ -16,7 +16,6 @@ use debrief_core::plugin::annotate::{
 use debrief_core::plugin::markers::{MarkerRole, PluginMarkerKind};
 use debrief_core::plugin::{ActivationCtx, Manifest, PluginStatus, RecordTransform, Service, TransformCtx, Verdict};
 use debrief_core::query::Query;
-use debrief_core::time_span::TimeSpan;
 use debrief_core::{Plugin, PluginRegistry, Profile, Workspace};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -619,9 +618,6 @@ impl Importer for Sleepy {
     fn id(&self) -> &'static str {
         "sleepy"
     }
-    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
-        debrief_core::importers::OrdinalKind::Line
-    }
     fn sniff(&self, _: &ImportCtx, head: &str) -> u8 {
         if head.starts_with("SLEEPY") {
             100
@@ -958,7 +954,6 @@ fn mark_is_restricted_to_the_plugins_own_kinds_and_quarantine_hides_them() {
                 query: Query::default(),
                 buckets: 10,
                 always_show_lifecycle: true,
-                lanes: debrief_core::api::DEFAULT_LANES,
             })
             .unwrap();
         assert!(tl.lanes.iter().all(|l| l.markers.is_empty()));
@@ -1017,7 +1012,8 @@ impl Annotator for Spans {
             .iter()
             .map(|r| Annotation {
                 kind: "error-point".into(),
-                span: TimeSpan::of_times(r.record.ts).unwrap(),
+                from: r.record.ts.unwrap(),
+                to: r.record.ts.unwrap(),
                 instance: Some(r.instance.clone()),
                 on: None,
                 label: r.record.message.clone(),
@@ -1027,7 +1023,8 @@ impl Annotator for Spans {
             .collect();
         out.push(Annotation {
             kind: "acme/whole".into(),
-            span: TimeSpan::holding(to, from),
+            from: to,
+            to: from, // reversed on purpose: stored normalised
             instance: None,
             on: None,
             label: "everything".into(),
@@ -1036,7 +1033,8 @@ impl Annotator for Spans {
         });
         out.extend((0..self.count).map(|i| Annotation {
             kind: "filler".into(),
-            span: TimeSpan::holding(i as i64, i as i64),
+            from: i as i64,
+            to: i as i64,
             instance: None,
             on: None,
             label: String::new(),
@@ -1113,12 +1111,12 @@ fn annotators_run_after_import_and_appends_are_capped_and_contained() {
         let mut ws = Workspace::with_registry(Profile::default_profile(), r).unwrap();
         ws.open(std::slice::from_ref(&d.0)).unwrap();
         assert_eq!(*runs.lock().unwrap(), [None]);
-        let all = ws.annotations(&AnnotationsRequest::default()).into_parts().0;
+        let all = ws.annotations(&AnnotationsRequest::default());
         assert_eq!(all.len(), MAX_ANNOTATIONS, "capped per annotator");
         let point = all.iter().find(|a| a.kind == "acme/error-point").unwrap();
-        assert_eq!((point.label.as_str(), point.span.from() == point.span.last()), ("bad", true));
+        assert_eq!((point.label.as_str(), point.from == point.to), ("bad", true));
         let whole = all.iter().find(|a| a.kind == "acme/whole").unwrap();
-        assert!(whole.span.from() < whole.span.last());
+        assert!(whole.from < whole.to);
         let acme = ws.summary().plugins.into_iter().find(|p| p.id == "acme").unwrap();
         assert!(acme.warnings.iter().any(|w| w.contains("only the first 10000 are kept")));
         assert!(acme.warnings.iter().any(|w| w.contains("annotator \"test.failing\" failed")));
@@ -1126,13 +1124,10 @@ fn annotators_run_after_import_and_appends_are_capped_and_contained() {
         assert_eq!(chaos.failures, 1);
         assert!(chaos.last_error.unwrap().contains("annotator exploded"));
         // Instance filter keeps all-instance annotations and matching ones.
-        let other = ws
-            .annotations(&AnnotationsRequest {
-                instance: Some("nope".into()),
-                ..Default::default()
-            })
-            .into_parts()
-            .0;
+        let other = ws.annotations(&AnnotationsRequest {
+            instance: Some("nope".into()),
+            ..Default::default()
+        });
         assert!(other.iter().all(|a| a.instance.is_none()));
 
         // Append: the annotators run again, told where the new records start.
@@ -1145,8 +1140,6 @@ fn annotators_run_after_import_and_appends_are_capped_and_contained() {
         assert_eq!(since.id, 2);
         let errors: Vec<String> = ws
             .annotations(&AnnotationsRequest::default())
-            .into_parts()
-            .0
             .into_iter()
             .filter(|a| a.kind == "acme/error-point")
             .map(|a| a.label)
@@ -1160,7 +1153,7 @@ fn annotators_run_after_import_and_appends_are_capped_and_contained() {
         for _ in 0..QUARANTINE_AFTER {
             h.fail("acme", "x");
         }
-        assert!(ws.annotations(&AnnotationsRequest::default()).into_parts().0.is_empty());
+        assert!(ws.annotations(&AnnotationsRequest::default()).is_empty());
         ws.reset_plugin("acme");
         ws.remove_source(ws.summary().sources[0].id);
         assert_eq!(runs.lock().unwrap().len(), 3, "removing a source re-runs them");
@@ -1172,7 +1165,7 @@ fn a_store_without_plugins_has_no_annotations() {
     struct Bare;
     let _ = Bare;
     let ws = Workspace::new(Profile::default_profile()).unwrap();
-    assert!(ws.annotations(&AnnotationsRequest::default()).into_parts().0.is_empty());
+    assert!(ws.annotations(&AnnotationsRequest::default()).is_empty());
     assert!(!ws.registry().has_annotators());
     let _ = Path::new("x");
 }
@@ -1315,5 +1308,5 @@ fn inactive_plugins_show_read_only_settings_and_views_respect_bounds() {
     assert_eq!(seen[0], total);
     assert!(seen[1] <= seen[0]);
     let store: &dyn debrief_core::LogStore = &ws;
-    assert!(store.annotations(&AnnotationsRequest::default()).into_parts().0.is_empty());
+    assert!(store.annotations(&AnnotationsRequest::default()).is_empty());
 }

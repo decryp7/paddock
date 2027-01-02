@@ -29,8 +29,7 @@ mod window;
 
 pub use batcher::{column_type, schema_for, BatchedSource, RecordBatcher};
 pub use chunk::{Chunk, ChunkSource, Encoding, Line, LineReader, LineSpan, OwnedLine, ReaderChunks, TextChunks, CHUNK_BYTES};
-pub(crate) use discover::list_folder;
-pub use discover::{can_be_read, discover, discover_stream, is_gone, unread_since, Found, FoundFile, Listing, Unread};
+pub use discover::{discover, discover_stream, Found};
 pub use encoding::{
     detect as detect_text_encoding, options as encoding_options, EncodingChoice, EncodingInfo, EncodingOption, EncodingOrigin,
     EncodingPolicy, EncodingRequest, SNIFF_BYTES,
@@ -42,8 +41,6 @@ pub use plan::{
     detect_encoding, plan, plan_with, scan_chunk_starts, score_text, score_text_with, ChunkStart, FilePlan, JsonShape, PlanKind,
     CHUNK_TARGET, HEAD_BYTES,
 };
-pub use problems::HELD_BACK;
-pub(crate) use problems::{held_back, stood_before};
 pub use problems::{Problem, ProblemKind, Problems, MAX_SAMPLES};
 pub use region::{begin_at_end, read_appended, read_appended_from, resume_after, AtEnd, Region, RegionRead, Resume, TailStart};
 pub use sink::{BatchSink, EventSink, ImportCancelled, NewSource, ParsedEvent, SourceReport};
@@ -60,24 +57,28 @@ use std::path::{Path, PathBuf};
 /// runaway multi-line event cannot exhaust memory.
 pub const MAX_EVENT_BYTES: usize = 8 << 20;
 
-/// What there is to read under some paths.
-#[derive(Debug, Default)]
-pub struct ToRead {
-    /// Sorted, each with its display name (relative to the opened folder that it came from).
-    pub files: Vec<(PathBuf, String)>,
-    /// What could not be looked into, with the reason.
-    pub unread: Vec<UnrecognizedFile>,
+/// Adds the files under `path` (itself if it is a file) that the profile's include/exclude globs
+/// select (relative to `path`) and that were not removed.
+pub fn collect_files(path: &Path, profile: &CompiledProfile, removed: &HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    out.extend(discover(
+        std::slice::from_ref(&path.to_path_buf()),
+        profile,
+        removed,
+        &HashSet::new(),
+        &ImportProgress::default(),
+        default_threads(),
+    ));
 }
 
-/// The files under `paths` (canonical) to read, with their names for the opened `roots`. Files in `known` (already read) are
-/// left out.
+/// The files under `paths` (canonical) to read, sorted, each with its display name (relative to the
+/// opened folder of `roots` it came from). Files in `known` (already read) are left out.
 pub fn files_to_read(
     paths: &[PathBuf],
     roots: &[PathBuf],
     profile: &CompiledProfile,
     removed: &HashSet<PathBuf>,
     known: &HashSet<String>,
-) -> ToRead {
+) -> Vec<(PathBuf, String)> {
     find_files(paths, roots, profile, removed, known, &ImportProgress::default(), default_threads())
 }
 
@@ -91,25 +92,15 @@ pub fn find_files(
     known: &HashSet<String>,
     progress: &ImportProgress,
     threads: usize,
-) -> ToRead {
+) -> Vec<(PathBuf, String)> {
     use rayon::prelude::*;
-    let found = discover(paths, profile, removed, known, progress, threads);
-    let files = found.files.into_par_iter().map(|f| {
-        let name = crate::workspace::display_name(&f, roots);
-        (f, name)
-    });
-    ToRead {
-        files: files.collect(),
-        unread: found.unread.into_iter().map(|u| u.into_file(roots)).collect(),
-    }
-}
-
-/// Puts `new`, the files that an import could not read, into `all`. What could not be looked into before is looked at again by
-/// each walk, so an earlier entry goes when `looked_again` says that its path was, or when `new` tells of it anew.
-pub fn note_unread(all: &mut Vec<UnrecognizedFile>, new: &[UnrecognizedFile], looked_again: impl Fn(&Path) -> bool) {
-    all.retain(|u| !(u.unlisted && (looked_again(Path::new(&u.path)) || new.iter().any(|n| n.path == u.path))));
-    all.extend(new.iter().cloned());
-    all.sort_by(|a, b| a.name.cmp(&b.name));
+    discover(paths, profile, removed, known, progress, threads)
+        .into_par_iter()
+        .map(|f| {
+            let name = crate::workspace::display_name(&f, roots);
+            (f, name)
+        })
+        .collect()
 }
 
 /// Reads `files` one after another into `sink`, reporting to the progress of `env`; after a cancel the remaining files
@@ -127,7 +118,6 @@ pub fn import_files(env: &ImportEnv, files: &[(PathBuf, String)], removed: &Hash
                 reason: NOT_IMPORTED.into(),
                 crashed: false,
                 limit: None,
-                unlisted: false,
             }));
         } else {
             progress.reading(path);
@@ -144,26 +134,6 @@ mod tests {
     use super::*;
     use crate::profile::Profile;
 
-    /// What could not be looked into is told once, and goes when a walk came by it again. Files that were read and refused stay.
-    #[test]
-    fn what_could_not_be_listed_is_looked_at_again() {
-        let file = |path: &str, unlisted| UnrecognizedFile {
-            path: path.into(),
-            name: path.into(),
-            reason: "why".into(),
-            crashed: false,
-            limit: None,
-            unlisted,
-        };
-        let mut all = vec![file("/logs/a", true), file("/logs/b.bin", false), file("/other", true)];
-        let paths = |all: &[UnrecognizedFile]| all.iter().map(|u| u.path.clone()).collect::<Vec<_>>();
-        // Told anew, and no walk that ended: nothing is doubled, nothing is lost.
-        note_unread(&mut all, &[file("/logs/a", true)], |_| false);
-        assert_eq!(paths(&all), ["/logs/a", "/logs/b.bin", "/other"]);
-        note_unread(&mut all, &[], |p| p.starts_with("/logs"));
-        assert_eq!(paths(&all), ["/logs/b.bin", "/other"]);
-    }
-
     #[test]
     fn lists_files_with_names_relative_to_their_folder() {
         let dir_scratch = tempfile::tempdir().unwrap();
@@ -176,7 +146,7 @@ mod tests {
         let p = CompiledProfile::compile(Profile::default_profile()).unwrap();
         let removed: HashSet<PathBuf> = [dir.join("sub").join("gone.log")].into();
         let known: HashSet<String> = [dir.join("a.log").to_string_lossy().into_owned()].into();
-        let files = files_to_read(std::slice::from_ref(&dir), std::slice::from_ref(&dir), &p, &removed, &known).files;
+        let files = files_to_read(std::slice::from_ref(&dir), std::slice::from_ref(&dir), &p, &removed, &known);
         let names: Vec<&str> = files.iter().map(|(_, n)| n.as_str()).collect();
         assert_eq!(names, ["sub/b.log"]);
         let all = files_to_read(
@@ -185,8 +155,7 @@ mod tests {
             &p,
             &HashSet::new(),
             &HashSet::new(),
-        )
-        .files;
+        );
         assert_eq!(all[0].1, "a.log");
         assert_eq!(all.len(), 1);
         std::fs::remove_dir_all(dir).ok();
@@ -206,17 +175,9 @@ mod tests {
             .with_override("[files]\ninclude = [\"**/*.log\"]\n")
             .unwrap();
         let p = CompiledProfile::compile(profile).unwrap();
-        let none = HashSet::new();
-        let found = discover(
-            std::slice::from_ref(&dir),
-            &p,
-            &none,
-            &HashSet::new(),
-            &ImportProgress::default(),
-            2,
-        );
-        assert_eq!(found.unread, []);
-        let out = found.files;
+        let mut out = Vec::new();
+        collect_files(&dir, &p, &HashSet::new(), &mut out);
+        out.sort();
         assert_eq!(
             out.iter().filter(|f| f.ends_with("a.log") || f.ends_with("only.txt")).count(),
             1,

@@ -12,23 +12,6 @@ panel reads it at build time); `git cliff` lists every commit if you need the fu
 
 ### Fixed
 
-- **Live alerts:** The silence alarm counts from the moment a program's last line arrived on this computer, so a log whose clock is wrong no longer makes a program look silent. It watches up to 2,000 instances instead of 500, and says how many it doesn't watch
-- **Live alerts:** A program is called crashed only when its own log says so. Without that the alert says "possible crash" and when the last line came. If lines had already come again when Debrief looked, it says that too
-- **Live alerts:** When Debrief could not look for alerts in one round, it looks again in the next. Before, an alert was lost when something else failed at the same moment
-- **Live tail:** A file that Debrief reads in full at each change is now read again also when its size stayed the same
-- **Timeline:** A bar always counts its whole step, and the steps go up to 5,000 days. A range that is too long is refused with a message
-- **Large logs:** A filter is counted once. After that, the timeline no longer reads all events when you move or zoom, and the last page of a filtered list opens as fast as the first. While the counting goes on, the answer says how far it is. When too many filters are in use at once for the memory, it says so
-- **Projects:** A project that an earlier preview of Debrief saved can't be opened any more. Debrief says so and leaves the file as it is: open its log files again
-- **Large logs:** A filter that you set while a log was still being read in could show too few events in the timeline and the list afterwards. It counts them all now
-- **Opening a time range:** Debrief says how many events of each log lie outside the range, and how many files it didn't open. A log without events in the range is shown as empty, and no longer as a file that couldn't be read
-- **Live tail:** For a file that you open at its end, Debrief says how much stood in it before
-- **Live tail:** A followed file that can't be read for a moment no longer counts as deleted, and its events stay. Debrief says why it can't read the file and goes on as soon as it can
-- **Opening a time range:** The range still holds when the process that keeps the logs breaks off and starts again
-- **Files that were not read:** A folder that Debrief isn't allowed to list, or can list only in part, stands among the files that were not read, with the reason. It no longer looks like an empty folder. Debrief also still knows these files when the process that keeps the logs breaks off and starts again
-- **Event logs:** Events of a Windows event log with the same time now stand in the order of their record numbers
-- **Short lists:** More lists say when they don't show everything: search results, names, problems, previews, charts and the SQL console
-- **Files:** When the process that keeps the logs breaks off and starts again, a folder that you had opened is still known, and a file that you had removed stays removed
-- **Opening and reloading:** A Cancel right at the start, or while files are still looked for, now ends the import. And a Cancel no longer has an effect on the next one: before, a file that you had renamed could lose its notes at the next reload, and files opened at their end could be listed as not read
 - **Plugins:** A tool or an import no longer fails because the computer is busy. Debrief waits as long as the plugin works, and ends it only when it stands still or only computes. After ten seconds without a sign, Jobs shows "Waiting for" with the plugin's name, and you can cancel there. The message now says whether the plugin crashed or Debrief ended it, and why. Large queries and imports have no time limit either, and a Cancel no longer ends other work of the same plugin
 - **Notifications:** A damaged list of messages is now kept beside the new one, and a list that a newer Debrief wrote is no longer overwritten
 - **Stores and bundles:** A second Debrief, in safe mode or started as a separate instance, no longer removes stores and opened bundles that the saved sessions of the main one still need, neither at its start nor in Settings ▸ Storage. Before, starting in safe mode after a crash could delete the store of the crashed session, with text you had pasted. It now says that it does not know what those sessions need: clear them from the other window, or start Debrief the normal way

@@ -1,7 +1,7 @@
 //! The assistant: read-only engine tools for the model, a bounded tool loop, and the use cases.
 //! The model proposes; the engine validates and previews every proposal before it is returned.
 
-pub(crate) mod citations;
+mod citations;
 mod folder;
 mod incident;
 mod markers;

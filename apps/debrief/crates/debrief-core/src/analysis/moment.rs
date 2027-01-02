@@ -7,18 +7,21 @@ use crate::api::{
     ActivityItem, Finding, FindingAction, FindingKind, MetricWindow, MomentInstance, MomentSummary, Severity, SourceInfo, TraceSummary,
     UnrecognizedFile, UserCount,
 };
-use crate::batch::EventId;
 use crate::exceptions::ExceptionGroup;
-use crate::limits::{highest, MOMENT_ACTIVITY, MOMENT_PATTERNS, MOMENT_USERS, TRACES};
 use crate::model::Level;
 use crate::patterns::{MinerConfig, PatternMiner};
 use crate::profile::ActivityCfg;
-use crate::query::Query;
-use crate::query::Times;
 use crate::row::RowRef;
-use crate::time_span::TimeSpan;
-use paddock_limits::{Bounded, FieldPath};
 use std::collections::{BTreeMap, HashMap};
+
+const MAX_ACTIVITY: usize = 200;
+/// Most traces summarised.
+pub const MAX_TRACES: usize = 200;
+
+/// An event's id as the DTOs carry it (saturating until 6c widens them).
+fn sid(r: &dyn RowRef) -> u32 {
+    u32::try_from(r.id()).unwrap_or(u32::MAX)
+}
 
 /// The first of `fields` with a non-empty value on `r`, with the field's name.
 fn first_present_field<'f>(r: &dyn RowRef, fields: &'f [String]) -> Option<(&'f str, String)> {
@@ -31,7 +34,7 @@ struct InstanceAcc {
     events: usize,
     warnings: usize,
     errors: usize,
-    first_error: Option<EventId>,
+    first_error: Option<u32>,
     miner: PatternMiner,
 }
 
@@ -43,14 +46,12 @@ pub struct MomentBuilder<'c> {
     instances: BTreeMap<String, InstanceAcc>,
     users: HashMap<(String, String), u64>,
     activity: Vec<ActivityItem>,
-    /// How many there were, with those not kept.
-    activities: u64,
     metrics: MetricCollector<'c>,
-    span: TimeSpan,
+    from: i64,
 }
 
 impl<'c> MomentBuilder<'c> {
-    pub fn new(activity_cfg: &'c ActivityCfg, span: TimeSpan) -> MomentBuilder<'c> {
+    pub fn new(activity_cfg: &'c ActivityCfg, from: i64) -> MomentBuilder<'c> {
         MomentBuilder {
             activity_cfg,
             total: 0,
@@ -58,9 +59,8 @@ impl<'c> MomentBuilder<'c> {
             instances: BTreeMap::new(),
             users: HashMap::new(),
             activity: Vec::new(),
-            activities: 0,
             metrics: MetricCollector::new(&activity_cfg.metrics),
-            span,
+            from,
         }
     }
 
@@ -84,7 +84,7 @@ impl<'c> MomentBuilder<'c> {
             inst.warnings += usize::from(r.level() == Level::Warning);
             if r.level() >= Level::Error {
                 inst.errors += 1;
-                inst.first_error = inst.first_error.or(Some(r.id()));
+                inst.first_error = inst.first_error.or(Some(sid(r)));
             }
             inst.miner.add(r);
         }
@@ -93,12 +93,10 @@ impl<'c> MomentBuilder<'c> {
             value
         });
         let action = first_present_field(r, &self.activity_cfg.action).map(|(_, v)| v);
-        let acted = user.is_some() || action.is_some();
-        self.activities += u64::from(acted);
-        if acted && (self.activity.len() as u64) < MOMENT_ACTIVITY.limit() {
+        if (user.is_some() || action.is_some()) && self.activity.len() < MAX_ACTIVITY {
             self.activity.push(ActivityItem {
-                id: r.id(),
-                ts: r.ts().unwrap_or(self.span.from()),
+                id: sid(r),
+                ts: r.ts().unwrap_or(self.from),
                 instance: key.to_string(),
                 user,
                 action: action.unwrap_or_else(|| r.message().chars().take(200).collect()),
@@ -110,17 +108,21 @@ impl<'c> MomentBuilder<'c> {
 
     /// The summary; `before` holds the metrics of the window of the same length just before, and
     /// `anomalies` those overlapping the window.
-    pub fn finish(self, before: MetricCollector<'_>, anomalies: Vec<Anomaly>) -> MomentSummary {
+    pub fn finish(self, to: i64, before: MetricCollector<'_>, anomalies: Vec<Anomaly>) -> MomentSummary {
         let mut instances: Vec<MomentInstance> = self
             .instances
             .into_iter()
-            .map(|(key, acc)| MomentInstance {
-                key,
-                events: acc.events,
-                warnings: acc.warnings,
-                errors: acc.errors,
-                patterns: Bounded::ranked(acc.miner.clusters(), &MOMENT_PATTERNS, FieldPath::lit("patterns"), highest("count")),
-                first_error: acc.first_error,
+            .map(|(key, acc)| {
+                let mut patterns = acc.miner.clusters();
+                patterns.truncate(3);
+                MomentInstance {
+                    key,
+                    events: acc.events,
+                    warnings: acc.warnings,
+                    errors: acc.errors,
+                    patterns,
+                    first_error: acc.first_error,
+                }
             })
             .collect();
         instances.sort_by(|a, b| b.errors.cmp(&a.errors).then_with(|| b.events.cmp(&a.events)));
@@ -135,15 +137,17 @@ impl<'c> MomentBuilder<'c> {
                 .then_with(|| a.value.cmp(&b.value))
                 .then_with(|| a.field.cmp(&b.field))
         });
+        users.truncate(20);
         MomentSummary {
-            span: self.span,
+            from: self.from,
+            to,
             total: self.total,
             levels: self.levels,
-            instances: Bounded::complete(instances),
-            metrics: Bounded::complete(self.metrics.windows(&before)),
-            users: Bounded::ranked(users, &MOMENT_USERS, FieldPath::lit("users"), highest("count")),
-            activity: Bounded::counted(self.activity, self.activities, &MOMENT_ACTIVITY, FieldPath::lit("activity")),
-            anomalies: Bounded::complete(anomalies),
+            instances,
+            metrics: self.metrics.windows(&before),
+            users,
+            activity: self.activity,
+            anomalies,
         }
     }
 }
@@ -261,8 +265,8 @@ impl<'f> MetricCollector<'f> {
     }
 }
 
-/// The traces among `spans`, longest first.
-pub fn trace_summaries(spans: &[Span]) -> Bounded<Vec<TraceSummary>> {
+/// The traces among `spans`, longest first (at most [`MAX_TRACES`]).
+pub fn trace_summaries(spans: &[Span]) -> Vec<TraceSummary> {
     let mut by_trace: BTreeMap<&str, Vec<&Span>> = BTreeMap::new();
     for s in spans {
         by_trace.entry(s.trace_id.as_str()).or_default().push(s);
@@ -289,7 +293,8 @@ pub fn trace_summaries(spans: &[Span]) -> Bounded<Vec<TraceSummary>> {
         })
         .collect();
     out.sort_by(|a, b| b.duration_ms.total_cmp(&a.duration_ms).then_with(|| a.trace_id.cmp(&b.trace_id)));
-    Bounded::ranked(out, &TRACES, FieldPath::lit("traces"), highest("durationMs"))
+    out.truncate(MAX_TRACES);
+    out
 }
 
 /// What the health check knows besides the anomalies and exceptions.
@@ -312,7 +317,7 @@ pub const MAX_ANOMALY_FINDINGS: usize = 100;
 fn anomaly_severity(kind: AnomalyKind) -> Severity {
     match kind {
         AnomalyKind::Crash => Severity::Critical,
-        AnomalyKind::PossibleCrash | AnomalyKind::ErrorSpike | AnomalyKind::MemoryGrowth | AnomalyKind::Silence => Severity::Warning,
+        AnomalyKind::ErrorSpike | AnomalyKind::MemoryGrowth | AnomalyKind::Silence => Severity::Warning,
         AnomalyKind::SlowOutlier | AnomalyKind::RateChange => Severity::Info,
     }
 }
@@ -326,7 +331,7 @@ fn ranked_anomalies(anomalies: &[Anomaly]) -> (Vec<&Anomaly>, usize) {
         anomaly_severity(a.kind)
             .cmp(&anomaly_severity(b.kind))
             .then_with(|| b.score.total_cmp(&a.score))
-            .then_with(|| a.span.from().cmp(&b.span.from()))
+            .then_with(|| a.from.cmp(&b.from))
             .then_with(|| a.message.cmp(&b.message))
     };
     if ranked.len() > MAX_ANOMALY_FINDINGS {
@@ -347,7 +352,6 @@ pub fn findings(anomalies: &[Anomaly], groups: &[ExceptionGroup], inputs: &Overv
         let severity = anomaly_severity(a.kind);
         let (kind, title) = match a.kind {
             AnomalyKind::Crash => (FindingKind::Crash, "Crash"),
-            AnomalyKind::PossibleCrash => (FindingKind::PossibleCrash, "Possible crash"),
             AnomalyKind::ErrorSpike => (FindingKind::ErrorSpike, "Error spike"),
             AnomalyKind::MemoryGrowth => (FindingKind::MemoryGrowth, "Memory growth"),
             AnomalyKind::Silence => (FindingKind::Silence, "Went silent"),
@@ -360,7 +364,8 @@ pub fn findings(anomalies: &[Anomaly], groups: &[ExceptionGroup], inputs: &Overv
             title: title.into(),
             detail: a.message.clone(),
             action: Some(FindingAction::Zoom {
-                span: a.span,
+                from: a.from,
+                to: a.to,
                 record_id: a.sample_ids.first().copied(),
             }),
         });
@@ -375,7 +380,7 @@ pub fn findings(anomalies: &[Anomaly], groups: &[ExceptionGroup], inputs: &Overv
         });
     }
     for g in groups.iter().filter(|g| g.count >= 5).take(5) {
-        let instances = g.instance_count();
+        let instances = g.instances.len();
         out.push(Finding {
             kind: FindingKind::Exception,
             severity: Severity::Warning,
@@ -450,15 +455,28 @@ pub fn findings(anomalies: &[Anomaly], groups: &[ExceptionGroup], inputs: &Overv
     out
 }
 
-/// The queries of a Moment: its time, the time of the same length just before it (for metric changes) and all time (for
-/// anomalies). There is nothing before a time that has no beginning or no end.
-pub fn moment_queries(base: &Query, span: TimeSpan) -> (Query, Option<Query>, Query) {
-    let at = |time: Times| Query { time, ..base.clone() };
-    (
-        at(Times::During(span)),
-        span.before().map(|before| at(Times::During(before))),
-        at(Times::All),
-    )
+/// The queries of a Moment from `base` (without a live window): the window itself, the window of the
+/// same length just before it (for metric changes) and all time (for anomalies).
+pub fn moment_queries(base: &crate::query::Query, from: i64, to: i64) -> [crate::query::Query; 3] {
+    use crate::query::Query;
+    let span = (to - from).max(1);
+    [
+        Query {
+            from: Some(from),
+            to: Some(to),
+            ..base.clone()
+        },
+        Query {
+            from: Some(from - span),
+            to: Some(from - 1),
+            ..base.clone()
+        },
+        Query {
+            from: None,
+            to: None,
+            ..base.clone()
+        },
+    ]
 }
 
 #[cfg(test)]
@@ -493,7 +511,7 @@ mod tests {
     #[test]
     fn the_moment_counts_levels_errors_users_and_compares_metrics_with_the_window_before() {
         let cfg = cfg();
-        let mut b = MomentBuilder::new(&cfg, TimeSpan::holding(1_000, 2_000));
+        let mut b = MomentBuilder::new(&cfg, 1_000);
         let events = [
             event(1, Level::Information, "login ok", Some(20.0), Some("ann")),
             event(2, Level::Warning, "slow", Some(20.0), Some("ann")),
@@ -506,15 +524,15 @@ mod tests {
         let mut before = MetricCollector::new(&cfg.metrics);
         before.add_summary("WEB01".into(), "Took".into(), 4, 40.0);
         before.add_summary("WEB01".into(), "Took".into(), 0, 999.0); // no samples: ignored
-        let m = b.finish(before, vec![]);
+        let m = b.finish(2_000, before, vec![]);
         assert_eq!((m.total, m.levels[&Level::Error], m.levels[&Level::Warning]), (4, 1, 1));
-        let inst = &m.instances.parts().0[0];
+        let inst = &m.instances[0];
         assert_eq!((inst.key.as_str(), inst.events, inst.warnings, inst.errors), ("WEB01", 4, 1, 2));
-        assert_eq!(inst.first_error, Some(EventId::from(3)), "the first error, not the first fatal");
-        assert_eq!((m.users.parts().0[0].value.as_str(), m.users.parts().0[0].count), ("ann", 2));
-        assert_eq!(m.activity.parts().0.len(), 2, "events with a user are activity");
+        assert_eq!(inst.first_error, Some(3), "the first error, not the first fatal");
+        assert_eq!((m.users[0].value.as_str(), m.users[0].count), ("ann", 2));
+        assert_eq!(m.activity.len(), 2, "events with a user are activity");
         // Average 20 against 10 in the window before: +100%.
-        let took = m.metrics.parts().0.iter().find(|w| w.metric == "Took").unwrap();
+        let took = m.metrics.iter().find(|w| w.metric == "Took").unwrap();
         assert_eq!((took.samples, took.avg, took.previous_avg), (2, 20.0, Some(10.0)));
         assert_eq!(took.change_pct, Some(100.0));
     }
@@ -522,7 +540,7 @@ mod tests {
     #[test]
     fn a_metric_whose_window_before_averaged_zero_has_no_percentage() {
         let cfg = cfg();
-        let mut b = MomentBuilder::new(&cfg, TimeSpan::holding(0, 10));
+        let mut b = MomentBuilder::new(&cfg, 0);
         b.add(
             &RecordRow {
                 rec: &event(1, Level::Information, "x", Some(5.0), None),
@@ -532,10 +550,7 @@ mod tests {
         );
         let mut before = MetricCollector::new(&cfg.metrics);
         before.add_summary("i".into(), "Took".into(), 3, 0.0);
-        let m = b.finish(before, vec![]);
-        assert_eq!(
-            (m.metrics.parts().0[0].previous_avg, m.metrics.parts().0[0].change_pct),
-            (Some(0.0), None)
-        );
+        let m = b.finish(10, before, vec![]);
+        assert_eq!((m.metrics[0].previous_avg, m.metrics[0].change_pct), (Some(0.0), None));
     }
 }

@@ -802,31 +802,15 @@ impl<T> Bounded<T> {
         self
     }
 
-    /// The value, and what was left out of it. Whoever wants the value alone calls [`Self::without_cuts`] and
-    /// says why: who forgets the second half shows a part as if it were everything.
+    /// The value.
     #[must_use]
-    pub fn parts(&self) -> (&T, &[Cut]) {
-        (&self.result, &self.cuts)
-    }
-
-    /// [`Self::parts`], to keep.
-    #[must_use]
-    pub fn into_parts(self) -> (T, Vec<Cut>) {
-        (self.result, self.cuts)
-    }
-
-    /// The value alone. `why` says, for who reads the call, why nobody has to learn what was left out. "Nothing was" is no reason:
-    /// then ask [`Self::is_complete`].
-    #[must_use]
-    pub fn without_cuts(&self, why: &'static str) -> &T {
-        debug_assert!(!why.is_empty(), "the reason is missing");
+    pub const fn result(&self) -> &T {
         &self.result
     }
 
-    /// [`Self::without_cuts`], to keep.
+    /// The value, dropping the cuts (the caller has shown them).
     #[must_use]
-    pub fn into_without_cuts(self, why: &'static str) -> T {
-        debug_assert!(!why.is_empty(), "the reason is missing");
+    pub fn into_result(self) -> T {
         self.result
     }
 

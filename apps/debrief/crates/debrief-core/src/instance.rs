@@ -18,6 +18,7 @@
 //! [`crate::query::group_key`] leaves out missing values at either end (putting the source name first when
 //! the leading ones are missing), so each product's lanes read like its own key.
 
+use crate::api::FieldInfo;
 use crate::profile::InstanceCfg;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,66 +72,29 @@ impl KeyScopes {
     }
 }
 
-/// What a store knows of the fields that can name an instance: how often each occurs in each source, and whether it has more than
-/// one value. A scoped field ([`KeyScopes`]) counts only in the sources that declare it, in every step of the rule.
-pub struct FieldUses<'a> {
-    scopes: &'a KeyScopes,
-    /// The name of each source, by its place.
-    sources: &'a [String],
-    fields: BTreeMap<String, FieldUse>,
+/// [`FieldPresence`] that counts a scoped identity field only in the sources it applies to.
+pub struct ScopedPresence<'a> {
+    pub inner: &'a dyn FieldPresence,
+    pub scopes: &'a KeyScopes,
+    /// The name of each source (by index, as given to [`instance_key`]).
+    pub names: &'a [String],
 }
 
-#[derive(Default)]
-struct FieldUse {
-    /// Events that have the field, by the place of their source.
-    events: BTreeMap<usize, usize>,
-    value: Option<String>,
-    varies: bool,
-}
-
-impl FieldUse {
-    fn all(&self) -> usize {
-        self.events.values().sum()
+impl FieldPresence for ScopedPresence<'_> {
+    fn count_in(&self, field: &str, source: usize) -> usize {
+        let applies = self.names.get(source).is_none_or(|name| self.scopes.applies(field, name));
+        if applies {
+            self.inner.count_in(field, source)
+        } else {
+            0
+        }
     }
 }
 
-impl<'a> FieldUses<'a> {
-    pub fn new(scopes: &'a KeyScopes, sources: &'a [String]) -> FieldUses<'a> {
-        FieldUses {
-            scopes,
-            sources,
-            fields: BTreeMap::new(),
-        }
-    }
-
-    pub fn applies(&self, field: &str, source: usize) -> bool {
-        self.sources.get(source).is_none_or(|name| self.scopes.applies(field, name))
-    }
-
-    /// `events` events of the source at this place have `field`. `values` are two different ones of its values there, or its only
-    /// one twice.
-    pub fn add(&mut self, field: &str, source: usize, events: usize, values: [&str; 2]) {
-        if events == 0 || !self.applies(field, source) {
-            return;
-        }
-        let known = self.fields.entry(field.to_string()).or_default();
-        *known.events.entry(source).or_default() += events;
-        for value in values {
-            match &known.value {
-                None => known.value = Some(value.to_string()),
-                Some(first) => known.varies |= first != value,
-            }
-        }
-    }
-
-    /// The field that a candidate names: the one with exactly that name, else the most frequent one whose name differs only in case.
-    fn resolve(&self, candidate: &str) -> Option<(&str, &FieldUse)> {
-        let exact = self.fields.get_key_value(candidate);
-        let similar = self.fields.iter().filter(|(name, _)| name.eq_ignore_ascii_case(candidate));
-        exact
-            .or_else(|| similar.max_by(|a, b| a.1.all().cmp(&b.1.all()).then_with(|| b.0.cmp(a.0))))
-            .map(|(name, field)| (name.as_str(), field))
-    }
+/// How often one field occurs in one source.
+pub trait FieldPresence {
+    /// Events of source `source` (an index into the sources given to [`instance_key`]) that carry `field`.
+    fn count_in(&self, field: &str, source: usize) -> usize;
 }
 
 /// The profile's candidates followed by `identity` (importer-declared fields), without duplicates (ignoring
@@ -145,55 +109,122 @@ pub fn candidates(cfg: &InstanceCfg, identity: &[String]) -> Vec<String> {
     out
 }
 
+/// The field a candidate names: the one with exactly that name, else the most frequent one whose name
+/// differs only in case.
+pub fn resolve<'f>(candidate: &str, fields: &'f [FieldInfo]) -> Option<&'f FieldInfo> {
+    fields.iter().find(|f| f.name == candidate).or_else(|| {
+        fields
+            .iter()
+            .filter(|f| f.name.eq_ignore_ascii_case(candidate))
+            .max_by(|a, b| a.count.cmp(&b.count).then_with(|| b.name.cmp(&a.name)))
+    })
+}
+
 /// The instance key: the profile's `[instance] key` when set, else chosen from the candidates (see the
-/// module documentation). `sources` is the event count of each source, by its place.
-pub fn instance_key(cfg: &InstanceCfg, identity: &[String], uses: &FieldUses, sources: &[usize]) -> Vec<String> {
+/// module documentation). `fields` are the statistics over all events, `sources` the event count of each
+/// source, `presence` how often a field occurs in each of them.
+pub fn instance_key(
+    cfg: &InstanceCfg,
+    identity: &[String],
+    fields: &[FieldInfo],
+    sources: &[usize],
+    presence: &dyn FieldPresence,
+) -> Vec<String> {
+    pick(cfg, identity, fields, sources, presence, sources.len())
+}
+
+/// [`instance_key`] with the number of sources the fallback looks at given separately.
+fn pick(
+    cfg: &InstanceCfg,
+    identity: &[String],
+    fields: &[FieldInfo],
+    sources: &[usize],
+    presence: &dyn FieldPresence,
+    source_count: usize,
+) -> Vec<String> {
     if !cfg.key.is_empty() {
         return cfg.key.clone();
     }
     let candidates = candidates(cfg, identity);
     let total = sources.iter().sum::<usize>().max(1);
-    let mut present: Vec<(&str, &FieldUse)> = Vec::new();
+    let mut present: Vec<&FieldInfo> = Vec::new();
+    fn add<'f>(f: &'f FieldInfo, present: &mut Vec<&'f FieldInfo>) {
+        if !present.iter().any(|p| p.name == f.name) {
+            present.push(f);
+        }
+    }
     // 1. On at least half of all events.
     for c in &candidates {
-        if let Some(f) = uses
-            .resolve(c)
-            .filter(|(name, f)| f.all() * 2 >= total && !present.iter().any(|p| p.0 == *name))
-        {
-            present.push(f);
+        if let Some(f) = resolve(c, fields).filter(|f| f.count * 2 >= total) {
+            add(f, &mut present);
         }
     }
     // 2. Sources the fields so far do not tell apart: their own candidates (any case variant), listed in
     // candidate order whatever the order of the sources.
-    let covered = present.clone();
-    let mut extra: BTreeSet<&str> = BTreeSet::new();
+    let covered: Vec<&FieldInfo> = present.clone();
+    let mut extra: Vec<&str> = Vec::new();
     for (i, &events) in sources.iter().enumerate() {
-        let dominant = |f: &FieldUse| f.events.get(&i).is_some_and(|n| n * 2 >= events);
-        if events == 0 || covered.iter().any(|(_, f)| f.varies && dominant(f)) {
+        let dominant = |f: &FieldInfo| events > 0 && presence.count_in(&f.name, i) * 2 >= events;
+        if events == 0 || covered.iter().any(|f| f.distinct > 1 && dominant(f)) {
             continue;
         }
-        let of_source = uses.fields.iter().filter(|(_, f)| dominant(f));
-        extra.extend(of_source.map(|(name, _)| name.as_str()));
+        for f in fields
+            .iter()
+            .filter(|f| candidates.iter().any(|c| f.name.eq_ignore_ascii_case(c)) && dominant(f))
+        {
+            extra.push(&f.name);
+        }
     }
     for c in &candidates {
-        for (name, f) in uses.fields.iter().filter(|(name, _)| name.eq_ignore_ascii_case(c)) {
-            if extra.contains(name.as_str()) && !present.iter().any(|p| p.0 == name) {
-                present.push((name, f));
-            }
+        for f in fields
+            .iter()
+            .filter(|f| f.name.eq_ignore_ascii_case(c) && extra.contains(&f.name.as_str()))
+        {
+            add(f, &mut present);
         }
     }
     // Constant fields (same value everywhere) do not tell instances apart.
-    let varying: Vec<String> = present.iter().filter(|(_, f)| f.varies).map(|(name, _)| name.to_string()).collect();
-    match (present.first(), sources.len()) {
-        _ if !varying.is_empty() => varying,
-        (Some((name, _)), 0 | 1) => vec![name.to_string()],
-        _ => vec!["@source".into()],
+    let varying: Vec<String> = present.iter().filter(|f| f.distinct > 1).map(|f| f.name.clone()).collect();
+    if !varying.is_empty() {
+        return varying;
     }
+    if source_count <= 1 {
+        if let Some(f) = present.first() {
+            return vec![f.name.clone()];
+        }
+    }
+    vec!["@source".into()]
+}
+
+/// Presence when only totals over all events are known: every source is treated as one.
+struct Totals<'f>(&'f [FieldInfo]);
+
+impl FieldPresence for Totals<'_> {
+    fn count_in(&self, field: &str, _source: usize) -> usize {
+        self.0.iter().find(|f| f.name == field).map_or(0, |f| f.count)
+    }
+}
+
+/// [`instance_key`] from totals only (stores that keep no per-source field counts): a candidate counts when
+/// present on at least half of all `total` events; `sources` only decides the fallback.
+pub fn instance_key_from_totals(cfg: &InstanceCfg, fields: &[FieldInfo], total: usize, sources: usize) -> Vec<String> {
+    pick(cfg, &[], fields, &[total.max(1)], &Totals(fields), sources)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    fn info(name: &str, count: usize, distinct: usize) -> FieldInfo {
+        FieldInfo {
+            name: name.into(),
+            count,
+            distinct,
+            numeric: false,
+            derived: false,
+        }
+    }
 
     fn cfg(candidates: &[&str]) -> InstanceCfg {
         InstanceCfg {
@@ -202,75 +233,42 @@ mod tests {
         }
     }
 
-    /// Each is a field, the place of a source, how many of its events have it, and two of its values there.
-    type Use = (&'static str, usize, usize, [&'static str; 2]);
-    const MANY: [&str; 2] = ["1", "2"];
-    const ONE: [&str; 2] = ["1", "1"];
+    struct Counts(HashMap<(&'static str, usize), usize>);
 
-    fn key(cfg: &InstanceCfg, identity: &[&str], all: &[Use], sources: &[usize]) -> Vec<String> {
-        scoped_key(cfg, identity, &KeyScopes::default(), &[], all, sources)
-    }
-
-    fn scoped_key(
-        cfg: &InstanceCfg,
-        identity: &[&str],
-        scopes: &KeyScopes,
-        names: &[String],
-        all: &[Use],
-        sources: &[usize],
-    ) -> Vec<String> {
-        let mut uses = FieldUses::new(scopes, names);
-        for (field, source, events, values) in all {
-            uses.add(field, *source, *events, *values);
+    impl FieldPresence for Counts {
+        fn count_in(&self, field: &str, source: usize) -> usize {
+            self.0.iter().find(|((f, s), _)| *f == field && *s == source).map_or(0, |(_, n)| *n)
         }
-        let identity: Vec<String> = identity.iter().map(|f| f.to_string()).collect();
-        instance_key(cfg, &identity, &uses, sources)
     }
 
     #[test]
     fn a_field_one_small_product_writes_still_counts() {
         // Source 0: 1,000 events of product A with ProcessId; source 1: 10 events of B with ProcId.
-        let all = [("ProcessId", 0, 1000, MANY), ("ProcId", 1, 10, MANY)];
-        assert_eq!(key(&cfg(&["ProcessId"]), &["ProcId"], &all, &[1000, 10]), ["ProcessId", "ProcId"]);
+        let fields = [info("ProcessId", 1000, 3), info("ProcId", 10, 2)];
+        let counts = Counts(HashMap::from([(("ProcessId", 0), 1000), (("ProcId", 1), 10)]));
+        let c = cfg(&["ProcessId"]);
+        assert_eq!(
+            instance_key(&c, &["ProcId".into()], &fields, &[1000, 10], &counts),
+            ["ProcessId", "ProcId"]
+        );
+        // Measured over all events (the old rule), ProcId would be dropped.
+        assert_eq!(
+            instance_key_from_totals(&cfg(&["ProcessId", "ProcId"]), &fields, 1010, 2),
+            ["ProcessId"]
+        );
     }
 
     #[test]
     fn the_key_does_not_depend_on_the_order_of_the_sources() {
         // Two sources the common field does not cover, each with its own variant of a process id.
+        let fields = [info("Application", 100, 2), info("Pid", 10, 3), info("pid", 4, 2)];
+        let forward = Counts(HashMap::from([(("Application", 0), 100), (("Pid", 1), 10), (("pid", 2), 4)]));
+        let backward = Counts(HashMap::from([(("Application", 0), 100), (("pid", 1), 4), (("Pid", 2), 10)]));
         let c = cfg(&["Application", "Pid"]);
-        let forward = [("Application", 0, 100, MANY), ("Pid", 1, 10, MANY), ("pid", 2, 4, MANY)];
-        let backward = [("Application", 0, 100, MANY), ("pid", 1, 4, MANY), ("Pid", 2, 10, MANY)];
-        assert_eq!(key(&c, &[], &forward, &[100, 10, 4]), ["Application", "Pid", "pid"]);
-        assert_eq!(key(&c, &[], &backward, &[100, 4, 10]), ["Application", "Pid", "pid"]);
-    }
-
-    /// 2072, T6: a Spark log that declares `Logger`, beside a large log with a field of that name that its reader doesn't declare.
-    #[test]
-    fn a_field_counts_only_where_it_is_declared_in_each_step_of_the_rule() {
-        let c = cfg(&["ProcessId"]);
-        let (spark, none) = (vec!["Logger".to_string()], Vec::new());
-        let names = ["spark.log".to_string(), "web.log".to_string()];
-        let scopes = KeyScopes::new(&c, [(names[0].as_str(), spark.as_slice()), (names[1].as_str(), none.as_slice())]);
-        let of = |spark: [&'static str; 2], sources: [usize; 2]| {
-            let all = [("Logger", 0, sources[0], spark), ("Logger", 1, sources[1], MANY)];
-            scoped_key(&c, &["Logger"], &scopes, &names, &all, &sources)
-        };
-        // Its many values in the other log say nothing about the log that declares it.
-        assert_eq!(of(ONE, [10, 1000]), ["@source"]);
-        assert_eq!(of(ONE, [1000, 10]), ["@source"]);
-        assert_eq!(
-            of(MANY, [10, 1000]),
-            ["Logger"],
-            "where it is declared it tells the instances apart"
-        );
-        // The large log has the field in each event; the first step must not take it from there and call the small one covered.
-        let all = [
-            ("Logger", 0, 4, MANY),
-            ("ProcessId", 0, 10, MANY),
-            ("Logger", 1, 1000, MANY),
-            ("ProcessId", 1, 1000, MANY),
-        ];
-        assert_eq!(scoped_key(&c, &["Logger"], &scopes, &names, &all, &[10, 1000]), ["ProcessId"]);
+        let a = instance_key(&c, &[], &fields, &[100, 10, 4], &forward);
+        let b = instance_key(&c, &[], &fields, &[100, 4, 10], &backward);
+        assert_eq!(a, ["Application", "Pid", "pid"]);
+        assert_eq!(a, b);
     }
 
     #[test]
@@ -304,44 +302,56 @@ mod tests {
             candidates: Vec::new(),
         };
         assert!(KeyScopes::new(&explicit, [("a", spark.as_slice()), ("b", web.as_slice())]).is_empty());
+        // Presence: a scoped field does not count in the other sources.
+        let counts = Counts(HashMap::from([(("Logger", 0), 10), (("Logger", 1), 10)]));
         let names = ["spark.log".to_string(), "web.log".to_string()];
-        let uses = FieldUses::new(&scopes, &names);
-        assert!(uses.applies("Logger", 0) && !uses.applies("Logger", 1));
-        assert!(uses.applies("Logger", 7), "a source without a name");
+        let scoped = ScopedPresence {
+            inner: &counts,
+            scopes: &scopes,
+            names: &names,
+        };
+        assert_eq!((scoped.count_in("Logger", 0), scoped.count_in("Logger", 1)), (10, 0));
+        assert_eq!(scoped.count_in("Logger", 7), 0, "a source without a name falls back to the counts");
     }
 
     #[test]
     fn candidates_match_ignoring_case_and_dedupe() {
         let c = cfg(&["ProcessId", "Pid"]);
         assert_eq!(candidates(&c, &["processid".into(), "Host".into()]), ["ProcessId", "Pid", "Host"]);
-        let all = [("pid", 0, 5, MANY), ("PID", 0, 9, MANY), ("Pid2", 0, 9, MANY)];
-        assert_eq!(key(&cfg(&["Pid"]), &[], &all, &[9]), ["PID"], "the most frequent");
-        assert_eq!(key(&cfg(&["pid"]), &[], &all, &[9]), ["pid"], "exact first");
-        assert_eq!(key(&cfg(&["Pid", "pid"]), &[], &all[1..2], &[9]), ["PID"]);
+        let fields = [info("pid", 5, 2), info("PID", 9, 3), info("Pid2", 9, 3)];
+        assert_eq!(resolve("Pid", &fields).unwrap().name, "PID", "the most frequent");
+        assert_eq!(resolve("pid", &fields).unwrap().name, "pid", "exact first");
+        assert!(resolve("Host", &fields).is_none());
+        let counts = Counts(HashMap::from([(("PID", 0), 9)]));
+        assert_eq!(instance_key(&cfg(&["Pid", "pid"]), &[], &fields[1..2], &[9], &counts), ["PID"]);
     }
 
     #[test]
     fn fallbacks_and_explicit_keys() {
-        let all = [("MachineName", 0, 10, ONE), ("MachineName", 1, 10, ONE)];
+        let fields = [info("MachineName", 10, 1)];
+        let counts = Counts(HashMap::from([(("MachineName", 0), 10), (("MachineName", 1), 10)]));
         let c = cfg(&["MachineName"]);
-        assert_eq!(key(&c, &[], &all[..1], &[10]), ["MachineName"], "one source");
-        assert_eq!(key(&c, &[], &all, &[10, 10]), ["@source"], "constant across sources");
-        let differ = [("MachineName", 0, 10, ["a", "a"]), ("MachineName", 1, 10, ["b", "b"])];
+        assert_eq!(instance_key(&c, &[], &fields, &[10], &counts), ["MachineName"], "one source");
         assert_eq!(
-            key(&c, &[], &differ, &[10, 10]),
-            ["MachineName"],
-            "one value in each, and not the same"
-        );
-        assert_eq!(key(&cfg(&["Nope"]), &[], &all, &[10]), ["@source"]);
-        assert_eq!(
-            key(&c, &[], &[("MachineName", 0, 4, MANY)], &[10]),
+            instance_key(&c, &[], &fields, &[10, 10], &counts),
             ["@source"],
-            "on fewer than half of its events"
+            "constant across sources"
         );
+        assert_eq!(instance_key(&cfg(&["Nope"]), &[], &fields, &[10], &counts), ["@source"]);
         let explicit = InstanceCfg {
             key: vec!["Thread".into()],
             candidates: Vec::new(),
         };
-        assert_eq!(key(&explicit, &[], &all, &[10]), ["Thread"]);
+        assert_eq!(instance_key(&explicit, &[], &fields, &[10], &counts), ["Thread"]);
+        assert_eq!(instance_key_from_totals(&explicit, &fields, 10, 2), ["Thread"]);
+        // Totals: present on fewer than half of all events does not count.
+        assert_eq!(instance_key_from_totals(&c, &[info("MachineName", 4, 2)], 10, 1), ["@source"]);
+        assert_eq!(instance_key_from_totals(&c, &fields, 10, 1), ["MachineName"]);
+        assert_eq!(instance_key_from_totals(&c, &fields, 10, 3), ["@source"]);
+        assert_eq!(
+            crate::query::default_group_by(&c, &fields, 10, 1),
+            ["MachineName"],
+            "the totals-only entry point"
+        );
     }
 }

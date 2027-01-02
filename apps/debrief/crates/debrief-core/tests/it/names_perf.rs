@@ -12,7 +12,7 @@ use debrief_core::names::group::group;
 use debrief_core::names::normalise::normalise;
 use debrief_core::names::resolve::{NameSettings, Resolver};
 use debrief_core::names::{NameBook, SearchContext, Vocabulary};
-use debrief_core::ports::{Bounded, ReadQuery, ReadReply, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::{PageQuery, PageReply, StoreError, StoreResult, SummaryReply};
 use debrief_core::search_all::SearchSource;
 use std::collections::HashSet;
 use std::time::Instant;
@@ -111,7 +111,7 @@ fn timings_at_fifty_thousand_entities() {
     ];
     for q in queries {
         let t = Instant::now();
-        std::hint::black_box(r.resolve(q, None));
+        std::hint::black_box(r.resolve(q, 5, None));
         let d = t.elapsed();
         worst = worst.max(d);
         total += d;
@@ -181,13 +181,13 @@ impl SearchSource for Unbuilt {
     fn summary(&self) -> StoreResult<SummaryReply> {
         Err(StoreError::Invalid("not part of the fixture".into()))
     }
-    fn read(&self, _: &ReadQuery) -> StoreResult<ReadReply> {
+    fn page(&self, _: &PageQuery) -> StoreResult<PageReply> {
         Err(StoreError::Invalid("not part of the fixture".into()))
     }
     fn facet(&self, _: &FacetRequest) -> StoreResult<Facet> {
         Err(StoreError::Invalid("not part of the fixture".into()))
     }
-    fn exception_groups(&self) -> StoreResult<Bounded<Vec<ExceptionGroup>>> {
+    fn exception_groups(&self) -> StoreResult<Vec<ExceptionGroup>> {
         Err(StoreError::Invalid("not part of the fixture".into()))
     }
     fn catalogue(&self, req: &CatalogueRequest) -> StoreResult<CatalogueReply> {
@@ -197,7 +197,7 @@ impl SearchSource for Unbuilt {
         Ok(CatalogueReply {
             built: false,
             pending: 3,
-            candidates: Bounded::complete(Vec::new()),
+            candidates: Vec::new(),
         })
     }
 }

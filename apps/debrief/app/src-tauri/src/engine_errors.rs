@@ -129,7 +129,6 @@ mod tests {
             reason: reason.into(),
             crashed: reason.contains(" crashed: "),
             limit: None,
-            unlisted: false,
         }
     }
 

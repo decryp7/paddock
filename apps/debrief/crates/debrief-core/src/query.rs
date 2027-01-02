@@ -5,18 +5,16 @@ use crate::instance::KeyScopes;
 use crate::model::{Level, MarkerMask, Record};
 use crate::ql::{Expr, TextSearch};
 use crate::row::{FieldKey, FieldKeys, RecordRow, RowRef};
-use crate::time_span::TimeSpan;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-// A field it doesn't know may be a limit: refused, never answered as if it weren't there.
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Query {
-    #[serde(skip_serializing_if = "Times::is_all")]
-    pub time: Times,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
     pub levels: Vec<Level>,
     pub text: String,
     pub regex: bool,
@@ -25,9 +23,6 @@ pub struct Query {
     /// substring search).
     #[serde(skip_serializing_if = "TextMode::is_substring")]
     pub text_mode: TextMode,
-    /// Where the search box text is looked for.
-    #[serde(skip_serializing_if = "TextIn::is_text")]
-    pub text_in: TextIn,
     pub filters: Vec<FieldFilter>,
     pub group_by: Vec<String>,
     pub groups: Vec<String>,
@@ -35,57 +30,14 @@ pub struct Query {
     /// A query-language expression (see [`crate::ql`]); its filter and any
     /// `where` stages before `stats` apply like the other criteria.
     pub ql: String,
+    /// A sliding time window; the workspace resolves it into `from` before
+    /// evaluating (live tail).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<TimeWindow>,
     /// Only records from these source ids (`SourceInfo::id`); empty = all
     /// sources. Unknown ids simply match nothing; at most [`MAX_QUERY_SOURCES`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<u32>,
-}
-
-impl Query {
-    /// Only the events of this range from now on; "the last 5 minutes" ends with it.
-    pub fn during(&mut self, span: TimeSpan) {
-        self.time = Times::During(span);
-    }
-}
-
-/// Which time a [`Query`] asks for: one of these, never two at once.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum Times {
-    /// Every event, also one without a time.
-    #[default]
-    All,
-    /// The events of this range. An event without a time is in none.
-    During(TimeSpan),
-    /// The last `last_ms` milliseconds, sliding as new events arrive. The store makes a range of it before it looks.
-    Live { last_ms: i64 },
-}
-
-impl Times {
-    pub fn is_all(&self) -> bool {
-        *self == Times::All
-    }
-
-    /// The range, `None` for all times. A live window is none until [`resolve_live_window`] has made it one.
-    pub fn span(self) -> Option<TimeSpan> {
-        match self {
-            Times::During(span) => Some(span),
-            Times::All | Times::Live { .. } => None,
-        }
-    }
-
-    /// The range that a picture of the answer shows, when `data` is the time of the events in it: an end that the query leaves
-    /// open is the data's. `None`: neither says anything.
-    pub fn shown(self, data: Option<TimeSpan>) -> Option<TimeSpan> {
-        let Some(asked) = self.span() else { return data };
-        let from = asked.begin().or(data.map(TimeSpan::from));
-        let last = asked.until().map(|_| asked.last()).or(data.map(TimeSpan::last));
-        match (from, last) {
-            (Some(from), Some(last)) => Some(TimeSpan::holding(from, last.max(from))),
-            (Some(one), None) | (None, Some(one)) => Some(TimeSpan::holding(one, one)),
-            (None, None) => None,
-        }
-    }
 }
 
 /// How the search box text matches events.
@@ -107,32 +59,19 @@ impl TextMode {
     }
 }
 
-/// Where the search box text is looked for.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TextIn {
-    /// In the message, the exception and the template.
-    #[default]
-    Text,
-    /// There and in the values of all fields.
-    TextAndFields,
-}
-
-impl TextIn {
-    fn is_text(&self) -> bool {
-        *self == TextIn::Text
-    }
-}
-
-/// The query with its live window made a range for "now" = `now` (ms): from `last_ms` before it on, without an end. A query
-/// without a live window is returned as it is.
-pub fn resolve_live_window(q: &Query, now: i64) -> Cow<'_, Query> {
-    match q.time {
-        Times::All | Times::During(_) => Cow::Borrowed(q),
-        Times::Live { last_ms } => Cow::Owned(Query {
-            time: Times::During(TimeSpan::since(now.saturating_sub(last_ms.max(0)))),
-            ..q.clone()
-        }),
+/// The query with its sliding window resolved into `from` for "now" = `now` (ms): the last `last_ms` before
+/// it, narrowing a `from` the query already has. A query without a window is returned as it is.
+pub fn resolve_live_window(q: &Query, now: i64) -> std::borrow::Cow<'_, Query> {
+    match q.window {
+        None => std::borrow::Cow::Borrowed(q),
+        Some(TimeWindow::Live { last_ms }) => {
+            let since = now.saturating_sub(last_ms.max(0));
+            std::borrow::Cow::Owned(Query {
+                from: Some(q.from.map_or(since, |f| f.max(since))),
+                window: None,
+                ..q.clone()
+            })
+        }
     }
 }
 
@@ -152,6 +91,15 @@ pub fn wall_ms() -> i64 {
 /// evaluation allocate an unbounded set.
 pub const MAX_QUERY_SOURCES: usize = 10_000;
 
+/// A time window relative to "now": the newest record (default) or the wall
+/// clock (`[live] clock = "wall"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum TimeWindow {
+    /// The last `last_ms` milliseconds, sliding as new records arrive.
+    Live { last_ms: i64 },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldFilter {
@@ -168,7 +116,8 @@ const MISSING: &str = "–";
 /// Split in two parts so the timeline can show instance lifetimes (structural) separately from what
 /// matches (content).
 pub struct CompiledQuery {
-    span: Option<TimeSpan>,
+    from: Option<i64>,
+    to: Option<i64>,
     pub group_by: Vec<String>,
     keys: FieldKeys,
     group_keys: Vec<FieldKey>,
@@ -219,7 +168,6 @@ impl CompiledQuery {
                 .map(Arc::new);
             content.push(Expr::Search(TextSearch {
                 substring: words.is_none() || q.text_mode == TextMode::WordsOrSubstring,
-                fields: q.text_in == TextIn::TextAndFields,
                 words,
                 re,
                 literal,
@@ -239,12 +187,9 @@ impl CompiledQuery {
         if !q.sources.is_empty() {
             structural.push(Expr::Sources(Arc::new(q.sources.iter().copied().collect())));
         }
-        let span = match q.time {
-            Times::All => None,
-            Times::During(span) => Some(span),
-            Times::Live { .. } => anyhow::bail!("a live window has to be made a range first"),
-        };
-        structural.extend(span.map(Expr::Time));
+        if q.from.is_some() || q.to.is_some() {
+            structural.push(Expr::Time { from: q.from, to: q.to });
+        }
         for f in &q.filters {
             structural.push(Condition::new(&f.field, &f.op, f.value.as_deref())?.check().lower(&mut keys));
         }
@@ -262,7 +207,8 @@ impl CompiledQuery {
             });
         }
         Ok(CompiledQuery {
-            span,
+            from: q.from,
+            to: q.to,
             group_by,
             keys,
             group_keys,
@@ -278,11 +224,11 @@ impl CompiledQuery {
     }
 
     pub fn has_range(&self) -> bool {
-        self.span.is_some()
+        self.from.is_some() || self.to.is_some()
     }
 
     pub fn in_range(&self, rec: &Record) -> bool {
-        self.span.is_none_or(|span| rec.ts.is_some_and(|ts| span.contains(ts)))
+        in_range(self.from, self.to, rec.ts)
     }
 
     /// The structural criteria (sources, time range, field filters, instance selection), all of which must hold.
@@ -342,31 +288,13 @@ impl CompiledQuery {
     pub fn group_key_of(&self, row: &dyn RowRef) -> String {
         group_key_row_in(&self.group_keys, &self.scopes, row)
     }
-
-    /// The instance key of any event whose fields have these values: `text` is asked with a field's name.
-    pub fn group_key_from<'a>(&self, source_name: &str, text: impl Fn(&str) -> Option<&'a str>) -> String {
-        let value = |i: usize| match &*self.group_by[i] {
-            "@source" => Some(Cow::Owned(source_name.to_string())),
-            name => text(name).map(Cow::Borrowed),
-        };
-        let applies = |i: usize| self.scopes.applies(&self.group_by[i], source_name);
-        group_key_with(self.group_by.len(), |i| applies(i).then(|| value(i)).flatten(), source_name)
-    }
-
-    /// The instance key of an event, and what it is made from.
-    pub fn instance_of(&self, row: &dyn RowRef) -> Instance {
-        instance_row_in(&self.group_keys, &self.scopes, row)
-    }
 }
 
-/// An instance key and what it is made from.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Instance {
-    pub key: String,
-    /// Whether the name of the log stands in it, because the event lacks the first field or all of them.
-    pub names_source: bool,
-    /// Which of the fields have a value in it, by their place in the list.
-    pub fields: Vec<usize>,
+fn in_range(from: Option<i64>, to: Option<i64>, ts: Option<i64>) -> bool {
+    match ts {
+        Some(ts) => from.is_none_or(|f| ts >= f) && to.is_none_or(|t| ts <= t),
+        None => from.is_none() && to.is_none(),
+    }
 }
 
 /// The instance key: the values of `fields` from the first present one to the last present one, joined
@@ -399,12 +327,8 @@ pub fn group_key_row(fields: &[FieldKey], row: &dyn RowRef) -> String {
 
 /// [`group_key_in`] of any event, with interned fields.
 pub fn group_key_row_in(fields: &[FieldKey], scopes: &KeyScopes, row: &dyn RowRef) -> String {
-    instance_row_in(fields, scopes, row).key
-}
-
-fn instance_row_in(fields: &[FieldKey], scopes: &KeyScopes, row: &dyn RowRef) -> Instance {
     let source = row.source_name();
-    instance_with(
+    group_key_with(
         fields.len(),
         |i| scopes.applies(fields[i].name(), source).then(|| row.text(&fields[i])).flatten(),
         source,
@@ -412,23 +336,12 @@ fn instance_row_in(fields: &[FieldKey], scopes: &KeyScopes, row: &dyn RowRef) ->
 }
 
 fn group_key_with<'a>(n: usize, text: impl Fn(usize) -> Option<Cow<'a, str>>, source_name: &str) -> String {
-    instance_with(n, text, source_name).key
-}
-
-fn instance_with<'a>(n: usize, text: impl Fn(usize) -> Option<Cow<'a, str>>, source_name: &str) -> Instance {
     if n == 0 {
-        return Instance {
-            key: "all".into(),
-            ..Instance::default()
-        };
+        return "all".into();
     }
     let values: Vec<Option<Cow<'a, str>>> = (0..n).map(|i| text(i).filter(|v| !v.is_empty())).collect();
     let (Some(first), Some(last)) = (values.iter().position(Option::is_some), values.iter().rposition(Option::is_some)) else {
-        return Instance {
-            key: source_name.to_string(),
-            names_source: true,
-            fields: Vec::new(),
-        };
+        return source_name.to_string();
     };
     let mut key = String::new();
     if first > 0 {
@@ -441,11 +354,14 @@ fn instance_with<'a>(n: usize, text: impl Fn(usize) -> Option<Cow<'a, str>>, sou
         }
         key.push_str(v.as_deref().unwrap_or(MISSING));
     }
-    Instance {
-        key,
-        names_source: first > 0,
-        fields: (0..n).filter(|i| values[*i].is_some()).collect(),
-    }
+    key
+}
+
+/// The instance key when the query names none, from field totals over all events (see
+/// [`crate::instance::instance_key_from_totals`]; the workspace uses per-source counts,
+/// [`crate::instance::instance_key`]).
+pub fn default_group_by(cfg: &crate::profile::InstanceCfg, fields: &[crate::api::FieldInfo], total: usize, sources: usize) -> Vec<String> {
+    crate::instance::instance_key_from_totals(cfg, fields, total, sources)
 }
 
 #[cfg(test)]
@@ -455,7 +371,8 @@ mod tests {
     #[test]
     fn a_compiled_query_exposes_its_structural_and_content_criteria_and_instance_key() {
         let q = Query {
-            time: Times::During(TimeSpan::holding(10, 20)),
+            from: Some(10),
+            to: Some(20),
             levels: vec![crate::model::Level::Error],
             text: "boom".into(),
             sources: vec![3],
@@ -491,36 +408,6 @@ mod tests {
         assert_eq!(group_key_row(c.group_keys(), &row), "app.log");
         // No key fields at all: one lane for everything.
         assert_eq!(group_key_row(&[], &row), "all");
-    }
-
-    #[test]
-    fn a_text_is_found_in_a_field_only_when_fields_are_asked_for() {
-        let mut r = Record::new(1);
-        r.message = "done".into();
-        r.fields.insert("OrderId".into(), serde_json::json!("A-1001"));
-        r.fields.insert("Count".into(), serde_json::json!(4711));
-        r.fields.insert("Items".into(), serde_json::json!(["Tea", "Cup"]));
-        let found = |text: &str, text_in: TextIn, text_mode: TextMode| {
-            let q = Query {
-                text: text.into(),
-                text_in,
-                text_mode,
-                ..Default::default()
-            };
-            CompiledQuery::new(&q, &[], &[]).unwrap().matches(&r, "app.log")
-        };
-        for text in ["A-1001", "a-10", "471", "tea"] {
-            assert!(found(text, TextIn::TextAndFields, TextMode::Substring), "{text}");
-            assert!(!found(text, TextIn::Text, TextMode::Substring), "{text}");
-        }
-        assert!(found("done", TextIn::TextAndFields, TextMode::Substring));
-        // The names of the fields are the program's, not the log's.
-        assert!(!found("OrderId", TextIn::TextAndFields, TextMode::Substring));
-        assert!(found("cup", TextIn::TextAndFields, TextMode::Words) && !found("cup", TextIn::Text, TextMode::Words));
-        let json = serde_json::json!({"textIn": "textAndFields"});
-        assert_eq!(serde_json::from_value::<Query>(json).unwrap().text_in, TextIn::TextAndFields);
-        assert!(serde_json::from_value::<Query>(serde_json::json!({"textIn": "everywhere"})).is_err());
-        assert!(serde_json::to_value(Query::default()).unwrap().get("textIn").is_none());
     }
 
     #[test]
@@ -607,57 +494,28 @@ mod tests {
     }
 
     #[test]
-    fn a_live_window_becomes_a_range_without_an_end_and_a_chosen_range_ends_it() {
-        let live = |last_ms: i64| Query {
-            time: Times::Live { last_ms },
-            ..Query::default()
+    fn live_windows_resolve_into_from() {
+        let q = Query {
+            window: Some(TimeWindow::Live { last_ms: 1_000 }),
+            ..Default::default()
         };
-        let asked = |q: &Query| resolve_live_window(q, 10_000).time;
-        assert_eq!(asked(&live(1_000)), Times::During(TimeSpan::since(9_000)));
-        assert_eq!(asked(&live(-5)), Times::During(TimeSpan::since(10_000)));
-        let mut q = live(1_000);
-        let hour_ago = TimeSpan::new(0, 60).unwrap();
-        q.during(hour_ago);
-        assert_eq!(asked(&q), Times::During(hour_ago));
-        assert!(matches!(resolve_live_window(&Query::default(), 1), Cow::Borrowed(_)));
-        // Nobody can take it for "all times" by leaving the step out.
-        assert!(CompiledQuery::new(&live(1_000), &[], &[]).is_err());
-    }
-
-    #[test]
-    fn a_picture_shows_what_was_asked_and_an_open_end_is_the_datas() {
-        let data = Some(TimeSpan::holding(100, 200));
-        for (asked, shown) in [
-            (Times::All, data),
-            (Times::During(TimeSpan::holding(0, 500)), Some(TimeSpan::holding(0, 500))),
-            (Times::During(TimeSpan::since(150)), Some(TimeSpan::holding(150, 200))),
-            (Times::During(TimeSpan::since(300)), Some(TimeSpan::holding(300, 300))),
-            (Times::During(TimeSpan::up_to(150)), Some(TimeSpan::holding(100, 150))),
-        ] {
-            assert_eq!(asked.shown(data), shown, "{asked:?}");
-        }
-        assert_eq!(Times::All.shown(None), None);
-        assert_eq!(Times::During(TimeSpan::up_to(7)).shown(None), Some(TimeSpan::holding(7, 7)));
-    }
-
-    #[test]
-    fn a_limit_that_is_not_known_is_refused_and_never_dropped() {
-        for old in [
-            r#"{"from": 5}"#,
-            r#"{"to": 5}"#,
-            r#"{"window": {"lastMs": 5}}"#,
-            r#"{"time": {"during": {"from": 5}}}"#,
-        ] {
-            assert!(serde_json::from_str::<Query>(old).is_err(), "{old}");
-        }
-        for time in [Times::All, Times::During(TimeSpan::holding(1, 2)), Times::Live { last_ms: 3 }] {
-            let text = serde_json::to_string(&Query { time, ..Query::default() }).unwrap();
-            assert_eq!(serde_json::from_str::<Query>(&text).unwrap().time, time);
-        }
-    }
-
-    #[test]
-    fn the_system_clock_is_now_only_when_the_profile_says_so() {
+        let r = resolve_live_window(&q, 10_000);
+        assert_eq!((r.from, r.window), (Some(9_000), None));
+        let narrower = Query {
+            from: Some(9_500),
+            ..q.clone()
+        };
+        assert_eq!(
+            resolve_live_window(&narrower, 10_000).from,
+            Some(9_500),
+            "an existing from that is later stays"
+        );
+        let negative = Query {
+            window: Some(TimeWindow::Live { last_ms: -5 }),
+            ..Default::default()
+        };
+        assert_eq!(resolve_live_window(&negative, 10_000).from, Some(10_000));
+        assert!(matches!(resolve_live_window(&Query::default(), 1), std::borrow::Cow::Borrowed(_)));
         assert!(wall_ms() > 1_700_000_000_000);
         let mut p = crate::Profile::default_profile();
         assert!(!live_clock_is_wall(&p));
@@ -726,7 +584,8 @@ mod tests {
 
         let range = CompiledQuery::new(
             &Query {
-                time: Times::During(TimeSpan::holding(5, 9)),
+                from: Some(5),
+                to: Some(9),
                 ..Default::default()
             },
             &[],

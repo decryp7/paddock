@@ -6,7 +6,6 @@ use crate::access::StoreRef;
 use crate::assistant::{Assistant, EngineTools, Proposal, ToolHost, ToolOutcome};
 use crate::llm::{LlmProvider, ToolSpec};
 use debrief_core::api::ContextRequest;
-use debrief_core::batch::EventId;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -18,7 +17,7 @@ pub struct ChatHost<'a, P: LlmProvider> {
     pub(crate) engine: EngineTools<'a>,
     assistant: &'a Assistant<P>,
     store: StoreRef<'a>,
-    sample_id: Option<EventId>,
+    sample_id: Option<u32>,
     compact: bool,
     extra: Vec<Box<dyn ToolHost + 'a>>,
 }
@@ -91,7 +90,7 @@ struct SampleArgs {
     #[serde(default)]
     goal: String,
     #[serde(default)]
-    record_id: Option<EventId>,
+    record_id: Option<u32>,
 }
 
 impl<'a, P: LlmProvider> ChatHost<'a, P> {
@@ -99,7 +98,7 @@ impl<'a, P: LlmProvider> ChatHost<'a, P> {
         assistant: &'a Assistant<P>,
         store: impl Into<StoreRef<'a>>,
         engine: EngineTools<'a>,
-        sample_id: Option<EventId>,
+        sample_id: Option<u32>,
         compact: bool,
     ) -> Self {
         ChatHost {
@@ -118,7 +117,7 @@ impl<'a, P: LlmProvider> ChatHost<'a, P> {
     }
 
     /// Lines around an event (the sample for profile, pipeline, marker and extractor proposals) and the file's name.
-    fn sample(&self, record_id: Option<EventId>) -> Result<(String, String), Box<ToolOutcome>> {
+    fn sample(&self, record_id: Option<u32>) -> Result<(String, String), Box<ToolOutcome>> {
         let id = record_id
             .or(self.sample_id)
             .ok_or_else(|| Box::new(ToolOutcome::err("select an event in the file first, or pass record_id")))?;
@@ -131,13 +130,7 @@ impl<'a, P: LlmProvider> ChatHost<'a, P> {
             .store
             .with(|s| s.source_context(&req))
             .map_err(|e| Box::new(ToolOutcome::err(format!("cannot read the file for event {id}: {e:#}"))))?;
-        let text = ctx
-            .lines
-            .without_cuts("the sample is the lines around the event, as many as were asked for")
-            .iter()
-            .map(|l| l.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = ctx.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
         Ok((text, ctx.source_name))
     }
 

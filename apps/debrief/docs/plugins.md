@@ -134,15 +134,13 @@ The complete, real examples are `crates/debrief-plugin-syslog` (text) and `crate
    only when your format is unambiguous (a magic header, a distinctive first line).
 
    ```rust
-   use debrief_plugin_api::importer::{ImportCtx, Imported, OrdinalKind, TextImporter};
+   use debrief_plugin_api::importer::{ImportCtx, Imported, TextImporter};
    use debrief_plugin_api::model::{Level, Record};
 
    pub struct AcmeImporter;
 
    impl TextImporter for AcmeImporter {
        fn id(&self) -> &str { "acme" }
-
-       fn ordinal(&self) -> OrdinalKind { OrdinalKind::Line }
 
        fn sniff(&self, _ctx: &ImportCtx, head: &str) -> u8 {
            if head.starts_with("#ACME-LOG v1") { 100 } else { 0 }
@@ -163,10 +161,6 @@ The complete, real examples are `crates/debrief-plugin-syslog` (text) and `crate
        }
    }
    ```
-
-   `ordinal` says by what the events of a file are ordered when their times are equal: `Line` (one event begins on a line),
-   `Position` (several can; Debrief counts them) or `RecordNumber` (the format carries a number; put it into the record's
-   `ordinal`; it may repeat). An importer of a binary format can't say `Line`.
 
    `ImportCtx` carries `file_name`, `path` (the last four components of the path, or the full path with the
    `OpenedFilePaths` permission), `file_date` (for logs that only have a time of day) and the profile's

@@ -33,14 +33,17 @@ folder = "ui"
 [[project]]
 id = "eslint"
 folder = "eslint"
+no_job = "only the tests of the plan know it"
 
 [[project]]
 id = "conformance"
 folder = "conformance"
+no_job = "the small ci.yml of the tests has none for it"
 
 [[project]]
 id = "tools"
 folder = "tools"
+no_job = "the small ci.yml of the tests has none for it"
 
 [[project]]
 id = "icons"
@@ -53,11 +56,13 @@ folder = "ci-image"
 [[project]]
 id = "paddock-dev"
 folder = "tools/paddock-dev"
+no_job = "the small ci.yml of the tests has none for it"
 
 # A check job with no folder (it owns no path); it is reached by named inputs and by a true global.
 [[project]]
 id = "c99"
 folder = ""
+no_job = "the small ci.yml of the tests has none for it"
 
 [paths]
 workflows = ".gitea/workflows/"

@@ -21,7 +21,7 @@ pub(crate) struct Args {
     git_ref: Option<String>,
     /// The trial before approval (ADR 0098 WP-4): merge this branch's head onto origin/main (or --onto) in the
     /// tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and
-    /// dispatch it with `base` = the target's sha. The tests that failed in the last trial run first in each job, and then everything. The branch's one CI run (rule 50 (a)); the scratch clone lives in
+    /// dispatch it with `base` = the target's sha. The tests that failed in the last trial run first in each job, and then everything. Only for a risky change: else the landing's own run is the branch's one (rule 50 (a)); the scratch clone lives in
     /// the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access.
     #[arg(long, value_name = "BRANCH")]
     trial: Option<String>,

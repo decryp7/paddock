@@ -79,7 +79,6 @@ pub async fn search_partial(app: App, state: CurrentWindow, query: Filter) -> Cm
 mod tests {
     use super::*;
     use crate::test_support::{block, main_window, samples, test_app};
-    use debrief_core::ports::Total;
     use debrief_core::query::TextMode;
 
     #[test]
@@ -92,26 +91,25 @@ mod tests {
         };
         // Nothing opened: nothing found, not an error.
         let none = block(search_partial(app.handle().clone(), main_window(&app), words("imeout"))).unwrap();
-        assert!(none.is_none_or(|m| m.added == Total::Exact { n: 0 }));
+        assert_eq!(none.map(|m| m.added).unwrap_or_default(), 0);
         crate::test_support::import(&main_window(&app), &[samples().join("serilog-clef")]);
         let found = block(search_partial(app.handle().clone(), main_window(&app), words("imeout")))
             .unwrap()
             .expect("not cancelled");
+        assert!(found.complete);
         let page = block(crate::workspace_commands::query_page(
             main_window(&app),
-            debrief_core::ports::ReadQuery::first(
-                Filter {
+            debrief_core::ports::PageQuery {
+                query: Filter {
                     text: "imeout".into(),
                     ..Filter::default()
                 },
-                500,
-            )
-            .page,
+                ..Default::default()
+            },
         ))
         .unwrap();
         assert_eq!(
-            found.added,
-            Total::Exact { n: page.rows.len() as u64 },
+            found.added as usize, page.total,
             "every substring match of `imeout` is a partial match"
         );
         assert!(with_running(|m| m.get("main").is_none()), "the finished scan is forgotten");

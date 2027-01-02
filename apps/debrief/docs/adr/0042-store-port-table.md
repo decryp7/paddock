@@ -13,13 +13,11 @@ The three lists drifted easily and the order of the enum (the postcard encoding)
 ## Decision
 
 `debrief-store-client/src/port_table.rs` holds **one declarative table**, `store_port_table!`, listing per port trait
-every method that crosses to the worker. Four callbacks expand the same table:
+every method that crosses to the worker. Three callbacks expand the same table:
 
 - `store_ops_enum!` generates `StoreOp` (`ALL`, `name`);
 - `remote_impls!` (client, `remote_ports.rs`) generates every `impl Port for RemoteStore`;
-- `worker_dispatch!` (worker, `dispatch.rs`) generates the worker's `match` over `StoreOp`;
-- `row_answers!` (client, `answer.rs`) generates the list of what each answer tells about what is missing in it, and refuses
-  a row whose answer is a bare list (roadmap 2047).
+- `worker_dispatch!` (worker, `dispatch.rs`) generates the worker's `match` over `StoreOp`.
 
 Row kinds: `call`, `long` (long timeout; gone since 2 January 2027: no call has a limit by the clock) and `analysis` (cancellable, streams `QueryProgress`, takes the thread's
 `QueryControl`) are plain rows with one request DTO (or none) and one reply DTO: nothing else to write.

@@ -9,25 +9,26 @@
 //! the call, and the worker interrupts the running statement.
 
 use crate::protocol::{
-    self, Changed, ExportProject, Handle, Limits, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp, StoreRequest,
+    self, ExportProject, Handle, IdsAt, Limits, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp, StoreRequest,
     ThirdPartyPlugin, WorkerStatus,
 };
-use debrief_core::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
+use debrief_core::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
 use debrief_core::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
-    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, LastWordsRequest, MomentRequest, MomentSummary,
-    ParsePreview, ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
+    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, TraceSummary,
+    WorkspaceState,
 };
 use debrief_core::batch::{EventBatch, EventId, SourceId};
 use debrief_core::exceptions::ExceptionGroup;
 use debrief_core::package::ProjectManifest;
 use debrief_core::patterns::Pattern;
 use debrief_core::ports::{
-    Analysis, AnalysisRun, BarsReply, BarsRequest, Bounded, Console, DiagnosticRow, Diagnostics, EventsReply, EventsRequest, Filter,
-    FixEvaluation, ImportSession, IndexStatus, Ingest, Inspect, LanesReply, LanesRequest, Maintain, MaintenanceAction, MaintenanceReport,
-    OpenedFiles, PageQuery, PageReply, Positions, Profiles, Projects, Query, QuickFix, Search, SearchRequest, SegmentRow, SegmentsRequest,
-    SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlPageRequest, SqlRequest, SqlResult, SqlRow, SqlSchema, StoreError, StoreFields,
-    StoreIndex, StoreMemory, StoreOverview, StoreResult, SummaryReply, TracesReply,
+    Analysis, Analyzed, Console, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation, ImportSession, IndexStatus,
+    Ingest, Inspect, Maintain, MaintenanceAction, MaintenanceReport, PageQuery, PageReply, Positions, Profiles, Projects, Query, QuickFix,
+    Search, SearchReply, SearchRequest, SegmentsPage, SegmentsRequest, SqlExportRequest, SqlExportResult, SqlIds, SqlIdsRequest, SqlPage,
+    SqlPageRequest, SqlRequest, SqlResult, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
+    SummaryReply,
 };
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::spans::infer::{SpanEvaluation, SpanProposal, SpanRuleCheck, SpanRuleRequest};
@@ -305,7 +306,6 @@ pub struct StoreWorker {
 impl StoreWorker {
     /// Prepares the worker; it starts on the first call.
     pub fn new(cfg: WorkerConfig) -> StoreResult<StoreWorker> {
-        debrief_core::limits::register();
         let mut spawn = SpawnSpec::new(cfg.exe.clone(), "the store worker");
         spawn.endpoint_prefix = debrief_ipc::endpoint::prefix::STORE.into();
         spawn.connect_window = cfg.connect_window;
@@ -452,30 +452,12 @@ impl StoreWorker {
 
     /// Opens the store in `dir` (or creates it, replacing a store there that is not open).
     pub fn open_store(&self, dir: &Path, profile: Profile, create: bool, limits: Option<Limits>) -> StoreResult<RemoteStore> {
-        self.open_with_files(dir, profile, create, limits, OpenedFiles::default())
-    }
-
-    /// Opens the store in `dir` again and gives it back `files`, what was opened in it and removed from it before: without them it
-    /// finds no new file, and reads the removed ones again.
-    pub fn reopen_store(&self, dir: &Path, profile: Profile, limits: Option<Limits>, files: OpenedFiles) -> StoreResult<RemoteStore> {
-        self.open_with_files(dir, profile, false, limits, files)
-    }
-
-    fn open_with_files(
-        &self,
-        dir: &Path,
-        profile: Profile,
-        create: bool,
-        limits: Option<Limits>,
-        files: OpenedFiles,
-    ) -> StoreResult<RemoteStore> {
         self.check_available()?;
         let store = RemoteStore {
             worker: self.clone(),
             dir: dir.to_path_buf(),
             profile: Arc::new(Mutex::new(profile)),
             parsers: Arc::new(Mutex::new(None)),
-            files: Arc::new(Files::new(files)),
             limits,
             closed: Arc::default(),
             imports: Arc::default(),
@@ -514,13 +496,14 @@ impl StoreWorker {
             dir: opened.dir,
             profile: Arc::new(Mutex::new(req.profile)),
             parsers: Arc::new(Mutex::new(None)),
-            files: Arc::new(Files::new(opened.files)),
             limits,
             closed: Arc::default(),
             imports: Arc::default(),
         };
         // Reopening after a restart uses the profile with the project's overrides merged in.
-        store.remember_profile(&store.active_profile()?);
+        if let Ok(active) = store.active_profile() {
+            store.remember_profile(&active);
+        }
         Ok((store, opened.manifest))
     }
 
@@ -657,8 +640,6 @@ pub struct RemoteStore {
     profile: Arc<Mutex<Profile>>,
     /// The parser library last set (sent again when the worker reopens the store after a restart).
     parsers: Arc<Mutex<Option<debrief_core::parser::ParserSetup>>>,
-    /// What is opened in it (sent again when the worker reopens the store after a restart).
-    files: Arc<Files>,
     limits: Option<Limits>,
     /// Whether it was closed, for all its clones. Held while the store is opened, so that no closing gets in between.
     closed: Arc<RwLock<bool>>,
@@ -682,57 +663,7 @@ impl Drop for Running {
     }
 }
 
-/// What the worker last said about a store's files.
-struct Files {
-    known: Mutex<OpenedFiles>,
-    /// Held while an operation changes them, so that an older answer never replaces a newer one.
-    changing: Mutex<()>,
-}
-
-impl Files {
-    fn new(known: OpenedFiles) -> Files {
-        Files {
-            known: Mutex::new(known),
-            changing: Mutex::new(()),
-        }
-    }
-
-    /// Runs an operation that can change the files. What its reply says of them is known at once; only after a failed one `ask` asks.
-    fn change<T>(
-        &self,
-        operation: impl FnOnce() -> StoreResult<Changed<T>>,
-        ask: impl FnOnce() -> StoreResult<OpenedFiles>,
-    ) -> StoreResult<T> {
-        let _changing = lock(&self.changing);
-        match operation() {
-            Ok(done) => {
-                *lock(&self.known) = done.files;
-                Ok(done.reply)
-            }
-            Err(e) => {
-                // Part of it may have happened. A worker that broke off knows nothing any more: what it said before is still right.
-                if !matches!(&e, StoreError::Engine(m) if m.starts_with(CRASHED)) {
-                    match ask() {
-                        Ok(files) => *lock(&self.known) = files,
-                        Err(e) => log::warn!("The list of the opened files could not be read; what was known of it before is used: {e}"),
-                    }
-                }
-                Err(e)
-            }
-        }
-    }
-}
-
 impl RemoteStore {
-    /// From here on each call ends as cancelled. Says how many imports were running until then: counted before, because the thread that
-    /// waits for an import gives it up as soon as it finds the store closed.
-    fn end_calls(&self) -> usize {
-        let mut closed = self.closed.write().unwrap_or_else(PoisonError::into_inner);
-        let imports = self.imports.load(Ordering::SeqCst);
-        *closed = true;
-        imports
-    }
-
     /// The store's handle in `conn`, opening it there first (after a restart: reopening the database). A closed store stays closed: a call
     /// that comes late ends like a cancelled one, because the store's folder may be going.
     fn ensure_open(&self, conn: &Conn, create: bool, cancelled: &dyn Fn() -> bool) -> Result<u64, Failed> {
@@ -749,13 +680,6 @@ impl RemoteStore {
             dir: self.dir.clone(),
             profile: lock(&self.profile).clone(),
             create,
-            files: {
-                let mut f = lock(&self.files.known).clone();
-                if std::env::args().any(|a| a.ends_with("planted_window_not_sent")) {
-                    f.window = Default::default();
-                }
-                f
-            },
             disabled_plugins: self.worker.inner.disabled.clone(),
             safe_mode: self.worker.inner.safe_mode,
             third_party: self.worker.third_party(),
@@ -772,8 +696,6 @@ impl RemoteStore {
             .into());
         }
         lock(&conn.handles).insert(self.dir.clone(), h.store);
-        // One that was still open in the worker has lists of its own.
-        *lock(&self.files.known) = h.files;
         Ok(h.store)
     }
 
@@ -817,7 +739,7 @@ impl RemoteStore {
     /// Begins an import with `op`, and follows it.
     fn session(&self, op: StoreOp, body: &impl Serialize) -> StoreResult<ImportSession> {
         let running = Running::begin(&self.imports);
-        let s: Session = self.changing_files(op, body)?;
+        let s: Session = self.call(op, body)?;
         let (a, b, c) = (self.clone(), self.clone(), self.clone());
         ImportSession::remote(
             move || {
@@ -839,13 +761,6 @@ impl RemoteStore {
         &self.dir
     }
 
-    /// An operation that can change which files are opened or removed. They come with its reply, and are remembered for reopening after a
-    /// restart.
-    fn changing_files<T: DeserializeOwned>(&self, op: StoreOp, body: &impl Serialize) -> StoreResult<T> {
-        self.files
-            .change(|| self.call::<Changed<T>>(op, body), || self.call(StoreOp::OpenedFiles, &()))
-    }
-
     /// Remembers the profile for reopening after a restart (the worker's store has it already).
     fn remember_profile(&self, profile: &Profile) {
         *lock(&self.profile) = profile.clone();
@@ -864,31 +779,6 @@ mod remote_ports;
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
-
-    #[test]
-    fn a_reply_tells_the_files_by_itself_and_only_a_failed_operation_asks_for_them() {
-        let of = |name: &str| OpenedFiles {
-            roots: vec![name.into()],
-            ..OpenedFiles::default()
-        };
-        let broke_off = || StoreError::Engine(format!("{CRASHED}: signal 9"));
-        let known_after = |operation: StoreResult<Changed<()>>, asked: StoreResult<OpenedFiles>| {
-            let files = Files::new(of("before"));
-            let _ = files.change(|| operation, || asked);
-            let known = lock(&files.known).clone();
-            known.roots
-        };
-        // The worker breaks off right after its reply: whoever asks then gets no answer.
-        let done = Changed {
-            reply: (),
-            files: of("opened"),
-        };
-        assert_eq!(known_after(Ok(done), Err(broke_off())), of("opened").roots);
-        let refused = || Err(StoreError::Invalid("no such folder".into()));
-        assert_eq!(known_after(refused(), Ok(of("half"))), of("half").roots);
-        assert_eq!(known_after(refused(), Err(broke_off())), of("before").roots);
-        assert_eq!(known_after(Err(broke_off()), Ok(of("empty"))), of("before").roots);
-    }
 
     /// ADR 0071 row 2: the product ends the start of a worker that does nothing at all for as long as every other program may stand still,
     /// and the tests that start a freshly built worker wait until it connects or exits.
@@ -978,7 +868,6 @@ mod tests {
             dir: PathBuf::from("store"),
             profile: Arc::new(Mutex::new(Profile::default_profile())),
             parsers: Arc::default(),
-            files: Arc::new(Files::new(OpenedFiles::default())),
             limits: None,
             closed: Arc::default(),
             imports: Arc::default(),
@@ -1012,22 +901,6 @@ mod tests {
             assert_eq!(answer, Err(StoreError::Cancelled));
         }
         store.worker.shutdown();
-    }
-
-    /// Whoever waits for an import gives up when the store closes, and that may come before the closing looks for imports to cancel.
-    #[test]
-    fn an_import_whose_wait_gives_up_at_the_closing_is_still_counted() {
-        let (store, _) = on_a_silent_worker();
-        let (running, waits) = (Running::begin(&store.imports), store.clone());
-        let waiter = std::thread::spawn(move || {
-            let _running = running;
-            while !*waits.closed.read().unwrap() {
-                std::thread::yield_now();
-            }
-        });
-        assert_eq!(store.end_calls(), 1, "the import has to be cancelled");
-        waiter.join().unwrap();
-        assert_eq!(store.end_calls(), 0, "none runs any more");
     }
 
     fn query() -> debrief_core::api::QueryRequest {

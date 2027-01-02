@@ -4,7 +4,6 @@
 //! annotators run after the import and again after a live-tail append.
 
 use crate::common;
-use debrief_core::time_span::TimeSpan;
 
 use debrief_core::api::Severity;
 use debrief_core::plugin::annotate::AnnotationsRequest;
@@ -59,33 +58,30 @@ fn reboots_and_services_become_spans_and_follow_appends() {
     let mut ws = Workspace::with_registry(Profile::default_profile(), registry).unwrap();
     ws.open(std::slice::from_ref(&dir.0)).unwrap();
 
-    let all = ws.annotations(&AnnotationsRequest::default()).into_parts().0;
+    let all = ws.annotations(&AnnotationsRequest::default());
     let reboot = all.iter().find(|a| a.annotator == "windows.reboots").expect("a reboot span");
-    assert_eq!((reboot.span.from(), reboot.span.last()), (ms("10:05:00"), ms("10:08:00")));
+    assert_eq!((reboot.from, reboot.to), (ms("10:05:00"), ms("10:08:00")));
     assert_eq!(reboot.kind, "net.decryptology.windows/downtime");
     assert_eq!(reboot.severity, Severity::Info);
     assert_eq!(reboot.on.as_ref().unwrap().value, "WEB01");
     assert!(reboot.instance.is_none());
     let spooler = all.iter().find(|a| a.label.starts_with("Print Spooler")).unwrap();
     assert_eq!(
-        (spooler.span.from(), spooler.span.last(), spooler.severity),
+        (spooler.from, spooler.to, spooler.severity),
         (ms("10:09:00"), ms("10:30:00"), Severity::Warning)
     );
     let w3 = all.iter().find(|a| a.label.starts_with("W3SVC")).unwrap();
     assert_eq!(
-        (w3.span.from(), w3.span.last()),
+        (w3.from, w3.to),
         (ms("10:40:00"), ms("11:00:00")),
         "open spans end at the newest event"
     );
     assert_eq!(all.len(), 3);
     // Time filtering.
-    let early = ws
-        .annotations(&AnnotationsRequest {
-            time: Some(TimeSpan::up_to(ms("10:06:00"))),
-            ..Default::default()
-        })
-        .into_parts()
-        .0;
+    let early = ws.annotations(&AnnotationsRequest {
+        to: Some(ms("10:06:00")),
+        ..Default::default()
+    });
     assert_eq!(early.len(), 1);
 
     // A crash and reboot are appended: the tail refresh re-runs the annotators.
@@ -97,13 +93,13 @@ fn reboots_and_services_become_spans_and_follow_appends() {
     drop(f);
     let report = ws.refresh_tail(std::slice::from_ref(&file)).unwrap();
     assert_eq!(report.appended, 3);
-    let all = ws.annotations(&AnnotationsRequest::default()).into_parts().0;
+    let all = ws.annotations(&AnnotationsRequest::default());
     let crash = all
         .iter()
         .filter(|a| a.annotator == "windows.reboots")
-        .find(|a| a.span.last() == ms("11:30:00"))
+        .find(|a| a.to == ms("11:30:00"))
         .expect("a downtime span after the append");
-    assert_eq!(crash.span.from(), ms("11:00:00"), "from the last event before the boot");
+    assert_eq!(crash.from, ms("11:00:00"), "from the last event before the boot");
     assert_eq!(crash.severity, Severity::Critical);
     assert!(crash.label.starts_with("Unexpected shutdown"), "{}", crash.label);
 
@@ -119,7 +115,7 @@ fn reboots_and_services_become_spans_and_follow_appends() {
 
     // Clearing forgets them; the store trait exposes them too.
     let store: &dyn LogStore = &ws;
-    assert!(!store.annotations(&AnnotationsRequest::default()).into_parts().0.is_empty());
+    assert!(!store.annotations(&AnnotationsRequest::default()).is_empty());
     ws.clear();
-    assert!(ws.annotations(&AnnotationsRequest::default()).into_parts().0.is_empty());
+    assert!(ws.annotations(&AnnotationsRequest::default()).is_empty());
 }

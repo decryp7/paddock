@@ -5,13 +5,11 @@
 use crate::api::{ChartRequest, FacetRequest, QueryRequest};
 use crate::chart::ChartDef;
 use crate::dashboard::{TileCfg, TileData, TileKind, TileRequest, MAX_TABLE_ROWS, SPARKLINE_POINTS};
-use crate::limits::{shorter, FieldPath, TILE_ITEMS, TILE_ROWS};
 use crate::model::value_number;
 use crate::plugin::annotate::{AnnotationDto, AnnotationsRequest};
-use crate::ports::{Analysis, Bounded, EventsRequest, Query as QueryPort, StoreError, StoreResult};
+use crate::ports::{Analysis, EventsRequest, Query as QueryPort, StoreError, StoreResult};
 use crate::ql::QlResult;
-use crate::query::{Query, Times};
-use crate::time_span::TimeSpan;
+use crate::query::{Query, TimeWindow};
 use anyhow::Result;
 use serde_json::Value;
 
@@ -23,7 +21,7 @@ impl<T: QueryPort + Analysis + ?Sized> TileStore for T {}
 /// plugin annotators).
 pub fn evaluate<S: TileStore + ?Sized>(
     store: &S,
-    annotations: &dyn Fn(&AnnotationsRequest) -> Bounded<Vec<AnnotationDto>>,
+    annotations: &dyn Fn(&AnnotationsRequest) -> Vec<AnnotationDto>,
     req: &TileRequest,
 ) -> StoreResult<TileData> {
     let tile = &req.tile;
@@ -43,64 +41,38 @@ pub fn evaluate<S: TileStore + ?Sized>(
                 query: with_ql(base, tile.query.as_deref()),
                 field: tile.field.clone().unwrap_or_default(),
                 limit: tile.limit_or(10, 100),
-                search: String::new(),
             })?,
         }),
         TileKind::Alerts => {
-            let found = store.anomalies(&QueryRequest {
-                query: with_ql(base, tile.query.as_deref()),
-            })?;
-            Ok(TileData::Alerts {
-                items: items(tile, found.result),
-            })
+            let mut items = store
+                .anomalies(&QueryRequest {
+                    query: with_ql(base, tile.query.as_deref()),
+                })?
+                .result;
+            items.truncate(tile.limit_or(20, 200));
+            Ok(TileData::Alerts { items })
         }
         TileKind::Annotations => {
-            let found = annotations(&AnnotationsRequest {
-                time: base.time.span(),
+            let mut items = annotations(&AnnotationsRequest {
+                from: base.from,
+                to: base.to,
                 instance: None,
             });
-            Ok(TileData::Annotations { items: items(tile, found) })
+            items.truncate(tile.limit_or(20, 200));
+            Ok(TileData::Annotations { items })
         }
     }
 }
 
-/// As many as the tile asks for.
-fn items<T>(tile: &TileCfg, found: Bounded<Vec<T>>) -> Bounded<Vec<T>> {
-    shorter(
-        found,
-        tile.limit_or(20, TILE_ITEMS.limit() as usize),
-        &TILE_ITEMS,
-        FieldPath::lit("items"),
-    )
-}
-
-/// A live window ("the last 15 minutes") as a time range ending at the newest event, or now when no event has a time.
+/// A live window ("the last 15 minutes") as a time range ending at the newest event.
 pub fn resolve_window(mut q: Query, newest: impl FnOnce() -> StoreResult<Option<i64>>) -> StoreResult<Query> {
-    if let Times::Live { last_ms } = q.time {
-        let to = newest()?.unwrap_or_else(crate::query::wall_ms);
-        q.during(TimeSpan::holding(to.saturating_sub(last_ms.max(0)), to));
+    if let Some(TimeWindow::Live { last_ms }) = q.window.take() {
+        if let Some(to) = newest()? {
+            q.from = Some(to.saturating_sub(last_ms));
+            q.to = Some(to);
+        }
     }
     Ok(q)
-}
-
-/// The time a sparkline covers, cut into [`SPARKLINE_POINTS`] pieces side by side; the last one takes what is left over. Fewer when
-/// it has less milliseconds than that.
-pub(crate) fn sparkline_pieces(span: TimeSpan) -> Vec<TimeSpan> {
-    let (from, last) = (span.from(), span.last());
-    let step = (last.saturating_sub(from) / SPARKLINE_POINTS as i64).max(1);
-    (0..SPARKLINE_POINTS as i64)
-        .map(|i| from.saturating_add(i.saturating_mul(step)))
-        .take_while(|start| *start <= last)
-        .enumerate()
-        .map(|(i, start)| {
-            let end = if i + 1 == SPARKLINE_POINTS {
-                last
-            } else {
-                last.min(start.saturating_add(step - 1))
-            };
-            TimeSpan::holding(start, end)
-        })
-        .collect()
 }
 
 fn ql<S: TileStore + ?Sized>(store: &S, query: Query) -> StoreResult<QlResult> {
@@ -139,21 +111,28 @@ fn chart_tile<S: TileStore + ?Sized>(store: &S, tile: &TileCfg, base: Query) -> 
 fn stat_tile<S: TileStore + ?Sized>(store: &S, tile: &TileCfg, base: Query) -> StoreResult<TileData> {
     let program = tile.query.clone().unwrap_or_default();
     let (label, value) = first_value(ql(store, with_ql(base.clone(), Some(&program)))?);
-    let whole = match base.time {
-        Times::During(span) if span.closed() => Some(span),
-        open => open.shown(
-            store
-                .summary()?
-                .span()
-                .map_err(|e| StoreError::Engine(format!("the store's own times: {e}")))?,
-        ),
+    let (from, to) = match (base.from, base.to) {
+        (Some(f), Some(t)) => (f, t),
+        (f, t) => {
+            let s = store.summary()?;
+            (f.or(s.from).unwrap_or(0), t.or(s.to).unwrap_or(0))
+        }
     };
+    let step = ((to - from) / SPARKLINE_POINTS as i64).max(1);
     let mut sparkline = Vec::with_capacity(SPARKLINE_POINTS);
-    for piece in whole.map(sparkline_pieces).unwrap_or_default() {
-        let mut bucket = base.clone();
-        bucket.during(piece);
+    for i in 0..SPARKLINE_POINTS as i64 {
+        let start = from + i * step;
+        let bucket = Query {
+            from: Some(start),
+            to: Some(if i + 1 == SPARKLINE_POINTS as i64 {
+                to.max(start)
+            } else {
+                start + step - 1
+            }),
+            ..base.clone()
+        };
         let (_, v) = first_value(ql(store, with_ql(bucket, Some(&program)))?);
-        sparkline.push((piece.from(), v.as_ref().and_then(value_number)));
+        sparkline.push((start, v.as_ref().and_then(value_number)));
     }
     Ok(TileData::Stat {
         value: value.as_ref().and_then(value_number),
@@ -167,17 +146,18 @@ fn stat_tile<S: TileStore + ?Sized>(store: &S, tile: &TileCfg, base: Query) -> S
 fn table_tile<S: TileStore + ?Sized>(store: &S, tile: &TileCfg, base: Query) -> StoreResult<TileData> {
     let limit = tile.limit_or(MAX_TABLE_ROWS, MAX_TABLE_ROWS);
     match ql(store, with_ql(base, tile.query.as_deref()))? {
-        QlResult::Table { columns, rows } => Ok(TileData::Table {
-            columns,
-            rows: shorter(Bounded::complete(rows), limit, &TILE_ROWS, FieldPath::lit("rows")),
-        }),
+        QlResult::Table { columns, mut rows } => {
+            let truncated = rows.len() > limit;
+            rows.truncate(limit);
+            Ok(TileData::Table { columns, rows, truncated })
+        }
         QlResult::Events { ids, .. } => {
+            let truncated = ids.len() > limit;
             let events = store.events(&EventsRequest {
-                ids: ids.iter().take(limit).copied().collect(),
+                ids: ids.iter().take(limit).map(|&id| crate::batch::EventId(u64::from(id))).collect(),
                 group_by: Vec::new(),
             })?;
             let rows = events
-                .rows
                 .into_iter()
                 .map(|e| {
                     vec![
@@ -189,7 +169,8 @@ fn table_tile<S: TileStore + ?Sized>(store: &S, tile: &TileCfg, base: Query) -> 
                 .collect();
             Ok(TileData::Table {
                 columns: vec!["@t".into(), "@level".into(), "@message".into()],
-                rows: Bounded::counted(rows, ids.len() as u64, &TILE_ROWS, FieldPath::lit("rows")),
+                rows,
+                truncated,
             })
         }
     }
@@ -199,7 +180,9 @@ fn table_tile<S: TileStore + ?Sized>(store: &S, tile: &TileCfg, base: Query) -> 
 pub(crate) fn tile_query(tile: &TileCfg, base: &Query) -> Result<Query> {
     let mut q = base.clone();
     if let Some(ms) = tile.window_ms()? {
-        q.time = Times::Live { last_ms: ms };
+        q.from = None;
+        q.to = None;
+        q.window = Some(TimeWindow::Live { last_ms: ms });
     }
     Ok(q)
 }
@@ -257,23 +240,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_sparkline_counts_each_millisecond_once() {
-        for (from, last) in [(0, 0), (5, 9), (0, 29), (0, 30), (1_000, 61_234)] {
-            let pieces = sparkline_pieces(TimeSpan::holding(from, last));
-            assert!(!pieces.is_empty() && pieces.len() <= SPARKLINE_POINTS);
-            assert_eq!((pieces[0].from(), pieces[pieces.len() - 1].last()), (from, last));
-            assert!(
-                pieces.windows(2).all(|two| two[0].until() == Some(two[1].from())),
-                "{from} to {last}: {pieces:?}"
-            );
-        }
-    }
-
-    #[test]
     fn tile_queries_combine_with_the_base() {
         let base = Query {
             ql: "level >= warning".into(),
-            time: Times::During(TimeSpan::since(1)),
+            from: Some(1),
             ..Default::default()
         };
         assert_eq!(with_ql(base.clone(), None).ql, "level >= warning");
@@ -296,18 +266,19 @@ mod tests {
         }
         let mut tile: TileCfg = toml::from_str("id='t'\ntype='annotations'\nwindow='1m'").unwrap();
         let q = tile_query(&tile, &base).unwrap();
-        assert_eq!(q.time, Times::Live { last_ms: 60_000 });
+        assert_eq!((q.from, q.window), (None, Some(TimeWindow::Live { last_ms: 60_000 })));
         let resolved = resolve_window(q.clone(), || Ok(Some(100_000))).unwrap();
-        assert_eq!(resolved.time, Times::During(TimeSpan::holding(40_000, 100_000)));
-        assert!(
-            matches!(resolve_window(q, || Ok(None)).unwrap().time, Times::During(_)),
-            "without an event that has a time it isn't all times"
+        assert_eq!((resolved.from, resolved.to, resolved.window), (Some(40_000), Some(100_000), None));
+        assert_eq!(
+            resolve_window(q, || Ok(None)).unwrap().from,
+            None,
+            "an empty store has no newest event"
         );
         tile.window = None;
-        assert_eq!(tile_query(&tile, &base).unwrap().time, base.time);
+        assert_eq!(tile_query(&tile, &base).unwrap().from, Some(1));
         assert_eq!(
             first_value(QlResult::Events {
-                ids: vec![crate::batch::EventId::from(1), crate::batch::EventId::from(2)],
+                ids: vec![1, 2],
                 fields: None
             })
             .1,

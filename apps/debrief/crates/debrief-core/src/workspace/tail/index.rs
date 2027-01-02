@@ -6,7 +6,6 @@
 use crate::api::FieldInfo;
 use crate::model::{value_number, value_text, Record};
 use crate::patterns::{MinerConfig, Pattern, PatternMiner};
-use crate::query::Times;
 use crate::query::{CompiledQuery, Query};
 use crate::workspace::cache_key::CacheKey;
 use std::collections::{HashMap, HashSet};
@@ -96,13 +95,6 @@ impl FieldIndex {
             .map_or(0, |n| *n as usize)
     }
 
-    /// Two different values of `field`, or its only one twice.
-    pub fn two_values(&self, field: &str) -> Option<[String; 2]> {
-        let mut values = self.stats.get(field)?.values.keys().filter(|v| !v.is_empty());
-        let first = values.next()?;
-        Some([first.clone(), values.next().unwrap_or(first).clone()])
-    }
-
     /// The field list shown in the summary: most frequent first.
     pub fn infos(&self, derived: &HashSet<&str>) -> Vec<FieldInfo> {
         let mut fields: Vec<FieldInfo> = self
@@ -122,8 +114,8 @@ impl FieldIndex {
 }
 
 /// The order records are kept in (and ids follow).
-pub fn sort_key(r: &Record) -> (i64, u32, u64) {
-    (r.ts.unwrap_or(i64::MAX), r.source, r.number_in_source())
+pub fn sort_key(r: &Record) -> (i64, u32, u32) {
+    (r.ts.unwrap_or(i64::MAX), r.source, r.line)
 }
 
 /// Whether two versions of a record show the same thing.
@@ -150,8 +142,6 @@ pub struct Change {
     pub replaced: Vec<u32>,
     /// Ids of the inserted records, ascending.
     pub inserted: Vec<u32>,
-    /// Those of them that a file held before it was read again whole.
-    pub again: Vec<u32>,
 }
 
 impl Change {
@@ -187,17 +177,20 @@ impl MatchCache {
     pub fn get(&mut self, key: CacheKey, resolved: &Query, records: &[Record]) -> Option<Arc<Vec<u32>>> {
         let i = self.entries.iter().position(|e| e.key == key)?;
         let e = &mut self.entries[i];
-        if e.query.time != resolved.time {
-            let (Times::During(old), Times::During(new)) = (e.query.time, resolved.time) else {
+        if e.query.to != resolved.to {
+            return None;
+        }
+        if e.query.from != resolved.from {
+            let (Some(old), Some(new)) = (e.query.from, resolved.from) else {
                 return None;
             };
-            if !e.live || new.until() != old.until() || new.from() < old.from() {
+            if !e.live || new < old {
                 return None;
             }
             let ids = Arc::make_mut(&mut e.ids);
-            let drop = ids.partition_point(|&id| records.get(id as usize).and_then(|r| r.ts).is_some_and(|t| t < new.from()));
+            let drop = ids.partition_point(|&id| records.get(id as usize).and_then(|r| r.ts).is_some_and(|t| t < new));
             ids.drain(..drop);
-            e.query.time = resolved.time;
+            e.query.from = Some(new);
         }
         let ids = e.ids.clone();
         let entry = self.entries.remove(i);
@@ -302,7 +295,6 @@ impl PatternCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time_span::TimeSpan;
     use serde_json::json;
 
     fn rec(id: u32, ts: i64, msg: &str, fields: serde_json::Value) -> Record {
@@ -413,23 +405,20 @@ mod tests {
         );
         assert_eq!(*cache.get(k("k"), &q, &records).unwrap(), vec![0, 1, 3, 5]);
         // A different `to` misses; a live window that slid forward drops old ids.
-        let moved = Query {
-            time: Times::During(TimeSpan::up_to(1)),
-            ..q.clone()
-        };
+        let moved = Query { to: Some(1), ..q.clone() };
         assert!(cache.get(k("k"), &moved, &records).is_none());
         let live = Query {
-            time: Times::During(TimeSpan::since(0)),
+            from: Some(0),
             ..q.clone()
         };
         cache.put(k("live"), live.clone(), true, Arc::new(vec![0, 1, 3, 5]));
         let slid = Query {
-            time: Times::During(TimeSpan::since(30)),
+            from: Some(30),
             ..q.clone()
         };
         assert_eq!(*cache.get(k("live"), &slid, &records).unwrap(), vec![3, 5]);
         let back = Query {
-            time: Times::During(TimeSpan::since(0)),
+            from: Some(0),
             ..q.clone()
         };
         assert!(cache.get(k("live"), &back, &records).is_none());
@@ -488,7 +477,7 @@ mod tests {
             ..Query::default()
         };
         let from = Query {
-            time: Times::During(TimeSpan::since(10)),
+            from: Some(10),
             ..open.clone()
         };
         let mut cache = MatchCache::default();

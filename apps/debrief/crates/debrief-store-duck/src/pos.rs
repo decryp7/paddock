@@ -1,11 +1,11 @@
 //! Time-order positions (ADR 0014 R2b): `ord(pos, id)` numbers every visible event in time order
 //! (`coalesce(ts, i64::MAX), source, line, id`, untimed last), stored sorted by `pos` so DuckDB's zone maps
 //! turn a position range into a short scan. It is rebuilt at the end of every import and after a source is
-//! removed; events imported since have no position until then ([`Positions::order_complete`] tells).
+//! removed; events imported since have no position until then ([`Positions::positioned`] tells).
 
 use crate::schema::{canonical_columns, parquet_from, READY};
 use crate::segments::SEGMENTS_DIR;
-use crate::{engine, event_id, lock, DuckStore};
+use crate::{engine, DuckStore};
 use debrief_core::batch::{EventBatch, EventId, BATCH_ROWS};
 use debrief_core::ports::{Positions, StoreError, StoreResult, MAX_PAGE_ROWS};
 use duckdb::arrow::array::{RecordBatch, StructArray};
@@ -94,7 +94,7 @@ pub(crate) fn is_stale(conn: &Connection) -> bool {
 }
 
 /// The time order of the events (untimed last; `id` makes it total).
-const KEY: &str = "coalesce(ts, 9223372036854775807), source, ordinal, id";
+const KEY: &str = "coalesce(ts, 9223372036854775807), source, line, id";
 
 /// `INSERT` of positions `? + 0, ? + 1, …` for the visible events with ids from `?` on, in time order, stored in position
 /// order. One sort: the ids come sorted from the subquery and `row_number() OVER ()` numbers them in the order they
@@ -121,22 +121,22 @@ pub(crate) fn rebuild(conn: &Connection) -> duckdb::Result<()> {
 fn remember_last(conn: &Connection) -> duckdb::Result<()> {
     let key = conn
         .query_row(
-            "SELECT coalesce(e.ts, 9223372036854775807), e.source, e.ordinal FROM events e WHERE e.id = (SELECT id FROM ord ORDER BY pos DESC LIMIT 1)",
+            "SELECT coalesce(e.ts, 9223372036854775807), e.source, e.line FROM events e WHERE e.id = (SELECT id FROM ord ORDER BY pos DESC LIMIT 1)",
             [],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?, r.get::<_, u64>(2)?)),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?, r.get::<_, u32>(2)?)),
         )
         .ok();
     match key {
-        Some((ts, source, ordinal)) => conn.execute(
+        Some((ts, source, line)) => conn.execute(
             "INSERT OR REPLACE INTO meta VALUES (?, ?)",
-            params![LAST_KEY, format!("{ts},{source},{ordinal}")],
+            params![LAST_KEY, format!("{ts},{source},{line}")],
         ),
         None => conn.execute("DELETE FROM meta WHERE key = ?", params![LAST_KEY]),
     }
     .map(drop)
 }
 
-fn last_key(conn: &Connection) -> Option<(i64, u32, u64)> {
+fn last_key(conn: &Connection) -> Option<(i64, u32, u32)> {
     let text: String = conn
         .query_row("SELECT value FROM meta WHERE key = ?", params![LAST_KEY], |r| r.get(0))
         .ok()?;
@@ -160,9 +160,9 @@ pub(crate) fn append(conn: &Connection, first_new: u64, before: u64) -> duckdb::
     }
     let positioned = conn.query_row("SELECT count(*) FROM ord", [], |r| r.get::<_, u64>(0))?;
     let smallest = conn.query_row(
-        "SELECT coalesce(ts, 9223372036854775807), source, ordinal FROM events WHERE id >= ? ORDER BY 1, 2, 3 LIMIT 1",
+        "SELECT coalesce(ts, 9223372036854775807), source, line FROM events WHERE id >= ? ORDER BY 1, 2, 3 LIMIT 1",
         params![first_new],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?, r.get::<_, u64>(2)?)),
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?, r.get::<_, u32>(2)?)),
     );
     let smallest = match smallest {
         Ok(k) => k,
@@ -179,11 +179,8 @@ pub(crate) fn append(conn: &Connection, first_new: u64, before: u64) -> duckdb::
     Ok(true)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-/// What is in the kept order, for the tests of the store. Everybody else asks for a page.
-impl DuckStore {
-    /// Ids of the events at the places `from .. from + len` (at most [`MAX_PAGE_ROWS`]), in time order.
-    pub fn ids_at(&self, from: u64, len: usize) -> StoreResult<Vec<EventId>> {
+impl Positions for DuckStore {
+    fn ids_at(&self, from: u64, len: usize) -> StoreResult<Vec<EventId>> {
         let conn = self.inner.conn()?;
         let len = len.min(MAX_PAGE_ROWS) as u64;
         let mut stmt = conn
@@ -192,28 +189,24 @@ impl DuckStore {
         let rows = stmt
             .query_map(params![from, from.saturating_add(len)], |r| r.get::<_, u64>(0))
             .map_err(engine)?;
-        rows.map(event_id).collect()
+        rows.map(|r| r.map(EventId).map_err(engine)).collect()
     }
 
-    /// The place of an event, if it has one.
-    pub fn position_of(&self, id: EventId) -> StoreResult<Option<u64>> {
+    fn position_of(&self, id: EventId) -> StoreResult<Option<u64>> {
         let conn = self.inner.conn()?;
-        match conn.query_row("SELECT pos FROM ord WHERE id = ?", params![id.get()], |r| r.get::<_, u64>(0)) {
+        match conn.query_row("SELECT pos FROM ord WHERE id = ?", params![id.0], |r| r.get::<_, u64>(0)) {
             Ok(p) => Ok(Some(p)),
             Err(duckdb::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(engine(e)),
         }
     }
 
-    /// How many events have a place.
-    pub fn positioned(&self) -> StoreResult<u64> {
+    fn positioned(&self) -> StoreResult<u64> {
         let conn = self.inner.conn()?;
         conn.query_row("SELECT count(*) FROM ord", [], |r| r.get::<_, u64>(0))
             .map_err(engine)
     }
-}
 
-impl Positions for DuckStore {
     fn order_complete(&self) -> StoreResult<bool> {
         let conn = self.inner.conn()?;
         Ok(!is_stale(&conn) && complete(&conn).map_err(engine)?)
@@ -223,7 +216,7 @@ impl Positions for DuckStore {
 impl DuckStore {
     /// The sorted ids (at most [`MAX_PAGE_ROWS`]) and the segment files that hold them; `None` for none.
     fn files_for(&self, conn: &Connection, ids: &[EventId]) -> StoreResult<Option<(Vec<String>, Vec<u64>)>> {
-        let mut ids: Vec<u64> = ids.iter().map(|i| i.get()).take(MAX_PAGE_ROWS).collect();
+        let mut ids: Vec<u64> = ids.iter().map(|i| i.0).take(MAX_PAGE_ROWS).collect();
         ids.sort_unstable();
         ids.dedup();
         if ids.is_empty() {
@@ -262,13 +255,9 @@ impl DuckStore {
         );
         let mut stmt = conn.prepare(&sql).map_err(engine)?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))
+            .query_map([], |r| Ok((EventId(r.get::<_, u64>(0)?), r.get::<_, String>(1)?)))
             .map_err(engine)?;
-        rows.map(|r| {
-            let (id, text) = r.map_err(engine)?;
-            Ok((event_id(Ok(id))?, text))
-        })
-        .collect()
+        rows.map(|r| r.map_err(engine)).collect()
     }
 
     /// The visible events with these ids, in id order, as batches (the second phase of a page: positions
@@ -316,7 +305,7 @@ impl DuckStore {
 
     /// Renumbers the events now (normally done by imports and removals), through `Inner::reorder`.
     pub fn rebuild_positions(&self) -> StoreResult<()> {
-        let _writing = lock(&self.inner.write_lock);
+        let _writing = self.inner.write_lock.hold();
         let conn = self.inner.conn()?;
         match self.inner.reorder(&conn) {
             None => Ok(()),
@@ -352,7 +341,7 @@ mod tests {
         conn.execute_batch(&format!(
             "SET threads = 4; SET memory_limit = '64MB';
 CREATE TABLE ev AS SELECT CASE WHEN i % 17 = 0 THEN NULL ELSE (hash(i) % 5000)::BIGINT END AS ts, (hash(i * 7) % 9)::UINTEGER AS source,
-  (i % 1000)::UBIGINT AS ordinal, i::UBIGINT AS id FROM range({rows}) t(i) ORDER BY hash(i * 31);
+  (i % 1000)::UINTEGER AS line, i::UBIGINT AS id FROM range({rows}) t(i) ORDER BY hash(i * 31);
 CREATE OR REPLACE VIEW events AS SELECT * FROM ev;"
         ))
         .unwrap();
@@ -380,14 +369,14 @@ CREATE OR REPLACE VIEW events AS SELECT * FROM ev;"
         );
         let unordered: u64 = conn
             .query_row(
-                "SELECT count(*) FROM (SELECT (coalesce(e.ts, 9223372036854775807), e.source, e.ordinal, e.id) AS k,
-                   lag((coalesce(e.ts, 9223372036854775807), e.source, e.ordinal, e.id)) OVER (ORDER BY o.pos) AS prev
+                "SELECT count(*) FROM (SELECT (coalesce(e.ts, 9223372036854775807), e.source, e.line, e.id) AS k,
+                   lag((coalesce(e.ts, 9223372036854775807), e.source, e.line, e.id)) OVER (ORDER BY o.pos) AS prev
                    FROM ord o JOIN ev e USING (id)) WHERE k < prev",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(unordered, 0, "positions follow (ts, source, ordinal, id), untimed last");
+        assert_eq!(unordered, 0, "positions follow (ts, source, line, id), untimed last");
     }
 
     #[test]

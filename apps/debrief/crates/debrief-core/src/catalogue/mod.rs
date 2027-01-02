@@ -16,13 +16,11 @@
 //! [`crate::entities::MAX_NAME_CHARS`] characters. Memory while building: the tally, about 200 bytes per name.
 
 use crate::entities::{EntityKind, Extracted, MAX_NAME_CHARS};
-use crate::limits::{KEPT_NAMES, NAMES, NAMES_ALIKE};
-use paddock_limits::{Bounded, Cut, FieldPath, Selection};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
 /// Most distinct names (entities and field values) a source keeps.
-pub const MAX_NAMES: usize = KEPT_NAMES.limit() as usize;
+pub const MAX_NAMES: usize = 50_000;
 /// Most GUIDs listed per source (the rest are only counted).
 pub const MAX_GUIDS: usize = 200;
 /// Most values of one field kept.
@@ -32,7 +30,7 @@ pub const MAX_FIELD_DISTINCT: usize = 500;
 /// Most events of a source whose text is read.
 pub const MAX_EVENTS_SCANNED: usize = 5_000_000;
 /// Most candidates a lookup returns before ranking.
-pub const MAX_CANDIDATES: usize = NAMES_ALIKE.limit() as usize;
+pub const MAX_CANDIDATES: usize = 2_000;
 /// Most source names listed with a candidate.
 pub const MAX_SEEN_IN: usize = 5;
 
@@ -98,33 +96,15 @@ pub struct CatalogueRequest {
 }
 
 /// The catalogue's answer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogueReply {
     /// Whether every ready source is catalogued; when not, callers fall back to reading facets.
     pub built: bool,
     /// Sources not catalogued yet.
     pub pending: u64,
-    /// Names that share letters with the text, most alike first, or all names, most events first. It says too when the
-    /// catalogue itself can lack names ([`names_not_kept`]).
-    pub candidates: Bounded<Vec<Candidate>>,
-}
-
-/// No catalogue: nothing is built, so a caller asks in another way.
-impl Default for CatalogueReply {
-    fn default() -> CatalogueReply {
-        CatalogueReply {
-            built: false,
-            pending: 0,
-            candidates: Bounded::complete(Vec::new()),
-        }
-    }
-}
-
-/// The note that the catalogue of some log lacks names: a limit was reached while it was built.
-pub fn names_not_kept(shown: usize) -> Cut {
-    let of = FieldPath::lit("candidates");
-    Cut::maybe(&KEPT_NAMES, of, shown as u64, Selection::First { from: 0 })
+    /// Names that share letters with the text, at most [`MAX_CANDIDATES`], most alike first.
+    pub candidates: Vec<Candidate>,
 }
 
 /// The longest a status request may wait for news (a call stays well inside the store worker's call timeout).
@@ -182,19 +162,19 @@ pub fn search_keys(text: &str) -> Vec<String> {
 /// The candidates for `text` among `rows` (an entry with the name of its source), as a store without an index would
 /// find them: names sharing letter groups with the text (all of them when it is shorter than a group: names
 /// starting with it), grouped by scope and name with summed counts, most alike first, at most [`MAX_CANDIDATES`].
-pub fn candidates_from(rows: &[(String, Entry)], text: &str) -> Bounded<Vec<Candidate>> {
+pub fn candidates_from(rows: &[(String, Entry)], text: &str) -> Vec<Candidate> {
     collect(rows, text, false)
 }
 
 /// Every name among `rows`, grouped by scope and name with summed counts, most events first, at most [`MAX_NAMES`].
-pub fn all_from(rows: &[(String, Entry)]) -> Bounded<Vec<Candidate>> {
+pub fn all_from(rows: &[(String, Entry)]) -> Vec<Candidate> {
     collect(rows, "", true)
 }
 
-fn collect(rows: &[(String, Entry)], text: &str, all: bool) -> Bounded<Vec<Candidate>> {
+fn collect(rows: &[(String, Entry)], text: &str, all: bool) -> Vec<Candidate> {
     let squashed = squash(text);
     if squashed.is_empty() && !all {
-        return Bounded::complete(Vec::new());
+        return Vec::new();
     }
     let keys: BTreeSet<String> = search_keys(text).into_iter().collect();
     let mut by_name: HashMap<(Scope, String), (usize, Candidate)> = HashMap::new();
@@ -237,24 +217,21 @@ fn collect(rows: &[(String, Entry)], text: &str, all: bool) -> Bounded<Vec<Candi
     }
     let mut v: Vec<(usize, Candidate)> = by_name.into_values().collect();
     v.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.count.cmp(&a.1.count)).then_with(|| a.1.name.cmp(&b.1.name)));
-    let (total, row) = (v.len() as u64, if all { &NAMES } else { &NAMES_ALIKE });
-    v.truncate(row.limit() as usize);
-    let names = v
-        .into_iter()
+    v.truncate(if all { MAX_NAMES } else { MAX_CANDIDATES });
+    v.into_iter()
         .map(|(_, mut c)| {
             c.seen_in.sort();
             c.seen_in.truncate(MAX_SEEN_IN);
             c
         })
-        .collect();
-    Bounded::counted(names, total, row, FieldPath::lit("candidates"))
+        .collect()
 }
 
 /// Builds the catalogue rows of one source.
 #[derive(Debug, Default)]
 pub struct Tally {
     entries: HashMap<(Scope, String), Entry>,
-    /// Names refused because the tally was full, and GUIDs beyond those that are listed.
+    /// Names refused because the tally was full.
     pub dropped: u64,
     /// GUIDs seen (events with a GUID, per GUID).
     pub guids: u64,
@@ -301,7 +278,6 @@ impl Tally {
                 let known = self.entries.contains_key(&(Scope::Entity(EntityKind::Guid), e.name.to_lowercase()));
                 if !known {
                     if self.guids_listed >= MAX_GUIDS {
-                        self.dropped += 1;
                         continue;
                     }
                     self.guids_listed += 1;

@@ -35,7 +35,6 @@ jobs:
       - c100
       - ipc-endpoints
       - ci
-      - setup-windows-tests
       - fuzz-ipc
       - fuzz-plugin-package
       - fuzz-view
@@ -170,23 +169,6 @@ jobs:
     with:
       # The full run on every OS (the ADR 0080 amendment, docs/adr/amendments/0080-os-scoped-placement-2026-11-22.md on docs/adr-audit-2026-11-22, landed 2026-11): every package on Windows and macOS too, whatever hostTests says.
       os_full: true
-    secrets:
-      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-
-  # User decisions 301, 312 and 313: the Windows tests of the elevated updater's refusals (paddock-setup tests/vm), run on the Windows runner unelevated, with the test seams S1 and S2
-  # (docs/plans/setup-vm-tests-unelevated.md; G1 to G9 are not measured and the job says so), in their own confined folders and values (setup-windows-tests.yml, `./dev ci
-  # setup-windows-tests`). A job of the night: its failure, or a run that cannot look (`not measured`), fails the night.
-  setup-windows-tests:
-    name: paddock-setup Windows tests
-    needs: [gate]
-    if: ${{ needs.gate.outputs.run == 'true' }}
-    # `actions: read` is asked by the job of its page, which only makes one in a run of its own.
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.gitea/workflows/setup-windows-tests.yml
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
@@ -412,7 +394,7 @@ jobs:
   # A night the gate skipped (main unchanged, or a landing in CI) measured nothing and is never marked.
   mark:
     name: mark the green nightly
-    needs: [gate, ci, audit, generators, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-endpoints]
+    needs: [gate, ci, audit, generators, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, ipc-endpoints]
     if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:

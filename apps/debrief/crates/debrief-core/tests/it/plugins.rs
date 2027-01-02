@@ -360,9 +360,6 @@ impl debrief_core::importers::Importer for Tsv {
     fn id(&self) -> &'static str {
         "tsv-lines"
     }
-    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
-        debrief_core::importers::OrdinalKind::Line
-    }
     fn sniff(&self, _: &debrief_core::importers::ImportCtx, head: &str) -> u8 {
         if head.starts_with("TSV") {
             100
@@ -452,9 +449,6 @@ struct Bin;
 impl debrief_core::importers::BinaryImporter for Bin {
     fn id(&self) -> &'static str {
         "bin1"
-    }
-    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
-        debrief_core::importers::OrdinalKind::Position
     }
     fn sniff(&self, _: &debrief_core::importers::ImportCtx, head: &[u8]) -> u8 {
         if head.starts_with(b"BIN1") {

@@ -62,12 +62,12 @@ impl RemoteStore {
     /// Closes the store in the worker (the folder stays), for good: a later call ends as cancelled. So an import that this store began is
     /// cancelled first: nobody could ask for that afterwards.
     fn remote_close(&self) {
-        let imports = self.end_calls();
+        *self.closed.write().unwrap_or_else(PoisonError::into_inner) = true;
         let closed = self.worker.on_lease(&nobody_cancels, |conn| {
             let handle = lock(&conn.handles).remove(&self.dir);
             match handle {
                 Some(store) => {
-                    let cancelled = match imports {
+                    let cancelled = match self.imports.load(Ordering::SeqCst) {
                         0 => Ok(()),
                         _ => {
                             let cancel = StoreRequest::Call {
@@ -99,9 +99,6 @@ impl RemoteStore {
         )
     }
 
-    fn remote_clear(&self) -> StoreResult<()> {
-        self.changing_files(StoreOp::Clear, &())
-    }
     fn remote_open(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {
         self.session(StoreOp::Open, &Paths { paths: paths.to_vec() })
     }
@@ -111,11 +108,8 @@ impl RemoteStore {
     fn remote_refresh(&self, changed: &[PathBuf]) -> StoreResult<ImportSession> {
         self.session(StoreOp::Refresh, &Paths { paths: changed.to_vec() })
     }
-    fn remote_set_import_window(&self, window: &ImportWindow) -> StoreResult<()> {
-        self.changing_files(StoreOp::SetImportWindow, window)
-    }
     fn remote_remove_source(&self, id: SourceId) -> StoreResult<()> {
-        self.changing_files(StoreOp::RemoveSource, &Source { id })
+        self.call(StoreOp::RemoveSource, &Source { id })
     }
     fn remote_set_source_encoding(&self, source: SourceId, encoding: Option<&str>) -> StoreResult<ImportSession> {
         self.session(
@@ -143,12 +137,19 @@ impl RemoteStore {
         self.call(StoreOp::CheckQuery, &text)
     }
 
+    fn remote_ids_at(&self, from: u64, len: usize) -> StoreResult<Vec<EventId>> {
+        self.call(StoreOp::IdsAt, &IdsAt { from, len })
+    }
+    fn remote_position_of(&self, id: EventId) -> StoreResult<Option<u64>> {
+        self.call(StoreOp::PositionOf, &id)
+    }
+
     fn remote_set_profile(&self, profile: Profile) -> StoreResult<ImportSession> {
         let session = self.session(StoreOp::SetProfile, &profile)?;
         self.remember_profile(&profile);
         Ok(session)
     }
-    fn remote_set_parsers(&self, setup: &ParserSetup) -> StoreResult<Bounded<Vec<SourceId>>> {
+    fn remote_set_parsers(&self, setup: &ParserSetup) -> StoreResult<Vec<SourceId>> {
         let stale = self.call(StoreOp::SetParsers, setup)?;
         self.remember_parsers(setup);
         Ok(stale)

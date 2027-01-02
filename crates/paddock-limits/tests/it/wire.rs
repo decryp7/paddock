@@ -264,7 +264,7 @@ proptest! {
     fn constructors_never_panic_and_never_make_an_empty_or_a_hidden_cut(len in 0usize..40, total in 0u64..60, offset in 0u64..60) {
         let first = Bounded::first(0..len, &F5, FieldPath::lit("rows"));
         prop_assert_eq!(first.is_complete(), len <= 5);
-        prop_assert_eq!(first.parts().0.len(), len.min(5));
+        prop_assert_eq!(first.result().len(), len.min(5));
 
         let counted = Bounded::counted(vec![0u8; len], total, &F5, FieldPath::lit("rows"));
         prop_assert_eq!(counted.is_complete(), (len as u64) >= total);

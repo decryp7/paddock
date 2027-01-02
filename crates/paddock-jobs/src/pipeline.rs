@@ -1,9 +1,9 @@
 use crate::cancel::CancelToken;
+use crate::caught;
 use crate::error::{JobError, panic_text};
 use crate::workers::Workers;
 use paddock_env::nobody_waits;
 use std::collections::BTreeMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Condvar, Mutex};
@@ -63,7 +63,7 @@ where
                     }
                     *n += 1;
                 }
-                match catch_unwind(AssertUnwindSafe(|| source.next())) {
+                match caught(|| source.next()) {
                     Ok(Some(item)) => {
                         nobody_waits(work_tx.send((seq, item)));
                         seq += 1;
@@ -93,7 +93,7 @@ where
                         .recv_timeout(POLL);
                     match next {
                         Ok((seq, item)) => {
-                            let out = catch_unwind(AssertUnwindSafe(|| work(item)))
+                            let out = caught(|| work(item))
                                 .unwrap_or_else(|p| Err(JobError::Panicked(panic_text(&*p))));
                             nobody_waits(tx.send((seq, out)));
                         }

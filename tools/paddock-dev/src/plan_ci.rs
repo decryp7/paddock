@@ -30,7 +30,7 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn truthy(v: Option<&Value>) -> bool {
+pub(crate) fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
@@ -58,7 +58,7 @@ fn flag(b: bool) -> Value {
     json!(if b { "true" } else { "false" })
 }
 
-fn has_len(v: Option<&Value>) -> bool {
+pub(crate) fn has_len(v: Option<&Value>) -> bool {
     v.and_then(Value::as_array).is_some_and(|a| !a.is_empty())
 }
 
@@ -121,6 +121,12 @@ pub fn full_os(env: &dyn Fn(&str) -> Option<String>) -> bool {
         || env("PLAN_APP").is_some_and(|a| !a.is_empty())
         || env("GITHUB_EVENT_NAME").as_deref() == Some("schedule")
         || env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"))
+}
+
+/// Whether this run tests the set-up program of Windows too ([`paddock_ci_config::jobs::SETUP_WINDOWS_JOB`]): one that tests everything on every system. Not a run for one
+/// app, such as a release's gates or the weekly run: that one would test it again for each app.
+pub fn setup_windows(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    full_os(env) && env("PLAN_APP").is_none_or(|a| a.is_empty())
 }
 
 /// Whether this run measures coverage: the nightly (`os_full`), a release's gates and a tag. A landing, a branch, a pull request and a push
@@ -271,8 +277,7 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
     for name in apps {
         let app = graph.config(name);
         // An app with a workflow of its own is not a leg; an app with nothing to run (docs only) is no leg either.
-        let runs = !truthy(app.get("workflow")) && (truthy(app.get("cargo")) || has_len(app.get("prepare")) || has_len(app.get("checks")));
-        if !runs {
+        if truthy(app.get("workflow")) || !crate::active_apps::has_ci(app) {
             continue;
         }
         let mut oses = strings(app, "os");
@@ -1374,10 +1379,25 @@ mod tests {
 
 #[cfg(test)]
 mod coverage_run_tests {
-    use super::coverage_run;
+    use super::{coverage_run, setup_windows};
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    /// In a run of everything on every system, and not in one for one app: the nightly calls ci.yml once without an app.
+    #[test]
+    fn the_windows_set_up_program_is_tested_in_a_full_run_and_not_in_one_for_an_app() {
+        for (vars, runs) in [
+            (&[("PLAN_FULL_OS", "true")][..], true),
+            (&[("PLAN_FULL_OS", "true"), ("PLAN_APP", "")], true),
+            (&[("PLAN_FULL_OS", "true"), ("PLAN_APP", "x")], false),
+            (&[("PLAN_RELEASE", "true"), ("PLAN_APP", "x")], false),
+            (&[("PLAN_BASE", "main")], false),
+            (&[], false),
+        ] {
+            assert_eq!(setup_windows(&env(vars)), runs, "{vars:?}");
+        }
     }
 
     #[test]

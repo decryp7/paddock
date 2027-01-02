@@ -1,10 +1,8 @@
 //! The plain-text digest of a report that a model writes up: only the report's facts go in, the notes stay out,
 //! the cited event ids are collected, and the digest is cut at its budget.
 
-use debrief_core::batch::EventId;
 use debrief_core::incident::digest;
 use debrief_core::report::{AnnotationItem, Block, BlockItem, Report, Section, StoredBlock};
-use debrief_core::time_span::TimeSpan;
 use serde_json::json;
 
 fn item(id: &str, block: Block) -> StoredBlock {
@@ -68,7 +66,7 @@ fn sample() -> Report {
                     "d",
                     Block::Events {
                         caption: "Evidence".into(),
-                        ids: (1..=20).rev().chain([5, 5]).map(EventId::from).collect(),
+                        ids: (1..=20).rev().chain([5, 5]).collect(),
                     },
                 ),
                 item(
@@ -76,7 +74,8 @@ fn sample() -> Report {
                     Block::Annotations {
                         caption: "Marks".into(),
                         items: vec![AnnotationItem {
-                            span: TimeSpan::holding(1_791_972_000_000, 1_791_972_000_000),
+                            from: 1_791_972_000_000,
+                            to: None,
                             label: "deploy".into(),
                             kind: "deploy".into(),
                         }],
@@ -88,7 +87,8 @@ fn sample() -> Report {
                     Block::Timeline {
                         caption: "tl".into(),
                         svg: None,
-                        span: None,
+                        from: None,
+                        to: None,
                     },
                 ),
                 StoredBlock::Unknown(json!({"type": "hologram"})),
@@ -125,11 +125,7 @@ fn the_digest_holds_the_facts_and_the_cited_event_ids() {
     assert!(!text.contains("Customer says"), "the investigator's notes are not sent as text");
     assert!(text.contains("(the investigator's notes are in the report)"));
     assert!(!text.contains("hologram"));
-    assert_eq!(
-        ids,
-        (1..=20).map(EventId::from).collect::<Vec<_>>(),
-        "all cited ids, sorted and unique"
-    );
+    assert_eq!(ids, (1..=20).collect::<Vec<u32>>(), "all cited ids, sorted and unique");
 }
 
 #[test]
@@ -152,7 +148,8 @@ fn an_unrepresentable_time_is_shown_as_the_raw_number() {
             Block::Annotations {
                 caption: "c".into(),
                 items: vec![AnnotationItem {
-                    span: TimeSpan::holding(i64::MAX, i64::MAX),
+                    from: i64::MAX,
+                    to: None,
                     label: "far future".into(),
                     kind: String::new(),
                 }],

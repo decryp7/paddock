@@ -1,21 +1,40 @@
 //! Owned request and reply types of the ports (camelCase on the wire). Requests the in-memory store
 //! already has (`TimelineRequest`, `FacetRequest`, ...) are reused from [`crate::api`].
 
-use super::page::PageKey;
-use super::{StoreError, StoreResult};
 use crate::api::{FieldInfo, SourceInfo, UnrecognizedFile};
 use crate::batch::{EventId, SourceId, TsState};
 use crate::ingest::{Problem, ProblemKind};
 use crate::model::Level;
-use crate::time_span::{NotASpan, TimeSpan};
-use paddock_limits::{Bounded, Total};
+use crate::query::Query;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 /// Most rows of one page.
 pub const MAX_PAGE_ROWS: usize = 5000;
+
+/// A page of events: `limit` rows from `offset` in time order (or reversed), or the page that holds
+/// `anchor` when it matches.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PageQuery {
+    pub query: Query,
+    pub offset: usize,
+    pub limit: usize,
+    pub descending: bool,
+    pub anchor: Option<EventId>,
+}
+
+impl PageQuery {
+    /// The page size, within 1..=[`MAX_PAGE_ROWS`] (0 = the default of 500).
+    pub fn rows(&self) -> usize {
+        if self.limit == 0 {
+            500
+        } else {
+            self.limit.min(MAX_PAGE_ROWS)
+        }
+    }
+}
 
 /// The parser a source was read with (ADR 0026: parsers are individual TOML files matched per file).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -48,9 +67,10 @@ pub struct ParserDef {
 #[serde(rename_all = "camelCase")]
 pub struct ParserUse {
     pub parser: ParserRef,
-    pub sources: Bounded<Vec<SourceId>>,
+    pub sources: Vec<SourceId>,
     /// Those of `sources` the user chose this parser for ("Parse with…"); the others were matched automatically.
-    pub chosen: Bounded<Vec<SourceId>>,
+    #[serde(default)]
+    pub chosen: Vec<SourceId>,
 }
 
 /// What changing a parser would cost: the class of the change and the sources it touches.
@@ -61,70 +81,17 @@ pub struct ParserChange {
     /// Changed sections, e.g. `parse`, `extract`.
     pub sections: Vec<String>,
     /// The sources that would be re-derived or re-read.
-    pub sources: Bounded<Vec<SourceId>>,
+    pub sources: Vec<SourceId>,
 }
 
-/// What a person chose to read, so that a store that is opened again finds new files, leaves the removed ones out and reads the same
-/// time. The store forgets it when it is closed or its worker ends; who opened it gives it back.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct OpenedFiles {
-    /// The files and folders that were opened.
-    pub roots: Vec<PathBuf>,
-    /// Files below them that a person removed: they are not read again.
-    pub removed: Vec<PathBuf>,
-    /// The time window that imports read.
-    pub window: crate::ingest::ImportWindow,
-}
-
-/// Events by id (a report's events, bookmarks, AI citations), at most [`MAX_PAGE_ROWS`].
+/// Events by id (a report's events, bookmarks, AI citations), at most [`MAX_PAGE_ROWS`]; ids that do not
+/// exist (any more) are left out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct EventsRequest {
     pub ids: Vec<EventId>,
     /// The instance key's fields (empty: the engine's default key).
     pub group_by: Vec<String>,
-}
-
-impl EventsRequest {
-    /// Refuses a question over its limit.
-    ///
-    /// # Errors
-    /// [`StoreError::Invalid`] for more than [`MAX_PAGE_ROWS`] ids.
-    pub fn check(&self) -> StoreResult<()> {
-        let asked = self.ids.len();
-        if asked > MAX_PAGE_ROWS {
-            return Err(StoreError::Invalid(format!(
-                "at most {MAX_PAGE_ROWS} events can be asked for at once, and these are {asked}; ask for the rest after that"
-            )));
-        }
-        Ok(())
-    }
-}
-
-/// The events of an [`EventsRequest`]: each id stands in one of the two lists.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[must_use]
-pub struct EventsReply {
-    /// In the order asked.
-    pub rows: Vec<EventView>,
-    /// The ids that name no event (any more).
-    pub missing: Vec<EventId>,
-}
-
-impl EventsReply {
-    /// Each of `ids` is looked up once.
-    pub fn of(ids: &[EventId], mut find: impl FnMut(EventId) -> Option<EventView>) -> EventsReply {
-        let (mut rows, mut missing) = (Vec::with_capacity(ids.len()), Vec::new());
-        for &id in ids {
-            match find(id) {
-                Some(row) => rows.push(row),
-                None => missing.push(id),
-            }
-        }
-        EventsReply { rows, missing }
-    }
 }
 
 /// One event as the grid shows it.
@@ -142,8 +109,6 @@ pub struct EventView {
     pub source: SourceId,
     pub source_name: String,
     pub line: u32,
-    /// The event's number in its source, by which the order of events goes (see [`crate::ordinal::OrdinalKind`]).
-    pub ordinal: u64,
     pub byte_offset: u64,
     /// The instance key (the query's group-by fields).
     pub group: String,
@@ -151,18 +116,6 @@ pub struct EventView {
     /// How the event matched a smart search (set on pages of a word search; see [`mark_search_matches`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_match: Option<SearchMatch>,
-}
-
-impl EventView {
-    /// Its place in the order of all events.
-    pub fn key(&self) -> PageKey {
-        PageKey {
-            ts: self.ts,
-            source: self.source,
-            ordinal: self.ordinal,
-            id: self.id,
-        }
-    }
 }
 
 /// How an event matched the search box's text (smart search).
@@ -199,20 +152,21 @@ pub fn mark_search_matches(rows: &mut [EventView], filter: &crate::ports::Filter
 }
 
 /// What the background scan of a smart search found: events holding the text only as a substring.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PartialMatches {
-    /// Matching events that are not word matches ("N more partial matches"). [`Total::AtLeast`]: a limit stopped the scan
-    /// before it had looked at all events.
-    pub added: Total,
+    /// Matching events that are not word matches ("N more partial matches").
+    pub added: u64,
+    /// False when the scan looked at only part of the events (a limit stopped it).
+    pub complete: bool,
 }
 
 impl EventView {
-    /// The event as a record (for code written over records: redaction, reports). A record's
-    /// own id is for plugins and ends at `u32::MAX`: take the number of the event from [`Self::id`].
+    /// The event as a record (for code written over records: redaction, reports). Ids beyond `u32` saturate
+    /// until records carry `EventId`s.
     pub fn to_record(&self) -> crate::model::Record {
         crate::model::Record {
-            id: u32::try_from(self.id.get()).unwrap_or(u32::MAX),
+            id: u32::try_from(self.id.0).unwrap_or(u32::MAX),
             ts: self.ts,
             level: self.level,
             message: self.message.clone(),
@@ -221,10 +175,20 @@ impl EventView {
             fields: self.fields.clone(),
             source: self.source.0,
             line: self.line,
-            ordinal: Some(self.ordinal),
             markers: 0,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageReply {
+    /// Events matching the query.
+    pub total: usize,
+    pub offset: usize,
+    pub rows: Vec<EventView>,
+    /// Index (in the whole result) of the anchor event, when it matches.
+    pub anchor_index: Option<usize>,
 }
 
 /// What is loaded.
@@ -239,22 +203,11 @@ pub struct SummaryReply {
     pub levels: BTreeMap<Level, usize>,
     pub sources: Vec<SourceInfo>,
     pub unrecognized: Vec<UnrecognizedFile>,
-    /// Those of the most events first. A store keeps the numbers of so many fields for each of its files, and can't name the others.
-    pub fields: Bounded<Vec<FieldInfo>>,
+    pub fields: Vec<FieldInfo>,
     pub default_group_by: Vec<String>,
     /// Marker kinds by bit (bit i of an event's markers = kind i).
     pub marker_kinds: Vec<String>,
     pub profile_name: String,
-}
-
-impl SummaryReply {
-    /// The time of all events, the last one in it. `None`: no event has a time.
-    ///
-    /// # Errors
-    /// [`NotASpan`] when the two times don't fit together; the numbers can't be trusted then.
-    pub fn span(&self) -> Result<Option<TimeSpan>, NotASpan> {
-        TimeSpan::of_log(self.from, self.to)
-    }
 }
 
 /// The result of an import job.
@@ -307,22 +260,7 @@ impl DiagnosticRow {
             kind: p.kind,
             count: p.count,
             sample_lines: p.sample_lines,
-            detail: p.detail,
-            fix: None,
-        }
-    }
-
-    /// A file that was not read, or a folder that could not be listed.
-    pub fn not_read(file: crate::api::UnrecognizedFile) -> DiagnosticRow {
-        DiagnosticRow {
-            source: None,
-            source_name: file.name,
-            path: file.path,
-            kind: ProblemKind::UnknownFormat,
-            severity: ProblemKind::UnknownFormat.severity(),
-            count: 1,
-            sample_lines: Vec::new(),
-            detail: Some(file.reason),
+            detail: None,
             fix: None,
         }
     }
@@ -338,6 +276,42 @@ pub struct DiagnosticFix {
     pub parser_override: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<crate::api::TimestampSuggestion>,
+}
+
+/// How much of the matching data an analysis looked at (engine review finding 16: no silent caps).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Coverage {
+    /// Events the analysis's query matched.
+    pub matched: u64,
+    /// Events it looked at (fewer than `matched` when a limit stopped it).
+    pub analysed: u64,
+    /// The limits that bounded the result, in words (e.g. "patterns: 10,000 kept; 312 events in the
+    /// overflow pattern").
+    pub limits: Vec<String>,
+}
+
+impl Coverage {
+    /// Whether every matching event was analysed and no limit bounded the result.
+    pub fn complete(&self) -> bool {
+        self.analysed == self.matched && self.limits.is_empty()
+    }
+
+    /// Both coverages together (an analysis over two queries).
+    pub fn and(mut self, other: Coverage) -> Coverage {
+        self.matched += other.matched;
+        self.analysed += other.analysed;
+        self.limits.extend(other.limits);
+        self
+    }
+}
+
+/// An analysis result with its [`Coverage`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Analyzed<T> {
+    pub result: T,
+    pub coverage: Coverage,
 }
 
 /// A proposed parser change (a `[format]` fragment merged over the parser of each source) for some sources.
@@ -370,6 +344,16 @@ pub struct SearchRequest {
     pub limit: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchReply {
+    /// Matching events (with `exact` false: candidates of which not all were checked; an upper bound).
+    pub total: u64,
+    /// The first matches in time order.
+    pub ids: Vec<EventId>,
+    pub exact: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexStatus {
@@ -379,13 +363,17 @@ pub struct IndexStatus {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
 
-    /// An event of a text file.
-    pub(crate) fn view() -> EventView {
-        EventView {
-            id: EventId::from(1),
+    #[test]
+    fn page_queries_are_bounded_and_camel_case() {
+        let q: PageQuery = serde_json::from_str(r#"{"anchor": 42, "limit": 9000}"#).unwrap();
+        assert_eq!(q.anchor, Some(EventId(42)));
+        assert_eq!(q.rows(), MAX_PAGE_ROWS);
+        assert_eq!(PageQuery::default().rows(), 500);
+        let view = EventView {
+            id: EventId(1),
             ts: None,
             ts_state: TsState::Untimed,
             level: Level::Information,
@@ -396,17 +384,11 @@ pub(super) mod tests {
             source: SourceId(2),
             source_name: "s".into(),
             line: 3,
-            ordinal: 3,
             byte_offset: 4,
             group: "g".into(),
             markers: vec![],
             search_match: None,
-        }
-    }
-
-    #[test]
-    fn events_are_camel_case_and_say_how_they_matched() {
-        let view = view();
+        };
         let json = serde_json::to_value(&view).unwrap();
         assert!(json.get("searchMatch").is_none());
         let mut rows = vec![
@@ -447,7 +429,6 @@ pub(super) mod tests {
                 kind: ProblemKind::LineTooLong,
                 count: 2,
                 sample_lines: vec![5, 9],
-                detail: None,
             },
         );
         assert_eq!(serde_json::to_value(&row).unwrap()["kind"], "lineTooLong");

@@ -23,7 +23,7 @@ Machine setup shared by every Paddock app (tools, build cache, worktrees, test r
   - *Linux:* a C compiler and linker (`build-essential` on Debian and Ubuntu).
   - *macOS:* Xcode Command Line Tools.
   - *Windows:* Microsoft C++ Build Tools.
-- **libduckdb 2.0.1** (the store, ADR 0014), the official prebuilt library, never compiled (the `bundled` feature
+- **libduckdb 2.0.0** (the store, ADR 0014), the official prebuilt library, never compiled (the `bundled` feature
   needs several GB of RAM). The pins (version, assets, SHA-256) live in
   `crates/debrief-store-duck/scripts/fetch-libduckdb.sh`. Every cargo build of the workspace needs
   `DUCKDB_LIB_DIR`/`DUCKDB_INCLUDE_DIR`. In a Paddock worktree, once (and again after a version bump):

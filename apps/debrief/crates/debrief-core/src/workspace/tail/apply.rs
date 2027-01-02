@@ -7,24 +7,18 @@ use super::index::{same_record, sort_key};
 use super::{
     group_key, wall_ms, Change, Delta, Mode, PatternCache, TailFileStatus, TailReport, TailStatus, TailTotals, WatchMode, Workspace,
 };
-use crate::limits::WRITERS;
 use crate::model::Record;
 use crate::patterns::Pattern;
-use crate::ports::{Bounded, WhoWrote, Wrote};
 use crate::query::Query;
 use anyhow::Result;
-use paddock_limits::FieldPath;
 use rayon::prelude::*;
 use std::borrow::Cow;
-use std::collections::{hash_map::Entry, BTreeSet, HashMap};
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Instant;
 
-/// What a record says, whatever its place in the file: a ring of events, as Windows keeps them, drops its oldest when one is added.
-fn content(r: &Record) -> u64 {
-    BuildHasherDefault::<DefaultHasher>::default().hash_one((r.source, r.ts, &r.message))
-}
+/// Most records a patterns query mines (as for the other analyses).
+const MAX_MINED: usize = 2_000_000;
 
 impl Workspace {
     /// Removes and inserts records. Records rewritten with the same sort key
@@ -52,14 +46,10 @@ impl Workspace {
         let mut replaced = Vec::new();
         let mut removed = Vec::new();
         if !positions.is_empty() {
-            // The first of each key that isn't taken yet: records with one key keep their order.
-            let mut by_key: HashMap<(i64, u32, u64), usize> = insert.iter().enumerate().rev().map(|(i, r)| (sort_key(r), i)).collect();
+            let by_key: HashMap<(i64, u32, u32), usize> = insert.iter().enumerate().map(|(i, r)| (sort_key(r), i)).collect();
             for p in positions {
-                let key = sort_key(&self.records[p]);
-                match by_key.get_mut(&key) {
-                    Some(next) if insert.get(*next).is_some_and(|r| sort_key(r) == key) => {
-                        let k = *next;
-                        *next += 1;
+                match by_key.get(&sort_key(&self.records[p])) {
+                    Some(&k) if !taken[k] => {
                         taken[k] = true;
                         if !same_record(&self.records[p], &insert[k]) {
                             let mut new = std::mem::replace(&mut insert[k], Record::new(0));
@@ -81,7 +71,6 @@ impl Workspace {
             cut: None,
             replaced,
             inserted: Vec::new(),
-            again: Vec::new(),
         };
         if fresh.is_empty() && removed.is_empty() {
             return self.after_change(change);
@@ -90,20 +79,6 @@ impl Workspace {
             let key = sort_key(n);
             self.records.partition_point(|r| sort_key(r) <= key)
         });
-        let mut before: HashMap<u64, usize> = HashMap::new();
-        for p in &removed {
-            *before.entry(content(&self.records[*p])).or_default() += 1;
-        }
-        let again: Vec<bool> = fresh
-            .iter()
-            .map(|r| match before.get_mut(&content(r)) {
-                Some(n) if *n > 0 => {
-                    *n -= 1;
-                    true
-                }
-                _ => false,
-            })
-            .collect();
         let cut = removed.first().copied().into_iter().chain(first_new).min().unwrap_or(old_len);
         for r in &fresh {
             self.field_index.add(r);
@@ -147,7 +122,6 @@ impl Workspace {
             }
             self.records.push(r);
         }
-        change.again = change.inserted.iter().zip(again).filter(|(_, a)| *a).map(|(id, _)| *id).collect();
         change.replaced.retain(|&id| (id as usize) < cut);
         change.cut = Some(cut);
         self.after_change(change)
@@ -237,7 +211,7 @@ impl Workspace {
 
     /// The query with a sliding window resolved into `from`.
     pub fn resolve_window<'q>(&self, q: &'q Query) -> Cow<'q, Query> {
-        if !matches!(q.time, crate::query::Times::Live { .. }) {
+        if q.window.is_none() {
             return Cow::Borrowed(q);
         }
         crate::query::resolve_live_window(q, self.live_now())
@@ -248,7 +222,7 @@ impl Workspace {
     pub(in crate::workspace) fn mined_patterns(&self, q: &Query) -> Result<Vec<Pattern>> {
         let ids = self.matching(q)?;
         let key = serde_json::to_string(&self.resolve_window(q))?;
-        let ids = &ids[..ids.len().min(self.analysed_at_most)];
+        let ids = &ids[..ids.len().min(MAX_MINED)];
         let mut slot = self.pattern_cache.lock().unwrap_or_else(|p| p.into_inner());
         Ok(PatternCache::patterns(&mut slot, &key, self.generation, ids, &self.records))
     }
@@ -297,49 +271,6 @@ impl Workspace {
         }
         report.instances_changed.sort();
         self.tail.instances = Some((by, map));
-    }
-
-    /// Whom the records are from that a refresh brought; the files `read_first` were read from their beginning.
-    pub(super) fn who_wrote(&self, change: &Change, read_first: &[u32]) -> WhoWrote {
-        let (again, read_first): (BTreeSet<u32>, BTreeSet<u32>) =
-            (change.again.iter().copied().collect(), read_first.iter().copied().collect());
-        let sources: HashMap<u32, &crate::api::SourceInfo> = self.sources.iter().map(|s| (s.id, s)).collect();
-        let mut place: HashMap<String, usize> = HashMap::new();
-        let mut programs: Vec<Wrote> = Vec::new();
-        // A record that got more lines was written to as well.
-        for id in change.inserted.iter().chain(&change.replaced).filter(|id| !again.contains(id)) {
-            let Some(r) = self.records.get(*id as usize) else { continue };
-            let at = match place.entry(self.default_key_of(r)) {
-                Entry::Occupied(at) => *at.get(),
-                Entry::Vacant(free) => {
-                    programs.push(Wrote {
-                        who: free.key().clone(),
-                        ..Wrote::default()
-                    });
-                    *free.insert(programs.len() - 1)
-                }
-            };
-            let of = &mut programs[at];
-            match read_first.contains(&r.source) {
-                true => of.read += 1,
-                false => of.new += 1,
-            }
-            let source = sources.get(&r.source);
-            let written = r.ts.map(|ts| ts.saturating_sub(source.map_or(0, |s| s.offset_ms)));
-            if of.path.is_empty() || written > of.written {
-                of.path = source.map(|s| s.path.clone()).unwrap_or_default();
-                of.written = written;
-            }
-        }
-        if programs.is_empty() {
-            return WhoWrote::Nobody;
-        }
-        let all = programs.len() as u64;
-        programs.truncate(WRITERS.limit() as usize);
-        WhoWrote::Programs {
-            key: self.default_group_by.clone(),
-            programs: Bounded::counted(programs, all, &WRITERS, FieldPath::lit("programs")),
-        }
     }
 
     /// Runs the live detectors and alert rules over this batch.

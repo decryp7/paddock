@@ -7,7 +7,7 @@ use crate::common;
 use common::{store_with, TempDir};
 use debrief_core::batch::SourceId;
 use debrief_core::ingest::EncodingOrigin;
-use debrief_core::ports::{Ingest, Projects, Query, ReadQuery};
+use debrief_core::ports::{Ingest, PageQuery, Projects, Query};
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
 use std::path::PathBuf;
@@ -17,7 +17,13 @@ fn samples() -> PathBuf {
 }
 
 fn messages(store: &DuckStore) -> Vec<String> {
-    let mut rows = store.read(&ReadQuery::first(Default::default(), 100)).unwrap().rows;
+    let mut rows = store
+        .page(&PageQuery {
+            limit: 100,
+            ..PageQuery::default()
+        })
+        .unwrap()
+        .rows;
     rows.sort_by_key(|r| r.line);
     rows.into_iter().map(|r| r.message).collect()
 }
@@ -52,7 +58,12 @@ fn every_sample_encoding_is_detected_and_decoded() {
         assert_eq!(e.label, label, "{file}");
         assert!(e.confidence >= 40, "{file}: {}", e.confidence);
         assert_eq!(s.records, 6, "{file}");
-        let page = store.read(&ReadQuery::first(Default::default(), 100)).unwrap();
+        let page = store
+            .page(&PageQuery {
+                limit: 100,
+                ..PageQuery::default()
+            })
+            .unwrap();
         assert!(
             page.rows.iter().any(|r| r.message == first && r.source == SourceId(s.id)),
             "{file}: {first} not found"

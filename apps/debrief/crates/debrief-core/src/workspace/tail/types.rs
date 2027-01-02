@@ -4,7 +4,6 @@
 use crate::analysis::AnomalyKind;
 use crate::api::Severity;
 use crate::query::Query;
-use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 
 /// What happens to the records of a file that disappears while tailed.
@@ -69,35 +68,6 @@ pub struct RotatedSource {
     pub to: String,
 }
 
-/// That an alert rule, the silence alarm or the detectors could not look. What they missed is looked at as soon as they can again.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "state")]
-pub enum NotJudged {
-    /// From this refresh on they can't look. It is said once, not in every refresh that follows.
-    Began { what: String, why: String },
-    /// They look again, after this many refreshes without.
-    Ended { what: String, rounds: u32 },
-    /// More had passed than they can catch up with: whether there was an alert in this time isn't known.
-    Lost { what: String, span: TimeSpan },
-}
-
-impl std::fmt::Display for NotJudged {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let at = |ms: i64| debrief_plugin_api::time::utc_text(ms, false).unwrap_or_else(|| ms.to_string());
-        match self {
-            NotJudged::Began { what, why } => write!(f, "{what} can't look at the events: {why}"),
-            NotJudged::Ended { what, rounds } => write!(f, "{what} can look at the events again, after {rounds} refreshes without"),
-            NotJudged::Lost { what, span } => {
-                let (from, to) = (at(span.from()), at(span.last()));
-                write!(
-                    f,
-                    "{what} couldn't judge the time from {from} to {to}: too much had passed since the last look"
-                )
-            }
-        }
-    }
-}
-
 /// What one live refresh changed; the payload of `debrief://workspace-changed`.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,16 +98,11 @@ pub struct TailReport {
     /// Files whose live state changed in this refresh (new files included;
     /// files dropped with `deletedFiles: drop` are listed in `deleted` only).
     pub file_states: Vec<TailFileChange>,
-    /// What the live alerts can't look at since this refresh, can look at again, or never looked at.
-    pub not_judged: Vec<NotJudged>,
-    /// Number of `debrief://live-alert` alerts in this report.
+    /// Number of `debrief://live-alert` alerts raised by this refresh.
     pub alerts_raised: usize,
-    /// The alerts of this refresh, emitted one by one as `debrief://live-alert`. They count as given.
+    /// The alerts themselves (emitted one by one as `debrief://live-alert`).
     #[serde(skip)]
     pub alerts: Vec<LiveAlert>,
-    /// Whom the new records are from.
-    #[serde(skip)]
-    pub wrote: crate::ports::WhoWrote,
     pub elapsed_ms: f64,
 }
 
@@ -154,7 +119,6 @@ impl TailReport {
             && self.reimported.is_empty()
             && self.file_states.is_empty()
             && self.alerts.is_empty()
-            && self.not_judged.is_empty()
     }
 
     /// Number of sources (re)imported, appended to or added.
@@ -237,6 +201,8 @@ pub struct TailStatus {
     pub totals: TailTotals,
 }
 
+pub use crate::query::TimeWindow;
+
 /// A finding of the live detectors or a user alert rule; the payload of `debrief://live-alert`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,40 +211,28 @@ pub struct LiveAlert {
     /// duplicates. It is `kind:who:bucket`, where `who` is the rule name (for
     /// `rule`) or the instance (empty when none) and `bucket` is `from`
     /// divided by the profile's `[live] cooldown` (rounded down): within one
-    /// cooldown the same kind and instance (or rule) is raised at most once. The bucket of
-    /// a silence is the time of its last line: each is one of its own, and one within the cooldown is `quiet`. A (possible) crash has
-    /// no cooldown: its bucket is the time of its event, of the first one when it stands for several.
+    /// cooldown the same kind and instance (or rule) is raised at most once.
     pub id: String,
-    /// How many findings it stands for: several ends of one program in one look are one alert. `message` tells of the newest, and
-    /// `span` begins with the first.
-    pub count: u32,
-    /// Its pause isn't over: it counts in the message of the one before, and no desktop notification comes.
-    pub quiet: bool,
-    /// An anomaly kind (`errorSpike`, `silence`, `crash`, `possibleCrash`, `slowOutlier`,
-    /// `rateChange`, `memoryGrowth`), `rule` or [`UNWATCHED`].
+    /// An anomaly kind (`errorSpike`, `silence`, `crash`, `slowOutlier`,
+    /// `rateChange`, `memoryGrowth`) or `rule`.
     pub kind: String,
     /// The alert rule's name for `rule`.
     pub rule: Option<String>,
     pub instance: Option<String>,
     pub severity: Severity,
-    pub span: TimeSpan,
+    pub from: i64,
+    pub to: i64,
     pub message: String,
     /// The query that shows the evidence (time range, instance, levels).
     pub evidence_query: Query,
 }
 
-/// The [`LiveAlert::kind`] of the notice that there are more instances than the silence alarm can watch.
-pub const UNWATCHED: &str = "unwatched";
-
-/// What a mute applies to: one anomaly kind (`{ "kind": "errorSpike" }`),
-/// one alert rule by name (`{ "rule": "payment errors" }`) or the notice
-/// [`UNWATCHED`] (`"unwatched"`). Exactly one of them, so a mute can never
-/// name two or none.
+/// What a mute applies to: one anomaly kind (`{ "kind": "errorSpike" }`) or
+/// one alert rule by name (`{ "rule": "payment errors" }`). Exactly one of
+/// the two, so a mute can never name both or neither.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum AlertTarget {
     Kind(AnomalyKind),
     Rule(String),
-    /// Only the notice. The silence alerts go on.
-    Unwatched,
 }

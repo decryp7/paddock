@@ -4,7 +4,7 @@
 //! lock) tries again soon.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 /// What one turn of a background loop found.
@@ -74,6 +74,80 @@ pub(crate) fn wait_after(turn: Turn) -> Option<Duration> {
     }
 }
 
+/// Set and told when a loop shall look again.
+pub(crate) type WakeUp = (Mutex<bool>, Condvar);
+
+/// Held by whatever rewrites the catalog (an import, compaction, positions, removal, a background loop). Its end wakes the
+/// loop that had to leave something undone because of it.
+#[derive(Default)]
+pub(crate) struct WriteLock {
+    held: Mutex<()>,
+    waiting: Mutex<Vec<Arc<WakeUp>>>,
+}
+
+impl WriteLock {
+    /// Waits until nobody else writes.
+    #[track_caller]
+    pub(crate) fn hold(&self) -> Writing<'_> {
+        let held =
+            debrief_core::wait_log::lock_watched(&self.held, "store write lock (held by the catalogue, the indexer or another write)");
+        self.writing(held)
+    }
+
+    /// `None`: another thread writes.
+    pub(crate) fn try_hold(&self) -> Option<Writing<'_>> {
+        match self.held.try_lock() {
+            Ok(held) => Some(self.writing(held)),
+            Err(TryLockError::Poisoned(p)) => Some(self.writing(p.into_inner())),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    /// The same. After a `None`, the end of that write wakes `wake`.
+    pub(crate) fn try_hold_or_wake(&self, wake: &Arc<WakeUp>) -> Option<Writing<'_>> {
+        // Before the try: a write that ends in between is not missed.
+        self.forget(wake);
+        crate::lock(&self.waiting).push(wake.clone());
+        let writing = self.try_hold()?;
+        if !std::env::args().any(|a| a.ends_with("planted_woken_anyway")) {
+            self.forget(wake);
+        }
+        Some(writing)
+    }
+
+    fn forget(&self, wake: &Arc<WakeUp>) {
+        crate::lock(&self.waiting).retain(|w| !Arc::ptr_eq(w, wake));
+    }
+
+    fn writing<'a>(&'a self, held: MutexGuard<'a, ()>) -> Writing<'a> {
+        Writing {
+            lock: self,
+            held: Some(held),
+        }
+    }
+}
+
+/// The write lock, held until this is dropped.
+#[must_use]
+pub(crate) struct Writing<'a> {
+    lock: &'a WriteLock,
+    held: Option<MutexGuard<'a, ()>>,
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        // Free first: whoever is woken finds it free.
+        drop(self.held.take());
+        if std::env::args().any(|a| a.ends_with("planted_not_woken")) {
+            return;
+        }
+        for wake in std::mem::take(&mut *crate::lock(&self.lock.waiting)) {
+            *crate::lock(&wake.0) = true;
+            wake.1.notify_all();
+        }
+    }
+}
+
 /// Counting the statements a store's connections run (DuckDB's query log), for the tests that say an idle loop runs none.
 #[cfg(test)]
 pub(crate) mod statement_log {
@@ -130,5 +204,32 @@ mod tests {
     fn a_blocked_turn_retries_soon_and_work_goes_on() {
         assert_eq!(wait_after(Turn::Blocked), Some(BLOCKED_RETRY));
         assert_eq!(wait_after(Turn::Worked), None);
+    }
+
+    #[test]
+    fn planted_not_woken() {
+        the_end_of_a_write_wakes_who_found_it_taken_and_nobody_else();
+    }
+
+    #[test]
+    fn planted_woken_anyway() {
+        the_end_of_a_write_wakes_who_found_it_taken_and_nobody_else();
+    }
+
+    #[test]
+    fn the_end_of_a_write_wakes_who_found_it_taken_and_nobody_else() {
+        let write_lock = WriteLock::default();
+        let (late, lucky) = (Arc::new(WakeUp::default()), Arc::new(WakeUp::default()));
+        let woken = |wake: &WakeUp| std::mem::take(&mut *crate::lock(&wake.0));
+
+        drop(write_lock.try_hold_or_wake(&lucky).expect("nobody writes"));
+        let writing = write_lock.hold();
+        assert!(write_lock.try_hold_or_wake(&late).is_none());
+        assert!(write_lock.try_hold_or_wake(&late).is_none(), "it can ask again");
+        assert!(!woken(&late), "the write goes on");
+        drop(writing);
+        assert!(woken(&late) && !woken(&lucky));
+        drop(write_lock.hold());
+        assert!(!woken(&late), "once for each time that it asked");
     }
 }

@@ -16,31 +16,10 @@ enum Progress {
     Remote { snapshot: Snapshot, cancel: Cancel },
 }
 
-/// The progress and the Cancel of one import, and of no other. It outlives the wait for the import.
-#[derive(Clone)]
-pub struct ImportControl(Arc<Progress>);
-
-impl ImportControl {
-    pub fn progress(&self) -> ProgressSnapshot {
-        match &*self.0 {
-            Progress::Local(p) => p.snapshot(),
-            Progress::Remote { snapshot, .. } => snapshot(),
-        }
-    }
-
-    /// Stops the import after the batch in flight; the file being read is not imported.
-    pub fn cancel(&self) {
-        match &*self.0 {
-            Progress::Local(p) => p.cancel(),
-            Progress::Remote { cancel, .. } => cancel(),
-        }
-    }
-}
-
 /// An import job running on its own thread. Dropping the session does not stop the job; call
 /// [`ImportSession::cancel`] for that.
 pub struct ImportSession {
-    control: ImportControl,
+    progress: Progress,
     handle: JoinHandle<StoreResult<ImportReport>>,
 }
 
@@ -59,14 +38,9 @@ impl ImportSession {
             })
             .map_err(|e| StoreError::Engine(format!("could not start the import: {e}")))?;
         Ok(ImportSession {
-            control: ImportControl(Arc::new(Progress::Local(progress))),
+            progress: Progress::Local(progress),
             handle,
         })
-    }
-
-    /// A session of an import that has nothing to read.
-    pub fn nothing_to_read() -> StoreResult<ImportSession> {
-        ImportSession::spawn(Arc::default(), |_| Ok(ImportReport::default()))
     }
 
     /// A session whose job runs in another process: `wait` waits for it there (on a thread of this one),
@@ -81,26 +55,27 @@ impl ImportSession {
             .spawn(wait)
             .map_err(|e| StoreError::Engine(format!("could not follow the import: {e}")))?;
         Ok(ImportSession {
-            control: ImportControl(Arc::new(Progress::Remote {
+            progress: Progress::Remote {
                 snapshot: Box::new(snapshot),
                 cancel: Box::new(cancel),
-            })),
+            },
             handle,
         })
     }
 
-    /// The progress and the Cancel of this import, for whoever follows it while another one waits for its end.
-    pub fn control(&self) -> ImportControl {
-        self.control.clone()
-    }
-
     pub fn progress(&self) -> ProgressSnapshot {
-        self.control.progress()
+        match &self.progress {
+            Progress::Local(p) => p.snapshot(),
+            Progress::Remote { snapshot, .. } => snapshot(),
+        }
     }
 
-    /// [`ImportControl::cancel`]
+    /// Stops the import after the batch in flight; the file being read is not imported.
     pub fn cancel(&self) {
-        self.control.cancel();
+        match &self.progress {
+            Progress::Local(p) => p.cancel(),
+            Progress::Remote { cancel, .. } => cancel(),
+        }
     }
 
     pub fn is_finished(&self) -> bool {

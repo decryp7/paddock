@@ -5,20 +5,13 @@
 //! derived state, live windows and live alerts. Refreshes are driven
 //! directly (no OS watcher timing) so every test is deterministic.
 
-use debrief_core::api::{
-    FacetRequest, MomentRequest, PageRequest, QueryRequest, RequestsRequest, TimelineRequest, TraceRequest, DEFAULT_LANES,
-};
+use debrief_core::api::{FacetRequest, MomentRequest, PageRequest, QueryRequest, RequestsRequest, TimelineRequest, TraceRequest};
 use debrief_core::importers::{BinaryImporter, ImportCtx, Imported, Importer, Importers};
-use debrief_core::ingest::ProblemKind;
 use debrief_core::model::{Level, Record};
-use debrief_core::ports::in_logs::{in_logs, InLogs};
-use debrief_core::ports::Diagnostics;
 use debrief_core::query::Query;
-use debrief_core::query::Times;
-use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::{
-    identity_of, Coalescer, DeletedFiles, FileWatcher, LiveTail, OpenOptions, TailFileState, TailOptions, WatchMode, WatchPreference,
-    WatchSettings, WatchSignal, WatchSink, WatcherFactory,
+    identity_of, Coalescer, DeletedFiles, FileWatcher, LiveTail, OpenOptions, TailFileState, TailOptions, TimeWindow, WatchMode,
+    WatchPreference, WatchSettings, WatchSignal, WatchSink, WatcherFactory,
 };
 use debrief_core::{LogStore, Profile, Workspace};
 use std::io::Write;
@@ -442,8 +435,7 @@ fn start_at_end_skips_history() {
     store
         .open_with(std::slice::from_ref(&d.0), &OpenOptions { start_at_end: true })
         .unwrap();
-    // The rows of a table are counted from its first one, so a table is read as a whole.
-    assert_eq!(store.summary().total, 1);
+    assert_eq!(store.summary().total, 0);
     assert_eq!(store.summary().sources.len(), 2);
     d.append("app.log", "ed\n");
     d.append("app.log", &lines(60..62, "A"));
@@ -458,89 +450,6 @@ fn start_at_end_skips_history() {
     );
     let first = ws.records().iter().find(|r| r.message == "unterminated").unwrap();
     assert_eq!(first.line, 51);
-    // What stood in the files before is not read, and the store says so, as the DuckDB store does.
-    let store = debrief_core::workspace::WorkspaceStore::new(ws);
-    let notes = store.problems().unwrap().into_parts().0;
-    let notes: Vec<_> = notes.iter().map(|p| (p.source_name.as_str(), p.kind, p.count)).collect();
-    assert_eq!(notes, [("app.log", ProblemKind::LeftOut, 0)]);
-    match in_logs(&store, "no such text") {
-        InLogs::NotKnown(why) => assert!(why.contains("stood in it before it was opened at its end"), "{why}"),
-        other => panic!("{other:?}"),
-    }
-    assert!(matches!(in_logs(&store, "unterminated"), InLogs::Found));
-}
-
-/// As in the DuckDB store: a link to itself stands in the place of the file, and the system can't say what it is.
-#[cfg(unix)]
-#[test]
-fn planted_memory_gone() {
-    a_file_that_cannot_be_read_and_a_line_held_back_are_not_known();
-}
-
-#[test]
-fn planted_memory_held() {
-    a_file_that_cannot_be_read_and_a_line_held_back_are_not_known();
-}
-
-#[test]
-fn a_file_that_cannot_be_read_and_a_line_held_back_are_not_known() {
-    let d = Dir::new("unreadable");
-    let a = d.write("logs/a.log", &lines(0..2, "A"));
-    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
-    ws.open(&[d.path("logs")]).unwrap();
-    let (aside, looped) = (d.path("aside"), d.path("looped"));
-    std::os::unix::fs::symlink("a.log", &looped).unwrap();
-    std::fs::rename(&a, &aside).unwrap();
-    std::fs::rename(&looped, &a).unwrap();
-    let r = ws.refresh_tail(std::slice::from_ref(&a)).unwrap();
-    assert_eq!((r.deleted.len(), ws.records().len()), (0, 2), "{r:?}");
-    let store = debrief_core::workspace::WorkspaceStore::new(ws);
-    assert!(matches!(in_logs(&store, "no such text"), InLogs::NotKnown(_)));
-    // It is back, and its last line is not finished.
-    std::fs::rename(&a, &looped).unwrap();
-    std::fs::rename(&aside, &a).unwrap();
-    d.append("logs/a.log", "2026-10-14 10:00:59.000 +00:00 [INF] unfinis");
-    store.write().refresh_tail(&[]).unwrap();
-    match in_logs(&store, "unfinis") {
-        InLogs::NotKnown(why) => assert!(why.contains("held back until it is sure"), "{why}"),
-        other => panic!("{other:?}"),
-    }
-    d.append("logs/a.log", "hed\n");
-    store.write().refresh_tail(std::slice::from_ref(&a)).unwrap();
-    assert!(matches!(in_logs(&store, "unfinished"), InLogs::Found));
-    assert!(matches!(in_logs(&store, "no such text"), InLogs::NotInLogs(_)));
-}
-
-/// A folder without rights is no empty folder. It is told once, and no more as soon as it can be listed.
-#[cfg(unix)]
-#[test]
-fn a_folder_that_cannot_be_listed_stands_among_the_files_not_read() {
-    use std::os::unix::fs::PermissionsExt;
-    if !paddock_testkit::file_rights_hold() {
-        paddock_testkit::not_measured!(
-            "what a folder's rights forbid is allowed here (an administrator)",
-            "run the test as a user whose file rights hold"
-        );
-    }
-    let d = Dir::new("locked");
-    d.write("logs/a.log", &lines(0..2, "A"));
-    d.write("logs/locked/b.log", &lines(0..2, "B"));
-    let locked = d.path("logs/locked");
-    let rights = |mode| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
-    let unread = |ws: &Workspace| ws.summary().unrecognized.iter().map(|u| u.name.clone()).collect::<Vec<_>>();
-    rights(0o000);
-    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
-    let opened = ws.open(&[d.path("logs")]);
-    let after_open = unread(&ws);
-    let refreshed = ws.refresh_tail(std::slice::from_ref(&locked)).map(|r| r.added.len());
-    let after_refresh = unread(&ws);
-    // Before anything is judged: a folder without rights can't be cleared away.
-    rights(0o755);
-    opened.unwrap();
-    assert_eq!((ws.summary().sources.len(), after_open), (1, vec!["locked".to_string()]));
-    assert_eq!((refreshed.unwrap(), after_refresh), (0, vec!["locked".to_string()]));
-    assert_eq!(ws.refresh_tail(&[locked]).unwrap().added.len(), 1);
-    assert_eq!(unread(&ws), Vec::<String>::new());
 }
 
 /// A binary format: 4-byte magic then one record per remaining byte.
@@ -548,9 +457,6 @@ struct Blob;
 impl BinaryImporter for Blob {
     fn id(&self) -> &'static str {
         "blob"
-    }
-    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
-        debrief_core::importers::OrdinalKind::Position
     }
     fn sniff(&self, _: &ImportCtx, head: &[u8]) -> u8 {
         if head.starts_with(b"BLB1") {
@@ -616,9 +522,6 @@ struct Crashy;
 impl Importer for Crashy {
     fn id(&self) -> &'static str {
         "crashy"
-    }
-    fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
-        debrief_core::importers::OrdinalKind::Line
     }
     fn sniff(&self, _: &ImportCtx, head: &str) -> u8 {
         if head.starts_with("CRASHY") {
@@ -749,7 +652,7 @@ when = [{ field = "@message", op = "contains", value = "noise" }]
     assert_eq!(s.dropped, 1);
     assert_eq!(summary.pipeline[0].input, 3);
     assert_eq!(summary.pipeline[0].output, 2);
-    assert!(summary.fields.parts().0.iter().any(|f| f.name == "cpu" && f.derived && f.numeric));
+    assert!(summary.fields.iter().any(|f| f.name == "cpu" && f.derived && f.numeric));
 }
 
 // ---------------------------------------------------------------------------
@@ -797,7 +700,6 @@ fn every_view(ws: &Workspace) -> Vec<(&'static str, serde_json::Value)> {
                     query: q.clone(),
                     buckets: 50,
                     always_show_lifecycle: true,
-                    lanes: DEFAULT_LANES,
                 })
                 .unwrap(),
             ),
@@ -809,7 +711,6 @@ fn every_view(ws: &Workspace) -> Vec<(&'static str, serde_json::Value)> {
                     query: q.clone(),
                     field: "MachineName".into(),
                     limit: 10,
-                    search: String::new(),
                 })
                 .unwrap(),
             ),
@@ -881,7 +782,7 @@ fn every_view(ws: &Workspace) -> Vec<(&'static str, serde_json::Value)> {
                     trace_id: String::new(),
                 })
                 .unwrap()
-                .traces,
+                .0,
             ),
         ),
         (
@@ -889,7 +790,8 @@ fn every_view(ws: &Workspace) -> Vec<(&'static str, serde_json::Value)> {
             json(
                 ws.moment(&MomentRequest {
                     query: q.clone(),
-                    span: TimeSpan::holding(0, i64::MAX / 2),
+                    from: 0,
+                    to: i64::MAX / 2,
                 })
                 .unwrap(),
             ),
@@ -923,7 +825,6 @@ fn incremental_derived_state_equals_a_full_recompute() {
             query: Query::default(),
             buckets: 50,
             always_show_lifecycle: true,
-            lanes: DEFAULT_LANES,
         })
         .unwrap(),
     );
@@ -972,7 +873,7 @@ fn live_windows_slide_with_new_records() {
     let p = d.write("app.log", &lines(0..30, "A"));
     let mut ws = ws_on(&d.0);
     let q = Query {
-        time: Times::Live { last_ms: 10_000 },
+        window: Some(TimeWindow::Live { last_ms: 10_000 }),
         ..Query::default()
     };
     let count = |ws: &Workspace| ws.matching(&q).unwrap().len();
@@ -986,21 +887,17 @@ fn live_windows_slide_with_new_records() {
             query: q.clone(),
             buckets: 10,
             always_show_lifecycle: false,
-            lanes: DEFAULT_LANES,
         })
         .unwrap();
-    assert_eq!(json(&tl)["span"]["from"], json(ws.records()[29].ts));
+    assert_eq!(json(&tl)["from"], json(ws.records()[29].ts));
     let m = ws
         .moment(&MomentRequest {
             query: q.clone(),
-            span: tl.span.unwrap(),
+            from: 0,
+            to: 0,
         })
         .unwrap();
-    assert_eq!(
-        (m.total, m.span),
-        (11, tl.span.unwrap()),
-        "the moment that was asked for, not the live window"
-    );
+    assert_eq!(m.total, 11);
     assert!(ws.anomalies(&QueryRequest { query: q.clone() }).is_ok());
     let wall = Profile::from_toml("[live]\nclock = \"wall\"").unwrap();
     ws.set_profile(wall).unwrap();

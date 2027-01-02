@@ -294,18 +294,14 @@ unit = "events"
 [live]
 # error_spike, silence, crash, slow_outlier, rate_change, memory_growth
 alerts = ["error_spike", "silence", "crash", "slow_outlier", "rate_change", "memory_growth"]
-# No line of an instance arrived for this long, counted on this computer. An instance is watched once three of
-# its lines arrived within `window` after live tail began: one that writes more seldom, or wrote just before and
-# never again, isn't told.
+# An instance that logged before and is silent this long while time moves on.
 silence_after = "60s"
 # The same alert (kind + instance, or rule) is raised at most once per cooldown.
-# Not so the end of a program ("crash"): each one is told once. A second silence within the cooldown counts in
-# the message of the first one, without another desktop notification.
 cooldown = "5m"
 # Recent window the anomaly detectors look at (at most 100,000 records).
 window = "5m"
 # "Now" for live windows (`window: { kind: "live", lastMs }` in queries) and
-# alert rules: "data" = the newest record, "wall" = the system clock.
+# silences: "data" = the newest record, "wall" = the system clock.
 clock = "data"
 #
 # Alert rules: a query-language condition matched by at least `threshold`

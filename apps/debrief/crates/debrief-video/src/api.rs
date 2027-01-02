@@ -29,9 +29,6 @@ pub struct VideoView {
     pub media_url: Option<String>,
     /// The source of its frames in the workspace (events on the timeline), when open.
     pub source_id: Option<u32>,
-    /// Why `source_id` isn't known, when the store could not be asked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_not_known: Option<String>,
 }
 
 /// The project's videos.

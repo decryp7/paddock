@@ -38,7 +38,6 @@ struct Columns {
     level: PrimitiveArray<UInt8Type>,
     source: PrimitiveArray<UInt32Type>,
     line: PrimitiveArray<UInt32Type>,
-    ordinal: PrimitiveArray<UInt64Type>,
     byte_offset: PrimitiveArray<UInt64Type>,
     message: StringArray,
     template: StringArray,
@@ -164,20 +163,18 @@ impl EventBatch {
             level: primitive::<UInt8Type>(rb, 3, col::LEVEL, false)?,
             source: primitive::<UInt32Type>(rb, 4, col::SOURCE, false)?,
             line: primitive::<UInt32Type>(rb, 5, col::LINE, false)?,
-            ordinal: primitive::<UInt64Type>(rb, 6, col::ORDINAL, false)?,
-            byte_offset: primitive::<UInt64Type>(rb, 7, col::BYTE_OFFSET, false)?,
-            message: utf8(rb, 8, col::MESSAGE, false)?,
-            template: utf8(rb, 9, col::TEMPLATE, true)?,
-            exception: utf8(rb, 10, col::EXCEPTION, true)?,
-            markers: primitive::<UInt64Type>(rb, 11, col::MARKERS, false)?,
-            raw: utf8(rb, 12, col::RAW, false)?,
+            byte_offset: primitive::<UInt64Type>(rb, 6, col::BYTE_OFFSET, false)?,
+            message: utf8(rb, 7, col::MESSAGE, false)?,
+            template: utf8(rb, 8, col::TEMPLATE, true)?,
+            exception: utf8(rb, 9, col::EXCEPTION, true)?,
+            markers: primitive::<UInt64Type>(rb, 10, col::MARKERS, false)?,
+            raw: utf8(rb, 11, col::RAW, false)?,
             declared,
             extra,
             extra_keys,
             extra_values,
         };
         for row in 0..rows {
-            EventId::new(cols.id.value(row))?;
             if LevelCode::new(cols.level.value(row)).is_none() {
                 return Err(BatchError::Row {
                     row,
@@ -287,11 +284,6 @@ impl<'a> BatchRow<'a> {
         self.cols().line.value(self.index)
     }
 
-    /// The number by which the event is ordered in its source.
-    pub fn ordinal(&self) -> u64 {
-        self.cols().ordinal.value(self.index)
-    }
-
     pub fn byte_offset(&self) -> u64 {
         self.cols().byte_offset.value(self.index)
     }
@@ -377,7 +369,6 @@ mod tests {
                 level: LevelCode::new(i as u8).unwrap(),
                 source: SourceId(0),
                 line: i as u32 + 1,
-                ordinal: i as u64 + 1,
                 byte_offset: 0,
                 message: "m",
                 template: Some("t"),
@@ -412,7 +403,7 @@ mod tests {
         assert_eq!(r.batch().num_rows(), 2);
         assert_eq!(r.extra("X"), Some("x"));
         assert_eq!(r.extra("N"), None, "declared, not extra");
-        assert_eq!(again.into_record_batch().num_columns(), 15);
+        assert_eq!(again.into_record_batch().num_columns(), 14);
     }
 
     #[test]
@@ -442,14 +433,6 @@ mod tests {
             EventBatch::try_new(schema.clone(), bad_level),
             Err(BatchError::Row { row: 1, .. })
         ));
-        // An id that no event can have.
-        let past_the_last = with_column(
-            &b,
-            0,
-            Arc::new(arrow_array::UInt64Array::from(vec![0, EventId::LIMIT])),
-            Field::new("id", DataType::UInt64, false),
-        );
-        assert!(matches!(EventBatch::try_new(schema.clone(), past_the_last), Err(BatchError::Id(_))));
         // Wrong ts_state code.
         let bad_state = with_column(
             &b,
@@ -500,7 +483,7 @@ mod tests {
         ));
         let wrong_declared = with_column(
             &b,
-            13,
+            12,
             Arc::new(StringArray::from(vec!["a", "b"])),
             Field::new("f_N", DataType::Utf8, true),
         );
@@ -510,7 +493,7 @@ mod tests {
         ));
         let not_map = with_column(
             &b,
-            14,
+            13,
             Arc::new(StringArray::from(vec!["a", "b"])),
             Field::new("extra", DataType::Utf8, false),
         );

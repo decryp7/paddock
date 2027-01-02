@@ -196,23 +196,18 @@ pub(crate) fn timezone() -> String {
     debrief_core::parser::builtin::generic().format.assume_timezone
 }
 
-/// A record as the Video view shows it. When its source in the workspace isn't known, the view says why: the video itself is there.
-pub(crate) fn view_of(folder: &VideoFolder, record: VideoRecord, source: Result<Option<u32>, CmdError>) -> VideoView {
+/// A record as the Video view shows it.
+pub(crate) fn view_of(folder: &VideoFolder, record: VideoRecord, source_id: Option<u32>) -> VideoView {
     let media = match media_file(folder, &record) {
         Some((_, true)) => MediaState::Included,
         Some((_, false)) => MediaState::Referenced,
         None => MediaState::Missing,
-    };
-    let (source_id, source_not_known) = match source {
-        Ok(id) => (id, None),
-        Err(why) => (None, Some(why.to_string())),
     };
     VideoView {
         media_url: (media != MediaState::Missing).then(|| format!("{MEDIA_BASE}{}", record.key)),
         record,
         media,
         source_id,
-        source_not_known,
     }
 }
 

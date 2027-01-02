@@ -37,6 +37,13 @@ pub struct Command {
     work: Work,
 }
 
+/// Its id.
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.id)
+    }
+}
+
 impl Command {
     /// A command. Its `id` is its name for good, such as "file.open"; its label is what the menu says. The work runs after the present step,
     /// so it can use the active window.

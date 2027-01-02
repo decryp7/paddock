@@ -110,8 +110,6 @@ pub enum KindOutcome {
     /// Everything of the kind was searched.
     #[default]
     Complete,
-    /// Something of the kind was not searched, and `why` says what, in a sentence: no hit doesn't mean that there is none.
-    Partly { why: String },
     /// The time budget ran out: the results are what was found until then.
     TimedOut,
     /// The store could not answer (it is busy, or failed); the other kinds are still searched.

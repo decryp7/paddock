@@ -343,7 +343,7 @@ impl ChatSession {
                 };
                 em.emit(ChatEvent::ToolFinished {
                     name: "find_related_logs".into(),
-                    summary: format!("{} events linked", o.result.links.parts().0.len()),
+                    summary: format!("{} events linked", o.result.links.len()),
                     error: false,
                     evidence: evidence.clone(),
                 });
@@ -578,7 +578,9 @@ impl ChatSession {
         })?;
         let mut known = r.evidence.record_ids.clone();
         known.extend(&resolved.selected);
-        let mut citations = parse_citations(&r.text, &known, &|q| crate::assistant::citations::accepts_query(env.store, q));
+        let mut citations = parse_citations(&r.text, &known, &|q| {
+            env.store.with(|s| s.check_query(q)).is_ok_and(|e| e.is_none())
+        });
         // The workspace may have changed while the model wrote (live tail): check the evidence again, by content.
         if host.engine.recheck_citations(&mut citations) > 0 {
             notes.push(

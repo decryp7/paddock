@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn spec(args: &[&str]) -> ChildSpec {
+pub(crate) fn spec(args: &[&str]) -> ChildSpec {
     crate::warm();
     let mut s = SpawnSpec::new(env!("CARGO_BIN_EXE_debrief-ipc-fake-child"), "the fake child");
     s.args = args.iter().map(|a| a.to_string()).collect();
@@ -61,7 +61,24 @@ fn a_child_connects_authenticates_and_answers() {
     }
     assert_eq!(n, 50);
     // A large answer within the frame limit.
-    assert_eq!(ask(&c, "big 2000000").unwrap().len(), 2_000_000);
+    // Cause open, see the roadmap (2177): once this took longer than 10 seconds on Windows. So the test measures it, and judges only that
+    // the answer comes. On Windows what goes through the pipe is in the bytes: they say on which side the rest was.
+    let moved = |pid| {
+        paddock_proc::ProcessId::of(pid)
+            .and_then(paddock_proc::tree_progress)
+            .map(|p| p.io_bytes)
+    };
+    let both = || (moved(c.pid()), moved(std::process::id()));
+    let (asked, before) = (Instant::now(), both());
+    let big = c.peer().call(b"big 2000000".to_vec(), Some(paddock_testkit::HANG_GUARD));
+    let (after, took) = (both(), asked.elapsed());
+    let big = big.map(|answer| answer.len());
+    let facts = format!(
+        "{big:?} after {took:?}; the child has exited: {}; bytes that the child and the host (with the child) had moved: {before:?}, then {after:?}",
+        c.exited()
+    );
+    println!("2 MB: {facts}");
+    assert_eq!(big.as_ref().ok(), Some(&2_000_000), "{facts}");
     c.stop();
     paddock_testkit::wait_until("the child to exit once stopped", || c.exited());
 }

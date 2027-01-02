@@ -6,10 +6,8 @@
 use debrief_core::batch::{EventBatchBuilder, EventId, EventSchema, EventTime, FieldValue, LevelCode, NewEvent, SourceId};
 use debrief_core::condition::Condition;
 use debrief_core::model::{value_text, Record};
-use debrief_core::query::Times;
 use debrief_core::query::{CompiledQuery, FieldFilter, Query};
 use debrief_core::row::{ArrowRow, BatchSlots, RecordRow};
-use debrief_core::time_span::TimeSpan;
 use debrief_core::{Profile, Workspace};
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -175,7 +173,6 @@ fn batch_of(r: &Record) -> debrief_core::batch::EventBatch {
         level: LevelCode::new(r.level.index() as u8).unwrap(),
         source: SourceId(r.source),
         line: r.line,
-        ordinal: r.number_in_source(),
         byte_offset: 0,
         message: &r.message,
         template: r.template.as_deref(),
@@ -184,7 +181,7 @@ fn batch_of(r: &Record) -> debrief_core::batch::EventBatch {
         raw: "",
     };
     b.push(&ev, texts.iter().map(|(k, v)| (*k, FieldValue::Text(v)))).unwrap();
-    b.finish().assign_ids(EventId::from(r.id)).unwrap()
+    b.finish().assign_ids(EventId(u64::from(r.id))).unwrap()
 }
 
 /// Query filters (conditions, the search box, the query language, time, levels, sources and
@@ -226,7 +223,8 @@ fn queries_decide_the_same_on_records_and_arrow_rows() {
     queries.push(Query {
         text: "Order".into(),
         case_sensitive: true,
-        time: Times::During(TimeSpan::holding(mid - 86_400_000, mid + 86_400_000)),
+        from: Some(mid - 86_400_000),
+        to: Some(mid + 86_400_000),
         levels: vec![debrief_core::model::Level::Information],
         sources: (0..20).collect(),
         ..Query::default()

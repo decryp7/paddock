@@ -7,43 +7,58 @@
 //! changing events means writing new segments and swapping them in the manifest. `events_empty` has the
 //! same columns and stands in while there is no segment. `ord` maps time-order positions to ids.
 
-use crate::counts::DDL as COUNTS;
-use crate::results::DDL as RESULTS;
 use crate::sql::ident;
-use crate::unread::DDL as UNREAD;
 use debrief_core::batch::{ColumnType, EventSchema};
 
 /// Version of the database layout this build writes and reads.
-/// 4: the events of a segment are counted by second and writer ([`crate::counts`]).
-pub const FORMAT_VERSION: u32 = 4;
+/// 3: sources record their parser (ADR 0026 preparation) and the `parsers` table embeds each parser's TOML.
+pub const FORMAT_VERSION: u32 = 3;
 
-/// The tables beside the events:
-/// - the kept results of analyses ([`crate::results`]);
-/// - `catalogue_tail`: the sources live tail appended to since they were catalogued, with the first id of what it appended (the
-///   catalogue reads only those rows again); `catalogue_skipped`: the fields a build left out for their many distinct values,
-///   which a tail read does not add;
-/// - `source_encodings`: how each source file was decoded, by path; a `manual` row is the user's choice and is read with again on
-///   every re-import;
-/// - `clock_offsets`: a source file's clock-skew correction in ms, already applied to its events;
-/// - `tail_offsets`: where live tail reads each followed file next: the byte and the line it continues at, the size it saw,
-///   whether it is read whole when it changes and why, whether its last event is held back and when it last grew;
-/// - `segment_blocks` (ADR 0062): the id blocks `first_id .. end_id` each segment file holds. Blocks are reserved exclusively, so
-///   they never overlap whatever file holds them, and a rewrite moves them to the new file.
-const KEPT_DDL: &str = "CREATE TABLE catalogue_tail (source UINTEGER PRIMARY KEY, from_id UBIGINT NOT NULL);
-CREATE TABLE catalogue_skipped (source UINTEGER NOT NULL, field VARCHAR NOT NULL);
-CREATE TABLE source_encodings (path VARCHAR PRIMARY KEY, label VARCHAR NOT NULL, confidence UTINYINT NOT NULL, origin VARCHAR NOT NULL);
-CREATE TABLE clock_offsets (path VARCHAR PRIMARY KEY, offset_ms BIGINT NOT NULL);
-CREATE TABLE tail_offsets (
+/// The analysis cache (engine review finding 18): results per data version, analysis kind and
+/// canonical query (its FNV-1a hash and text).
+pub const CACHE_DDL: &str = "CREATE TABLE IF NOT EXISTS analysis_cache (
+  version UBIGINT NOT NULL, kind VARCHAR NOT NULL, hash VARCHAR NOT NULL, query VARCHAR NOT NULL, value VARCHAR NOT NULL,
+  PRIMARY KEY (version, kind, hash));";
+
+/// Tables added after the format was first written (created with a new store and, if missing, when a store opens):
+/// `catalogue_tail` (the sources live tail appended to since they were catalogued, with the first id of what it
+/// appended: the catalogue reads only those rows again), `catalogue_skipped` (the fields a build left out for their
+/// many distinct values, which a tail read does not add),
+/// `source_encodings` (how each source file was decoded, by path; a `manual` row is the user's choice and is read
+/// with again on every re-import), `clock_offsets` (a source file's clock-skew correction in ms, already applied to its events) and `tail_offsets`
+/// (where live tail reads each followed file next: the byte and the line it continues at, the size it saw, whether
+/// it is read whole when it changes and why, whether its last event is held back and when it last grew) and
+/// `segment_blocks` (ADR 0062: the id blocks `first_id .. end_id` each segment file holds; blocks are reserved
+/// exclusively, so they never overlap whatever file holds them, and a rewrite moves them to the new file; clearing the
+/// store deletes them. A reload sets `segments` aside but not yet this table (ADR 0062 WP-4 adds it to the aside
+/// tables): until then the blocks of files a reload dropped stay until [`BLOCKS_BACKFILL`] removes them on the next
+/// open, and nothing reads a block without joining `segments`).
+pub const ADDED_DDL: &str = "CREATE TABLE IF NOT EXISTS catalogue_tail (source UINTEGER PRIMARY KEY, from_id UBIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS catalogue_skipped (source UINTEGER NOT NULL, field VARCHAR NOT NULL);
+CREATE TABLE IF NOT EXISTS source_encodings (path VARCHAR PRIMARY KEY, label VARCHAR NOT NULL, confidence UTINYINT NOT NULL, origin VARCHAR NOT NULL);
+CREATE TABLE IF NOT EXISTS clock_offsets (path VARCHAR PRIMARY KEY, offset_ms BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS tail_offsets (
   source UINTEGER PRIMARY KEY, byte UBIGINT NOT NULL, line UBIGINT NOT NULL, size UBIGINT NOT NULL,
   whole BOOLEAN NOT NULL DEFAULT FALSE, held BOOLEAN NOT NULL DEFAULT FALSE, note VARCHAR, changed_ms BIGINT);
-CREATE TABLE catalogue (
+CREATE TABLE IF NOT EXISTS catalogue (
   source UINTEGER NOT NULL, scope VARCHAR NOT NULL, name VARCHAR NOT NULL, norm VARCHAR NOT NULL, n UBIGINT NOT NULL,
   first_ts BIGINT, last_ts BIGINT, first_id UBIGINT NOT NULL, last_id UBIGINT NOT NULL);
-CREATE TABLE catalogue_trigrams (source UINTEGER NOT NULL, tri VARCHAR NOT NULL, scope VARCHAR NOT NULL, name VARCHAR NOT NULL);
-CREATE TABLE catalogue_sources (
+CREATE TABLE IF NOT EXISTS catalogue_trigrams (source UINTEGER NOT NULL, tri VARCHAR NOT NULL, scope VARCHAR NOT NULL, name VARCHAR NOT NULL);
+CREATE TABLE IF NOT EXISTS catalogue_sources (
   source UINTEGER PRIMARY KEY, names UBIGINT NOT NULL, dropped UBIGINT NOT NULL, guids UBIGINT NOT NULL, version UINTEGER NOT NULL);
-CREATE TABLE source_fingerprints (source UINTEGER PRIMARY KEY, size UBIGINT NOT NULL, hash UBIGINT NOT NULL);
-CREATE TABLE segment_blocks (file VARCHAR NOT NULL, first_id UBIGINT NOT NULL, end_id UBIGINT NOT NULL);";
+CREATE TABLE IF NOT EXISTS source_fingerprints (source UINTEGER PRIMARY KEY, size UBIGINT NOT NULL, hash UBIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS ord (pos UBIGINT NOT NULL, id UBIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS segment_blocks (file VARCHAR NOT NULL, first_id UBIGINT NOT NULL, end_id UBIGINT NOT NULL);";
+
+/// Run when a store opens, after [`ADDED_DDL`] (ADR 0062 section 6): drops the blocks of files no longer listed, and
+/// gives a segment without blocks (listed before `segment_blocks` existed) its id range as its one block when that
+/// range overlaps no other segment's: every never-compacted segment, and compacted ones whose range is clear (ids in
+/// its gaps belonged to removed rows and are never reused). A segment whose range overlaps another's is left
+/// without blocks for the scan of its runs of consecutive ids (ADR 0062 WP-4).
+pub const BLOCKS_BACKFILL: &str = "DELETE FROM segment_blocks WHERE file NOT IN (SELECT file FROM segments);
+INSERT INTO segment_blocks SELECT s.file, s.first_id, s.end_id FROM segments s
+WHERE NOT EXISTS (SELECT 1 FROM segment_blocks b WHERE b.file = s.file)
+  AND NOT EXISTS (SELECT 1 FROM segments o WHERE o.file <> s.file AND o.first_id < s.end_id AND s.first_id < o.end_id);";
 
 /// The DuckDB type of a declared column.
 fn sql_type(t: ColumnType) -> &'static str {
@@ -86,23 +101,21 @@ pub fn ddl(schema: &EventSchema) -> String {
 CREATE TABLE sources (
   id UINTEGER PRIMARY KEY, path VARCHAR NOT NULL, name VARCHAR NOT NULL, importer VARCHAR, file_kind VARCHAR,
   events UBIGINT NOT NULL DEFAULT 0, skipped UBIGINT NOT NULL DEFAULT 0, dropped UBIGINT NOT NULL DEFAULT 0,
-  ts_from BIGINT, ts_to BIGINT, bytes UBIGINT NOT NULL DEFAULT 0, ready BOOLEAN NOT NULL DEFAULT FALSE, ordinal_kind VARCHAR,
+  ts_from BIGINT, ts_to BIGINT, bytes UBIGINT NOT NULL DEFAULT 0, ready BOOLEAN NOT NULL DEFAULT FALSE,
   parser_id VARCHAR, parser_version VARCHAR, parser_hash VARCHAR);
 CREATE TABLE parsers (hash VARCHAR PRIMARY KEY, id VARCHAR NOT NULL, version VARCHAR NOT NULL, toml VARCHAR NOT NULL);
-CREATE TABLE diagnostics (source UINTEGER NOT NULL, kind VARCHAR NOT NULL, severity VARCHAR NOT NULL, count UBIGINT NOT NULL, samples VARCHAR NOT NULL, detail VARCHAR);
+CREATE TABLE diagnostics (source UINTEGER NOT NULL, kind VARCHAR NOT NULL, severity VARCHAR NOT NULL, count UBIGINT NOT NULL, samples VARCHAR NOT NULL);
 CREATE TABLE marker_kinds (generation UBIGINT NOT NULL, bit UTINYINT NOT NULL, kind VARCHAR NOT NULL, owner VARCHAR NOT NULL);
-CREATE TABLE segments (file VARCHAR PRIMARY KEY, first_id UBIGINT NOT NULL, end_id UBIGINT NOT NULL, rows UBIGINT NOT NULL, live UBIGINT NOT NULL, indexed BOOLEAN NOT NULL DEFAULT FALSE, promoted VARCHAR NOT NULL DEFAULT '[]', fields_dropped UBIGINT NOT NULL, instances VARCHAR NOT NULL, steps UTINYINT NOT NULL);
+CREATE TABLE segments (file VARCHAR PRIMARY KEY, first_id UBIGINT NOT NULL, end_id UBIGINT NOT NULL, rows UBIGINT NOT NULL, live UBIGINT NOT NULL, indexed BOOLEAN NOT NULL DEFAULT FALSE, promoted VARCHAR NOT NULL DEFAULT '[]');
 CREATE TABLE segment_fields (file VARCHAR NOT NULL, key VARCHAR NOT NULL, rows UBIGINT NOT NULL, numeric_rows UBIGINT NOT NULL, distinct_est UBIGINT NOT NULL, top_values VARCHAR NOT NULL);
-{COUNTS}
-{UNREAD}
+CREATE TABLE histogram (file VARCHAR NOT NULL, minute BIGINT, level UTINYINT NOT NULL, source UINTEGER NOT NULL, n UBIGINT NOT NULL);
 CREATE TABLE trash (path VARCHAR PRIMARY KEY);
 CREATE TABLE ord (pos UBIGINT NOT NULL, id UBIGINT NOT NULL);
 CREATE TABLE events_empty (
   id UBIGINT NOT NULL, ts BIGINT, ts_state UTINYINT NOT NULL, level UTINYINT NOT NULL, source UINTEGER NOT NULL,
-  line UINTEGER NOT NULL, ordinal UBIGINT NOT NULL, byte_offset UBIGINT NOT NULL, message VARCHAR NOT NULL, template VARCHAR, exception VARCHAR,
+  line UINTEGER NOT NULL, byte_offset UBIGINT NOT NULL, message VARCHAR NOT NULL, template VARCHAR, exception VARCHAR,
   markers UBIGINT NOT NULL, raw VARCHAR NOT NULL{declared}, extra MAP(VARCHAR, VARCHAR) NOT NULL);
-{KEPT_DDL}
-{RESULTS}"
+{ADDED_DDL}"
     )
 }
 

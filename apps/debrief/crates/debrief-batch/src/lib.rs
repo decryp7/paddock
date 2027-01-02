@@ -21,7 +21,7 @@ mod schema;
 pub use batch::{BatchRow, EventBatch};
 pub use builder::{EventBatchBuilder, NewEvent, PendingBatch};
 pub use error::BatchError;
-pub use ids::{EventId, EventTime, IdOutOfRange, LevelCode, SourceId, TsState};
+pub use ids::{EventId, EventTime, LevelCode, SourceId, TsState};
 pub use schema::{col, ColumnType, DeclaredColumn, EventSchema, FieldValue, DECLARED_PREFIX};
 
 /// Most events in one batch: the unit of the ingest pipeline, the writer and the index.

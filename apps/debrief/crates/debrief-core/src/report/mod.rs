@@ -13,10 +13,8 @@ pub mod resolve;
 #[cfg(test)]
 mod tests;
 
-use crate::batch::EventId;
 use crate::chart::ChartDef;
 use crate::redact::RuleHits;
-use crate::time_span::TimeSpan;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -89,8 +87,9 @@ pub struct BlockItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnnotationItem {
-    /// One millisecond long for a moment.
-    pub span: TimeSpan,
+    pub from: i64,
+    #[serde(default)]
+    pub to: Option<i64>,
     pub label: String,
     #[serde(default)]
     pub kind: String,
@@ -109,7 +108,7 @@ pub enum Block {
     Events {
         #[serde(default)]
         caption: String,
-        ids: Vec<EventId>,
+        ids: Vec<u32>,
     },
     /// A chart: its definition and the SVG the UI rendered.
     Chart {
@@ -129,7 +128,9 @@ pub enum Block {
         #[serde(default)]
         svg: Option<String>,
         #[serde(default)]
-        span: Option<TimeSpan>,
+        from: Option<i64>,
+        #[serde(default)]
+        to: Option<i64>,
     },
     /// A query-language result.
     Table {
@@ -269,7 +270,7 @@ pub fn tolerant_reports<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventLine {
-    pub id: EventId,
+    pub id: u32,
     pub ts: Option<i64>,
     pub level: String,
     pub source: String,

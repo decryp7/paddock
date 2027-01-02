@@ -120,7 +120,7 @@ fn parse_only(paths: &[PathBuf]) -> usize {
         window: None,
     };
     let canonical: Vec<PathBuf> = paths.iter().map(|p| std::fs::canonicalize(p).unwrap()).collect();
-    let files = ingest::files_to_read(&canonical, &canonical, &profile, &Default::default(), &Default::default()).files;
+    let files = ingest::files_to_read(&canonical, &canonical, &profile, &Default::default(), &Default::default());
     let mut sink = Count(0, 0);
     ingest::import_files(&env, &files, &Default::default(), &mut sink);
     sink.0

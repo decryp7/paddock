@@ -169,7 +169,6 @@ impl<'a> RecordBatcher<'a> {
                 level: LevelCode::new(r.level.index() as u8).unwrap_or(LevelCode::FATAL),
                 source: self.source,
                 line: r.line,
-                ordinal: r.number_in_source(),
                 byte_offset: meta.map_or(0, |m| m.byte_offset),
                 message: &r.message,
                 template: r.template.as_deref(),
@@ -265,7 +264,7 @@ mod tests {
         }
         fn write(&mut self, batch: PendingBatch) -> Result<()> {
             let n = batch.len() as u64;
-            self.batches.push(batch.assign_ids(EventId::new(self.next)?)?);
+            self.batches.push(batch.assign_ids(EventId(self.next))?);
             self.next += n;
             Ok(())
         }
@@ -424,7 +423,6 @@ when = [{ field = "Ms", op = "gt", value = "100" }]
                 hash: String::new(),
             },
             file_kind: crate::api::FileKind::Text,
-            ordinal: crate::ordinal::OrdinalKind::Line,
             events: total,
             skipped: 0,
             dropped: 0,

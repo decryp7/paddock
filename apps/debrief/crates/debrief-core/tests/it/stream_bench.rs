@@ -37,7 +37,7 @@ impl SharedSink for Clock {
     fn write(&self, batch: PendingBatch) -> Result<()> {
         self.first_event.lock().unwrap().get_or_insert_with(|| self.start.elapsed());
         let first = self.next_id.fetch_add(batch.len() as u64, Ordering::SeqCst);
-        batch.assign_ids(EventId::new(first)?)?;
+        batch.assign_ids(EventId(first))?;
         Ok(())
     }
     fn finish_source(&self, _: &SourceReport) -> Result<()> {
@@ -91,7 +91,7 @@ fn first_event_and_total_time_of_the_streaming_import_against_gather_first() {
             next_source: AtomicU32::new(0),
             next_id: AtomicU64::new(0),
         };
-        let files = find_files(&roots, &roots, &profile, &HashSet::new(), &HashSet::new(), &progress, 14).files;
+        let files = find_files(&roots, &roots, &profile, &HashSet::new(), &HashSet::new(), &progress, 14);
         let opts = ParallelOptions {
             threads,
             ..ParallelOptions::default()

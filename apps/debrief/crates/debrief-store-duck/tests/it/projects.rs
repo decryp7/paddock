@@ -2,13 +2,12 @@
 //! on the DuckDB store.
 
 use crate::common;
-use debrief_core::batch::EventId;
 
 use common::{samples, TempDir};
 use debrief_core::api::ContextRequest;
 use debrief_core::ingest::ProblemKind;
 use debrief_core::package::ProjectManifest;
-use debrief_core::ports::{Diagnostics, Filter, Ingest, Profiles, Query, QuickFix, ReadQuery, StoreError};
+use debrief_core::ports::{Diagnostics, Filter, Ingest, PageQuery, Profiles, Query, QuickFix, StoreError};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
 use std::path::{Path, PathBuf};
@@ -51,7 +50,7 @@ fn problems_come_with_fixes_the_engine_checks() {
     let dir = TempDir::new("diag");
     let logs = logs(&dir);
     let store = import(&dir.0.join("p.debrief"), &logs);
-    let problems = store.problems().unwrap().into_parts().0;
+    let problems = store.problems().unwrap();
     let ts = problems
         .iter()
         .find(|p| p.kind == ProblemKind::TimestampUnparsed && p.source_name.ends_with("ctime.csv"))
@@ -104,7 +103,7 @@ fn problems_come_with_fixes_the_engine_checks() {
             p.user = true;
         }
     }
-    let stale = store.set_parsers(&setup).unwrap().into_parts().0;
+    let stale = store.set_parsers(&setup).unwrap();
     assert!(stale.contains(&ts.source.unwrap()), "{stale:?}");
     store.reread_parsers().unwrap().wait().unwrap();
     let after = store.summary().unwrap();
@@ -112,8 +111,6 @@ fn problems_come_with_fixes_the_engine_checks() {
     assert!(!store
         .problems()
         .unwrap()
-        .parts()
-        .0
         .iter()
         .any(|p| p.kind == ProblemKind::TimestampUnparsed && p.source_name.ends_with("ctime.csv")));
     // A presentation change does no data work.
@@ -148,13 +145,14 @@ fn projects_open_without_their_files_and_degrade_source_context() {
     let project = dir.0.join("incident.debrief");
     let store = import(&project, &logs);
     let page = store
-        .read(&ReadQuery::first(
-            Filter {
+        .page(&PageQuery {
+            query: Filter {
                 text: "started".into(),
                 ..Filter::default()
             },
-            5,
-        ))
+            limit: 5,
+            ..PageQuery::default()
+        })
         .unwrap();
     let event = page
         .rows
@@ -163,13 +161,13 @@ fn projects_open_without_their_files_and_degrade_source_context() {
         .cloned()
         .unwrap_or_else(|| page.rows[0].clone());
     let req = ContextRequest {
-        record_id: event.id,
+        record_id: u32::try_from(event.id.0).unwrap(),
         before: 3,
         after: 3,
     };
     let live = store.source_context(&req).unwrap();
     assert_eq!(live.note, None);
-    assert!(live.lines.parts().0.iter().any(|l| l.line == event.line), "{live:?}");
+    assert!(live.lines.iter().any(|l| l.line == event.line), "{live:?}");
     let total = store.summary().unwrap().total;
     let mut manifest = ProjectManifest {
         name: "incident".into(),
@@ -178,7 +176,7 @@ fn projects_open_without_their_files_and_degrade_source_context() {
     let archive = dir.0.join("incident.debriefz");
     assert!(store.export_project(&mut manifest, &archive).unwrap() > 0);
     drop(store);
-    // The shared catalog is in the storage version of DuckDB 2.0, like the one that it was copied from.
+    // The shared catalog is in the storage format the previous Debrief (DuckDB 1.5: versions 64 to 68) still opens.
     {
         use std::io::Read;
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
@@ -186,7 +184,7 @@ fn projects_open_without_their_files_and_degrade_source_context() {
         zip.by_name("data.duckdb").unwrap().read_exact(&mut header).unwrap();
         assert_eq!(&header[8..12], b"DUCK");
         let version = u64::from_le_bytes(header[12..20].try_into().unwrap());
-        assert_eq!(version, 999, "DuckDB writes this from 2.0 on");
+        assert!((64..=68).contains(&version), "storage version {version}");
     }
     // The project is shared: the original files are gone.
     std::fs::remove_dir_all(&logs).unwrap();
@@ -196,17 +194,11 @@ fn projects_open_without_their_files_and_degrade_source_context() {
     assert_eq!(opened.summary().unwrap().total, total);
     let shared = opened.source_context(&req).unwrap();
     assert!(shared.note.as_deref().is_some_and(|n| n.contains("not available")), "{shared:?}");
-    let line = shared
-        .lines
-        .parts()
-        .0
-        .iter()
-        .find(|l| l.line == event.line)
-        .expect("the event's line");
-    assert_eq!(line.text, live.lines.parts().0.iter().find(|l| l.line == event.line).unwrap().text);
+    let line = shared.lines.iter().find(|l| l.line == event.line).expect("the event's line");
+    assert_eq!(line.text, live.lines.iter().find(|l| l.line == event.line).unwrap().text);
     assert!(matches!(
         opened.source_context(&ContextRequest {
-            record_id: EventId::from(u32::MAX),
+            record_id: u32::MAX,
             before: 1,
             after: 1
         }),
@@ -240,19 +232,46 @@ fn projects_open_without_their_files_and_degrade_source_context() {
     }
 }
 
-/// The fixture is a real store of Debrief 1.1 (`tests/fixtures/store-written-by-duckdb-1.5.6`): refused with what to do, and its
-/// file is the same byte for byte, so the Debrief that wrote it still opens it.
+/// `tests/fixtures/store-written-by-duckdb-1.5.6/data.duckdb` is a real catalog written by the DuckDB 1.5.6 CLI (storage
+/// version 64): an empty store (`COPY FROM DATABASE` of a fresh Debrief catalog). A user's project from Debrief 1.1 is
+/// such a file, and Debrief on DuckDB 2.0 must open it, keep it readable for 1.x and not rewrite it in the new format.
 #[test]
-fn an_older_store_is_refused_and_its_file_stays_as_it_is() {
+fn a_store_written_by_duckdb_1_x_opens_and_stays_readable_for_it() {
     let dir = TempDir::new("old-store");
     let store_dir = dir.0.join("store");
     std::fs::create_dir_all(&store_dir).unwrap();
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store-written-by-duckdb-1.5.6/data.duckdb");
-    std::fs::copy(&fixture, store_dir.join(debrief_store_duck::DB_FILE)).unwrap();
-    match DuckStore::open(&store_dir, Profile::default_profile(), PluginRegistry::new()) {
-        Err(StoreError::Invalid(why)) => assert!(why.contains("store format 3") && why.ends_with("open its log files again"), "{why}"),
-        Err(why) => panic!("{why}"),
-        Ok(_) => panic!("opened a store of format 3"),
-    }
-    assert!(std::fs::read(store_dir.join(debrief_store_duck::DB_FILE)).unwrap() == std::fs::read(&fixture).unwrap());
+    let db = store_dir.join(debrief_store_duck::DB_FILE);
+    std::fs::copy(&fixture, &db).unwrap();
+    let version = |file: &std::path::Path| {
+        let mut header = [0u8; 20];
+        std::io::Read::read_exact(&mut std::fs::File::open(file).unwrap(), &mut header).unwrap();
+        assert_eq!(&header[8..12], b"DUCK");
+        u64::from_le_bytes(header[12..20].try_into().unwrap())
+    };
+    assert_eq!(version(&db), 64, "the fixture is a DuckDB 1.5 file");
+    let store = DuckStore::open(&store_dir, Profile::default_profile(), PluginRegistry::new()).expect("a 1.x store opens");
+    assert!(store.summary().unwrap().total == 0, "an empty store");
+    // Importing writes to the catalog (a checkpoint included): the old storage version stays, so Debrief 1.1 still opens it.
+    store.open(&[logs(&dir)]).unwrap().wait().unwrap();
+    let found = |store: &DuckStore| {
+        let query = Filter {
+            text: "started".into(),
+            ..Filter::default()
+        };
+        store
+            .page(&PageQuery {
+                query,
+                limit: 5,
+                ..PageQuery::default()
+            })
+            .unwrap()
+            .rows
+            .len()
+    };
+    assert!(found(&store) > 0);
+    drop(store);
+    assert!((64..=68).contains(&version(&db)), "storage version {} after use", version(&db));
+    let again = DuckStore::open(&store_dir, Profile::default_profile(), PluginRegistry::new()).expect("and reopens");
+    assert!(found(&again) > 0);
 }

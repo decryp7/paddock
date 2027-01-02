@@ -9,7 +9,6 @@ use super::{Assistant, LoopEvent};
 use crate::access::StoreRef;
 use crate::error::{AiError, Result};
 use crate::llm::{ChatMessage, LlmProvider};
-use debrief_core::batch::EventId;
 use debrief_core::known_issues::{evidence, IssueMatch, KnowledgeText, KnownIssue, Matcher, Origin};
 use serde::Deserialize;
 use serde_json::json;
@@ -60,7 +59,11 @@ impl<P: LlmProvider> Assistant<P> {
                 "there are no knowledge notes to match; add some in Settings > AI > Knowledge".into(),
             ));
         }
-        let fields = store.with(|s| super::query::fields_to_name(s, |f| f.name.clone()))?;
+        let fields: Vec<String> = store.with(|s| {
+            s.summary()
+                .map(|s| s.fields.into_iter().take(40).map(|f| f.name).collect())
+                .unwrap_or_default()
+        });
         let notes: String = knowledge
             .iter()
             .map(|k| format!("### {}\n{}\n", k.name, k.text))
@@ -119,7 +122,7 @@ Query examples: level >= error and message contains \"timeout\"; @exception cont
 
     /// A short narrative of an incident, written from the engine's report digest. `event_ids` are the events the
     /// digest cites; citations of them count as verified like those of the tools' results.
-    pub fn incident_narrative<'s>(&self, store: impl Into<StoreRef<'s>>, digest: &str, event_ids: &[EventId]) -> Result<Narrative> {
+    pub fn incident_narrative<'s>(&self, store: impl Into<StoreRef<'s>>, digest: &str, event_ids: &[u32]) -> Result<Narrative> {
         let store: StoreRef<'_> = store.into();
         let mut tools = EngineTools::new(store, ToolLimits::for_context(self.provider.context_length()));
         let calls = [("overview", json!({})), ("exception_groups", json!({}))];
@@ -138,8 +141,9 @@ as `event N`. If something is unknown, say so.\n\nThe engine's report:\n{digest}
         start.extend(exchange);
         let r = self.run_tool_loop(ANALYST_SYSTEM, start, &mut tools, &mut |_: LoopEvent<'_>| {})?;
         evidence.merge(&r.evidence);
-        let mut citations =
-            super::citations::parse_citations(&r.text, &evidence.record_ids, &|q| super::citations::accepts_query(store, q));
+        let mut citations = super::citations::parse_citations(&r.text, &evidence.record_ids, &|q| {
+            store.with(|s| s.check_query(q)).is_ok_and(|e| e.is_none())
+        });
         tools.recheck_citations(&mut citations);
         Ok(Narrative {
             text: r.text,

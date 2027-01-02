@@ -1,17 +1,19 @@
 //! The original lines around an event, read back from its source file.
 
 use super::Workspace;
-use crate::api::{context_lines, ContextRequest, SourceContext, SourceLine};
+use crate::api::{ContextRequest, SourceContext, SourceLine};
 use crate::archive::{self, ENTRY_SEPARATOR};
 use crate::importers::decode;
-use crate::limits::CONTEXT_LINES;
 use anyhow::{anyhow, Context, Result};
+
+/// Most lines returned on either side of the event.
+const MAX_RADIUS: usize = 500;
 
 impl Workspace {
     pub fn source_context(&self, req: &ContextRequest) -> Result<SourceContext> {
         let record = self
             .records
-            .get(req.record_id.get() as usize)
+            .get(req.record_id as usize)
             .ok_or_else(|| anyhow!("no event #{}", req.record_id))?;
         let source = self
             .sources
@@ -34,27 +36,22 @@ impl Workspace {
         };
         let text = decode(&bytes).ok_or_else(|| anyhow!("{} is no longer a text file", source.name))?;
         let line = record.line.max(1) as usize;
-        let most = CONTEXT_LINES.limit() as usize;
-        let first = line.saturating_sub(req.before.min(most)).max(1);
-        let last = line + req.after.min(most);
-        let mut rest = text.lines().enumerate();
-        let lines = rest
-            .by_ref()
+        let first = line.saturating_sub(req.before.min(MAX_RADIUS)).max(1);
+        let last = line + req.after.min(MAX_RADIUS);
+        let lines = text
+            .lines()
+            .enumerate()
             .skip(first - 1)
             .take(last + 1 - first)
-            .map(|(i, l)| {
-                let SourceLine { line, text } = SourceLine::new(i as u32 + 1, l);
-                SourceLine {
-                    line,
-                    text: self.view_line(text),
-                }
+            .map(|(i, l)| SourceLine {
+                line: i as u32 + 1,
+                text: self.view_line(l.trim_end_matches('\r').chars().take(10_000).collect()),
             })
             .collect();
-        let lacking = (req.before > most && first > 1) || (req.after > most && rest.next().is_some());
         Ok(SourceContext {
             source_name: source.name.clone(),
             line: record.line,
-            lines: context_lines(lines, lacking),
+            lines,
             note: None,
         })
     }

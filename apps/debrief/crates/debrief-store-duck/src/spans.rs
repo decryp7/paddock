@@ -2,12 +2,10 @@
 //! (`debrief_core::spans::infer`) and each is evaluated over the stored events. Only events that can be a
 //! start or stop are read (the rule's marker conditions compiled to SQL), in time order.
 
-use crate::analysis::EventStream;
+use crate::analysis::{EventStream, MAX_ANALYSED};
 use crate::sql::{expr_sql, order_by, row_columns, Columns, FROM};
 use crate::Inner;
-use debrief_core::batch::EventId;
-use debrief_core::limits::{FieldPath, EVENTS};
-use debrief_core::ports::{Bounded, Filter, StoreError, StoreResult};
+use debrief_core::ports::{Analyzed, Filter, StoreError, StoreResult};
 use debrief_core::query::{group_key_in, CompiledQuery};
 use debrief_core::row::{OwnedRow, RowRef};
 use debrief_core::spans::infer::{
@@ -21,24 +19,24 @@ fn invalid(e: anyhow::Error) -> StoreError {
 
 impl Inner {
     /// The events `ids` (all columns but `raw`).
-    fn events_by_id(&self, ids: &[EventId]) -> StoreResult<HashMap<EventId, OwnedRow>> {
+    fn events_by_id(&self, ids: &[u64]) -> StoreResult<HashMap<u64, OwnedRow>> {
         let conn = self.conn()?;
         let ctx = self.ctx(&conn)?;
         let cq = CompiledQuery::new(&Filter::default(), &ctx.default_group_by, &ctx.marker_kinds).map_err(invalid)?;
-        let list: Vec<String> = ids.iter().map(|id| id.get().to_string()).collect();
+        let list: Vec<String> = ids.iter().map(u64::to_string).collect();
         let sql = format!(
             "SELECT {} FROM {FROM} WHERE e.id IN ({})",
             row_columns(&self.schema, &Columns::all()),
             list.join(", ")
         );
         let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, true, usize::MAX)?;
-        let rows: HashMap<EventId, OwnedRow> = stream.by_ref().map(|r| (r.id, r)).collect();
-        stream.finish_all()?;
+        let rows: HashMap<u64, OwnedRow> = stream.by_ref().map(|r| (r.id, r)).collect();
+        stream.finish()?;
         Ok(rows)
     }
 
     pub(crate) fn propose_span_rule(&self, req: &SpanRuleRequest) -> StoreResult<SpanProposal> {
-        let ids: Vec<EventId> = req.examples.iter().flat_map(|e| [e.start, e.end]).collect();
+        let ids: Vec<u64> = req.examples.iter().flat_map(|e| [e.start.0, e.end.0]).collect();
         if ids.is_empty() {
             return Err(StoreError::Invalid(
                 "pick at least one start event and the end event that belongs to it".into(),
@@ -47,62 +45,57 @@ impl Inner {
         let rows = self.events_by_id(&ids)?;
         let mut pairs: Vec<(&dyn RowRef, &dyn RowRef)> = Vec::new();
         for e in &req.examples {
-            match (rows.get(&e.start), rows.get(&e.end)) {
+            match (rows.get(&e.start.0), rows.get(&e.end.0)) {
                 (Some(a), Some(b)) => pairs.push((a, b)),
-                _ => return Err(StoreError::NotFound(format!("the example events {} and {}", e.start, e.end))),
+                _ => return Err(StoreError::NotFound(format!("the example events {} and {}", e.start.0, e.end.0))),
             }
         }
         let profile = self.profile();
         let candidates = propose(&pairs, &req.hints, &profile.profile).map_err(invalid)?;
-        let mut evaluated = Vec::new();
-        for candidate in candidates.without_cuts("what was left out goes with the answer below") {
+        let mut out = SpanProposal::default();
+        for candidate in candidates {
             let check = SpanRuleCheck {
                 profile_override: candidate.profile_override.clone(),
                 kind: candidate.kind.clone(),
             };
-            evaluated.push(EvaluatedCandidate {
-                candidate: candidate.clone(),
-                evaluation: self.evaluate_span_rule(&check)?,
+            let evaluated = self.evaluate_span_rule(&check)?;
+            if !evaluated.coverage.complete() {
+                out.notes.extend(evaluated.coverage.limits.iter().cloned());
+            }
+            out.candidates.push(EvaluatedCandidate {
+                candidate,
+                evaluation: evaluated.result,
             });
         }
         // The rule that pairs the most events cleanly first.
-        evaluated.sort_by_key(|c| {
-            let e = c
-                .evaluation
-                .without_cuts("it only orders the candidates; each is given with its cuts");
+        out.candidates.sort_by_key(|c| {
+            let e = &c.evaluation;
             std::cmp::Reverse(e.spans as i64 - (e.unmatched_starts + e.unmatched_ends) as i64)
         });
-        Ok(SpanProposal {
-            candidates: candidates.map(|_| evaluated),
-        })
+        Ok(out)
     }
 
     /// The Runs editor's preview: the draft paired over the timed events in time order (at most
-    /// [`crate::analysis::MAX_ANALYSED`]).
-    pub(crate) fn preview_spans(
-        &self,
-        req: &debrief_core::spans::SpanPreviewRequest,
-    ) -> StoreResult<Bounded<debrief_core::spans::SpanPreview>> {
+    /// [`MAX_ANALYSED`]).
+    pub(crate) fn preview_spans(&self, req: &debrief_core::spans::SpanPreviewRequest) -> StoreResult<debrief_core::spans::SpanPreview> {
         let profile = self.profile();
         let conn = self.conn()?;
         let ctx = self.ctx(&conn)?;
         let mut p = debrief_core::spans::preview::SpanPreviewer::new(req, &profile, ctx.default_group_by.clone());
         drop(conn);
-        let mut unread = None;
         if p.wants_events() {
             let (group_by, scopes) = (ctx.default_group_by.clone(), ctx.key_scopes.clone());
-            let looked_at = self.stream_rows(&Filter::default(), self.analysed_at_most(), &mut |r| {
+            self.stream_rows(&Filter::default(), MAX_ANALYSED, &mut |r| {
                 if r.rec.ts.is_some() {
                     let lane = group_key_in(&group_by, &scopes, &r.rec, &r.source);
-                    p.add(r.id, &r.rec, &r.source, &lane);
+                    p.add(&r.rec, &r.source, &lane);
                 }
             })?;
-            unread = looked_at.cut(&EVENTS, FieldPath::lit("events"));
         }
-        Ok(Bounded::with(p.finish(), unread))
+        Ok(p.finish())
     }
 
-    pub(crate) fn evaluate_span_rule(&self, req: &SpanRuleCheck) -> StoreResult<Bounded<SpanEvaluation>> {
+    pub(crate) fn evaluate_span_rule(&self, req: &SpanRuleCheck) -> StoreResult<Analyzed<SpanEvaluation>> {
         let active = self.profile();
         let candidate = active
             .profile
@@ -136,12 +129,15 @@ impl Inner {
             row_columns(&self.schema, &Columns::all()),
             order_by(false)
         );
-        let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, true, self.analysed_at_most())?;
+        let mut stream = EventStream::new(&conn, &sql, self.schema.clone(), &ctx, &cq, true, MAX_ANALYSED)?;
         for r in stream.by_ref() {
             let lane = group_key_in(&ctx.default_group_by, &ctx.key_scopes, &r.rec, &r.source);
-            evaluator.add(r.id, &r.rec, &r.source, &lane);
+            evaluator.add(&r.rec, &r.source, &lane);
         }
-        let looked_at = stream.finish()?;
-        Ok(Bounded::with(evaluator.finish(), looked_at.cut(&EVENTS, FieldPath::lit("events"))))
+        let coverage = stream.finish()?;
+        Ok(Analyzed {
+            result: evaluator.finish(),
+            coverage,
+        })
     }
 }

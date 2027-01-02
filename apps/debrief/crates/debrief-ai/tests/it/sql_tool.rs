@@ -228,7 +228,7 @@ fn the_result_is_capped_at_the_console_rows_and_the_rows_shown() {
     let v = ok(&f, "SELECT range AS n FROM range(25000)");
     assert_eq!(
         (v["totalRows"].as_u64(), v["truncated"].as_bool()),
-        (Some(SQL_MAX_ROWS as u64 + 1), Some(true))
+        (Some(SQL_MAX_ROWS as u64), Some(true))
     );
     assert!(v["rows"].as_array().unwrap().len() <= 20, "the model sees a page, not the result");
     let mut t = EngineTools::new(f.store(), ToolLimits::for_context(8192));

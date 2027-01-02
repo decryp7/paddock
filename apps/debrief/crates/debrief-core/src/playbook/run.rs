@@ -2,7 +2,6 @@
 //! project keeps ([`PlaybookRecord`], versioned, tolerant of damage).
 
 use super::{Action, Expect, Playbook, Step};
-use crate::batch::EventId;
 use crate::known_issues::evidence;
 use crate::ports::{Store, StoreResult};
 use crate::ql::QlResult;
@@ -41,7 +40,7 @@ pub struct StepResult {
     pub summary: String,
     /// Events matched by a query, filter or check.
     pub count: Option<usize>,
-    pub sample_ids: Vec<EventId>,
+    pub sample_ids: Vec<u32>,
     /// A table result (query steps with `stats`), at most 20 rows.
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Value>>,
@@ -124,15 +123,7 @@ fn run_query_step(store: &dyn Store, ql: &str) -> StoreResult<StepResult> {
                 rows,
                 ..StepResult::plain(
                     StepStatus::Info,
-                    format!(
-                        "The query returned {n} row{}.{}",
-                        if n == 1 { "" } else { "s" },
-                        if n > MAX_ROWS {
-                            format!(" The first {MAX_ROWS} are shown.")
-                        } else {
-                            String::new()
-                        }
-                    ),
+                    format!("The query returned {n} row{}.", if n == 1 { "" } else { "s" }),
                 )
             }
         }
@@ -151,7 +142,7 @@ pub struct StepRecord {
     pub status: StepStatus,
     pub summary: String,
     pub count: Option<usize>,
-    pub sample_ids: Vec<EventId>,
+    pub sample_ids: Vec<u32>,
     /// The user's note on this step.
     #[serde(default)]
     pub note: String,

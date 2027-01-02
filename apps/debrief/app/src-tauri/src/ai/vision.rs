@@ -152,11 +152,20 @@ fn open_bytes(win: &WindowState, bytes: &[u8], name: &str, path: Option<String>,
     Ok(ImageDto::of(&open))
 }
 
+/// Whether `raw` is a file the window's workspace listed (an opened source or an unrecognised file of an opened
+/// folder), so an image shown in the Explorer opens without choosing it again.
+fn listed_in_workspace(win: &WindowState, raw: &str) -> bool {
+    let Some(s) = win.engine.opened().and_then(|store| store.summary().ok()) else {
+        return false;
+    };
+    s.unrecognized.iter().any(|u| u.path == raw) || s.sources.iter().any(|x| x.path == raw)
+}
+
 /// Opens an image file the user chose (dialog, drag-and-drop) or the Explorer lists, as a clean copy.
 pub async fn ai_image_open(app: App, win: CurrentWindow, grants: crate::paths::WindowGrants, path: String) -> Ai<ImageDto> {
     core(&app)?;
     let w = win.arc().clone();
-    let granted = grants.read_or_listed(&path, SourceFormat::EXTENSIONS, |raw| crate::notes::commands::is_listed(&w, raw))?;
+    let granted = grants.read_or_listed(&path, SourceFormat::EXTENSIONS, |raw| listed_in_workspace(&w, raw))?;
     let file = granted.path().to_path_buf();
     let target = debrief_image::DEFAULT_TARGET_PIXELS;
     crate::sync::blocking("opening the image", move || {

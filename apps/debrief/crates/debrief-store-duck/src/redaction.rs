@@ -8,7 +8,7 @@
 
 use crate::{engine, DuckStore};
 use debrief_core::api::FileKind;
-use debrief_core::ports::{Bounded, Ingest, Profiles, Projects, Redaction, StoreError, StoreResult};
+use debrief_core::ports::{Ingest, Profiles, Projects, Redaction, StoreError, StoreResult};
 use debrief_core::ql::{QueryProgress, QueryStage};
 use debrief_core::redact::copy::{
     copy_path, excluded_reason_of, without_redact_section, ExcludedSource, RedactedExport, RedactedExportRequest, UI_FILE,
@@ -37,7 +37,7 @@ fn kind_of(text: &str) -> FileKind {
 }
 
 impl Redaction for DuckStore {
-    fn redaction_summary(&self, req: &RedactionSummaryRequest) -> StoreResult<Bounded<RedactionSummary>> {
+    fn redaction_summary(&self, req: &RedactionSummaryRequest) -> StoreResult<RedactionSummary> {
         let cfg = self.inner.profile().profile.redact.clone();
         debrief_core::redact::view::summary(self, &cfg, req)
     }
@@ -62,27 +62,20 @@ impl Redaction for DuckStore {
     }
 }
 
-/// The job-visible progress of the nested import: bytes while it finds, detects and reads, no counts while it finishes, and
-/// nothing when it is not at work: it is over before its session ends.
-fn import_progress(p: &debrief_core::workspace::ProgressSnapshot) -> Option<QueryProgress> {
+/// The job-visible progress of the nested import: bytes while it finds, detects and reads, no counts while it finishes.
+fn import_progress(p: &debrief_core::workspace::ProgressSnapshot) -> QueryProgress {
     use debrief_core::workspace::ImportPhase;
     match p.phase {
-        ImportPhase::Idle if !std::env::args().any(|a| a.ends_with("planted_idle_reads")) => None,
-        ImportPhase::Idle => Some(QueryProgress {
-            stage: QueryStage::Importing,
-            done: 0,
-            total: 0,
-        }),
-        ImportPhase::Finishing => Some(QueryProgress {
+        ImportPhase::Finishing => QueryProgress {
             stage: QueryStage::Finishing,
             done: 0,
             total: 0,
-        }),
-        ImportPhase::Finding | ImportPhase::Importing => Some(QueryProgress {
+        },
+        _ => QueryProgress {
             stage: QueryStage::Importing,
             done: p.bytes_done.min(p.bytes_total),
             total: p.bytes_total,
-        }),
+        },
     }
 }
 
@@ -178,13 +171,13 @@ impl DuckStore {
             let session = copy.open(std::slice::from_ref(&files))?;
             // Cancel reaches the nested import too (its files not read yet would be left out of the copy).
             let _hook = control.as_ref().map(|c| {
-                let import = session.control();
-                c.on_cancel(Box::new(move || import.cancel()))
+                let progress = copy.progress();
+                c.on_cancel(Box::new(move || progress.cancel()))
             });
             // Wait for the nested import, relaying its phase and counts to the job (files not yet read count as bytes).
             while !session.is_finished() {
-                if let (Some(c), Some(now)) = (&control, import_progress(&session.progress())) {
-                    c.report(now);
+                if let Some(c) = &control {
+                    c.report(import_progress(&session.progress()));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
@@ -223,32 +216,5 @@ impl DuckStore {
         debrief_core::ports::Projects::close(&copy);
         result?;
         Ok(report)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use debrief_core::workspace::{ImportPhase, ImportProgress, ProgressSnapshot};
-
-    /// The import is over a moment before its session: it must not look as if it began to read again.
-    #[test]
-    fn planted_idle_reads() {
-        an_import_that_is_over_reports_nothing_more();
-    }
-
-    #[test]
-    fn an_import_that_is_over_reports_nothing_more() {
-        let stage = |phase| {
-            let now = ProgressSnapshot {
-                phase,
-                ..ImportProgress::default().snapshot()
-            };
-            import_progress(&now).map(|p| p.stage)
-        };
-        assert_eq!(stage(ImportPhase::Idle), None);
-        assert_eq!(stage(ImportPhase::Finding), Some(QueryStage::Importing));
-        assert_eq!(stage(ImportPhase::Importing), Some(QueryStage::Importing));
-        assert_eq!(stage(ImportPhase::Finishing), Some(QueryStage::Finishing));
     }
 }

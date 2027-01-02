@@ -18,7 +18,6 @@
 //! the message and the exception) or `query` (a query-language filter); `id` is optional (stable name for notes
 //! and reports). A line indented by two or more spaces continues the previous value. Everything is bounded.
 
-use crate::batch::EventId;
 use crate::ports::{Store, StoreResult};
 use crate::ql::QlResult;
 use crate::query::Query;
@@ -90,7 +89,7 @@ pub struct IssueMatch {
     pub query: String,
     pub count: usize,
     /// Up to [`MAX_SAMPLES`] events that show it.
-    pub sample_ids: Vec<EventId>,
+    pub sample_ids: Vec<u32>,
 }
 
 /// The result of matching: what is present, what could not be read or checked.
@@ -260,7 +259,7 @@ fn parse_block(file: &str, number: usize, body: &[&str]) -> Result<KnownIssue, S
 
 /// Counts the events a query selects and keeps a few ids; `None` when the query is invalid or selects nothing.
 /// The outcome of a store failure is an `Err` the caller reports.
-pub fn evidence(store: &dyn Store, ql: &str) -> StoreResult<Result<(usize, Vec<EventId>), String>> {
+pub fn evidence(store: &dyn Store, ql: &str) -> StoreResult<Result<(usize, Vec<u32>), String>> {
     if let Some(e) = store.check_query(ql)? {
         return Ok(Err(e.message));
     }

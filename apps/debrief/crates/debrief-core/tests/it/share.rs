@@ -2,16 +2,12 @@
 //! reports and `.debriefz` bundles, end to end through the store.
 
 use debrief_core::api::{ContextRequest, ExportRequest, FacetRequest, PageRequest, QueryRequest};
-use debrief_core::batch::EventId;
 use debrief_core::bundle::{self, BundleContent, BundleOptions};
 use debrief_core::dashboard::{TileCfg, TileData, TileRequest};
-use debrief_core::ports::Bounded;
 use debrief_core::project::ProjectFile;
 use debrief_core::query::Query;
-use debrief_core::query::Times;
 use debrief_core::report::Report;
-use debrief_core::time_span::TimeSpan;
-use debrief_core::workspace::{RedactionPreviewRequest, RedactionSummaryRequest, WorkspaceStore};
+use debrief_core::workspace::{RedactionPreviewRequest, RedactionSummaryRequest};
 use debrief_core::{LogStore, Profile, Workspace};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -96,35 +92,28 @@ fn the_redacted_view_masks_pages_facets_and_context() {
             query: Query::default(),
             field: "User".into(),
             limit: 10,
-            search: String::new(),
         })
         .unwrap();
     assert_eq!(
-        (
-            facet.values.parts().0.len(),
-            facet.values.parts().0[0].value.as_str(),
-            facet.values.parts().0[0].count
-        ),
+        (facet.values.len(), facet.values[0].value.as_str(), facet.values[0].count),
         (1, "<email>", 3)
     );
 
     let ctx = store
         .source_context(&ContextRequest {
-            record_id: EventId::from(1),
+            record_id: 1,
             before: 1,
             after: 1,
         })
         .unwrap();
     assert!(
         ctx.lines
-            .parts()
-            .0
             .iter()
             .all(|l| !l.text.contains("contoso.com") && !l.text.contains("hunter2")),
         "{:?}",
         ctx.lines
     );
-    assert!(ctx.lines.parts().0.iter().any(|l| l.text.contains("<email>")));
+    assert!(ctx.lines.iter().any(|l| l.text.contains("<email>")));
 
     // A profile change keeps the view redacted with the new rules...
     store
@@ -250,13 +239,11 @@ fn previews_and_summaries() {
             samples: 2,
         })
         .unwrap();
-    assert!(s.is_complete());
-    let s = s.into_parts().0;
-    assert_eq!((s.scanned, s.changed), (4, 3));
-    assert_eq!(s.samples.parts().0.len(), 2);
-    assert_eq!(s.samples.parts().0[0].after, "Login by <email> from <ipv4>");
+    assert_eq!((s.scanned, s.changed, s.truncated), (4, 3, false));
+    assert_eq!(s.samples.len(), 2);
+    assert_eq!(s.samples[0].after, "Login by <email> from <ipv4>");
     assert_eq!(
-        s.hits.parts().0.iter().map(|h| h.rule.as_str()).collect::<Vec<_>>(),
+        s.hits.iter().map(|h| h.rule.as_str()).collect::<Vec<_>>(),
         ["password", "email", "ipv4"]
     );
 }
@@ -273,18 +260,15 @@ fn sample_workspace() -> Workspace {
 fn every_tile_of_the_sample_dashboard_evaluates() {
     let ws = sample_workspace();
     let dashboards = ws.summary().dashboards;
-    let ws = WorkspaceStore::new(ws);
     let health = dashboards.iter().find(|d| d.id == "orderservice-health").expect("sample dashboard");
     assert_eq!(health.title, "OrderService health");
     for tile in &health.tile {
-        let data = evaluate(
-            &ws,
-            TileRequest {
+        let data = ws
+            .dashboard_tile(&TileRequest {
                 tile: tile.clone(),
                 query: Query::default(),
-            },
-        )
-        .unwrap_or_else(|e| panic!("tile {}: {e:#}", tile.id));
+            })
+            .unwrap_or_else(|e| panic!("tile {}: {e:#}", tile.id));
         match (tile.id.as_str(), data) {
             (
                 "errors",
@@ -299,21 +283,16 @@ fn every_tile_of_the_sample_dashboard_evaluates() {
                 assert_eq!(sum, value.unwrap(), "the sparkline adds up to the total");
             }
             ("p95-latency", TileData::Stat { value, unit, .. }) => assert!(value.unwrap() > 0.0 && unit.as_deref() == Some("ms")),
-            ("problems" | "cpu" | "memory", TileData::Chart { data }) => assert!(!data.series.parts().0.is_empty(), "{}", tile.id),
-            ("noisy-sources", TileData::Top { facet }) => assert!(!facet.values.parts().0.is_empty()),
+            ("problems" | "cpu" | "memory", TileData::Chart { data }) => assert!(!data.series.is_empty(), "{}", tile.id),
+            ("noisy-sources", TileData::Top { facet }) => assert!(!facet.values.is_empty()),
             ("slow-endpoints", TileData::Table { columns, rows, .. }) => {
                 assert_eq!(columns, ["RequestPath", "requests", "p95"]);
-                assert!((1..=10).contains(&rows.parts().0.len()));
+                assert!(!rows.is_empty() && rows.len() <= 10);
             }
             ("alerts", TileData::Alerts { .. }) | ("warnings" | "backlog", TileData::Stat { .. }) => {}
             (id, other) => panic!("unexpected data for {id}: {other:?}"),
         }
     }
-}
-
-/// A tile over the store in memory; no plugin runs.
-fn evaluate(store: &WorkspaceStore, req: TileRequest) -> debrief_core::ports::StoreResult<TileData> {
-    debrief_core::tiles::evaluate(store, &|_| Bounded::complete(Vec::new()), &req)
 }
 
 fn tile(toml: &str) -> TileCfg {
@@ -322,8 +301,8 @@ fn tile(toml: &str) -> TileCfg {
 
 #[test]
 fn tiles_of_every_kind_and_their_errors() {
-    let ws = WorkspaceStore::new(sample_workspace());
-    let eval = |t: &str, q: Query| evaluate(&ws, TileRequest { tile: tile(t), query: q });
+    let ws = sample_workspace();
+    let eval = |t: &str, q: Query| ws.dashboard_tile(&TileRequest { tile: tile(t), query: q });
     let inline = eval(
         "id='c'\ntype='chart'\nvalue='count()'\nby=['@level']\nstyle='bar'\nquery='level >= warning'",
         Query::default(),
@@ -336,14 +315,14 @@ fn tiles_of_every_kind_and_their_errors() {
     assert_eq!(titled.def.title, "Problems");
     assert!(data
         .series
-        .parts()
-        .0
         .iter()
         .all(|s| s.key == "Warning" || s.key == "Error" || s.key == "Fatal"));
 
     let events = eval("id='t'\ntype='table'\nquery='level = error'\nlimit=3", Query::default()).unwrap();
-    let TileData::Table { columns, rows } = events else { panic!() };
-    assert_eq!((columns.len(), rows.parts().0.len(), rows.is_complete()), (3, 3, false));
+    let TileData::Table { columns, rows, truncated } = events else {
+        panic!()
+    };
+    assert_eq!((columns.len(), rows.len(), truncated), (3, 3, true));
 
     // The tile's own window, relative to the newest event.
     let recent = eval("id='s'\ntype='stat'\nquery='| stats count()'\nwindow='1m'", Query::default()).unwrap();
@@ -384,7 +363,14 @@ fn tiles_of_every_kind_and_their_errors() {
         .contains("unknown chart"));
     assert!(eval("id='x'\ntype='table'\nquery='| sort'", Query::default()).is_err());
 
-    // A profile with a broken dashboard is refused.
+    // Through the store abstraction; a profile with a broken dashboard is refused.
+    let store: &dyn LogStore = &ws;
+    assert!(store
+        .dashboard_tile(&TileRequest {
+            tile: tile("id='a'\ntype='annotations'"),
+            query: Query::default()
+        })
+        .is_ok());
     let bad = Profile::from_toml("[[dashboard]]\nid='d'\ntitle='D'\n[[dashboard.tile]]\nid='t'\ntype='stat'").unwrap();
     assert!(format!("{:#}", Workspace::new(bad).err().unwrap()).contains("needs a query"));
 }
@@ -403,7 +389,7 @@ fn report(ids: &[u32]) -> Report {
                 {"id": "b3", "type": "timeline", "svg": "<svg><text>10.0.0.1</text></svg>"},
                 {"id": "b4", "type": "table", "columns": ["User"], "rows": [["bob@contoso.com"], [3], [null]]},
                 {"id": "b5", "type": "finding", "severity": "warning", "title": "t", "detail": "carol@contoso.com"},
-                {"id": "b6", "type": "annotations", "items": [{"span": {"from": 1, "until": 2}, "label": "reboot of 10.0.0.2"}]},
+                {"id": "b6", "type": "annotations", "items": [{"from": 1, "label": "reboot of 10.0.0.2"}]},
                 {"id": "b7", "type": "text", "markdown": "mail **alice@contoso.com**"},
                 {"id": "b8", "type": "future", "x": 1}
             ]
@@ -622,7 +608,7 @@ fn everything_works_through_the_store_trait() {
             samples: 1,
         })
         .unwrap();
-    assert_eq!(s.parts().0.changed, 3);
+    assert_eq!(s.changed, 3);
     let r = store.resolve_report(&report(&[0]), false).unwrap();
     assert_eq!(r.title, "Outage for alice@contoso.com");
     let opts = BundleOptions {
@@ -647,10 +633,11 @@ fn everything_works_through_the_store_trait() {
     assert!(!d.0.join("taken.debriefz.part").exists());
     let tile: TileCfg = toml::from_str("id='s'\ntype='stat'\nquery='| stats count()'").unwrap();
     let ranged = Query {
-        time: Times::During(TimeSpan::holding(1_791_972_000_000, 1_791_972_001_500)),
+        from: Some(1_791_972_000_000),
+        to: Some(1_791_972_001_500),
         ..Default::default()
     };
-    let TileData::Stat { value, sparkline, .. } = evaluate(&WorkspaceStore::new(ws), TileRequest { tile, query: ranged }).unwrap() else {
+    let TileData::Stat { value, sparkline, .. } = store.dashboard_tile(&TileRequest { tile, query: ranged }).unwrap() else {
         panic!()
     };
     assert_eq!(value, Some(2.0));

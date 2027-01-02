@@ -10,11 +10,10 @@ use crate::jobs::{Controls, Done, JobKind, JobSpec, PhaseScale};
 use crate::query_cancel::QueryStreamEvent;
 use crate::windows::CurrentWindow;
 use crate::{CmdError, CmdResult};
-use debrief_core::batch::EventId;
 use debrief_core::ports::{
-    Bounded, MaintenanceAction, RunningJob, SegmentRow, SegmentsRequest, SqlExportRequest, SqlIdsRequest, SqlNote, SqlPageRequest,
-    SqlRequest, SqlResult, SqlRow, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, MAX_SQL_LEN, SQL_MAX_NOTES,
-    SQL_NOTE_CHARS,
+    MaintenanceAction, RunningJob, SegmentsPage, SegmentsRequest, SqlExportRequest, SqlIds, SqlIdsRequest, SqlNote, SqlPage,
+    SqlPageRequest, SqlRequest, SqlResult, SqlSchema, StoreError, StoreFields, StoreIndex, StoreMemory, StoreOverview, MAX_SQL_LEN,
+    SQL_MAX_NOTES, SQL_NOTE_CHARS,
 };
 use debrief_core::ql::{QlError, QueryControl};
 use debrief_notes::{Anchor, Note};
@@ -24,7 +23,7 @@ pub async fn store_overview(state: CurrentWindow) -> CmdResult<StoreOverview> {
     with_store(&state, |s| s.store_overview()).await
 }
 
-pub async fn store_segments(state: CurrentWindow, request: SegmentsRequest) -> CmdResult<Bounded<Vec<SegmentRow>>> {
+pub async fn store_segments(state: CurrentWindow, request: SegmentsRequest) -> CmdResult<SegmentsPage> {
     with_store(&state, move |s| s.store_segments(&request)).await
 }
 
@@ -92,13 +91,9 @@ pub(crate) fn order_events_if_incomplete(app: &App, state: &CurrentWindow) {
 /// [`order_events_if_incomplete`] with the store given: `Positions::order_complete` (two counts and a flag) decides;
 /// the store does not order inside the open call, which has a time limit.
 pub(crate) fn order_events_if_needed(app: &App, state: &CurrentWindow, store: &dyn debrief_core::ports::Positions) {
-    match store.order_complete() {
-        Ok(true) => {}
-        Ok(false) => {
-            // A start that fails is logged and left to the user (the state machine's LeftToUser).
-            let _ = ordering_event(app, state, crate::ordering::Event::Incomplete);
-        }
-        Err(why) => log::warn!("whether the events are in order isn't known, so no job orders them now: {why}"),
+    if matches!(store.order_complete(), Ok(false)) {
+        // A start that fails is logged and left to the user (the state machine's LeftToUser).
+        let _ = ordering_event(app, state, crate::ordering::Event::Incomplete);
     }
 }
 
@@ -237,7 +232,7 @@ fn spawn_maintenance(app: &App, state: &CurrentWindow, action: MaintenanceAction
         };
         if action == MaintenanceAction::RebuildIndex {
             // The store returns at once and indexes in the background: the job lasts until the index covers the segments.
-            let cancelled = follow_indexing(&*store, ctx)?;
+            let cancelled = follow_indexing(&*store, ctx);
             let msg = if cancelled {
                 "Stopped waiting; the full-text index keeps catching up in the background."
             } else {
@@ -259,16 +254,16 @@ fn spawn_maintenance(app: &App, state: &CurrentWindow, action: MaintenanceAction
 }
 
 /// Waits for the full-text index to cover every segment, reporting how many are done; true when Cancel stopped the wait.
-fn follow_indexing(store: &dyn debrief_core::ports::Store, ctx: &crate::jobs::JobCtx) -> CmdResult<bool> {
+fn follow_indexing(store: &dyn debrief_core::ports::Store, ctx: &crate::jobs::JobCtx) -> bool {
     let mut total = 0u64;
     loop {
         if ctx.is_cancelled() {
-            return Ok(true);
+            return true;
         }
-        let index = store.store_index()?;
+        let Ok(index) = store.store_index() else { return false };
         total = total.max(index.pending_segments);
         if index.pending_segments == 0 || index.error.is_some() {
-            return Ok(false);
+            return false;
         }
         ctx.phase("Indexing segments", PhaseScale::Count, total - index.pending_segments, total);
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -279,12 +274,12 @@ pub async fn sql_schema(state: CurrentWindow) -> CmdResult<SqlSchema> {
     with_store(&state, |s| s.sql_schema()).await
 }
 
-pub async fn sql_page(state: CurrentWindow, request: SqlPageRequest) -> CmdResult<Bounded<Vec<SqlRow>>> {
+pub async fn sql_page(state: CurrentWindow, request: SqlPageRequest) -> CmdResult<SqlPage> {
     with_store(&state, move |s| s.sql_page(&request)).await
 }
 
 /// The event ids of a kept result: *Open in Events* filters the grid to them (`@id in (...)`).
-pub async fn sql_ids(state: CurrentWindow, request: SqlIdsRequest) -> CmdResult<Bounded<Vec<EventId>>> {
+pub async fn sql_ids(state: CurrentWindow, request: SqlIdsRequest) -> CmdResult<SqlIds> {
     with_store(&state, move |s| s.sql_ids(&request)).await
 }
 
@@ -477,6 +472,15 @@ mod tests {
     struct Incomplete;
 
     impl debrief_core::ports::Positions for Incomplete {
+        fn ids_at(&self, _from: u64, _len: usize) -> debrief_core::ports::StoreResult<Vec<debrief_core::batch::EventId>> {
+            Ok(Vec::new())
+        }
+        fn position_of(&self, _id: debrief_core::batch::EventId) -> debrief_core::ports::StoreResult<Option<u64>> {
+            Ok(None)
+        }
+        fn positioned(&self) -> debrief_core::ports::StoreResult<u64> {
+            Ok(0)
+        }
         fn order_complete(&self) -> debrief_core::ports::StoreResult<bool> {
             Ok(false)
         }
@@ -611,9 +615,8 @@ mod tests {
         let o = block(store_overview(main_window(&app))).unwrap();
         assert!(o.events > 0 && o.segments > 0);
         let page = block(store_segments(main_window(&app), SegmentsRequest::default())).unwrap();
-        assert!(page.is_complete());
-        assert_eq!(page.parts().0.len() as u64, o.segments);
-        assert!(!block(store_fields(main_window(&app))).unwrap().fields.parts().0.is_empty());
+        assert_eq!(page.total, o.segments);
+        assert!(!block(store_fields(main_window(&app))).unwrap().fields.is_empty());
         assert_eq!(block(store_index(main_window(&app))).unwrap().events, o.events);
         let m = block(store_memory(app.handle().clone(), main_window(&app))).unwrap();
         assert!(m.query_budget_bytes > 0);
@@ -629,7 +632,7 @@ mod tests {
         ))
         .unwrap();
         let result = out.result.expect("rows");
-        assert_eq!(result.rows.parts().0[0][0], o.events);
+        assert_eq!(result.rows[0][0], o.events);
         let events = seen.lock().unwrap().clone();
         assert_eq!(events[0]["kind"], "started", "the run is a job: {events:?}");
         let more = block(sql_page(
@@ -640,7 +643,7 @@ mod tests {
             },
         ))
         .unwrap();
-        assert_eq!(more.parts().0.len(), 1);
+        assert_eq!(more.rows.len(), 1);
 
         let (channel, _) = recorder();
         let refused = block(sql_run(

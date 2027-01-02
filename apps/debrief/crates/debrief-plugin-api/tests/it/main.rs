@@ -3,4 +3,3 @@
 #[cfg(unix)]
 mod local_zone;
 mod timestamp_pins;
-mod wire;

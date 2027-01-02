@@ -8,7 +8,6 @@ use crate::limits::Limits;
 use crate::model::{Document, Dump, UmdhKind, UmdhLog};
 use crate::umdh::{self, Growth};
 use debrief_budget::{MemoryBudget, Ticket};
-use paddock_limits::Bounded;
 use std::sync::{Arc, Mutex};
 
 /// A decoded document takes about this many times its encoded size in memory (vectors, strings, padding): the memory
@@ -259,7 +258,7 @@ impl DumpDocs {
         umdh::stack(&self.growth(req.base, req.target)?, &req.key)
     }
 
-    pub fn umdh_tree(&self, req: &UmdhTreeRequest) -> Result<Bounded<Vec<UmdhTreeNode>>> {
+    pub fn umdh_tree(&self, req: &UmdhTreeRequest) -> Result<Vec<UmdhTreeNode>> {
         if req.path.len() > self.limits.max_umdh_frames {
             return Err(DumpError::invalid("the tree path is deeper than any stack"));
         }
@@ -550,8 +549,7 @@ mod tests {
                 limit: 10,
             })
             .unwrap();
-        assert_eq!(roots, Bounded::complete(roots.clone().into_without_cuts("there is one")));
-        assert_eq!(roots.without_cuts("checked above").len(), 1);
+        assert_eq!(roots.len(), 1);
         assert!(d
             .umdh_tree(&UmdhTreeRequest {
                 base: None,

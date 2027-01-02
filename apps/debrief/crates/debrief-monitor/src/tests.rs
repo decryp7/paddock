@@ -712,7 +712,6 @@ fn clef_files_open_in_debrief_with_lanes_and_lifecycle_markers() {
             query: Default::default(),
             buckets: 50,
             always_show_lifecycle: true,
-            lanes: debrief_core::api::DEFAULT_LANES,
         })
         .unwrap();
     let lanes: Vec<&str> = tl.lanes.iter().map(|l| l.key.as_str()).collect();

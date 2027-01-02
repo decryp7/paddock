@@ -3302,6 +3302,8 @@ mod tests {
             };
             let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
             let sccache = StandIn::new(&dir("a"), "sccache")
+                // It takes every compile; the test reads which ones came.
+                .answers(Actions::new())
                 .when_args(&["clang-cl"], Actions::new().stderr("Compiler not supported").exit(1))
                 .records_args()
                 .install()

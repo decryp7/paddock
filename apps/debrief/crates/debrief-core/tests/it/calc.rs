@@ -66,15 +66,13 @@ fn calculated_fields_are_written_on_import() {
     let s = ws.summary();
     let sec = s
         .fields
-        .parts()
-        .0
         .iter()
         .find(|f| f.name == "ElapsedSec")
         .expect("listed with the other fields");
     assert!(sec.numeric);
     // Calculated fields are marked derived, like extractor fields.
     assert!(sec.derived);
-    assert!(!s.fields.parts().0.iter().find(|f| f.name == "ElapsedMs").unwrap().derived);
+    assert!(!s.fields.iter().find(|f| f.name == "ElapsedMs").unwrap().derived);
 }
 
 #[test]
@@ -113,10 +111,9 @@ fn calculated_fields_work_in_queries_facets_and_charts() {
             query: Query::default(),
             field: "Speed".into(),
             limit: 10,
-            search: String::new(),
         })
         .unwrap();
-    let count = |v: &str| facet.values.parts().0.iter().find(|x| x.value == v).map(|x| x.count);
+    let count = |v: &str| facet.values.iter().find(|x| x.value == v).map(|x| x.count);
     assert_eq!(count("slow"), Some(slow));
     assert!(count("fast").is_some_and(|n| n > 0));
 
@@ -138,8 +135,6 @@ fn calculated_fields_work_in_queries_facets_and_charts() {
         .unwrap();
     let peak = chart
         .series
-        .parts()
-        .0
         .iter()
         .flat_map(|s| s.points.iter().filter_map(|p| p.1))
         .fold(0.0, f64::max);

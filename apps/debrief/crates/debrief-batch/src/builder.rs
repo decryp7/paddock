@@ -17,10 +17,8 @@ pub struct NewEvent<'a> {
     pub time: EventTime,
     pub level: LevelCode,
     pub source: SourceId,
-    /// 1-based number of the event's first line in its source.
+    /// 1-based line (or record number) of the event's first line in its source.
     pub line: u32,
-    /// The number by which the event is ordered in its source: the line, or what else its importer counts by.
-    pub ordinal: u64,
     /// Byte offset of the event's first line in its source file (decompressed for compressed files).
     pub byte_offset: u64,
     pub message: &'a str,
@@ -81,7 +79,6 @@ pub struct EventBatchBuilder {
     level: UInt8Builder,
     source: UInt32Builder,
     line: UInt32Builder,
-    ordinal: UInt64Builder,
     byte_offset: UInt64Builder,
     message: StringBuilder,
     template: StringBuilder,
@@ -106,7 +103,6 @@ impl EventBatchBuilder {
             level: UInt8Builder::with_capacity(n),
             source: UInt32Builder::with_capacity(n),
             line: UInt32Builder::with_capacity(n),
-            ordinal: UInt64Builder::with_capacity(n),
             byte_offset: UInt64Builder::with_capacity(n),
             message: StringBuilder::with_capacity(n, n * 64),
             template: StringBuilder::new(),
@@ -152,7 +148,6 @@ impl EventBatchBuilder {
         self.level.append_value(ev.level.get());
         self.source.append_value(ev.source.0);
         self.line.append_value(ev.line);
-        self.ordinal.append_value(ev.ordinal);
         self.byte_offset.append_value(ev.byte_offset);
         self.message.append_value(ev.message);
         self.template.append_option(ev.template);
@@ -202,7 +197,6 @@ impl EventBatchBuilder {
             Arc::new(self.level.finish()),
             Arc::new(self.source.finish()),
             Arc::new(self.line.finish()),
-            Arc::new(self.ordinal.finish()),
             Arc::new(self.byte_offset.finish()),
             Arc::new(self.message.finish()),
             Arc::new(self.template.finish()),
@@ -244,8 +238,10 @@ impl PendingBatch {
 
     /// The batch with ids `first`, `first + 1`, ... in row order.
     pub fn assign_ids(self, first: EventId) -> Result<EventBatch, BatchError> {
-        // Each of them is checked by `try_new`; the first is below 2^53 and a batch is small, so this ends before the end of `u64`.
-        let end = first.0 + self.rows as u64;
+        let end = first.0.checked_add(self.rows as u64).ok_or_else(|| BatchError::Row {
+            row: 0,
+            problem: "event ids are exhausted".into(),
+        })?;
         let ids: ArrayRef = Arc::new(UInt64Array::from_iter_values(first.0..end));
         let mut columns = Vec::with_capacity(self.columns.len() + 1);
         columns.push(ids);
@@ -275,7 +271,6 @@ mod tests {
             level: LevelCode::new(2).unwrap(),
             source: SourceId(1),
             line: 7,
-            ordinal: 4_294_967_300,
             byte_offset: 120,
             message,
             template: None,
@@ -316,7 +311,7 @@ mod tests {
         assert_eq!(r0.ts_state(), TsState::Parsed);
         assert_eq!(r0.level().get(), 2);
         assert_eq!(r0.source(), SourceId(1));
-        assert_eq!((r0.line(), r0.ordinal(), r0.byte_offset()), (7, 4_294_967_300, 120));
+        assert_eq!((r0.line(), r0.byte_offset()), (7, 120));
         assert_eq!((r0.message(), r0.template(), r0.exception()), ("a", None, Some("boom")));
         assert_eq!((r0.markers(), r0.raw()), (0b101, "raw line"));
         assert_eq!(r0.field("Elapsed"), Some(FieldValue::Float(1.5)));
@@ -348,12 +343,7 @@ mod tests {
         assert_eq!(pending.len(), BATCH_ROWS);
         assert!(!pending.is_empty());
         assert!(pending.schema().declared().is_empty());
-        // The last number is given, and the next one refused.
-        let last = EventId::new(EventId::LIMIT - BATCH_ROWS as u64).unwrap();
-        let full = pending.clone().assign_ids(last).unwrap();
-        assert_eq!(full.row(BATCH_ROWS - 1).id().get(), 9_007_199_254_740_991);
-        let refused = pending.clone().assign_ids(EventId(last.0 + 1)).unwrap_err();
-        assert_eq!(refused, BatchError::Id(crate::IdOutOfRange(9_007_199_254_740_992)));
+        assert!(pending.clone().assign_ids(EventId(u64::MAX - 3)).is_err(), "ids would overflow");
         let batch = pending.assign_ids(EventId(0)).unwrap();
         assert_eq!(batch.row(BATCH_ROWS - 1).id(), EventId(BATCH_ROWS as u64 - 1));
     }

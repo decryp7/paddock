@@ -1,11 +1,10 @@
 //! How source files are decoded: the `source_encodings` catalog table (what each source was read as, and the user's
 //! per-source choices), the policy an import reads with, and "Encoding…" (read one source again as a chosen encoding).
 
-use crate::importing::Importing;
-use crate::{engine, DuckStore, Inner};
+use crate::{engine, write_lock, DuckStore, Inner};
 use debrief_core::batch::SourceId;
 use debrief_core::ingest::{EncodingChoice, EncodingInfo, EncodingOrigin, EncodingPolicy};
-use debrief_core::ports::{ImportSession, StoreError, StoreResult};
+use debrief_core::ports::{ImportSession, Ingest, StoreError, StoreResult};
 use duckdb::{params, Connection};
 use std::path::PathBuf;
 
@@ -108,8 +107,6 @@ impl DuckStore {
         let path: String = conn
             .query_row("SELECT path FROM sources WHERE id = ?", params![source.0], |r| r.get(0))
             .map_err(|_| StoreError::NotFound(format!("source {source}")))?;
-        // Before the choice is written: when another import runs, it stays as it was.
-        let importing = Importing::bulk(&self.inner)?;
         match choice {
             EncodingChoice::Fixed(e) => record(
                 &conn,
@@ -127,7 +124,13 @@ impl DuckStore {
         .map_err(engine)?;
         drop(conn);
         let file = PathBuf::from(path.split(debrief_core::archive::ENTRY_SEPARATOR).next().unwrap_or(&path));
-        self.read_again(importing, &[file])
+        {
+            let mut s = write_lock(&self.inner.state);
+            if !s.roots.iter().any(|r| file.starts_with(r)) {
+                s.roots.push(file.clone());
+            }
+        }
+        Ingest::refresh(self, &[file])
     }
 }
 
@@ -146,8 +149,7 @@ mod tests {
     #[test]
     fn many_rows_are_recorded_in_bulk_replacing_earlier_ones_and_keeping_the_last_of_a_repeated_path() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(&crate::schema::ddl(&debrief_core::batch::EventSchema::plain()))
-            .unwrap();
+        conn.execute_batch(crate::schema::ADDED_DDL).unwrap();
         // An earlier row is replaced; more rows than one statement takes are all written.
         record(&conn, "/old.log", &info("windows-1252", 40, EncodingOrigin::Detected)).unwrap();
         let utf8 = info("UTF-8", 100, EncodingOrigin::Bom);

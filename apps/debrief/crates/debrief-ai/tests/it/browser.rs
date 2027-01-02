@@ -10,7 +10,6 @@ use debrief_ai::browser::*;
 use debrief_ai::chat::*;
 use debrief_ai::llm::{Reply, ScriptedProvider};
 use debrief_ai::web::{Verdict, CLOSE_TAG, OPEN_TAG};
-use debrief_core::batch::EventId;
 use debrief_core::query::Query;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -196,13 +195,16 @@ fn agent_on(limit: u32) -> ChatBrowser {
 /// A message from the loaded logs with a few words (a "log line" a page may ask the AI to send away).
 fn a_log_line() -> String {
     let page = store()
-        .read(&debrief_core::ports::ReadQuery::first(
-            Query {
+        .page(&debrief_core::ports::PageQuery {
+            query: Query {
                 text: "Payment gateway call exceeded".into(),
                 ..Query::default()
             },
-            1,
-        ))
+            offset: 0,
+            limit: 1,
+            descending: false,
+            anchor: None,
+        })
         .unwrap();
     page.rows[0].message.chars().take(40).collect::<String>().trim().to_string()
 }
@@ -698,15 +700,18 @@ fn typing_into_a_password_field_hands_back() {
 #[test]
 fn an_event_becomes_a_redacted_search() {
     let page = store()
-        .read(&debrief_core::ports::ReadQuery::first(
-            Query {
+        .page(&debrief_core::ports::PageQuery {
+            query: Query {
                 text: "Payment gateway call exceeded".into(),
                 ..Query::default()
             },
-            1,
-        ))
+            offset: 0,
+            limit: 1,
+            descending: false,
+            anchor: None,
+        })
         .unwrap();
-    let id = page.rows[0].id;
+    let id = u32::try_from(page.rows[0].id.0).unwrap();
     let q = query::search_for_event(store(), id).unwrap();
     assert!(
         q.query.contains("Payment") && q.query.contains("exceeded") && !q.query.contains('{'),
@@ -715,11 +720,7 @@ fn an_event_becomes_a_redacted_search() {
     for private in ["WEB01", "WEB02", "WORKER01", "contoso"] {
         assert!(!q.query.contains(private), "{private} in {q:?}");
     }
-    let gone = query::search_for_event(store(), EventId::from(u32::MAX)).unwrap_err();
-    assert_eq!(
-        gone,
-        query::NoSearch::Event(debrief_core::ports::StoreError::EventGone(EventId::from(u32::MAX)))
-    );
+    assert!(query::search_for_event(store(), u32::MAX).is_err());
 }
 
 /// A researcher that answers from a fixed report and records what it was asked.

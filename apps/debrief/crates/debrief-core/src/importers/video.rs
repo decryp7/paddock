@@ -180,9 +180,6 @@ impl Importer for VideoFramesImporter {
     fn id(&self) -> &str {
         "video-frames"
     }
-    fn ordinal(&self) -> crate::importers::OrdinalKind {
-        crate::importers::OrdinalKind::Position
-    }
 
     fn sniff(&self, _ctx: &ImportCtx, head: &str) -> u8 {
         // Above the JSON importer (95): the header is unambiguous.

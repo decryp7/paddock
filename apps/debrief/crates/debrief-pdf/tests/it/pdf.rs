@@ -1,9 +1,7 @@
 //! PDF smoke tests: a valid document whose text can be extracted.
 
-use debrief_core::batch::EventId;
 use debrief_core::redact::RuleHits;
 use debrief_core::report::{AnnotationItem, EventLine, ReportRenderer, ResolvedBlock, ResolvedReport, ResolvedSection, Theme};
-use debrief_core::time_span::TimeSpan;
 use debrief_pdf::{render_pdf, PdfRenderer};
 use serde_json::json;
 use std::collections::HashMap;
@@ -24,8 +22,8 @@ fn report() -> ResolvedReport {
                     ResolvedBlock::Events {
                         caption: "Bookmarked events".into(),
                         events: vec![
-                            EventLine { id: EventId::from(1), ts: Some(1_791_972_000_123), level: "Error".into(), source: "web01/app.log".into(), message: "Order 88 failed for <email>".into(), exception: Some(format!("System.Exception: boom\n{}", "   at X()\n".repeat(60))) },
-                            EventLine { id: EventId::from(2), ts: None, level: "Warning".into(), source: "s".into(), message: "Ünïcödé ✓ 日本".into(), exception: None },
+                            EventLine { id: 1, ts: Some(1_791_972_000_123), level: "Error".into(), source: "web01/app.log".into(), message: "Order 88 failed for <email>".into(), exception: Some(format!("System.Exception: boom\n{}", "   at X()\n".repeat(60))) },
+                            EventLine { id: 2, ts: None, level: "Warning".into(), source: "s".into(), message: "Ünïcödé ✓ 日本".into(), exception: None },
                         ],
                         missing: 1,
                     },
@@ -44,7 +42,7 @@ fn report() -> ResolvedReport {
                         rows: (0..80).map(|i| vec![format!("Orders.Api.Controller{i}"), i.to_string()]).chain([vec![long.clone()]]).collect(),
                     },
                     ResolvedBlock::Finding { severity: "critical".into(), title: "Error spike".into(), detail: "12x the usual rate".into() },
-                    ResolvedBlock::Annotations { caption: "Reboots".into(), items: vec![AnnotationItem { span: TimeSpan::holding(1, 2), label: "reboot".into(), kind: "windows.reboots".into() }, AnnotationItem { span: TimeSpan::holding(3, 3), label: "x".into(), kind: String::new() }] },
+                    ResolvedBlock::Annotations { caption: "Reboots".into(), items: vec![AnnotationItem { from: 1, to: Some(2), label: "reboot".into(), kind: "windows.reboots".into() }, AnnotationItem { from: 3, to: None, label: "x".into(), kind: String::new() }] },
                     ResolvedBlock::Text { markdown: long },
                     ResolvedBlock::Unsupported { kind: "future".into() },
                 ],

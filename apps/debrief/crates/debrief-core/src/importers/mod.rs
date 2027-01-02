@@ -34,7 +34,7 @@ pub struct ImportCtx<'a> {
     pub progress: Option<&'a crate::workspace::ImportProgress>,
 }
 
-pub use debrief_plugin_api::importer::{Imported, OrdinalKind};
+pub use debrief_plugin_api::importer::Imported;
 
 pub trait Importer: Send + Sync {
     /// Stable id shown in the UI and used by a parser's `[format] kind`.
@@ -54,9 +54,6 @@ pub trait Importer: Send + Sync {
     fn import_tail(&self, _ctx: &ImportCtx, _head: &str, _tail: &str) -> Option<Result<Imported>> {
         None
     }
-
-    /// What the number of an event in its file is. No default: each importer says it.
-    fn ordinal(&self) -> OrdinalKind;
 
     /// Whether one record can span several lines (stack traces, quoted
     /// newlines). Live tail then re-reads a file from the start of its last
@@ -85,9 +82,6 @@ pub trait BinaryImporter: Send + Sync {
     fn sniff(&self, ctx: &ImportCtx, head: &[u8]) -> u8;
 
     fn import(&self, ctx: &ImportCtx, bytes: &[u8]) -> Result<Imported>;
-
-    /// As [`Importer::ordinal`]; such a file has no lines.
-    fn ordinal(&self) -> OrdinalKind;
 
     /// As [`Importer::identity_fields`]: fields that identify who wrote an event (e.g. EVTX `Computer`,
     /// `ProcessId`). The default is none; must not fail.
@@ -242,9 +236,6 @@ mod tests {
     impl Importer for Fixed {
         fn id(&self) -> &'static str {
             self.0
-        }
-        fn ordinal(&self) -> crate::importers::OrdinalKind {
-            crate::importers::OrdinalKind::Line
         }
         fn sniff(&self, _ctx: &ImportCtx, _head: &str) -> u8 {
             self.1

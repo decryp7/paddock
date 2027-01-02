@@ -79,7 +79,7 @@ fn the_engine_builds_the_search_for_an_event() {
     let page = ipc(
         &main,
         "query_page",
-        json!({"request": {"query": {"text": "timed out"}, "anchor": "start", "before": 0, "after": 0, "descending": false}}),
+        json!({"request": {"query": {"text": "timed out"}, "offset": 0, "limit": 1, "descending": false}}),
     )
     .unwrap();
     let id = page["rows"][0]["id"].as_u64().unwrap();
@@ -87,7 +87,7 @@ fn the_engine_builds_the_search_for_an_event() {
     let text = q["query"].as_str().unwrap();
     assert!(!text.is_empty() && !text.contains("WEB0"), "{q}");
     assert_eq!(q["source"], "engine", "no model: the engine builds it");
-    assert!(err(ipc(&main, "browser_event_query", json!({"recordId": u32::MAX}))).contains("is not in the logs any more"));
+    assert!(err(ipc(&main, "browser_event_query", json!({"recordId": u32::MAX}))).contains("nothing to search for"));
 }
 
 #[test]

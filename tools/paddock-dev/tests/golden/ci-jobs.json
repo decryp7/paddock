@@ -26,6 +26,9 @@
  "app": [
   "apps"
  ],
+ "setup-windows-tests": [
+  "crates"
+ ],
  "gitleaks": [
   "conformance"
  ],

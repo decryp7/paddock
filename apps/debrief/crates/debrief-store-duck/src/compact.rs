@@ -4,23 +4,28 @@
 //! a reader sees either the old or the new files. Old files a reader still has open (Windows refuses to
 //! delete them) go to `trash` and are deleted later.
 //!
-//! Only indexed segments are compacted (ADR 0062 section 3); another waits for a later compaction, after it is indexed.
-//! The indexer deletes a block's documents before it adds them again; merging only indexed segments keeps that exact
-//! whatever compaction did meanwhile. The merged segment is indexed, as its parts were.
+//! Only indexed segments whose id blocks are known are compacted (ADR 0062 section 3):
+//! - an unindexed segment waits for a later compaction, after it is indexed. With ADR 0062 WP-4 the indexer deletes
+//!   a block's documents before it adds them again; merging only indexed segments keeps that exact whatever
+//!   compaction did meanwhile. The merged segment is indexed, as its parts were.
+//! - a segment without `segment_blocks` rows (an overlapping range from before the table, left for WP-4's scan) is
+//!   not merged: the merged file would hold only its other members' blocks, and the blocks are what later deletes go
+//!   by.
 //!
 //! A store whose full-text index cannot be opened indexes nothing, so it is never compacted. That is deliberate (user
 //! decision, 2026-10-31): it is a repair case, and a separate package (ADR 0062 follow-up WP-R) tells the user and
 //! offers Rebuild search index; there is no exemption here.
 
 use crate::schema::{canonical_columns, parquet_from, READY};
-use crate::segments::{self, Layout, Removal, Segment, SegmentWriter, SEGMENTS_DIR, SEGMENT_ROWS};
+use crate::segments::{self, Removal, Segment, SegmentWriter, SEGMENTS_DIR, SEGMENT_ROWS};
 use crate::writer::{delete_segment, insert_segment, meta_u64, move_blocks, refresh_view, segment_files, set_meta};
 use anyhow::Result;
-use debrief_core::batch::{EventBatch, BATCH_ROWS};
+use debrief_core::batch::{EventBatch, EventSchema, BATCH_ROWS};
 use duckdb::arrow::array::{RecordBatch, StructArray};
 use duckdb::{params, Connection};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Small segments (under half full) tolerated before they are merged.
 pub const MAX_SMALL_SEGMENTS: usize = 32;
@@ -43,6 +48,8 @@ struct Listed {
     live: u64,
     /// In the full-text index (only indexed segments are compacted).
     indexed: bool,
+    /// Its id blocks are in `segment_blocks` (only such segments are compacted).
+    blocked: bool,
 }
 
 /// Rows of each segment that belong to ready sources.
@@ -97,9 +104,8 @@ pub(crate) fn delete_or_trash(conn: &Connection, dir: &Path, name: &str) -> Resu
 }
 
 /// Writes the live rows of `group` (in id order) into one new segment, through the segment writer, so its
-/// promoted fields, field catalog and counts are computed as for an import.
-fn rewrite(conn: &Connection, seg_dir: &Path, layout: &Layout, group: &[&Listed], generation: u64) -> Result<Segment> {
-    let schema = &layout.schema;
+/// promoted fields, field catalog and histogram are computed as for an import.
+fn rewrite(conn: &Connection, seg_dir: &Path, schema: &Arc<EventSchema>, group: &[&Listed], generation: u64) -> Result<Segment> {
     let first_id = group.iter().map(|l| l.first_id).min().unwrap_or(0);
     let end_id = group.iter().map(|l| l.end_id).max().unwrap_or(0);
     let files: Vec<String> = group.iter().map(|l| seg_dir.join(&l.file).to_string_lossy().into_owned()).collect();
@@ -108,7 +114,7 @@ fn rewrite(conn: &Connection, seg_dir: &Path, layout: &Layout, group: &[&Listed]
         canonical_columns(schema),
         parquet_from(&files)
     );
-    let mut w = SegmentWriter::create(seg_dir, layout, first_id, end_id, generation)?;
+    let mut w = SegmentWriter::create(seg_dir, schema, first_id, end_id, generation)?;
     let written = (|| -> Result<()> {
         let mut stmt = conn.prepare(&sql)?;
         let _ = stmt.stream_arrow([])?;
@@ -145,12 +151,12 @@ impl std::fmt::Display for CompactCancelled {
 impl std::error::Error for CompactCancelled {}
 
 /// Compacts the segments of the store in `dir`. Run while nothing writes (the store's write lock).
-pub(crate) fn compact(conn: &Connection, dir: &Path, layout: &Layout) -> Result<Compaction> {
-    compact_with(conn, dir, layout, false)
+pub(crate) fn compact(conn: &Connection, dir: &Path, schema: &Arc<EventSchema>) -> Result<Compaction> {
+    compact_with(conn, dir, schema, false)
 }
 
 /// What compaction may take (see the module docs), as SQL over `segments`.
-const COMPACTABLE: &str = "indexed";
+const COMPACTABLE: &str = "indexed AND file IN (SELECT file FROM segment_blocks)";
 
 /// The catalog's view of what the next compaction rewrites (by `live` as last counted): compactable segments with rows
 /// of removed sources, and the small compactable ones once there are more than [`MAX_SMALL_SEGMENTS`].
@@ -169,11 +175,13 @@ pub(crate) fn pending(conn: &Connection) -> Result<std::collections::HashSet<Str
 }
 
 /// [`compact`]; `force` merges small segments however few there are ("Compact now" in the Store pane).
-pub(crate) fn compact_with(conn: &Connection, dir: &Path, layout: &Layout, force: bool) -> Result<Compaction> {
+pub(crate) fn compact_with(conn: &Connection, dir: &Path, schema: &Arc<EventSchema>, force: bool) -> Result<Compaction> {
     empty_trash(conn, dir)?;
     let live = live_rows(conn, dir)?;
     let listed: Vec<Listed> = {
-        let mut stmt = conn.prepare("SELECT file, first_id, end_id, rows, indexed FROM segments ORDER BY first_id")?;
+        let mut stmt = conn.prepare(
+            "SELECT file, first_id, end_id, rows, indexed, file IN (SELECT file FROM segment_blocks) FROM segments ORDER BY first_id",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(Listed {
                 file: r.get(0)?,
@@ -182,6 +190,7 @@ pub(crate) fn compact_with(conn: &Connection, dir: &Path, layout: &Layout, force
                 rows: r.get(3)?,
                 live: 0,
                 indexed: r.get(4)?,
+                blocked: r.get(5)?,
             })
         })?;
         rows.map(|r| {
@@ -195,11 +204,11 @@ pub(crate) fn compact_with(conn: &Connection, dir: &Path, layout: &Layout, force
     for l in &listed {
         conn.execute("UPDATE segments SET live = ? WHERE file = ?", params![l.live, l.file])?;
     }
-    // Rows of removed or aborted sources: rewritten, so the catalog and the counts stay exact.
+    // Rows of removed or aborted sources: rewritten, so the catalog and histograms stay exact.
     let garbage = |l: &Listed| l.live < l.rows;
     let small = |l: &Listed| l.rows < SEGMENT_ROWS / 2;
-    // Unindexed segments wait (see the module docs).
-    let indexed: Vec<&Listed> = listed.iter().filter(|l| l.indexed).collect();
+    // Unindexed segments and segments without known blocks wait (see the module docs).
+    let indexed: Vec<&Listed> = listed.iter().filter(|l| l.indexed && l.blocked).collect();
     // Every import leaves up to one partial segment per parse thread: small segments are merged only once
     // there are many of them.
     let smalls = indexed.iter().filter(|l| small(l)).count();
@@ -237,7 +246,7 @@ pub(crate) fn compact_with(conn: &Connection, dir: &Path, layout: &Layout, force
         let generation = meta_u64(conn, "file_generation") + 1;
         set_meta(conn, "file_generation", generation)?;
         let new = if live > 0 {
-            Some(rewrite(conn, &seg_dir, layout, &group, generation)?)
+            Some(rewrite(conn, &seg_dir, schema, &group, generation)?)
         } else {
             None
         };
@@ -254,7 +263,7 @@ pub(crate) fn compact_with(conn: &Connection, dir: &Path, layout: &Layout, force
             if let Some(seg) = &new {
                 insert_segment(conn, seg, seg.rows, true)?;
             }
-            refresh_view(conn, dir, &layout.schema)
+            refresh_view(conn, dir, schema)
         })();
         match swapped {
             Ok(()) => conn.execute_batch("COMMIT")?,

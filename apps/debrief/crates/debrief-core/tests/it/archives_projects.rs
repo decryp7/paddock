@@ -1,7 +1,6 @@
 //! Compressed input, the context view, and saving/restoring workspace state.
 
 use debrief_core::api::{ContextRequest, WorkspaceState};
-use debrief_core::batch::EventId;
 use debrief_core::project::ProjectFile;
 use debrief_core::{LogStore, Profile, Workspace};
 use std::io::Write;
@@ -122,59 +121,56 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
 
     let c = ws
         .source_context(&ContextRequest {
-            record_id: id_of(&ws, "WEB01", 15).into(),
+            record_id: id_of(&ws, "WEB01", 15),
             before: 2,
             after: 3,
         })
         .unwrap();
     assert_eq!(c.source_name, "plain.log");
     assert_eq!(c.line, 16);
-    assert_eq!(
-        c.lines.parts().0.iter().map(|l| l.line).collect::<Vec<_>>(),
-        [14, 15, 16, 17, 18, 19]
-    );
-    assert!(c.lines.parts().0[2].text.contains("WEB01 event 15"));
+    assert_eq!(c.lines.iter().map(|l| l.line).collect::<Vec<_>>(), [14, 15, 16, 17, 18, 19]);
+    assert!(c.lines[2].text.contains("WEB01 event 15"));
 
     let first = ws
         .source_context(&ContextRequest {
-            record_id: id_of(&ws, "WEB01", 0).into(),
+            record_id: id_of(&ws, "WEB01", 0),
             before: 10,
             after: 0,
         })
         .unwrap();
-    assert_eq!(first.lines.parts().0.len(), 1);
+    assert_eq!(first.lines.len(), 1);
     let last = ws
         .source_context(&ContextRequest {
-            record_id: id_of(&ws, "WEB01", 29).into(),
+            record_id: id_of(&ws, "WEB01", 29),
             before: 0,
             after: 100,
         })
         .unwrap();
-    assert_eq!(last.lines.parts().0.last().unwrap().text, "   at X()");
+    assert_eq!(last.lines.last().unwrap().text, "   at X()");
 
     let gz = ws
         .source_context(&ContextRequest {
-            record_id: id_of(&ws, "GZ", 2).into(),
+            record_id: id_of(&ws, "GZ", 2),
             before: 1,
             after: 1,
         })
         .unwrap();
-    assert_eq!(gz.lines.parts().0.len(), 3);
+    assert_eq!(gz.lines.len(), 3);
     let z = ws
         .source_context(&ContextRequest {
-            record_id: id_of(&ws, "ZIP", 4).into(),
+            record_id: id_of(&ws, "ZIP", 4),
             before: 1,
             after: 5,
         })
         .unwrap();
     assert_eq!(z.source_name, "z.zip/in/zip.log");
-    assert_eq!(z.lines.parts().0.len(), 2);
+    assert_eq!(z.lines.len(), 2);
 
     let req: ContextRequest = serde_json::from_str(r#"{"recordId": 0}"#).unwrap();
     assert_eq!((req.before, req.after), (10, 10));
     assert!(ws
         .source_context(&ContextRequest {
-            record_id: EventId::from(9_999),
+            record_id: 9_999,
             before: 1,
             after: 1
         })
@@ -185,7 +181,7 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
     std::fs::remove_file(d.0.join("plain.log")).unwrap();
     assert!(ws
         .source_context(&ContextRequest {
-            record_id: plain_id.into(),
+            record_id: plain_id,
             before: 1,
             after: 1
         })
@@ -196,7 +192,7 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
     d.write("z.zip", &zip_of(&[("other.log", b"x")]));
     assert!(ws
         .source_context(&ContextRequest {
-            record_id: zip_id.into(),
+            record_id: zip_id,
             before: 1,
             after: 1
         })
@@ -207,7 +203,7 @@ fn context_view_reads_plain_compressed_and_archived_sources() {
     d.write("gz.log.gz", &gzip(&[0, 1, 2, 3, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6]));
     assert!(ws
         .source_context(&ContextRequest {
-            record_id: gz_id.into(),
+            record_id: gz_id,
             before: 1,
             after: 1
         })
@@ -355,9 +351,6 @@ fn imports_report_progress_and_can_be_cancelled() {
         fn id(&self) -> &'static str {
             "brake"
         }
-        fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
-            debrief_core::importers::OrdinalKind::Line
-        }
         fn sniff(&self, _: &debrief_core::importers::ImportCtx, head: &str) -> u8 {
             if head.starts_with("BRAKE") {
                 100
@@ -385,9 +378,6 @@ fn imports_report_progress_and_can_be_cancelled() {
     impl debrief_core::importers::Importer for Shared {
         fn id(&self) -> &str {
             self.0.id()
-        }
-        fn ordinal(&self) -> debrief_core::importers::OrdinalKind {
-            debrief_core::importers::OrdinalKind::Line
         }
         fn sniff(&self, c: &debrief_core::importers::ImportCtx, h: &str) -> u8 {
             self.0.sniff(c, h)

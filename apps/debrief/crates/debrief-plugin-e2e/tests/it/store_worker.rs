@@ -4,7 +4,7 @@
 //! as installed (its program changed since, or not named) does not read anything.
 
 use cargo_debrief_plugin::{pack, PluginMeta};
-use debrief_core::ports::{Ingest, Query, ReadQuery};
+use debrief_core::ports::{Ingest, PageQuery, Query};
 use debrief_core::Profile;
 use debrief_plugin_host::installed::{InstallRecord, PluginsDir};
 use debrief_plugin_package::manifest::host_target;
@@ -57,7 +57,7 @@ fn import(root: &Path, name: &str, third_party: Vec<ThirdPartyPlugin>) -> (Store
 }
 
 fn messages(store: &RemoteStore) -> Vec<String> {
-    let page = store.read(&ReadQuery::first(Default::default(), 500)).unwrap();
+    let page = store.page(&PageQuery::default()).unwrap();
     page.rows.into_iter().map(|r| r.message).collect()
 }
 

@@ -26,7 +26,8 @@ struct Fake {
     one_buffer: bool,
     /// The first this-many requests are held until that many are open at once, so overlap is observed, not hoped for.
     rendezvous: usize,
-    opened: (Mutex<()>, Condvar),
+    /// Whether that many have been open at once: one of them can be gone again before the others look.
+    opened: (Mutex<bool>, Condvar),
     calls: AtomicUsize,
     in_flight: AtomicUsize,
     served: AtomicU64,
@@ -43,7 +44,7 @@ impl Fake {
             on_data: None,
             one_buffer: false,
             rendezvous: 0,
-            opened: (Mutex::new(()), Condvar::new()),
+            opened: (Mutex::new(false), Condvar::new()),
             calls: AtomicUsize::new(0),
             in_flight: AtomicUsize::new(0),
             served: AtomicU64::new(0),
@@ -101,14 +102,10 @@ impl ModelSource for Fake {
             // Nothing is served until `rendezvous` connections are open together. The bound only turns a serial engine into a
             // failed assertion instead of a hang; a parallel engine releases every holder the moment the last one arrives.
             let (m, cv) = &self.opened;
-            let _guard = m.lock().unwrap();
+            let mut met = m.lock().unwrap();
+            *met |= now >= self.rendezvous;
             cv.notify_all();
-            let _ = cv
-                .wait_timeout_while(_guard, Duration::from_secs(30), |_| {
-                    self.in_flight.load(Ordering::SeqCst) < self.rendezvous
-                })
-                .unwrap();
-            cv.notify_all();
+            let _ = cv.wait_timeout_while(met, Duration::from_secs(30), |met| !*met).unwrap();
         }
         if let Some(e) = self.reject.as_ref().and_then(|f| f(start, call, now)) {
             return Err(e);
@@ -262,20 +259,18 @@ fn idle_connections_steal_the_tail_of_a_slow_one() {
         |_, call| if call == 0 { Duration::from_millis(20) } else { Duration::ZERO },
     ));
     let dir = tempfile::tempdir().unwrap();
-    let t = Instant::now();
     let path = download(&src, dir.path(), opts(), &Progress::new()).unwrap();
     assert_eq!(std::fs::read(path).unwrap(), *src.data);
     let blocks = (8usize << 20) / (256 * 1024);
     let calls = src.calls.load(Ordering::SeqCst);
     assert!(calls > blocks, "{calls} requests for {blocks} blocks: the slow block was split");
-    // Without stealing the slow 256 KiB block alone would take 16 x 20 ms = 320 ms after everything else is done.
-    assert!(t.elapsed() < Duration::from_secs(5));
 }
 
 #[test]
 fn throttling_lowers_the_connections() {
     let mut src = Fake::new(blob(SIZE));
-    // The host allows one connection at a time and says 429 to the others.
+    // The host allows one connection at a time and says 429 to the others. Two are there before it serves the first.
+    src.rendezvous = 2;
     src.delay = Some(Box::new(|_, _| Duration::from_millis(1)));
     src.reject = Some(Box::new(|_, _, now| {
         (now > 1).then(|| {
@@ -288,9 +283,22 @@ fn throttling_lowers_the_connections() {
     let path = download(&src, dir.path(), opts(), &Progress::new()).unwrap();
     assert_eq!(std::fs::read(path).unwrap(), *src.data);
     let log = src.log.lock().unwrap();
-    assert!(log.iter().take(4).any(|l| l.2 > 1), "it started with several connections");
-    let late = &log[log.len() - log.len() / 5..];
-    assert!(late.iter().all(|l| l.2 == 1), "the last requests ran one at a time: {late:?}");
+    let refused = log.iter().filter(|l| l.2 > 1).count();
+    assert!(refused > 0, "it started with several connections");
+    // How often one is refused beside a block depends on how long that block takes. How many blocks meet it does not: each refusal takes a
+    // connection away, until there is one.
+    let (mut blocks, mut met, mut meets) = (0, 0, false);
+    for (_, _, open) in log.iter() {
+        if *open == 1 {
+            (blocks, meets) = (blocks + 1, false);
+        } else if !std::mem::replace(&mut meets, true) {
+            met += 1;
+        }
+    }
+    assert!(
+        met * 2 < blocks,
+        "{met} of {blocks} blocks had others beside them ({refused} refusals): {log:?}"
+    );
 }
 
 fn slow_down(retry_after: &str) -> AiError {

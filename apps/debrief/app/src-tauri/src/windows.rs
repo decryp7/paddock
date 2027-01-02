@@ -381,14 +381,10 @@ pub(crate) mod tests {
     /// A window's state with the store in process (scratch folders under the system temp folder, removed when the test
     /// process exits: a window can be made on any thread).
     pub(crate) fn window_state(label: &str, registry: PluginRegistry) -> WindowState {
-        window_state_with(label, registry, Profile::default_profile())
-    }
-
-    pub(crate) fn window_state_with(label: &str, registry: PluginRegistry, profile: Profile) -> WindowState {
         let root = crate::test_support::process_scratch_dir("test-stores");
-        let engine = Engine::new(crate::engine::local::host(), root, label, profile.clone());
+        let engine = Engine::new(crate::engine::local::host(), root, label, Profile::default_profile());
         registry.resolve();
-        let host = Host::new(registry, profile).unwrap();
+        let host = Host::new(registry, Profile::default_profile()).unwrap();
         WindowState::new(label, engine, host, ProfileDoc::default())
     }
 

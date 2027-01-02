@@ -19,16 +19,14 @@ use debrief_core::model::Record;
 use debrief_core::plugin::annotate::{Annotation, AnnotationView, Annotator, RecordCursor};
 use debrief_core::plugin::tools::{Tool, ToolCtx, ToolFailure, ToolInfo};
 use debrief_core::plugin::{Manifest as CoreManifest, RecordTransform, TransformCtx, Verdict};
-use debrief_core::query::Times;
 use debrief_core::query::{FieldFilter, Query};
 use debrief_core::settings::{Configurable, SettingsSection, ValidValues};
-use debrief_core::time_span::TimeSpan;
 use debrief_core::{Plugin, PluginRegistry};
 use debrief_ipc::peer::code;
 use debrief_ipc::{IpcError, Json};
 use debrief_plugin_api::annotate as api_annotate;
 use debrief_plugin_api::importer::path_tail;
-use debrief_plugin_api::manifest::{ConfigParserCap, ImporterCap, OrdinalKind, Permission};
+use debrief_plugin_api::manifest::{ConfigParserCap, ImporterCap, Permission};
 use debrief_plugin_api::problems::Problems;
 use debrief_plugin_api::protocol::*;
 use std::sync::Arc;
@@ -254,10 +252,6 @@ impl Importer for RemoteImporter {
         }
     }
 
-    fn ordinal(&self) -> OrdinalKind {
-        self.cap.ordinal
-    }
-
     fn multiline(&self) -> bool {
         self.cap.multiline
     }
@@ -275,10 +269,6 @@ struct RemoteBinaryImporter {
 impl BinaryImporter for RemoteBinaryImporter {
     fn id(&self) -> &str {
         &self.cap.id
-    }
-
-    fn ordinal(&self) -> OrdinalKind {
-        self.cap.ordinal
     }
 
     fn identity_fields(&self) -> Vec<String> {
@@ -365,7 +355,8 @@ struct RemoteAnnotator {
 fn evidence_query(e: api_annotate::Evidence) -> Query {
     Query {
         text: e.text,
-        time: TimeSpan::open(e.from, e.to).map_or(Times::All, Times::During),
+        from: e.from,
+        to: e.to,
         filters: e
             .filters
             .into_iter()
@@ -411,8 +402,8 @@ impl Annotator for RemoteAnnotator {
             .into_iter()
             .map(|a| Annotation {
                 kind: a.kind,
-                // Plugins name the first and the last time, both in it.
-                span: TimeSpan::holding(a.from, a.to),
+                from: a.from,
+                to: a.to,
                 instance: a.instance,
                 on: a.on,
                 label: a.label,

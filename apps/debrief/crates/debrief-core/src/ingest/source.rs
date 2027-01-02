@@ -9,11 +9,11 @@ use super::encoding::EncodingPolicy;
 use super::parallel::Split;
 use super::plan::{plan_with, score_text_with, FilePlan, PlanKind, HEAD_BYTES};
 use super::sink::{BatchSink, ImportCancelled, NewSource, SourceReport};
-use super::{json, legacy, text, Problem};
+use super::{json, legacy, text};
 use crate::api::{FileKind, UnrecognizedFile};
 use crate::batch::{EventSchema, SourceId};
 use crate::guard::NotRead;
-use crate::importers::{decode, ImportCtx, Importers, OrdinalKind};
+use crate::importers::{decode, ImportCtx, Importers};
 use crate::parser::set::{Candidate, SCORE_CHARS};
 use crate::parser::ParserSet;
 use crate::workspace::{ImportProgress, NOT_IMPORTED};
@@ -47,8 +47,6 @@ pub enum Outcome {
     /// Something the user should know that is not a failure (the import report's notices): an archive entry kept
     /// under a new name because the archive names its path more than once.
     Notice(String),
-    /// A file that was not opened: it was last changed before the time window of the import. Not a failure.
-    BeforeWindow,
 }
 
 fn unrecognized(path: &str, name: &str, why: impl Into<NotRead>) -> Outcome {
@@ -105,7 +103,7 @@ pub(super) fn import_path_with(
     // A file that stopped growing before the window began cannot hold an event of it (ADR 0047).
     if let (Some(w), Some(ms)) = (env.window, modified_ms(meta.as_ref())) {
         if w.rules_out_file(ms) {
-            return vec![Outcome::BeforeWindow];
+            return Vec::new();
         }
     }
     let (head, whole) = match read_head(&mut file, HEAD_BYTES) {
@@ -141,7 +139,7 @@ pub(super) fn import_path_with(
         return vec![unrecognized(&path_s, name, e.to_string())];
     }
     let file_name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    let entries = match crate::archive::expand_cancellable(&file_name, bytes, env.progress.cancel_asked()) {
+    let entries = match crate::archive::expand_cancellable(&file_name, bytes, env.progress.cancel_flag()) {
         Ok(e) => e,
         Err(e) if e.is::<crate::archive::ExpandCancelled>() => return vec![unrecognized(&path_s, name, crate::workspace::NOT_IMPORTED)],
         Err(e) => return vec![unrecognized(&path_s, name, format!("{e:#}"))],
@@ -261,11 +259,10 @@ fn import_source<R: Read + Seek>(
     };
     // A crash anywhere while reading one file (even in built-in code) fails only that file.
     let caught = crate::guard::catch("Debrief", || {
-        let mut read = || -> Result<(BatchedSource, usize, OrdinalKind)> {
+        let mut read = || -> Result<(BatchedSource, usize)> {
             if let Some(split) = split.filter(|s| s.applies(&plan, size)) {
-                if let Some((batched, skipped)) = super::parallel::read_split(env, &ctx, &plan, path, id, &src.name, split)? {
-                    // Only files that are read by lines are split.
-                    return Ok((batched, skipped, OrdinalKind::Line));
+                if let Some(r) = super::parallel::read_split(env, &ctx, &plan, path, id, &src.name, split)? {
+                    return Ok(r);
                 }
             }
             read_events(env, &ctx, &plan, &mut reader, size, id, &src.name, sink)
@@ -282,16 +279,7 @@ fn import_source<R: Read + Seek>(
         }),
     };
     let why: NotRead = match result {
-        // A log of which all events lie outside the window was read; it has none to show, and it says why.
-        Ok((mut batched, skipped, numbers)) if batched.parsed + batched.outside_window > 0 => {
-            if let (Some(window), 1..) = (env.window, batched.outside_window) {
-                let which = format!(
-                    "{} events outside the time window of the import, {}, were left out",
-                    batched.outside_window,
-                    window.words()
-                );
-                batched.problems.push(Problem::left_out(batched.outside_window as u64, which));
-            }
+        Ok((batched, skipped)) if batched.parsed > 0 => {
             let dropped = batched
                 .step_stats
                 .first()
@@ -308,7 +296,6 @@ fn import_source<R: Read + Seek>(
                 } else {
                     file_kind
                 },
-                ordinal: numbers,
                 events: batched.events,
                 skipped,
                 dropped,
@@ -345,9 +332,9 @@ fn read_events<R: Read + Seek>(
     id: SourceId,
     name: &str,
     sink: &mut dyn BatchSink,
-) -> Result<(BatchedSource, usize, OrdinalKind)> {
+) -> Result<(BatchedSource, usize)> {
     let mut batcher = RecordBatcher::new(ctx.profile, env.schema.clone(), id, name, sink, env.progress).with_window(env.window);
-    let (skipped, numbers) = match plan.kind {
+    let skipped = match plan.kind {
         PlanKind::Binary => {
             reader.seek(SeekFrom::Start(0))?;
             let mut bytes = Vec::new();
@@ -357,23 +344,19 @@ fn read_events<R: Read + Seek>(
                 .binary_importers()
                 .find(|i| i.id() == plan.importer)
                 .ok_or_else(|| anyhow!("importer {} is not installed", plan.importer))?;
-            (legacy::import_binary(importer, ctx, &bytes, &mut batcher)?, importer.ordinal())
+            legacy::import_binary(importer, ctx, &bytes, &mut batcher)?
         }
         PlanKind::Text { format, day_first, .. } => {
             reader.seek(SeekFrom::Start(plan.data_start))?;
             let mut chunks = ReaderChunks::new(reader, plan.encoding, plan.data_start);
             let mut lines = LineReader::new(&mut chunks);
-            (
-                text::import_text(ctx, format, day_first, &mut lines, &mut batcher)?,
-                OrdinalKind::Line,
-            )
+            text::import_text(ctx, format, day_first, &mut lines, &mut batcher)?
         }
         PlanKind::Json(shape) => {
             reader.seek(SeekFrom::Start(plan.data_start))?;
             let mut chunks = ReaderChunks::new(reader, plan.encoding, plan.data_start);
             let mut lines = LineReader::new(&mut chunks);
-            let skipped = json::import_json(ctx, shape, size.saturating_sub(plan.data_start), &mut lines, &mut batcher)?;
-            (skipped, OrdinalKind::Line)
+            json::import_json(ctx, shape, size.saturating_sub(plan.data_start), &mut lines, &mut batcher)?
         }
         PlanKind::Legacy => {
             reader.seek(SeekFrom::Start(0))?;
@@ -385,11 +368,10 @@ fn read_events<R: Read + Seek>(
                 .importers
                 .find(&plan.importer)
                 .ok_or_else(|| anyhow!("importer {} is not installed", plan.importer))?;
-            let skipped = legacy::import_text_whole(importer, ctx, &content, plan.data_start, &mut batcher)?;
-            (skipped, importer.ordinal())
+            legacy::import_text_whole(importer, ctx, &content, plan.data_start, &mut batcher)?
         }
     };
-    Ok((batcher.finish()?, skipped, numbers))
+    Ok((batcher.finish()?, skipped))
 }
 
 #[cfg(test)]
@@ -420,7 +402,7 @@ mod tests {
         }
         fn write(&mut self, batch: PendingBatch) -> Result<()> {
             let n = batch.len() as u64;
-            self.batches.push(batch.assign_ids(EventId::new(self.next_id)?)?);
+            self.batches.push(batch.assign_ids(EventId(self.next_id))?);
             self.next_id += n;
             Ok(())
         }
@@ -581,9 +563,6 @@ mod tests {
         fn id(&self) -> &str {
             "test-bin"
         }
-        fn ordinal(&self) -> crate::importers::OrdinalKind {
-            crate::importers::OrdinalKind::Position
-        }
         fn sniff(&self, _ctx: &ImportCtx, head: &[u8]) -> u8 {
             if head.starts_with(b"BINX") {
                 90
@@ -660,9 +639,6 @@ mod tests {
         impl crate::importers::BinaryImporter for Stopped {
             fn id(&self) -> &str {
                 "stopped"
-            }
-            fn ordinal(&self) -> crate::importers::OrdinalKind {
-                crate::importers::OrdinalKind::Position
             }
             fn sniff(&self, ctx: &ImportCtx, _head: &[u8]) -> u8 {
                 ctx.progress.expect("an import asks").cancel();
@@ -793,10 +769,7 @@ mod tests {
         };
         let mut sink = Memory::default();
         let f = write(&dir, "old.log", b"2026-10-14 10:00:00 INFO a\n");
-        assert!(matches!(
-            import_path(&env, &f, "old.log", &HashSet::new(), &mut sink)[..],
-            [Outcome::BeforeWindow]
-        ));
+        assert!(import_path(&env, &f, "old.log", &HashSet::new(), &mut sink).is_empty());
         assert!(sink.batches.is_empty() && sink.finished.is_empty() && sink.aborted.is_empty());
         std::fs::remove_dir_all(dir).ok();
     }

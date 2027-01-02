@@ -11,13 +11,12 @@ mod catalogue;
 mod compact;
 mod console;
 mod context;
-mod counts;
 mod diag;
 mod encodings;
 mod fts;
 mod hits;
-mod importing;
 mod inspect;
+mod lanes;
 mod mining;
 mod open_folders;
 mod parsers;
@@ -30,7 +29,6 @@ pub mod promote;
 mod qlang;
 mod read;
 mod redaction;
-mod results;
 mod reuse;
 mod schema;
 pub mod segments;
@@ -40,14 +38,11 @@ mod spans;
 mod sql;
 pub mod stats;
 mod tail;
-mod tallies;
 /// Tests only: removal of a test's scratch folder that cannot hide a leak (`test-support` for the integration tests).
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_scratch;
 mod turns;
-mod unread;
 mod writer;
-mod wrote;
 
 pub use catalogue::RowStats;
 pub use compact::Compaction;
@@ -55,21 +50,18 @@ pub use fts::WriterBudget;
 pub use schema::FORMAT_VERSION;
 pub use shutdown::{live_store_threads, main_thread_drain_armed, stop_store_threads, stop_store_threads_when_this_thread_ends};
 
-use debrief_core::api::WorkspaceState;
+use debrief_core::api::{UnrecognizedFile, WorkspaceState};
 use debrief_core::batch::{EventId, EventSchema, SourceId};
 use debrief_core::ingest::{self, ImportEnv, Outcome, StreamOptions, StreamSpec};
-use debrief_core::limits::{FieldPath, Selection, SEARCH_HITS, SEARCH_INDEXED, SEARCH_PHRASES};
 use debrief_core::parser::{ParserSet, ParserSetup};
 use debrief_core::ports::{
-    Bounded, Cut, ImportReport, ImportSession, IndexStatus, Ingest, OpenedFiles, Search, SearchRequest, StoreError, StoreResult,
-    TailAppend, Total,
+    ImportReport, ImportSession, IndexStatus, Ingest, Search, SearchReply, SearchRequest, StoreError, StoreResult, TailAppend,
 };
 use debrief_core::profile::{CompiledProfile, Profile};
 use debrief_core::wait_log;
 use debrief_core::workspace::{ImportProgress, NOT_IMPORTED};
 use debrief_core::PluginRegistry;
 use duckdb::{params, Config, Connection};
-use importing::Importing;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -246,35 +238,24 @@ impl StoreOptions {
     }
 }
 
-/// In a store with at least this many events the list of fields is added up from the segments.
+/// Stores with at least this many events answer timelines from the pre-aggregated histogram.
 pub const PREAGGREGATE_ABOVE: u64 = 1_000_000;
 
 /// File name of the database in a store folder.
 pub const DB_FILE: &str = "data.duckdb";
 
-/// The storage version of DuckDB that new catalogs are written in (`storage_compatibility_version`, set when the database is
-/// opened: the main file is created in it, a later `SET` does not change it). It is named, never "latest", so that a later
-/// DuckDB can't move it without our choice. Change it only together with `FORMAT_VERSION`.
-pub(crate) const STORAGE_VERSION: &str = "v2.0.0";
+/// The DuckDB storage version new catalogs are written in (`storage_compatibility_version`, set when the database is
+/// opened: the main file is created in it, a later `SET` does not change it). DuckDB 2.0 would otherwise write a
+/// format DuckDB 1.x cannot open, so a project shared from this Debrief would not open in the previous release. The
+/// catalog is small and needs none of the newer storage features. Lift it only with a `FORMAT_VERSION` bump that
+/// rebuilds the catalog (`COPY FROM DATABASE`, then swap).
+pub(crate) const STORAGE_VERSION: &str = "v1.5.0";
 
 /// Idle connections kept for reuse.
 const POOL: usize = 8;
 
-/// The number of an event that a statement answered.
-pub(crate) fn event_id(answer: duckdb::Result<u64>) -> StoreResult<debrief_core::batch::EventId> {
-    debrief_core::batch::EventId::new(answer.map_err(engine)?).map_err(engine)
-}
-
-/// A failure of the database as a [`StoreError`]. Every one of them passes here. When the person has cancelled the question of
-/// this thread, the failure is that cancel (the statement was interrupted), and it is called so.
 pub(crate) fn engine(e: impl std::fmt::Display) -> StoreError {
-    match classify(e.to_string()) {
-        StoreError::Engine(message) if debrief_core::ql::QueryControl::current().is_some_and(|c| c.is_cancelled()) => {
-            log::debug!("a cancelled question ended with: {message}");
-            StoreError::Cancelled
-        }
-        other => other,
-    }
+    classify(e.to_string())
 }
 
 /// A database failure as the typed error it is: a lock held by another process, a damaged data file, or an
@@ -325,6 +306,7 @@ pub(crate) struct State {
     pub(crate) parsers: Arc<ParserSet>,
     pub(crate) roots: Vec<PathBuf>,
     removed: HashSet<PathBuf>,
+    unrecognized: Vec<UnrecognizedFile>,
 }
 
 pub(crate) struct Inner {
@@ -336,7 +318,6 @@ pub(crate) struct Inner {
     registry: PluginRegistry,
     pub(crate) schema: Arc<EventSchema>,
     pub(crate) state: RwLock<State>,
-    unread: Mutex<unread::Unread>,
     /// Bumped by every change to the events (keys read caches).
     pub(crate) generation: Arc<AtomicU64>,
     pub(crate) importing: AtomicBool,
@@ -345,7 +326,7 @@ pub(crate) struct Inner {
     /// The time window later imports read (ADR 0047).
     pub(crate) import_window: RwLock<debrief_core::ingest::ImportWindow>,
     /// Held by whatever rewrites the catalog (an import, compaction, positions, removal).
-    pub(crate) write_lock: Arc<Mutex<()>>,
+    pub(crate) write_lock: Arc<turns::WriteLock>,
     /// Held by the heavy DuckDB work that must not share the memory limit: an import's compaction and ordering, and the
     /// catalogue's per-source aggregate, so the catalogue never starves the ordering of the memory limit.
     pub(crate) heavy: Arc<Mutex<()>>,
@@ -360,30 +341,14 @@ pub(crate) struct Inner {
     /// The SQL console's sandboxed database and its kept results (ADR 0030).
     pub(crate) console: console::ConsoleState,
     options: RwLock<StoreOptions>,
-    /// The progress and the Cancel of the import that holds the store, else of the last one (`importing`).
-    progress: Mutex<Arc<ImportProgress>>,
+    pub(crate) progress: Arc<ImportProgress>,
     pub(crate) derived: Mutex<Option<(u64, Arc<read::Derived>)>>,
-    pub(crate) rule: Mutex<Option<(u64, Arc<read::Rule>)>>,
     /// Analyses being computed now, by kind and query: a second identical request waits for the first and reads its
-    /// kept result instead of computing the same thing again (Home, the health check and the headline ask together).
+    /// cached result instead of computing the same thing again (Home, the health check and the headline ask together).
     pub(crate) flights: Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
-    /// When each kept result of an analysis was last used.
-    pub(crate) results: Mutex<results::LastUsed>,
-    /// How the files looked that live tail read whole, by path; only those that are still followed.
-    pub(crate) read_whole: Mutex<std::collections::HashMap<String, tail::Look>>,
-    /// From this many events on, timelines use the counts that the store keeps, where whole ones answer, instead of grouping the
-    /// events.
+    /// From this many events on, timelines use the pre-aggregated histogram (approximate at bucket edges)
+    /// instead of grouping the events.
     pub(crate) preaggregate_above: AtomicU64,
-    /// The counts that were made for filters of the timeline, and how long one answer may count.
-    pub(crate) tallies: Mutex<tallies::Tallies>,
-    pub(crate) pace: Mutex<tallies::Pace>,
-    /// How many segments were read for them.
-    pub(crate) segments_tallied: AtomicU64,
-    pub(crate) events_looked_at: AtomicU64,
-    /// How many questions about the timeline the kept counts answered.
-    pub(crate) answered_from_counts: AtomicU64,
-    /// How many events one analysis looks at ([`analysis::MAX_ANALYSED`]; a test makes it smaller).
-    pub(crate) analysed_at_most: std::sync::atomic::AtomicUsize,
     /// Tests: seed of the streaming import's random delays (0 = none), see `StreamOptions::jitter`.
     pub(crate) import_jitter: AtomicU64,
     /// The last field: the folder is given back when everything above is closed.
@@ -391,12 +356,10 @@ pub(crate) struct Inner {
 }
 
 /// The catalog tables that hold the imported data; a reload keeps their rows aside until it completes.
-const ASIDE_TABLES: [&str; 11] = [
+const ASIDE_TABLES: [&str; 9] = [
     "segments",
     "segment_fields",
-    "segment_blocks",
-    "writers",
-    "counts",
+    "histogram",
     "ord",
     "diagnostics",
     "tail_offsets",
@@ -478,7 +441,7 @@ impl Inner {
         // ran out of memory beside eight catalogue workers once, leaving the events unordered.
         let _heavy = lock(&self.heavy);
         // Cancel may have come while waiting for the lock: then only the ordering runs (what was read stays usable).
-        if progress.is_some_and(|p| p.is_cancelled_flag()) {
+        if progress.is_some_and(|p| p.cancel_flag().load(Ordering::SeqCst)) {
             log::info!("import cancelled: segment compaction skipped");
         } else {
             stage("Compacting segments");
@@ -487,7 +450,7 @@ impl Inner {
                 conn,
                 &raised,
                 || read_lock(&self.options).memory_limit.clone(),
-                |conn| compact::compact(conn, &self.dir, &self.layout()),
+                |conn| compact::compact(conn, &self.dir, &self.schema),
             );
             match compacted {
                 Ok(c) if c.replaced > 0 => log::info!("compacted {} segments into {}", c.replaced, c.written),
@@ -601,34 +564,27 @@ impl Inner {
         &self.registry
     }
 
-    /// What segments are written by now: the events are counted by every field that could name an instance, of the profile and of
-    /// any reader, so that no other log and no other rule for lanes makes the counts useless.
-    pub(crate) fn layout(&self) -> segments::Layout {
-        let (profile, parsers, importers) = (self.profile(), self.parser_set(), self.registry().importers());
-        let of_readers = importers
-            .text_importers()
-            .flat_map(|i| i.identity_fields())
-            .chain(importers.binary_importers().flat_map(|i| i.identity_fields()))
-            .collect::<Vec<_>>();
-        let cfg = &profile.profile.instance;
-        let of_parsers = parsers.identities();
-        let names = cfg.key.iter().chain(&cfg.candidates).chain(&of_readers).chain(of_parsers);
-        segments::Layout {
-            schema: self.schema.clone(),
-            instances: counts::Instances::of(names.map(String::as_str)),
-        }
+    pub(crate) fn unrecognized(&self) -> Vec<UnrecognizedFile> {
+        read_lock(&self.state).unrecognized.clone()
     }
 
     pub(crate) fn is_importing(&self) -> bool {
         self.importing.load(Ordering::SeqCst)
     }
 
-    /// Bumps the persisted data version (the kept results of analyses go).
+    /// Bumps the persisted data version (cached analyses of older versions are dropped).
     pub(crate) fn bump_version(&self, conn: &Connection) -> StoreResult<()> {
-        let next = self.data_version(conn)? + 1;
+        let current: u64 = conn
+            .query_row("SELECT value FROM meta WHERE key = 'data_version'", [], |r| r.get::<_, String>(0))
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let next = current + 1;
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('data_version', ?)", params![next.to_string()])
             .map_err(engine)?;
-        results::forget(conn).map_err(engine)?;
+        conn.execute("DELETE FROM analysis_cache WHERE version < ?", params![next])
+            .map_err(engine)?;
+        conn.execute_batch(&lanes::prune_sql(next)).map_err(engine)?;
         // The background loops wait for news, not for the clock: every change of the data is news.
         if let Some(f) = &self.fts {
             f.wake();
@@ -643,10 +599,7 @@ impl Inner {
     /// `aside_*` tables and the old segment files on disk, so [`Inner::restore_aside`] can bring them back.
     pub(crate) fn set_aside_events(&self) -> StoreResult<Aside> {
         let conn = self.conn()?;
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.write_lock.hold();
         let files = writer::segment_names(&conn).map_err(|e| engine(format!("{e:#}")))?;
         let mut sql = String::from("BEGIN TRANSACTION;");
         for t in ASIDE_TABLES {
@@ -662,8 +615,7 @@ impl Inner {
                 log::warn!("could not clear the full-text index: {e:#}");
             }
         }
-        lock(&self.tallies).forget();
-        let unrecognized = self.take_unread();
+        let unrecognized = std::mem::take(&mut write_lock(&self.state).unrecognized);
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.bump_version(&conn)?;
         Ok(Aside { files, unrecognized })
@@ -692,10 +644,7 @@ impl Inner {
     /// The new import did not complete: removes what it wrote and puts the kept rows and files back.
     pub(crate) fn restore_aside(&self, aside: Aside) -> StoreResult<()> {
         let conn = self.conn()?;
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.write_lock.hold();
         let new_files = writer::segment_names(&conn).map_err(|e| engine(format!("{e:#}")))?;
         let mut sql = String::from("BEGIN TRANSACTION;");
         for t in ASIDE_TABLES {
@@ -712,8 +661,7 @@ impl Inner {
                 self.delete_data_file(&conn, &f);
             }
         }
-        lock(&self.tallies).forget();
-        self.change_unread(&conn, |all| *all = aside.unrecognized)?;
+        write_lock(&self.state).unrecognized = aside.unrecognized;
         self.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(f) = &self.fts {
             f.wake();
@@ -725,13 +673,10 @@ impl Inner {
     /// refreshed and the segment files deleted (or moved to `trash` while a reader holds them).
     pub(crate) fn forget_events(&self) -> StoreResult<()> {
         let conn = self.conn()?;
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.write_lock.hold();
         let files = writer::segment_names(&conn).map_err(|e| engine(format!("{e:#}")))?;
         conn.execute_batch(
-            "BEGIN TRANSACTION; DELETE FROM segments; DELETE FROM segment_fields; DELETE FROM segment_blocks; DELETE FROM writers; DELETE FROM counts; DELETE FROM ord; DELETE FROM diagnostics; DELETE FROM tail_offsets; DELETE FROM source_encodings; DELETE FROM source_fingerprints; DELETE FROM sources; COMMIT;",
+            "BEGIN TRANSACTION; DELETE FROM segments; DELETE FROM segment_fields; DELETE FROM segment_blocks; DELETE FROM histogram; DELETE FROM ord; DELETE FROM diagnostics; DELETE FROM tail_offsets; DELETE FROM source_encodings; DELETE FROM source_fingerprints; DELETE FROM sources; COMMIT;",
         )
         .map_err(engine)?;
         catalogue::forget(&conn, None).map_err(engine)?;
@@ -744,8 +689,7 @@ impl Inner {
         for f in files {
             self.delete_data_file(&conn, &f);
         }
-        lock(&self.tallies).forget();
-        self.change_unread(&conn, Vec::clear)?;
+        write_lock(&self.state).unrecognized.clear();
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.bump_version(&conn)
     }
@@ -762,20 +706,9 @@ impl Inner {
         progress: &ImportProgress,
         keep: std::collections::HashMap<String, u32>,
     ) -> StoreResult<ImportReport> {
+        let started = std::time::Instant::now();
         // From here the progress reads "finding files" with live counts; it ends with this function, however.
         let _run = progress.begin();
-        let roots = read_lock(&self.state).roots.clone();
-        let conn = self.conn()?;
-        self.noting_unread(&conn, paths, &roots, progress, || self.import_noted(paths, progress, keep))
-    }
-
-    fn import_noted(
-        &self,
-        paths: &[PathBuf],
-        progress: &ImportProgress,
-        keep: std::collections::HashMap<String, u32>,
-    ) -> StoreResult<ImportReport> {
-        let started = std::time::Instant::now();
         #[cfg(all(feature = "exit-hold", debug_assertions))]
         progress::hold_for_tests("import");
         let (profile, parser_set, roots, removed) = {
@@ -792,7 +725,7 @@ impl Inner {
                 known.insert(p.split(debrief_core::archive::ENTRY_SEPARATOR).next().unwrap_or(&p).to_string());
             }
         }
-        known.extend(self.refused_files());
+        known.extend(self.unrecognized().into_iter().map(|u| u.path));
         let encodings = self.encoding_policy(&conn);
         let env = ImportEnv {
             importers: self.registry.importers(),
@@ -802,7 +735,7 @@ impl Inner {
             progress,
             window: {
                 let w = *read_lock(&self.import_window);
-                w.span.is_some().then_some(w)
+                (w.from.is_some() || w.to.is_some()).then_some(w)
             },
         };
         // Parsing is CPU bound (the parse threads); the folder walkers mostly wait for the disk or the network, so
@@ -814,14 +747,11 @@ impl Inner {
             jitter: Some(self.import_jitter.load(Ordering::Relaxed)).filter(|s| *s != 0),
             ..StreamOptions::default()
         };
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.write_lock.hold();
         let sink = writer::SegmentSink::new(
             conn.try_clone().map_err(engine)?,
             &self.dir,
-            self.layout(),
+            self.schema.clone(),
             opts.threads,
             self.generation.clone(),
             None,
@@ -853,7 +783,6 @@ impl Inner {
             ..ImportReport::default()
         };
         let mut unrecognized = Vec::new();
-        let mut before_window = 0;
         for o in outcomes {
             match o {
                 Outcome::Imported(r) => {
@@ -863,20 +792,13 @@ impl Inner {
                 }
                 Outcome::Unrecognized(u) => unrecognized.push(u),
                 Outcome::Notice(n) => report.notices.push(n),
-                Outcome::BeforeWindow => before_window += 1,
             }
         }
-        if let (1.., Some(window)) = (before_window, env.window) {
-            report.notices.push(format!(
-                "files that were not opened, because they were last changed before the time window of the import, {}: {before_window}",
-                window.words()
-            ));
+        {
+            let mut s = write_lock(&self.state);
+            s.unrecognized.extend(unrecognized.iter().cloned());
+            s.unrecognized.sort_by(|a, b| a.name.cmp(&b.name));
         }
-        // After a Cancel nobody knows how far the walk came.
-        let walked = if progress.is_cancelled_flag() { &[] } else { paths };
-        self.change_unread(&conn, |all| {
-            ingest::note_unread(all, &unrecognized, |p| walked.iter().any(|w| p.starts_with(w)));
-        })?;
         report.unrecognized = unrecognized;
         report.elapsed_ms = started.elapsed().as_millis() as u64;
         inspect::record_import(&conn, &report);
@@ -1004,6 +926,8 @@ impl DuckStore {
         let schema = ingest::schema_for(&compiled);
         conn.execute_batch(&schema::ddl(&schema)).map_err(engine)?;
         conn.execute_batch(&schema::events_view(&schema, &[])).map_err(engine)?;
+        conn.execute_batch(schema::CACHE_DDL).map_err(engine)?;
+        conn.execute_batch(lanes::DDL).map_err(engine)?;
         for (k, v) in [
             ("format_version", FORMAT_VERSION.to_string()),
             ("declared", schema::encode_declared(&schema)),
@@ -1015,8 +939,7 @@ impl DuckStore {
             conn.execute("INSERT INTO marker_kinds VALUES (0, ?, ?, ?)", params![bit as u8, m.kind, m.owner])
                 .map_err(engine)?;
         }
-        let unread = unread::Unread::load(&conn)?;
-        Ok(Self::with(folder, dir, conn, schema, parsers, registry, opts, unread))
+        Ok(Self::with(folder, dir, conn, schema, parsers, registry, opts))
     }
 
     /// Reopens the store in `dir`; one that is still open in this process is given as it is, with its own profile. A database written by a newer Debrief is refused with a message.
@@ -1059,13 +982,21 @@ impl DuckStore {
             Some(m) => StoreError::Damaged(m.to_string()),
             None => engine(format!("{e:#}")),
         })?;
+        // Added after the format was first written; created on open so older stores gain it.
+        conn.execute_batch(schema::CACHE_DDL).map_err(engine)?;
+        conn.execute_batch(lanes::DDL).map_err(engine)?;
+        conn.execute_batch(schema::ADDED_DDL).map_err(engine)?;
+        // Rebuildable: a store whose blocks cannot be filled in still opens (its blockless segments are not compacted
+        // and keep their search entries through a clock offset).
+        if let Err(e) = conn.execute_batch(schema::BLOCKS_BACKFILL) {
+            log::warn!("the id blocks of older segments could not be filled in: {e}");
+        }
         // Positions a failed ordering left stale (pos::STALE) or that are missing are not rebuilt here, inside the
-        // open call: the app asks `order_complete()` and runs MaintenanceAction::OrderEvents as a job.
+        // open call: the app sees `positioned() < total` and runs MaintenanceAction::OrderEvents as a job.
         if pos::is_stale(&conn) {
             log::warn!("the events' time order is stale; it is rebuilt by the next ordering");
         }
-        let unread = unread::Unread::load(&conn)?;
-        Ok(Self::with(folder, dir, conn, schema, parsers, registry, opts, unread))
+        Ok(Self::with(folder, dir, conn, schema, parsers, registry, opts))
     }
 
     #[allow(clippy::too_many_arguments)] // the parts of a store, given once by `create_with` and `open_with`
@@ -1077,7 +1008,6 @@ impl DuckStore {
         parsers: ParserSet,
         registry: PluginRegistry,
         opts: StoreOptions,
-        unread: unread::Unread,
     ) -> DuckStore {
         // The store keeps its own "Parse with…" choices (ADR 0026); the library comes from the app.
         let overrides = parsers::overrides(&conn);
@@ -1095,7 +1025,7 @@ impl DuckStore {
             }
         };
         let parsers = Arc::new(parsers);
-        let write_lock = Arc::new(Mutex::new(()));
+        let write_lock = Arc::new(turns::WriteLock::default());
         let heavy = Arc::new(Mutex::new(()));
         let bulk_import = Arc::new(AtomicBool::new(false));
         // Bumped by every change of the data; the background loops look at the database only when it moved.
@@ -1129,8 +1059,8 @@ impl DuckStore {
                     parsers,
                     roots: Vec::new(),
                     removed: HashSet::new(),
+                    unrecognized: Vec::new(),
                 }),
-                unread: Mutex::new(unread),
                 generation,
                 importing: AtomicBool::new(false),
                 bulk_import,
@@ -1143,52 +1073,16 @@ impl DuckStore {
                 hits: hits::HitsCache::new(&dir.join("tmp").join("hits")),
                 console: console::ConsoleState::default(),
                 options: RwLock::new(opts),
-                progress: Mutex::default(),
+                progress: Arc::new(ImportProgress::default()),
                 derived: Mutex::new(None),
-                rule: Mutex::new(None),
-                results: Mutex::default(),
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),
-                read_whole: Mutex::default(),
-                tallies: Mutex::default(),
-                pace: Mutex::default(),
-                segments_tallied: AtomicU64::new(0),
-                events_looked_at: AtomicU64::new(0),
-                answered_from_counts: AtomicU64::new(0),
-                analysed_at_most: std::sync::atomic::AtomicUsize::new(analysis::MAX_ANALYSED),
                 import_jitter: AtomicU64::new(0),
                 folder,
             }),
         };
         store.inner.folder.opened(&store.inner);
         store
-    }
-
-    /// Which files were opened in the store, which a person removed from it, and the time window of its imports.
-    pub fn opened_files(&self) -> OpenedFiles {
-        let s = read_lock(&self.inner.state);
-        let mut removed: Vec<PathBuf> = s.removed.iter().cloned().collect();
-        removed.sort();
-        OpenedFiles {
-            roots: s.roots.clone(),
-            removed,
-            window: *read_lock(&self.inner.import_window),
-        }
-    }
-
-    /// Gives a store that was opened again the files that it held before. One that knows files already, because it was still open,
-    /// keeps its own.
-    pub fn give_back_files(&self, files: OpenedFiles) {
-        if self.opened_files() == OpenedFiles::default() {
-            *write_lock(&self.inner.import_window) = if std::env::args().any(|a| a.ends_with("planted_window_not_taken")) {
-                Default::default()
-            } else {
-                files.window
-            };
-            let mut s = write_lock(&self.inner.state);
-            s.roots = files.roots;
-            s.removed = files.removed.into_iter().collect();
-        }
     }
 
     /// The store folder.
@@ -1213,12 +1107,9 @@ impl DuckStore {
     /// events again through the one guarded path when segments were rewritten (as the Store pane's Compact does).
     pub fn compact(&self) -> StoreResult<Compaction> {
         self.idle()?;
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.inner.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.inner.write_lock.hold();
         let conn = self.inner.conn()?;
-        let c = compact::compact(&conn, &self.inner.dir, &self.inner.layout()).map_err(|e| engine(format!("{e:#}")))?;
+        let c = compact::compact(&conn, &self.inner.dir, &self.inner.schema).map_err(|e| engine(format!("{e:#}")))?;
         let notice = if c.replaced > 0 { self.inner.reorder(&conn) } else { None };
         self.changed();
         match notice {
@@ -1230,48 +1121,15 @@ impl DuckStore {
         }
     }
 
+    /// From how many events on timelines are answered from the histogram (tests lower it).
     /// Tests: makes the streaming import sleep random times (derived from `seed`, 0 = off) while listing and reading files.
     #[doc(hidden)]
     pub fn set_import_jitter(&self, seed: u64) {
         self.inner.import_jitter.store(seed, Ordering::Relaxed);
     }
 
-    /// Tests: an analysis looks at no more than this many events.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_analysed_at_most(&self, events: usize) {
-        self.inner.analysed_at_most.store(events, Ordering::Relaxed);
-    }
-
-    /// Tests: the next event that is read gets this number.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_next_event(&self, number: u64) -> StoreResult<()> {
-        writer::set_meta(&*self.inner.conn()?, "next_id", number).map_err(|e| StoreError::Engine(format!("{e:#}")))
-    }
-
-    /// From how many events on the list of fields is added up from the segments (tests lower it).
     pub fn set_preaggregate_above(&self, events: u64) {
         self.inner.preaggregate_above.store(events, Ordering::Relaxed);
-    }
-
-    /// How many segments were read for the filters of a timeline: each once for a filter, whatever part of the picture is asked for.
-    pub fn segments_tallied(&self) -> u64 {
-        self.inner.segments_tallied.load(Ordering::Relaxed)
-    }
-
-    /// How many events were read to find the rows of pages: of a search, those that it found.
-    pub fn events_looked_at(&self) -> u64 {
-        self.inner.events_looked_at.load(Ordering::Relaxed)
-    }
-
-    /// Tests: how long an answer of the timeline may count before it says how far it got. Zero: each counts one segment.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_time_to_count(&self, time: std::time::Duration) {
-        *lock(&self.inner.pace) = tallies::Pace(time);
-    }
-
-    /// How many questions about the timeline the kept counts answered: their answer is the same as the one from the events.
-    pub fn answered_from_counts(&self) -> u64 {
-        self.inner.answered_from_counts.load(Ordering::Relaxed)
     }
 
     /// Runs `f` with `control` interrupting every statement the store runs for it on this thread: a cancelled
@@ -1285,7 +1143,26 @@ impl DuckStore {
 
     /// Progress of the running (or last) import.
     pub fn progress(&self) -> Arc<ImportProgress> {
-        lock(&self.inner.progress).clone()
+        self.inner.progress.clone()
+    }
+}
+
+/// Clears the "import running" flag (and the bulk import's) when the job ends, however it ends.
+pub(crate) struct Importing(pub(crate) Arc<Inner>);
+
+impl Importing {
+    /// A bulk import (open, reload, open at the end): it also sets `bulk_import`, for which the index writer gives its
+    /// heaps back (an import's memory budget and the writer's never add up). The caller set `importing`.
+    pub(crate) fn bulk(inner: Arc<Inner>) -> Importing {
+        inner.bulk_import.store(true, Ordering::SeqCst);
+        Importing(inner)
+    }
+}
+
+impl Drop for Importing {
+    fn drop(&mut self) {
+        self.0.bulk_import.store(false, Ordering::SeqCst);
+        self.0.importing.store(false, Ordering::SeqCst);
     }
 }
 
@@ -1337,12 +1214,36 @@ impl DuckStore {
 
 impl Ingest for DuckStore {
     fn set_import_window(&self, window: &debrief_core::ingest::ImportWindow) -> StoreResult<()> {
+        debrief_core::ingest::ImportWindow::new(window.from, window.to).map_err(StoreError::Invalid)?;
         *write_lock(&self.inner.import_window) = *window;
         Ok(())
     }
 
     fn open(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {
-        self.open_as(Importing::bulk(&self.inner)?, paths)
+        if self.inner.importing.swap(true, Ordering::SeqCst) {
+            return Err(StoreError::Busy("an import is running; wait for it or cancel it".into()));
+        }
+        let guard = Importing::bulk(self.inner.clone());
+        let canonical = paths
+            .iter()
+            .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
+            .collect::<StoreResult<Vec<_>>>()?;
+        {
+            let mut s = write_lock(&self.inner.state);
+            // Files a cancelled import did not read are read by this one.
+            s.unrecognized.retain(|u| u.reason != NOT_IMPORTED);
+            for p in &canonical {
+                if !s.roots.contains(p) {
+                    s.roots.push(p.clone());
+                }
+                s.removed.remove(p);
+            }
+        }
+        let inner = self.inner.clone();
+        ImportSession::spawn(self.inner.progress.clone(), move |progress| {
+            let _guard = guard;
+            inner.import(&canonical, progress)
+        })
     }
 
     fn reload(&self) -> StoreResult<ImportSession> {
@@ -1352,7 +1253,43 @@ impl Ingest for DuckStore {
     /// Changed files (and the members of changed archives) are read again, deleted ones dropped, and new
     /// files under the opened folders read.
     fn refresh(&self, changed: &[PathBuf]) -> StoreResult<ImportSession> {
-        self.refresh_as(Importing::bulk(&self.inner)?, changed)
+        self.idle()?;
+        {
+            let _writing = self.inner.write_lock.hold();
+            let conn = self.inner.conn()?;
+            let mut gone = Vec::new();
+            for p in changed {
+                // A deleted file cannot be canonicalised: its folder is.
+                let p = std::fs::canonicalize(p).unwrap_or_else(|_| match (p.parent().map(std::fs::canonicalize), p.file_name()) {
+                    (Some(Ok(dir)), Some(name)) => dir.join(name),
+                    _ => p.clone(),
+                });
+                let path = p.to_string_lossy().into_owned();
+                gone.extend(paths::sources_of(&conn, &path)?);
+                write_lock(&self.inner.state)
+                    .unrecognized
+                    .retain(|u| u.path != path && !u.path.starts_with(&format!("{path}{}", debrief_core::archive::ENTRY_SEPARATOR)));
+            }
+            if !gone.is_empty() {
+                let list = gone.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+                conn.execute_batch(&format!(
+                    "BEGIN TRANSACTION; DELETE FROM diagnostics WHERE source IN ({list}); DELETE FROM tail_offsets WHERE source IN ({list}); DELETE FROM sources WHERE id IN ({list}); COMMIT;"
+                ))
+                .map_err(engine)?;
+                catalogue::forget(&conn, Some(&list)).map_err(engine)?;
+                if let Some(f) = &self.inner.fts {
+                    for id in &gone {
+                        if let Err(e) = f.delete_source(*id) {
+                            log::warn!("could not remove source {id} from the full-text index: {e:#}");
+                        }
+                    }
+                }
+                self.changed();
+            }
+        }
+        // Reading the opened roots again reads what is not in the store: the changed and the new files.
+        let roots: Vec<PathBuf> = read_lock(&self.inner.state).roots.iter().filter(|r| r.exists()).cloned().collect();
+        self.open(&roots)
     }
 
     fn set_source_encoding(&self, source: SourceId, encoding: Option<&str>) -> StoreResult<ImportSession> {
@@ -1368,10 +1305,7 @@ impl Ingest for DuckStore {
         let Some(path) = path else {
             return Err(StoreError::NotFound(format!("source {id}")));
         };
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.inner.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.inner.write_lock.hold();
         // The view hides the source's rows at once; compaction rewrites its segments.
         for sql in [
             "DELETE FROM diagnostics WHERE source = ?",
@@ -1403,18 +1337,21 @@ impl Ingest for DuckStore {
 
     fn clear(&self) -> StoreResult<()> {
         self.idle()?;
-        self.forget_all()
+        self.inner.forget_events()?;
+        let mut s = write_lock(&self.inner.state);
+        s.roots.clear();
+        s.removed.clear();
+        Ok(())
     }
 
     /// Forgets everything and imports the state's roots (files it removed stay out), with the state's clock offsets
     /// applied to the events as they are read.
     fn restore(&self, state: &WorkspaceState) -> StoreResult<ImportSession> {
-        let importing = Importing::bulk(&self.inner)?;
-        self.forget_all()?;
-        self.move_to_offsets(&self.offset_changes(&state.offsets)?)?;
+        self.clear()?;
+        debrief_core::ports::Skew::set_clock_offsets(self, &state.offsets)?;
         write_lock(&self.inner.state).removed = state.removed.iter().map(PathBuf::from).collect();
         let roots: Vec<PathBuf> = state.roots.iter().map(PathBuf::from).collect();
-        self.open_as(importing, &roots)
+        self.open(&roots)
     }
 
     /// Live tail: reads what was appended to the changed files and the files that appeared under opened folders (see
@@ -1426,81 +1363,6 @@ impl Ingest for DuckStore {
 }
 
 impl DuckStore {
-    /// Opens `paths` as the import that holds the store already.
-    fn open_as(&self, importing: Importing, paths: &[PathBuf]) -> StoreResult<ImportSession> {
-        let canonical = paths
-            .iter()
-            .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
-            .collect::<StoreResult<Vec<_>>>()?;
-        {
-            // Files a cancelled import did not read are read by this one.
-            let conn = self.inner.conn()?;
-            self.inner.change_unread(&conn, |all| all.retain(|u| u.reason != NOT_IMPORTED))?;
-            let mut s = write_lock(&self.inner.state);
-            for p in &canonical {
-                if !s.roots.contains(p) {
-                    s.roots.push(p.clone());
-                }
-                s.removed.remove(p);
-            }
-        }
-        importing.run(move |inner, progress| inner.import(&canonical, progress))
-    }
-
-    /// [`Ingest::refresh`] as the import that holds the store already. It took it before the wait for the write lock: a Cancel in
-    /// that time is for this import.
-    pub(crate) fn refresh_as(&self, importing: Importing, changed: &[PathBuf]) -> StoreResult<ImportSession> {
-        {
-            let _writing = debrief_core::wait_log::lock_watched(
-                &self.inner.write_lock,
-                "store write lock (held by the catalogue, the indexer or another write)",
-            );
-            let conn = self.inner.conn()?;
-            let mut gone = Vec::new();
-            for p in changed {
-                // A deleted file cannot be canonicalised: its folder is.
-                let p = std::fs::canonicalize(p).unwrap_or_else(|_| match (p.parent().map(std::fs::canonicalize), p.file_name()) {
-                    (Some(Ok(dir)), Some(name)) => dir.join(name),
-                    _ => p.clone(),
-                });
-                let path = p.to_string_lossy().into_owned();
-                gone.extend(paths::sources_of(&conn, &path)?);
-                let inside = format!("{path}{}", debrief_core::archive::ENTRY_SEPARATOR);
-                self.inner.change_unread(&conn, |all| {
-                    all.retain(|u| u.path != path && !u.path.starts_with(&inside));
-                })?;
-            }
-            if !gone.is_empty() {
-                let list = gone.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
-                conn.execute_batch(&format!(
-                    "BEGIN TRANSACTION; DELETE FROM diagnostics WHERE source IN ({list}); DELETE FROM tail_offsets WHERE source IN ({list}); DELETE FROM sources WHERE id IN ({list}); COMMIT;"
-                ))
-                .map_err(engine)?;
-                catalogue::forget(&conn, Some(&list)).map_err(engine)?;
-                if let Some(f) = &self.inner.fts {
-                    for id in &gone {
-                        if let Err(e) = f.delete_source(*id) {
-                            log::warn!("could not remove source {id} from the full-text index: {e:#}");
-                        }
-                    }
-                }
-                self.changed();
-            }
-        }
-        // Reading the opened roots again reads what is not in the store: the changed and the new files.
-        let roots: Vec<PathBuf> = read_lock(&self.inner.state).roots.iter().filter(|r| r.exists()).cloned().collect();
-        self.open_as(importing, &roots)
-    }
-
-    /// Forgets the events, and which files were opened. The caller makes sure that no other import runs.
-    fn forget_all(&self) -> StoreResult<()> {
-        self.inner.forget_events()?;
-        let mut s = write_lock(&self.inner.state);
-        s.roots.clear();
-        s.removed.clear();
-        Ok(())
-    }
-
     fn fts(&self) -> StoreResult<&fts::FtsService> {
         self.inner
             .fts
@@ -1527,26 +1389,19 @@ impl Search for DuckStore {
     /// punctuation and inside `camelCase`); the first `limit` hits (default 1,000, at most 10,000) in time
     /// order. A quoted phrase must also appear (ignoring case and separators: `"graphic builder"` finds `Graphic.Builder`) in the message, exception or
     /// template; up to 1,000 candidates are checked, beyond that the total is not exact. Only indexed
-    /// segments are searched; while some are not or logs are read in, the answer says so ([`Search::index_status`] tells how far indexing is).
-    fn search(&self, req: &SearchRequest) -> StoreResult<Bounded<Vec<EventId>>> {
+    /// segments are searched ([`Search::index_status`] tells how far indexing is).
+    fn search(&self, req: &SearchRequest) -> StoreResult<SearchReply> {
         let limit = if req.limit == 0 {
             fts::DEFAULT_HITS
         } else {
             req.limit.min(fts::MAX_HITS)
         };
         let index = &self.fts()?.shared.fts;
-        // Asked first: what is indexed afterwards can only be missing from the words, never from this note.
-        // While logs are read in, what is still to come is in no segment yet.
-        let indexed = !self.inner.is_importing() && self.index_status()?.ready;
-        let all_indexed = |found: Bounded<Vec<EventId>>| {
-            let shown = found.without_cuts("only counted here").len() as u64;
-            found.and((!indexed).then(|| Cut::maybe(&SEARCH_INDEXED, FieldPath::root(), shown, Selection::First { from: 0 })))
-        };
         let words = debrief_core::words::WordQuery::parse(&req.text);
         let phrases = &words.phrases;
         if phrases.is_empty() {
             let (total, ids) = index.search(&words, limit).map_err(|e| engine(format!("{e:#}")))?;
-            return Ok(all_indexed(Bounded::counted(ids, total, &SEARCH_HITS, FieldPath::root())));
+            return Ok(SearchReply { total, ids, exact: true });
         }
         // The index has no positions: its hits hold every word; the phrases are checked on the rows.
         let (candidates, ids) = index.search(&words, fts::MAX_VERIFY).map_err(|e| engine(format!("{e:#}")))?;
@@ -1566,22 +1421,21 @@ impl Search for DuckStore {
                 }
             }
         }
-        let shown = matched.len() as u64;
-        let found = Bounded::counted(matched, verified, &SEARCH_HITS, FieldPath::root());
-        let unread = candidates as usize > ids.len();
-        let first = Selection::First { from: 0 };
-        Ok(all_indexed(found).and(unread.then(|| Cut::maybe(&SEARCH_PHRASES, FieldPath::root(), shown, first))))
+        let exact = candidates as usize <= ids.len();
+        Ok(SearchReply {
+            total: if exact { verified } else { candidates },
+            ids: matched,
+            exact,
+        })
     }
 
     /// Counts the events matching `filter` with its text as a substring but not as words: one SQL count when
-    /// SQL expresses the filter, else a scan of at most the analysis limit of events (then it is a least
-    /// number). Interrupted by a cancelled [`debrief_core::ql::QueryControl`].
+    /// SQL expresses the filter, else a scan of at most the analysis limit of events (then `complete` is
+    /// false). Interrupted by a cancelled [`debrief_core::ql::QueryControl`].
     fn partial_matches(&self, filter: &debrief_core::ports::Filter) -> StoreResult<debrief_core::ports::PartialMatches> {
         use debrief_core::query::TextMode;
         if filter.text.trim().is_empty() || filter.regex || filter.case_sensitive {
-            return Ok(debrief_core::ports::PartialMatches {
-                added: Total::Exact { n: 0 },
-            });
+            return Ok(debrief_core::ports::PartialMatches { added: 0, complete: true });
         }
         let with = |mode| debrief_core::ports::Filter {
             text_mode: mode,
@@ -1606,22 +1460,20 @@ impl Search for DuckStore {
                 other => other?,
             };
             return Ok(debrief_core::ports::PartialMatches {
-                added: Total::Exact { n: added as u64 },
+                added: added as u64,
+                complete: true,
             });
         }
         drop(conn);
         let mut added = 0u64;
-        let coverage = inner.stream_rows(&substring, inner.analysed_at_most(), &mut |r| {
+        let coverage = inner.stream_rows(&substring, analysis::MAX_ANALYSED, &mut |r| {
             if !cw.content(&r.rec, &r.source) {
                 added += 1;
             }
         })?;
         Ok(debrief_core::ports::PartialMatches {
-            added: if coverage.is_complete() {
-                Total::Exact { n: added }
-            } else {
-                Total::AtLeast { n: added }
-            },
+            added,
+            complete: coverage.complete(),
         })
     }
 
@@ -1704,24 +1556,27 @@ mod tests {
     }
 
     #[test]
-    fn a_new_catalog_is_written_in_the_storage_version_that_we_name() {
+    fn a_new_catalog_is_written_in_the_storage_format_the_previous_release_reads() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("pin");
         let conn = open_db(&dir, &StoreOptions::default()).unwrap();
         conn.execute_batch("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (1); CHECKPOINT")
             .unwrap();
         drop(conn);
-        // DuckDB 1.5 wrote 64 to 68 here. From 2.0 on it writes 999, and the version stands in a header that only DuckDB reads.
-        assert_eq!(storage_version(&dir.join(DB_FILE)), 999);
-        let told: String = Connection::open(dir.join(DB_FILE))
-            .unwrap()
-            .query_row(
-                "SELECT tags['storage_version'] FROM duckdb_databases() WHERE database_name = current_database()",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(told.starts_with(STORAGE_VERSION), "{told}");
+        // DuckDB 1.5 reads storage versions 64 to 68; a file created by 2.0 without the pin is version 69.
+        let pinned = storage_version(&dir.join(DB_FILE));
+        assert!((64..=68).contains(&pinned), "storage version {pinned}");
+        // The control: the same file created without the pin is newer, so the test would notice the pin going.
+        let unpinned_file = dir.join("unpinned.duckdb");
+        let latest = Config::default().with("storage_compatibility_version", "latest").unwrap();
+        let unpinned = Connection::open_with_flags(&unpinned_file, latest).unwrap();
+        unpinned.execute_batch("CREATE TABLE t(x INTEGER); CHECKPOINT").unwrap();
+        drop(unpinned);
+        assert!(
+            storage_version(&unpinned_file) > 68,
+            "the control file is not newer than DuckDB 1.5 reads"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

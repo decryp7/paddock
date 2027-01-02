@@ -42,9 +42,6 @@ impl TextImporter for Log4jXmlImporter {
     fn id(&self) -> &'static str {
         "log4j-xml"
     }
-    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
-        debrief_plugin_api::importer::OrdinalKind::Line
-    }
 
     /// An event start tag near the start of the file with a `logger` and a
     /// `level` or `timestamp` attribute.

@@ -43,13 +43,14 @@ pub async fn incident_report_build(app: App, win: CurrentWindow, request: Incide
     let now = now_ms();
     with_store(&win, move |s| {
         let files: Vec<KnowledgeText<'_>> = texts.iter().map(|(name, text)| KnowledgeText { name, text }).collect();
-        let issues = match_known_issues(s, &files)?;
+        let issues = match_known_issues(s, &files)?.matches;
         build_incident_report(
             s,
             &IncidentOptions {
                 id: format!("incident-{now}"),
                 title: request.title,
-                time: debrief_core::time_span::TimeSpan::open(request.from, request.to),
+                from: request.from,
+                to: request.to,
                 top: request.top,
                 notes,
                 issues,

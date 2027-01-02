@@ -12,11 +12,9 @@ pub mod guard;
 pub mod views;
 
 use crate::{engine, lock, DuckStore};
-use debrief_core::batch::EventId;
-use debrief_core::limits::{FieldPath, Selection, SQL_EVENTS, SQL_KEPT, SQL_PAGE};
 use debrief_core::ports::{
-    Bounded, Console, Cut, SqlColumn, SqlExportRequest, SqlExportResult, SqlIdsRequest, SqlNote, SqlPageRequest, SqlRequest, SqlResult,
-    SqlRow, SqlSchema, StoreError, StoreResult, MAX_CELL_CHARS, MAX_SQL_LEN, SQL_MAX_NOTES, SQL_MAX_RESULT_BYTES, SQL_MAX_ROWS,
+    Console, Inspect, SqlColumn, SqlExportRequest, SqlExportResult, SqlIds, SqlIdsRequest, SqlNote, SqlPage, SqlPageRequest, SqlRequest,
+    SqlResult, SqlSchema, StoreError, StoreResult, MAX_CELL_CHARS, MAX_SQL_LEN, SQL_MAX_NOTES, SQL_MAX_RESULT_BYTES, SQL_MAX_ROWS,
     SQL_MEMORY_LIMIT, SQL_NOTE_CHARS, SQL_PAGE_ROWS, SQL_THREADS, SQL_TIME_LIMIT, SQL_VIEWS_VERSION,
 };
 use debrief_core::ql::{QlError, QueryControl};
@@ -67,23 +65,11 @@ struct Sandbox {
 /// A run's rows, kept for paging.
 struct Kept {
     id: u64,
-    rows: Vec<SqlRow>,
+    rows: Vec<Vec<Value>>,
     /// The column holding event ids, when the result carries them.
     id_column: Option<usize>,
     /// The query had more rows than were kept.
     truncated: bool,
-}
-
-impl Kept {
-    /// A page of the rows, in a list named `of`. When the query had more rows than were kept, each page says so.
-    fn page(&self, offset: usize, of: impl Fn() -> FieldPath) -> Bounded<Vec<SqlRow>> {
-        let total = self.rows.len();
-        let rows: Vec<SqlRow> = self.rows.iter().skip(offset).take(SQL_PAGE_ROWS).cloned().collect();
-        let more = self
-            .truncated
-            .then(|| Cut::at_least(&SQL_KEPT, of(), rows.len() as u64, total as u64 + 1));
-        Bounded::page(rows, offset.min(total) as u64, total as u64, &SQL_PAGE, of()).and(more.flatten())
-    }
 }
 
 /// The console of one store.
@@ -337,7 +323,7 @@ impl DuckStore {
                 .map_err(engine)?;
             drop(stmt);
             drop(main);
-            let fields = self.fields_up_to(i64::MAX as u64)?;
+            let fields = self.store_fields()?;
             c.execute_batch("DELETE FROM debrief.sources; DELETE FROM debrief.fields;")
                 .map_err(engine)?;
             {
@@ -350,10 +336,7 @@ impl DuckStore {
                         .map_err(engine)?;
                 }
                 let mut insert = c.prepare("INSERT INTO debrief.fields VALUES (?, ?, ?, ?, ?, ?)").map_err(engine)?;
-                for f in fields
-                    .fields
-                    .without_cuts("the view has no room for a note; the page of the fields has it")
-                {
+                for f in &fields.fields {
                     insert
                         .execute(params![
                             f.key,
@@ -422,21 +405,20 @@ impl DuckStore {
         Ok(checked)
     }
 
-    fn keep(&self, rows: Vec<SqlRow>, id_column: Option<usize>, truncated: bool) -> Arc<Kept> {
+    fn keep(&self, rows: Vec<Vec<Value>>, id_column: Option<usize>, truncated: bool) -> u64 {
         let console = &self.inner.console;
         let id = console.next.fetch_add(1, Ordering::SeqCst) + 1;
         let mut kept = lock(&console.results);
         if kept.len() >= KEPT_RESULTS {
             kept.pop_front();
         }
-        let result = Arc::new(Kept {
+        kept.push_back(Arc::new(Kept {
             id,
             rows,
             id_column,
             truncated,
-        });
-        kept.push_back(result.clone());
-        result
+        }));
+        id
     }
 
     fn run_sql(&self, conn: &Connection, checked: &guard::Checked, started: Instant) -> StoreResult<SqlResult> {
@@ -452,7 +434,9 @@ impl DuckStore {
             return Ok(SqlResult {
                 result: 0,
                 columns: Vec::new(),
-                rows: Bounded::complete(Vec::new()),
+                rows: Vec::new(),
+                total: 0,
+                truncated: false,
                 event_ids: false,
                 plan: Some(plan),
                 elapsed_ms: started.elapsed().as_millis() as u64,
@@ -483,7 +467,7 @@ impl DuckStore {
             aliases.join(", "),
             SQL_MAX_ROWS + 1
         );
-        let mut rows: Vec<SqlRow> = Vec::new();
+        let mut rows: Vec<Vec<Value>> = Vec::new();
         let mut truncated = false;
         (|| -> duckdb::Result<()> {
             let mut stmt = conn.prepare(&wrapped)?;
@@ -511,11 +495,15 @@ impl DuckStore {
             .position(|(n, t)| n.eq_ignore_ascii_case("id") && INTEGERS.contains(&t.as_str()));
         let event_ids = id_column.is_some();
         let columns = described.into_iter().map(|(name, ty)| SqlColumn { name, ty }).collect();
-        let kept = self.keep(rows, id_column, truncated);
+        let total = rows.len() as u64;
+        let first: Vec<Vec<Value>> = rows.iter().take(SQL_PAGE_ROWS).cloned().collect();
+        let result = self.keep(rows, id_column, truncated);
         Ok(SqlResult {
-            result: kept.id,
+            result,
             columns,
-            rows: kept.page(0, || FieldPath::lit("rows")),
+            rows: first,
+            total,
+            truncated,
             event_ids,
             plan: None,
             elapsed_ms: started.elapsed().as_millis() as u64,
@@ -574,27 +562,30 @@ impl Console for DuckStore {
         self.run_sql(&sandbox.conn, &checked, started)
     }
 
-    fn sql_page(&self, req: &SqlPageRequest) -> StoreResult<Bounded<Vec<SqlRow>>> {
-        Ok(self.kept(req.result)?.page(req.offset, FieldPath::root))
+    fn sql_page(&self, req: &SqlPageRequest) -> StoreResult<SqlPage> {
+        let kept = self.kept(req.result)?;
+        Ok(SqlPage {
+            offset: req.offset,
+            rows: kept.rows.iter().skip(req.offset).take(SQL_PAGE_ROWS).cloned().collect(),
+        })
     }
 
-    fn sql_ids(&self, req: &SqlIdsRequest) -> StoreResult<Bounded<Vec<EventId>>> {
+    fn sql_ids(&self, req: &SqlIdsRequest) -> StoreResult<SqlIds> {
         let kept = self.kept(req.result)?;
         let column = kept
             .id_column
             .ok_or_else(|| StoreError::Invalid("this result has no event ids: select the id column of the events view".into()))?;
         let mut seen = std::collections::HashSet::new();
-        let ids: Vec<EventId> = kept
+        let ids = kept
             .rows
             .iter()
-            // A statement can answer with any number: one that no event can have names none.
-            .filter_map(|r| r.get(column).and_then(Value::as_u64).and_then(|n| EventId::new(n).ok()))
+            .filter_map(|r| r.get(column).and_then(Value::as_u64))
             .filter(|id| seen.insert(*id))
             .collect();
-        // The rows that weren't kept can name events that are here already.
-        let shown = ids.len() as u64;
-        let more = (kept.truncated).then(|| Cut::maybe(&SQL_EVENTS, FieldPath::root(), shown, Selection::First { from: 0 }));
-        Ok(Bounded::with(ids, more))
+        Ok(SqlIds {
+            ids,
+            truncated: kept.truncated,
+        })
     }
 
     fn sql_export(&self, req: &SqlExportRequest) -> StoreResult<SqlExportResult> {

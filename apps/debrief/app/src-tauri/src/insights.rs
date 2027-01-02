@@ -1,44 +1,41 @@
 //! Commands for analyses over the loaded events (query language, patterns, exceptions, anomalies,
 //! comparisons, traces, the Moment view, parse preview). Each runs in the window's store (the store worker);
 //! the slow ones are cancellable analysis jobs (Cancel interrupts the store's statements), and every analysis
-//! says what it left out (`Bounded`).
+//! says how much of the matching data it covered (`Analyzed`).
 
 use crate::app::App;
 use crate::engine::with_store;
-use crate::jobs::JobId;
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
-use debrief_core::analysis::{error_outliers, Anomaly, Comparison, FieldStats, OutlierReport, OutlierRequest, RequestSpan};
+use debrief_core::analysis::{error_outliers, Anomaly, Comparison, FieldStats, OutlierReport, OutlierRequest, RequestSpan, WaterfallRow};
 use debrief_core::api::{
     CompareRequest, CompletionRequest, CorrelateRequest, FieldStatsRequest, MomentRequest, MomentSummary, ParsePreview,
-    ParsePreviewRequest, QueryRequest, RequestsRequest, TraceRequest,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, TraceRequest, TraceSummary,
 };
 use debrief_core::batch::EventId;
 use debrief_core::exceptions::ExceptionGroup;
 use debrief_core::patterns::Pattern;
-use debrief_core::ports::{AnalysisRun, Bounded, Store, StoreError, StoreResult, TracesReply};
+use debrief_core::ports::{Analyzed, Coverage, Store, StoreError, StoreResult};
 use debrief_core::ql::{classify_input, Completion, InputKind, QlError, QlResult};
 use serde::Serialize;
 
 /// An analysis view's computation as an analysis job (visible in the Jobs pane when it takes a while; Cancel
-/// stops it in the store). `announce` hears the job's number once it is queued: with it the page that asked can cancel it.
+/// stops it in the store).
 pub(crate) async fn analysis<T: Send + 'static>(
     app: &App,
     state: &CurrentWindow,
     title: &str,
     view: &str,
     ql: &str,
-    announce: impl FnOnce(JobId),
     f: impl FnOnce(&dyn Store) -> StoreResult<T> + Send + 'static,
 ) -> CmdResult<T> {
-    crate::jobs::analysis_announced(
+    crate::jobs::analysis(
         app,
         state,
         title,
         view,
         Some(ql.to_string()),
         Default::default(),
-        announce,
         move |store, _| f(store).map_err(crate::CmdError::from),
     )
     .await
@@ -87,123 +84,80 @@ pub async fn classify_search(text: String, fields: Vec<String>) -> InputKind {
     classify_input(&text, &fields)
 }
 
-pub async fn complete_query(state: CurrentWindow, request: CompletionRequest) -> CmdResult<Bounded<Vec<Completion>>> {
+pub async fn complete_query(state: CurrentWindow, request: CompletionRequest) -> CmdResult<Vec<Completion>> {
     with_store(&state, move |s| s.complete_query(&request)).await
 }
 
-pub async fn query_patterns(
-    app: App,
-    state: CurrentWindow,
-    request: QueryRequest,
-    announce: impl FnOnce(JobId),
-) -> CmdResult<AnalysisRun<Bounded<Vec<Pattern>>>> {
+pub async fn query_patterns(app: App, state: CurrentWindow, request: QueryRequest) -> CmdResult<Analyzed<Vec<Pattern>>> {
     let ql = request.query.ql.clone();
-    analysis(&app, &state, "Find patterns", "patterns", &ql, announce, move |s| {
-        s.patterns(&request)
-    })
-    .await
+    analysis(&app, &state, "Find patterns", "patterns", &ql, move |s| s.patterns(&request)).await
 }
 
-pub async fn query_exceptions(
-    app: App,
-    state: CurrentWindow,
-    request: QueryRequest,
-    announce: impl FnOnce(JobId),
-) -> CmdResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>> {
+pub async fn query_exceptions(app: App, state: CurrentWindow, request: QueryRequest) -> CmdResult<Analyzed<Vec<ExceptionGroup>>> {
     let ql = request.query.ql.clone();
-    analysis(&app, &state, "Group exceptions", "exceptions", &ql, announce, move |s| {
+    analysis(&app, &state, "Group exceptions", "exceptions", &ql, move |s| {
         s.exception_groups(&request)
     })
     .await
 }
 
-pub async fn query_anomalies(
-    app: App,
-    state: CurrentWindow,
-    request: QueryRequest,
-    announce: impl FnOnce(JobId),
-) -> CmdResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
+pub async fn query_anomalies(app: App, state: CurrentWindow, request: QueryRequest) -> CmdResult<Analyzed<Vec<Anomaly>>> {
     let ql = request.query.ql.clone();
-    analysis(&app, &state, "Detect anomalies", "anomalies", &ql, announce, move |s| {
-        s.anomalies(&request)
-    })
-    .await
+    analysis(&app, &state, "Detect anomalies", "anomalies", &ql, move |s| s.anomalies(&request)).await
 }
 
 /// Values over-represented among errors (or any subset) against the rest of the same window (ADR 0045).
-pub async fn query_outliers(
-    app: App,
-    state: CurrentWindow,
-    request: OutlierRequest,
-    announce: impl FnOnce(JobId),
-) -> CmdResult<OutlierReport> {
+pub async fn query_outliers(app: App, state: CurrentWindow, request: OutlierRequest) -> CmdResult<Analyzed<OutlierReport>> {
     let ql = request.query.ql.clone();
-    analysis(&app, &state, "Find error outliers", "outliers", &ql, announce, move |s| {
+    analysis(&app, &state, "Find error outliers", "outliers", &ql, move |s| {
         error_outliers(s, &request)
     })
     .await
 }
 
-pub async fn compare_windows(
-    app: App,
-    state: CurrentWindow,
-    request: CompareRequest,
-    announce: impl FnOnce(JobId),
-) -> CmdResult<Bounded<Comparison>> {
-    analysis(&app, &state, "Compare two time windows", "compare", "", announce, move |s| {
+pub async fn compare_windows(app: App, state: CurrentWindow, request: CompareRequest) -> CmdResult<Analyzed<Comparison>> {
+    analysis(&app, &state, "Compare two time windows", "compare", "", move |s| {
         s.compare(&request)
     })
     .await
 }
 
-pub async fn field_stats(state: CurrentWindow, request: FieldStatsRequest) -> CmdResult<Bounded<FieldStats>> {
+pub async fn field_stats(state: CurrentWindow, request: FieldStatsRequest) -> CmdResult<FieldStats> {
     with_store(&state, move |s| s.field_stats(&request)).await
 }
 
-pub async fn correlate(
-    app: App,
-    state: CurrentWindow,
-    request: CorrelateRequest,
-    announce: impl FnOnce(JobId),
-) -> CmdResult<AnalysisRun<Bounded<Vec<EventId>>>> {
-    analysis(&app, &state, "Correlate events", "correlate", "", announce, move |s| {
-        s.correlate(&request)
+pub async fn correlate(app: App, state: CurrentWindow, request: CorrelateRequest) -> CmdResult<Analyzed<Vec<EventId>>> {
+    analysis(&app, &state, "Correlate events", "correlate", "", move |s| s.correlate(&request)).await
+}
+
+/// The trace list, or one trace's waterfall when `traceId` is set, with the coverage.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TracesReply {
+    traces: Vec<TraceSummary>,
+    waterfall: Vec<WaterfallRow>,
+    coverage: Coverage,
+}
+
+pub async fn query_traces(app: App, state: CurrentWindow, request: TraceRequest) -> CmdResult<TracesReply> {
+    analysis(&app, &state, "Find traces", "traces", "", move |s| {
+        let a = s.traces(&request)?;
+        let (traces, waterfall) = a.result;
+        Ok(TracesReply {
+            traces,
+            waterfall,
+            coverage: a.coverage,
+        })
     })
     .await
 }
 
-/// The trace list, or one trace's waterfall when `traceId` is set.
-pub async fn query_traces(
-    app: App,
-    state: CurrentWindow,
-    request: TraceRequest,
-    announce: impl FnOnce(JobId),
-) -> CmdResult<AnalysisRun<TracesReply>> {
-    analysis(&app, &state, "Find traces", "traces", "", announce, move |s| s.traces(&request)).await
+pub async fn query_requests(app: App, state: CurrentWindow, request: RequestsRequest) -> CmdResult<Analyzed<Vec<RequestSpan>>> {
+    analysis(&app, &state, "Find requests", "requests", "", move |s| s.requests(&request)).await
 }
 
-pub async fn query_requests(
-    app: App,
-    state: CurrentWindow,
-    request: RequestsRequest,
-    announce: impl FnOnce(JobId),
-) -> CmdResult<AnalysisRun<Bounded<Vec<RequestSpan>>>> {
-    analysis(&app, &state, "Find requests", "requests", "", announce, move |s| {
-        s.requests(&request)
-    })
-    .await
-}
-
-pub async fn query_moment(
-    app: App,
-    state: CurrentWindow,
-    request: MomentRequest,
-    announce: impl FnOnce(JobId),
-) -> CmdResult<Bounded<MomentSummary>> {
-    analysis(&app, &state, "Analyse a moment", "moment", "", announce, move |s| {
-        s.moment(&request)
-    })
-    .await
+pub async fn query_moment(app: App, state: CurrentWindow, request: MomentRequest) -> CmdResult<Analyzed<MomentSummary>> {
+    analysis(&app, &state, "Analyse a moment", "moment", "", move |s| s.moment(&request)).await
 }
 
 pub async fn preview_parse(state: CurrentWindow, request: ParsePreviewRequest) -> CmdResult<ParsePreview> {
@@ -224,40 +178,6 @@ pub async fn explain_regex(pattern: String) -> CmdResult<Vec<debrief_core::regex
 mod tests {
     use super::*;
     use crate::test_support::Now as _;
-
-    /// The page that asked cancels with the number it heard, while the question is at work.
-    #[test]
-    fn the_announced_number_ends_the_question_at_work() {
-        use crate::jobs::{JobFailure, Jobs};
-        let app = crate::test_support::test_app(None);
-        let window = crate::test_support::main_window(&app);
-        let jobs = app.state::<Jobs>().clone();
-        let (tell, number) = std::sync::mpsc::channel();
-        let (begun, at_work) = std::sync::mpsc::channel();
-        let cancels = std::thread::spawn(move || {
-            let number = number.recv().unwrap();
-            at_work.recv().unwrap();
-            jobs.cancel(number).unwrap();
-        });
-        let question = analysis(
-            app.handle(),
-            &window,
-            "Count slowly",
-            "query",
-            "",
-            move |number| tell.send(number).unwrap(),
-            move |_| {
-                begun.send(()).unwrap();
-                let control = debrief_core::ql::QueryControl::current().unwrap();
-                paddock_testkit::wait_until("the cancel to reach the question", || control.is_cancelled());
-                Err::<(), _>(StoreError::Cancelled)
-            },
-        );
-        let answer = crate::test_support::block(question);
-        // The number named the job at work, else its cancel is refused. A quick job is not kept afterwards.
-        cancels.join().unwrap();
-        assert!(answer.unwrap_err().cancelled());
-    }
 
     #[test]
     fn regex_assist_commands() {

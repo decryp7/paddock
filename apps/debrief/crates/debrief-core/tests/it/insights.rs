@@ -4,12 +4,10 @@
 use debrief_core::analysis::AnomalyKind;
 use debrief_core::api::{
     CompareRequest, CompletionRequest, CorrelateRequest, FieldStatsRequest, MomentRequest, PageRequest, QueryRequest, RequestsRequest,
-    TimelineRequest, TraceRequest, DEFAULT_LANES,
+    TimelineRequest, TraceRequest,
 };
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
-use debrief_core::query::Times;
-use debrief_core::time_span::TimeSpan;
 use debrief_core::{LogStore, Profile, Workspace};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -64,7 +62,6 @@ fn query_language_filters_everything_and_runs_stats() {
             query: q("level = fatal and MachineName = WEB02"),
             buckets: 50,
             always_show_lifecycle: false,
-            lanes: DEFAULT_LANES,
         })
         .unwrap();
     assert_eq!(tl.histogram.iter().map(|b| b.iter().sum::<u32>()).sum::<u32>(), 1);
@@ -136,7 +133,7 @@ fn patterns_exceptions_and_anomalies() {
         .find(|g| g.type_name.contains("TimeoutException"))
         .expect("timeout group");
     assert!(timeout.count > 1);
-    assert!(timeout.instances.parts().0.iter().any(|(i, _)| i.contains("WEB02")));
+    assert!(timeout.instances.iter().any(|(i, _)| i.contains("WEB02")));
 
     let anomalies = s.anomalies(&QueryRequest { query: Query::default() }).unwrap();
     let crash = anomalies.iter().find(|a| matches!(a.kind, AnomalyKind::Crash)).expect("crash");
@@ -152,11 +149,13 @@ fn patterns_exceptions_and_anomalies() {
 fn compare_stats_correlate_traces_and_requests() {
     let s = store();
     let before = Query {
-        time: Times::During(TimeSpan::holding(ms(9, 0, 0), ms(10, 0, 0))),
+        from: Some(ms(9, 0, 0)),
+        to: Some(ms(10, 0, 0)),
         ..Default::default()
     };
     let during = Query {
-        time: Times::During(TimeSpan::holding(ms(10, 30, 0), ms(10, 41, 30))),
+        from: Some(ms(10, 30, 0)),
+        to: Some(ms(10, 41, 30)),
         ..Default::default()
     };
     let cmp = s.compare(&CompareRequest { a: before, b: during }).unwrap();
@@ -185,32 +184,30 @@ fn compare_stats_correlate_traces_and_requests() {
         field: "CorrelationId".into(),
         value: id,
     });
-    assert!(!ids.parts().0.is_empty());
+    assert!(!ids.is_empty());
 
-    let all = s
+    let (traces, rows) = s
         .traces(&TraceRequest {
             query: Query::default(),
             trace_id: String::new(),
         })
         .unwrap();
-    assert!(all.waterfall.parts().0.is_empty());
-    if let Some(t) = all.traces.parts().0.first() {
-        let one = s
+    assert!(rows.is_empty());
+    if let Some(t) = traces.first() {
+        let (_, waterfall) = s
             .traces(&TraceRequest {
                 query: Query::default(),
                 trace_id: t.trace_id.clone(),
             })
             .unwrap();
-        assert!(!one.waterfall.parts().0.is_empty());
+        assert!(!waterfall.is_empty());
     }
     let reqs = s
         .requests(&RequestsRequest {
             query: Query::default(),
             id_field: "CorrelationId".into(),
         })
-        .unwrap()
-        .into_parts()
-        .0;
+        .unwrap();
     assert!(!reqs.is_empty() && reqs.len() <= 500);
     let ordered = reqs.windows(2).all(|w| (w[0].last - w[0].first) >= (w[1].last - w[1].first));
     assert!(ordered);
@@ -222,28 +219,25 @@ fn moment_view_merges_metrics_activity_logs_and_anomalies() {
     let m = s
         .moment(&MomentRequest {
             query: Query::default(),
-            span: TimeSpan::holding(ms(10, 39, 0), ms(10, 41, 30)),
+            from: ms(10, 39, 0),
+            to: ms(10, 41, 30),
         })
         .unwrap();
     assert!(m.total > 0);
     let web02 = m
         .instances
-        .parts()
-        .0
         .iter()
         .find(|i| i.key.contains("WEB02") && i.key.contains("4120"))
         .expect("web02 instance");
-    assert!(web02.errors > 0 && web02.first_error.is_some() && !web02.patterns.parts().0.is_empty());
+    assert!(web02.errors > 0 && web02.first_error.is_some() && !web02.patterns.is_empty());
     assert!(
-        m.instances.parts().0.first().unwrap().errors >= m.instances.parts().0.last().unwrap().errors,
+        m.instances.first().unwrap().errors >= m.instances.last().unwrap().errors,
         "busiest-with-errors first"
     );
 
     // Metrics: the monitor fields, compared with the preceding window.
     let cpu = m
         .metrics
-        .parts()
-        .0
         .iter()
         .find(|x| x.metric == "CpuPercent" && x.series.contains("4120"))
         .expect("cpu of 4120");
@@ -252,21 +246,17 @@ fn moment_view_merges_metrics_activity_logs_and_anomalies() {
     // PerfMon long-format counters from the CSV sample count too.
     assert!(
         m.metrics
-            .parts()
-            .0
             .iter()
             .any(|x| x.metric.contains("Processor") || x.metric.contains("Memory")),
         "{:?}",
-        m.metrics.parts().0.iter().map(|x| &x.metric).collect::<Vec<_>>()
+        m.metrics.iter().map(|x| &x.metric).collect::<Vec<_>>()
     );
 
     // Activity: RequestPath acts as the action, ClientIp/users absent in the samples.
-    assert!(!m.activity.parts().0.is_empty());
-    assert!(m.activity.parts().0.iter().any(|a| a.action.contains("/api/")));
+    assert!(!m.activity.is_empty());
+    assert!(m.activity.iter().any(|a| a.action.contains("/api/")));
     assert!(m
         .anomalies
-        .parts()
-        .0
         .iter()
         .any(|a| matches!(a.kind, AnomalyKind::Crash | AnomalyKind::ErrorSpike)));
 
@@ -274,10 +264,11 @@ fn moment_view_merges_metrics_activity_logs_and_anomalies() {
     let empty = s
         .moment(&MomentRequest {
             query: Query::default(),
-            span: TimeSpan::holding(ms(3, 0, 1), ms(3, 0, 0)),
+            from: ms(3, 0, 1),
+            to: ms(3, 0, 0),
         })
         .unwrap();
-    assert_eq!((empty.total, empty.span.from() < empty.span.last()), (0, true));
+    assert_eq!((empty.total, empty.from < empty.to), (0, true));
 }
 
 #[test]
@@ -295,12 +286,10 @@ fn parse_preview_uses_the_real_engine() {
         limit: 1,
     });
     assert_eq!(p.error, None);
-    assert_eq!((p.importer.as_deref(), p.total, p.records.parts().0.len()), (Some("text"), 2, 1));
-    let [cut] = p.records.cuts() else { panic!("{p:?}") };
-    assert_eq!((cut.of().as_str(), cut.shown()), ("records", 1), "one of two events");
-    assert_eq!(p.records.parts().0[0].fields["MachineName"], "WEB09");
-    assert_eq!(p.records.parts().0[0].fields["Team"], "ops");
-    assert_eq!(p.records.parts().0[0].level, debrief_core::model::Level::Warning);
+    assert_eq!((p.importer.as_deref(), p.total, p.records.len()), (Some("text"), 2, 1));
+    assert_eq!(p.records[0].fields["MachineName"], "WEB09");
+    assert_eq!(p.records[0].fields["Team"], "ops");
+    assert_eq!(p.records[0].level, debrief_core::model::Level::Warning);
 
     let nothing = s.preview_parse(&ParsePreviewRequest {
         toml: String::new(),
@@ -325,7 +314,7 @@ fn parse_preview_uses_the_real_engine() {
         file_name: String::new(),
         limit: 5,
     });
-    assert_eq!(start.records.parts().0[0].markers, ["start"]);
+    assert_eq!(start.records[0].markers, ["start"]);
 }
 
 #[test]

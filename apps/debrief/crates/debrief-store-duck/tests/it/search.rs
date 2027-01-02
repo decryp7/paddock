@@ -4,29 +4,19 @@
 use crate::common;
 
 use common::TempDir;
-use debrief_core::batch::EventId;
-use debrief_core::limits::found;
-use debrief_core::ports::{Bounded, Ingest, Inspect, Query, Search, SearchRequest, Total};
+use debrief_core::ports::{Ingest, Inspect, Query, Search, SearchRequest};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
 use std::time::Duration;
 
-/// How many events were found; each was counted.
-fn counted(hits: &Bounded<Vec<EventId>>) -> u64 {
-    match found(hits) {
-        Total::Exact { n } => n,
-        other => panic!("{other:?}"),
-    }
-}
-
 fn search(store: &DuckStore, text: &str) -> u64 {
-    let hits = store
+    store
         .search(&SearchRequest {
             text: text.into(),
             limit: 0,
         })
-        .unwrap();
-    counted(&hits)
+        .unwrap()
+        .total
 }
 
 #[test]
@@ -77,7 +67,7 @@ fn finds_words_across_punctuation_and_follows_the_data() {
             limit: 3,
         })
         .unwrap();
-    assert_eq!((counted(&r), r.parts().0.len()), (500, 3));
+    assert_eq!((r.total, r.ids.len()), (500, 3));
     // A removed source leaves the index.
     let b = store.summary().unwrap().sources.into_iter().find(|s| s.name == "b.clef").unwrap();
     store.remove_source(debrief_core::batch::SourceId(b.id)).unwrap();
@@ -99,7 +89,7 @@ fn finds_words_across_punctuation_and_follows_the_data() {
 
 #[test]
 fn smart_search_filters_by_words_and_counts_partial_matches() {
-    use debrief_core::ports::{Filter, ReadQuery};
+    use debrief_core::ports::{Filter, PageQuery};
     use debrief_core::query::TextMode;
     let logs = TempDir::new("smart-logs");
     std::fs::write(
@@ -122,7 +112,14 @@ fn smart_search_filters_by_words_and_counts_partial_matches() {
         text_mode,
         ..Filter::default()
     };
-    let page = |f: Filter| store.read(&ReadQuery::first(f, 500)).unwrap();
+    let page = |f: Filter| {
+        store
+            .page(&PageQuery {
+                query: f,
+                ..PageQuery::default()
+            })
+            .unwrap()
+    };
     let messages = |f: Filter| page(f).rows.into_iter().map(|r| r.message).collect::<Vec<_>>();
     // The last word is a prefix; whole words only, so "runtime" is not "time".
     assert_eq!(
@@ -140,7 +137,7 @@ fn smart_search_filters_by_words_and_counts_partial_matches() {
     // Partial matches: "untime" is only a substring.
     assert!(page(filter("untime", TextMode::Words)).rows.is_empty());
     let partial = store.partial_matches(&filter("untime", TextMode::Words)).unwrap();
-    assert_eq!(partial.added, Total::Exact { n: 1 });
+    assert_eq!((partial.added, partial.complete), (1, true));
     let rows = page(filter("time", TextMode::WordsOrSubstring)).rows;
     let kinds: Vec<_> = rows.iter().map(|r| r.search_match).collect();
     use debrief_core::ports::SearchMatch::{Partial, Words};
@@ -149,14 +146,8 @@ fn smart_search_filters_by_words_and_counts_partial_matches() {
         [Some(Words), Some(Partial), Some(Words), Some(Words)],
         "the runtime line is a partial match"
     );
-    assert_eq!(
-        store.partial_matches(&filter("time", TextMode::Words)).unwrap().added,
-        Total::Exact { n: 1 }
-    );
-    assert_eq!(
-        store.partial_matches(&filter("", TextMode::Words)).unwrap().added,
-        Total::Exact { n: 0 }
-    );
+    assert_eq!(store.partial_matches(&filter("time", TextMode::Words)).unwrap().added, 1);
+    assert_eq!(store.partial_matches(&filter("", TextMode::Words)).unwrap().added, 0);
     // A plain substring search is unmarked.
     assert!(page(filter("time", TextMode::Substring))
         .rows
@@ -170,28 +161,6 @@ fn smart_search_filters_by_words_and_counts_partial_matches() {
         matches!(cancelled, Err(debrief_core::ports::StoreError::Cancelled)),
         "{cancelled:?}"
     );
-}
-
-/// The index doesn't know which words stand side by side: that is read in the first thousand events that hold them all.
-#[test]
-fn a_phrase_that_was_not_looked_for_in_every_event_says_so() {
-    let logs = TempDir::new("phrase-logs");
-    let event = |i: u32| {
-        let text = if i.is_multiple_of(2) { "disk full" } else { "full disk" };
-        format!("2026-10-14 10:{:02}:{:02} INFO {text} {i}\n", i / 60, i % 60)
-    };
-    std::fs::write(logs.0.join("a.log"), (0..1_200).map(event).collect::<String>()).unwrap();
-    let dir = TempDir::new("phrase-store");
-    let store = DuckStore::create(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
-    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
-    assert!(store.wait_for_index(Duration::from_secs(60)).unwrap().ready);
-    let hits = |text: &str, limit| {
-        let text = text.into();
-        store.search(&SearchRequest { text, limit }).unwrap()
-    };
-    assert_eq!(counted(&hits("disk full", 100)), 1_200);
-    let phrase = hits("\"disk full\"", 5_000);
-    assert_eq!((phrase.parts().0.len(), found(&phrase)), (500, Total::Unknown));
 }
 
 /// Many segments are indexed in batches through the read / build / add pipeline: every event is found, and an index
@@ -231,10 +200,9 @@ fn indexing_many_segments_in_batches_is_complete_and_repeatable() {
             })
             .unwrap();
         // Equal timestamps may come in either order: compare the sets.
-        let total = counted(&r);
-        let mut ids = r.into_parts().0;
+        let mut ids = r.ids;
         ids.sort();
-        (total, ids)
+        (r.total, ids)
     };
     let store = DuckStore::create(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
     store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
@@ -301,60 +269,5 @@ fn the_index_at_the_apps_thread_counts_merges_its_segments_and_keeps_every_docum
             limit: 10_000,
         })
         .unwrap();
-    assert_eq!(counted(&r), (commits * 200) as u64);
-}
-
-/// A text that stands only in a field is in the logs, whatever kind of field it is. One that stands nowhere is not.
-#[test]
-fn a_text_is_looked_for_in_the_values_of_all_fields() {
-    use debrief_core::ports::in_logs::{in_logs, InLogs};
-    let logs = TempDir::new("fields-logs");
-    let field = |second: u32, field: &str| format!("{{\"@t\":\"2026-10-14T10:02:{second:02}Z\",\"@m\":\"done\",{field}}}\n");
-    let events = [
-        field(1, "\"CorrelationId\":\"c-3391\""),
-        field(2, "\"OrderId\":\"A-1001\",\"Path\":\"C:\\\\Data\\\\50%_done\""),
-        field(3, "\"Customer\":4711"),
-        field(4, "\"Weight\":12.5,\"Urgent\":true"),
-        "{\"@t\":\"2026-10-14T10:02:06Z\",\"@m\":\"backlog 1,204 messages\"}\n".to_string(),
-        field(5, "\"Basket\":{\"Items\":[\"Teapot\"]}"),
-    ];
-    std::fs::write(logs.0.join("a.clef"), events.concat()).unwrap();
-    let dir = TempDir::new("fields-store");
-    // A declared field has a column of its own: the event says "1,204", and the column 1204.
-    let profile = Profile::from_toml(
-        "[[extract]]\nname = \"backlog\"\nfrom = \"@message\"\nregex = 'backlog (?P<Backlog>[\\d,]+) messages'\n\
-         [extract.fields]\nBacklog = { type = \"integer\" }\n",
-    )
-    .unwrap();
-    let store = DuckStore::create(&dir.0, profile, PluginRegistry::new()).unwrap();
-    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
-    for text in [
-        "c-3391",
-        "C-33",
-        "a-1001",
-        "Data\\50%_",
-        "4711",
-        "12.5",
-        "true",
-        "teapot",
-        "1204",
-        " done ",
-    ] {
-        assert!(matches!(in_logs(&store, text), InLogs::Found), "{text}");
-    }
-    // `%` and `_` are only signs, and the name of a field is the program's own.
-    for text in ["c_3391", "50%done", "4712", "OrderId", "nowhere"] {
-        assert!(matches!(in_logs(&store, text), InLogs::NotInLogs(_)), "{text}");
-    }
-    // A line that is no event is in the log, and no search finds it (finding 2638).
-    let more = logs.0.join("b.clef");
-    std::fs::write(&more, format!("{}not an event: hidden\n", field(7, "\"K\":1"))).unwrap();
-    store.open(&[more]).unwrap().wait().unwrap();
-    for text in ["hidden", "nowhere"] {
-        match in_logs(&store, text) {
-            InLogs::NotKnown(why) => assert!(why.contains("something was left out: 1"), "{why}"),
-            other => panic!("{text}: {other:?}"),
-        }
-    }
-    assert!(matches!(in_logs(&store, "c-3391"), InLogs::Found));
+    assert_eq!(r.total, (commits * 200) as u64);
 }

@@ -6,7 +6,6 @@ use crate::model::Record;
 use crate::time::TimestampParser;
 use anyhow::Result;
 use jiff::civil::Date;
-use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub use crate::text::{decode, MAX_LINE_LEN};
@@ -68,19 +67,6 @@ impl<'a> ImportCtx<'a> {
     }
 }
 
-/// What the number of an event inside its file is. The order of all events goes by it: time, file, this number, event id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum OrdinalKind {
-    /// The line on which the event begins, counted from 1 (text files).
-    Line,
-    /// A number that the format itself carries, such as the record number of an event log. The importer puts it into
-    /// [`Record::ordinal`]. It may repeat and nothing checks it: both events are kept, and the event id decides between them.
-    RecordNumber,
-    /// The place of the event in the file, counted by Debrief in the order of [`Imported::records`] (a CSV row, a video frame).
-    Position,
-}
-
 /// What an import produced.
 #[derive(Debug, Default)]
 pub struct Imported {
@@ -112,10 +98,6 @@ pub trait TextImporter: Send + Sync {
         None
     }
 
-    /// What the number of an event in its file is: [`OrdinalKind::Line`], or [`OrdinalKind::Position`] when several events
-    /// can begin on one line.
-    fn ordinal(&self) -> OrdinalKind;
-
     /// Whether one record can span several lines (stack traces, quoted newlines).
     fn multiline(&self) -> bool {
         true
@@ -139,10 +121,6 @@ pub trait BinaryImporter: Send + Sync {
 
     /// Imports the raw `bytes` of the file into records.
     fn import(&self, ctx: &ImportCtx, bytes: &[u8]) -> Result<Imported>;
-
-    /// What the number of an event in its file is. Such a file has no lines: Debrief refuses a plugin that says
-    /// [`OrdinalKind::Line`] here.
-    fn ordinal(&self) -> OrdinalKind;
 
     /// As [`TextImporter::identity_fields`] (e.g. EVTX `Computer`, `ProcessId`). The default is none.
     fn identity_fields(&self) -> Vec<String> {

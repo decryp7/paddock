@@ -4,7 +4,6 @@
 
 use crate::access::StoreRef;
 use crate::assistant::{truncate_chars, EngineTools};
-use debrief_core::batch::EventId;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_SELECTED: usize = 20;
@@ -16,7 +15,7 @@ pub struct ChatContext {
     pub query: Option<String>,
     /// The time cursor / zoomed range (epoch milliseconds).
     pub time_range: Option<(i64, i64)>,
-    pub selected_ids: Vec<EventId>,
+    pub selected_ids: Vec<u32>,
     pub focused_instance: Option<String>,
     /// Which view is open (grid, timeline, charts, ...).
     pub open_view: Option<String>,
@@ -27,7 +26,7 @@ pub struct ResolvedContext {
     /// The grounding block put in front of the user's question.
     pub text: String,
     /// Selected ids that exist (at most [`MAX_SELECTED`]).
-    pub selected: Vec<EventId>,
+    pub selected: Vec<u32>,
     pub query: Option<String>,
     pub time_range: Option<(i64, i64)>,
     /// Things from the UI that were dropped, and why.
@@ -74,7 +73,7 @@ pub fn resolve<'s>(ctx: &ChatContext, store: impl Into<StoreRef<'s>>, tools: &En
     if let Some(i) = ctx.focused_instance.as_deref().map(str::trim).filter(|i| !i.is_empty()) {
         lines.push(format!("Focused instance: {}", word(i, 100)));
     }
-    let mut ids: Vec<EventId> = ctx.selected_ids.clone();
+    let mut ids: Vec<u32> = ctx.selected_ids.clone();
     ids.dedup();
     if ids.len() > MAX_SELECTED {
         r.notes.push(format!("Only the first {MAX_SELECTED} selected events are used."));

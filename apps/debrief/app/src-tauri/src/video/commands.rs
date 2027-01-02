@@ -67,7 +67,7 @@ fn edit_record(
 /// The record after a change, as the view, with its source replaced in the workspace.
 fn publish(win: &WindowState, folder: &VideoFolder, record: VideoRecord) -> CmdResult<VideoView> {
     let id = replace_now(win, &record)?;
-    Ok(view_of(folder, record, Ok(id)))
+    Ok(view_of(folder, record, id))
 }
 
 fn is_video_name(name: &str) -> bool {
@@ -113,7 +113,7 @@ pub async fn video_list(win: CurrentWindow) -> CmdResult<VideoList> {
             .videos
             .into_iter()
             .map(|r| {
-                let id = super::source::frames_file(&w, &r).and_then(|file| source_id(store.as_ref(), &file));
+                let id = super::source::frames_file(&w, &r).ok().and_then(|f| source_id(store.as_ref(), &f));
                 view_of(&folder, r, id)
             })
             .collect();
@@ -196,7 +196,7 @@ pub async fn video_open(app: App, win: CurrentWindow, grants: WindowGrants, requ
             };
             let id = replace(&w, ctx, &cancel, &record)?;
             log::info!(Frames = record.frames.len(), Aligned = record.alignment.by.as_str(); "Video analysed");
-            Ok(Done::new(view_of(&folder, record, Ok(id))).with_result(JobResult::workspace()))
+            Ok(Done::new(view_of(&folder, record, id)).with_result(JobResult::workspace()))
         },
     )
 }
@@ -351,7 +351,7 @@ pub async fn video_add_frame(app: App, win: CurrentWindow, request: AddFrameRequ
             Ok(r)
         })?;
         let id = replace(&w, ctx, &flag, &record)?;
-        Ok(Done::new(view_of(&folder, record, Ok(id))))
+        Ok(Done::new(view_of(&folder, record, id)))
     })
 }
 
@@ -388,8 +388,9 @@ pub async fn video_include(app: App, win: CurrentWindow, request: IncludeRequest
                 folder.save(&r).map_err(cmd)?;
                 Ok(r)
             })?;
-            // The copy is made and saved: what can't be asked now is said in the view.
-            let id = super::source::frames_file(&w, &r).and_then(|file| source_id(w.engine.store()?.as_ref(), &file));
+            let id = super::source::frames_file(&w, &r)
+                .ok()
+                .and_then(|f| w.engine.store().ok().and_then(|s| source_id(s.as_ref(), &f)));
             Ok(Done::new(view_of(&folder, r, id)))
         },
     )
@@ -508,7 +509,7 @@ pub async fn video_describe(app: App, win: CurrentWindow, request: FramesRequest
         }
         let record = folder.load(&key).map_err(cmd)?;
         let id = replace(&w, ctx, &ctx.cancel_flag(), &record)?;
-        Ok(Done::new(view_of(&folder, record, Ok(id))).cancelled_if(ctx.is_cancelled()))
+        Ok(Done::new(view_of(&folder, record, id)).cancelled_if(ctx.is_cancelled()))
     })
 }
 
@@ -537,7 +538,7 @@ pub async fn video_read_clock(app: App, win: CurrentWindow, frame: FrameRef) -> 
             Ok(())
         })?;
         let id = replace(&w, ctx, &ctx.cancel_flag(), &record)?;
-        Ok(Done::new(view_of(&folder, record, Ok(id))))
+        Ok(Done::new(view_of(&folder, record, id)))
     })
 }
 

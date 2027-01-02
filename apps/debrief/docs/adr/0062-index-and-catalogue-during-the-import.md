@@ -58,9 +58,6 @@ the alternative fix of that prototype; this ADR replaces it if adopted (section 
   thread wrote it. Within one batch the ids follow the file order. `pos` orders by `(coalesce(ts, MAX), source, line,
   id)`, so the id only breaks ties between events of the same source line, which come from one batch: page and
   position order are deterministic although the ids are not.
-  **Amendment (Proposed, 2 January 2027, roadmap 2047; the order was decided on 12 November 2026):** the order is time, source,
-  ordinal, id. For a text file the ordinal is its line, so its order stays. Other importers say what they count by: an event log its
-  record number, a table its rows. A repeated number keeps both events; their ids decide.
 - Notes anchor an event by its id (`debrief-notes/src/anchor.rs`, `Anchor::Event`) with time, source and an excerpt
   shown when the id no longer resolves; a reload gives every event a new id. Re-anchoring such notes is out of scope
   (decision 3).
@@ -322,10 +319,6 @@ expected to be skipped and caught up afterwards; prototype A alone (more index t
 import) may give most of the gain with none of the consistency work. The measurements decide.
 
 ### 6. Migration of existing stores
-
-**Amendment (Proposed, 2 January 2027, roadmap 2047):** with store format 4 the side tables stand in the store's one table
-definition. `ADDED_DDL` and the step that filled `segment_blocks` on open are gone: an older store is refused and its logs are
-read in again.
 
 No backward compatibility before v1, and the index and catalogue are rebuildable caches. No existing table changes:
 

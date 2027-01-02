@@ -17,7 +17,6 @@ mod values;
 pub use trend::{Buckets, Remap, TrendScale, FINE_BUCKETS, TREND_BUCKETS};
 pub use values::{Placeholder, PlaceholderValue, COUNTERS, MAX_VALUE_CHARS, TOP_VALUES};
 
-use crate::batch::EventId;
 use crate::row::RowRef;
 use serde::Serialize;
 use std::borrow::Cow;
@@ -78,7 +77,7 @@ pub struct Pattern {
     pub levels: [usize; 6],
     pub first_ts: Option<i64>,
     pub last_ts: Option<i64>,
-    pub sample_ids: Vec<EventId>,
+    pub sample_ids: Vec<u32>,
     pub source: TemplateSource,
     /// Occurrences per time bucket (ADR 0046): [`TREND_BUCKETS`] counts on a scale shared by every pattern of the run;
     /// empty when no event had a timestamp.
@@ -104,7 +103,7 @@ struct Cluster {
     levels: [usize; 6],
     first_ts: Option<i64>,
     last_ts: Option<i64>,
-    samples: Vec<EventId>,
+    samples: Vec<u32>,
     trend: Buckets,
     /// The values of the token positions that are placeholders, by position.
     values: Vec<(usize, values::Summary)>,
@@ -172,7 +171,7 @@ impl Cluster {
             self.last_ts = Some(self.last_ts.map_or(ts, |t| t.max(ts)));
         }
         if self.samples.len() < MAX_SAMPLES {
-            self.samples.push(r.id());
+            self.samples.push(u32::try_from(r.id()).unwrap_or(u32::MAX));
         }
     }
 }

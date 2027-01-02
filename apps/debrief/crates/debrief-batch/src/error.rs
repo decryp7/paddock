@@ -15,9 +15,6 @@ pub enum BatchError {
     Null { column: String },
     #[error("row {row}: {problem}")]
     Row { row: usize, problem: String },
-    /// The writer has no more numbers for events, or a file holds one that no writer gave.
-    #[error(transparent)]
-    Id(#[from] crate::IdOutOfRange),
     #[error("declared field \"{0}\" is invalid: {1}")]
     Declared(String, String),
     #[error("arrow: {0}")]

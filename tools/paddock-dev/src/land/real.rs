@@ -1919,6 +1919,33 @@ mod tests {
         assert!(p.slot.is_none(), "the lock is let go");
     }
 
+    /// Main never loses a commit to a landing: whoever landed in between stays, and the landing says why it stopped.
+    #[test]
+    fn a_push_that_would_take_a_commit_off_main_is_refused() {
+        let d = repo();
+        let (dir, logs) = (d.path(), tempfile::tempdir().unwrap());
+        let origin = tempfile::tempdir().unwrap();
+        git_in(origin.path(), &["init", "--quiet", "--bare"]);
+        git_in(dir, &["config", "remote.origin.url", origin.path().to_str().unwrap()]);
+        let main_is = || git_in(origin.path(), &["rev-parse", "refs/heads/main"]);
+        let mut p = ports_at(dir, logs.path());
+        let (base, moved) = (git_in(dir, &["rev-parse", "main~1"]), git_in(dir, &["rev-parse", "main"]));
+        // Premise: what only moves main on goes through.
+        assert_eq!((p.push_main(&base, ""), main_is()), (Ok(()), base.clone()));
+        assert_eq!((p.push_main(&moved, &base), main_is()), (Ok(()), moved.clone()));
+        let branch = git_in(dir, &["rev-parse", "fix/x"]);
+        let why = p.push_main(&branch, &moved).unwrap_err();
+        assert!(why.contains(&format!("the server has {moved}")), "{why}");
+        // Refused for this reason, and not because the server wasn't there: git's own word, in the log that the message names.
+        let logged: Vec<String> = std::fs::read_dir(logs.path())
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .filter(|text| text.contains("non-fast-forward"))
+            .collect();
+        assert_eq!(logged.len(), 1, "{why}");
+        assert_eq!(main_is(), moved);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_landing_whose_push_was_cut_after_the_server_took_it_goes_on() {

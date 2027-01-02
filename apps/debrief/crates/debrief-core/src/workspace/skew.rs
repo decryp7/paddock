@@ -3,7 +3,6 @@
 
 use super::Workspace;
 use crate::model::Record;
-use crate::ports::Bounded;
 use crate::skew::{
     align_offset, checked_offset, suggest, ClockOffsets, IdEvent, OffsetChange, OffsetSpec, SetOffsetRequest, SkewError, SuggestRequest,
     SuggestResult,
@@ -83,7 +82,7 @@ impl Workspace {
     }
 
     /// Suggests offsets from events that share a correlation id across sources.
-    pub fn suggest_offsets(&self, req: &SuggestRequest) -> Bounded<SuggestResult> {
+    pub fn suggest_offsets(&self, req: &SuggestRequest) -> SuggestResult {
         let fields = req.id_fields();
         let offsets = self.offsets_by_source();
         let events: Vec<IdEvent> = self
@@ -102,7 +101,9 @@ impl Workspace {
                 })
             })
             .collect();
-        suggest(&events, &offsets, req)
+        let mut result = suggest(&events, &offsets, req);
+        result.fields = fields;
+        result
     }
 
     /// (source, shown timestamp) of a record.

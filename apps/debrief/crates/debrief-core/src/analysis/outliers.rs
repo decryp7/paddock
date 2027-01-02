@@ -6,24 +6,21 @@
 //! is bounded: fields checked, values per field, outliers returned and the evidence per outlier.
 
 use crate::api::FacetRequest;
-use crate::batch::EventId;
-use crate::limits::{highest, OUTLIERS, OUTLIER_FIELDS, OUTLIER_VALUES};
-use crate::ports::{Bounded, Cut, Query as QueryPort, ReadQuery, StoreError, StoreResult};
+use crate::ports::{Analyzed, Coverage, PageQuery, Query as QueryPort, StoreError, StoreResult};
 use crate::query::Query;
-use paddock_limits::{FieldPath, Total};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// The subset when the request names none: error and fatal events.
 pub const DEFAULT_SUBSET: &str = "@level >= error";
 /// Fields examined at most (the most populated first).
-pub const MAX_FIELDS: usize = OUTLIER_FIELDS.limit() as usize;
+pub const MAX_FIELDS: usize = 60;
 /// Values taken from the subset's facet per field.
-pub const SUBSET_VALUES: usize = OUTLIER_VALUES.limit() as usize;
+pub const SUBSET_VALUES: usize = 100;
 /// Values of the whole window's facet per field (the rest of the window is derived from it).
 pub const WINDOW_VALUES: usize = 1000;
 /// Outliers returned at most.
-pub const MAX_OUTLIERS: usize = OUTLIERS.limit() as usize;
+pub const MAX_OUTLIERS: usize = 200;
 /// Outliers returned when the request asks for none.
 pub const DEFAULT_OUTLIERS: usize = 30;
 /// Events of the subset that must carry the value (smaller counts prove nothing).
@@ -72,14 +69,11 @@ pub struct Outlier {
     /// The filter that selects the subset events with this value (the UI opens it as the view).
     pub query: String,
     /// Up to [`EVIDENCE_EVENTS`] events of the subset with the value.
-    pub sample_ids: Vec<EventId>,
-    /// Why `sample_ids` is empty, when the examples could not be read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub samples_unread: Option<String>,
+    pub sample_ids: Vec<u32>,
 }
 
 /// The outliers of a window.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutlierReport {
     /// The subset used, as a filter.
@@ -87,10 +81,7 @@ pub struct OutlierReport {
     pub subset_total: usize,
     pub rest_total: usize,
     pub fields_checked: usize,
-    /// The examined fields of which only the most frequent values were looked at, in the order they were examined.
-    pub partly_examined: Vec<String>,
-    /// The strongest first. What was not examined (fields, values) is a cut of it too.
-    pub outliers: Bounded<Vec<Outlier>>,
+    pub outliers: Vec<Outlier>,
 }
 
 /// How much more likely the value is in the subset than in the rest: `(a / n_s) / (c / n_r)` with half an event added
@@ -189,7 +180,14 @@ fn narrowed(base: &Query, filter: &str) -> Query {
 }
 
 fn count_of(store: &dyn QueryPort, q: &Query) -> StoreResult<usize> {
-    store.read(&ReadQuery::first(q.clone(), 1))?.counted()
+    let page = store.page(&PageQuery {
+        query: q.clone(),
+        offset: 0,
+        limit: 1,
+        descending: false,
+        anchor: None,
+    })?;
+    Ok(page.total)
 }
 
 fn cancelled() -> StoreResult<()> {
@@ -200,7 +198,7 @@ fn cancelled() -> StoreResult<()> {
 }
 
 /// Finds the values over-represented in `req.subset` against the rest of `req.query`'s window.
-pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResult<OutlierReport> {
+pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResult<Analyzed<OutlierReport>> {
     if req.query.ql.contains('|') {
         return Err(StoreError::Invalid(
             "error outliers compare events of a window: use a filter without | stages as the window".into(),
@@ -223,20 +221,21 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
     let window_total = count_of(store, &req.query)?;
     let subset_total = count_of(store, &subset_q)?;
     let rest_total = window_total.saturating_sub(subset_total);
+    let mut coverage = Coverage {
+        matched: window_total as u64,
+        analysed: window_total as u64,
+        limits: Vec::new(),
+    };
     let mut report = OutlierReport {
         subset: subset.clone(),
         subset_total,
         rest_total,
-        fields_checked: 0,
-        partly_examined: Vec::new(),
-        outliers: Bounded::complete(Vec::new()),
+        ..OutlierReport::default()
     };
     if subset_total == 0 || rest_total == 0 {
-        return Ok(report);
+        return Ok(Analyzed { result: report, coverage });
     }
-    let (candidates, fields_cuts) = candidate_fields(store, req)?;
-    // The values of all those fields together: a cut names a list, and the report says which fields they are.
-    let (mut values_shown, mut values_all) = (0, 0);
+    let candidates = candidate_fields(store, req, &mut coverage)?;
     report.fields_checked = candidates.len();
     let mut found: Vec<Outlier> = Vec::new();
     for field in &candidates {
@@ -245,24 +244,20 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
             query: subset_q.clone(),
             field: field.clone(),
             limit: SUBSET_VALUES,
-            search: String::new(),
         })?;
-        let (subset_values, subset_cut) = in_subset.values.parts();
-        if subset_values.is_empty() {
+        if in_subset.values.is_empty() {
             continue;
         }
         let in_window = store.facet(&FacetRequest {
             query: req.query.clone(),
             field: field.clone(),
             limit: WINDOW_VALUES,
-            search: String::new(),
         })?;
-        if matches!(in_window.distinct(), Total::Exact { n } if n > MAX_DISTINCT as u64) {
+        if in_window.distinct > MAX_DISTINCT {
             continue;
         }
-        let listed = in_window.values.without_cuts("a value that isn't among them is passed over below");
-        let window_counts: HashMap<&str, usize> = listed.iter().map(|v| (v.value.as_str(), v.count)).collect();
-        for v in subset_values {
+        let window_counts: HashMap<&str, usize> = in_window.values.iter().map(|v| (v.value.as_str(), v.count)).collect();
+        for v in &in_subset.values {
             let a = v.count;
             // A value beyond the window facet's top values has an unknown rest count: it cannot be judged.
             let Some(&all) = window_counts.get(v.value.as_str()) else {
@@ -290,16 +285,13 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
                 p_value: p_value(g),
                 query: format!("{field} = {} and ({subset})", quote(&v.value)),
                 sample_ids: Vec::new(),
-                samples_unread: None,
             });
         }
-        if let Some(cut) = subset_cut.first() {
-            values_shown += cut.shown();
-            values_all += match cut.total() {
-                Total::Exact { n } | Total::AtLeast { n } => n,
-                Total::Unknown => cut.shown(),
-            };
-            report.partly_examined.push(field.clone());
+        if in_subset.distinct > SUBSET_VALUES {
+            coverage.limits.push(format!(
+                "{field}: the {SUBSET_VALUES} most frequent of {} values in the subset were examined",
+                in_subset.distinct
+            ));
         }
     }
     found.sort_by(|x, y| {
@@ -308,49 +300,36 @@ pub fn error_outliers(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResul
             .then_with(|| x.field.cmp(&y.field))
             .then_with(|| x.value.cmp(&y.value))
     });
-    let all = found.len() as u64;
-    found.truncate(limit);
-    let shown = found.len() as u64;
-    let cut = Cut::counted_top(&OUTLIERS, FieldPath::lit("outliers"), shown, all, highest("significance"), 0);
+    if found.len() > limit {
+        coverage
+            .limits
+            .push(format!("{} outliers found; the {limit} strongest are shown", found.len()));
+        found.truncate(limit);
+    }
     for o in &mut found {
         cancelled()?;
-        match evidence(store, &req.query, &o.query) {
-            Ok(ids) => o.sample_ids = ids,
-            Err(StoreError::Cancelled) => return Err(StoreError::Cancelled),
-            Err(e) => {
-                log::warn!("outliers: examples could not be read: {e}");
-                o.samples_unread = Some(format!("examples could not be read: {e}"));
-            }
-        }
+        o.sample_ids = evidence(store, &req.query, &o.query);
     }
-    let values_cut = Cut::counted_top(
-        &OUTLIER_VALUES,
-        FieldPath::lit("values"),
-        values_shown,
-        values_all,
-        highest("count"),
-        0,
-    );
-    let outliers = Bounded::with(found, cut).and(values_cut);
-    report.outliers = fields_cuts.into_iter().fold(outliers, |o, cut| o.and(Some(cut)));
-    Ok(report)
+    report.outliers = found;
+    Ok(Analyzed { result: report, coverage })
 }
 
-/// The first few events of the subset that carry the value.
-fn evidence(store: &dyn QueryPort, window: &Query, filter: &str) -> StoreResult<Vec<EventId>> {
-    let found = store.read(&ReadQuery::first(narrowed(window, filter), EVIDENCE_EVENTS).rows_only())?;
-    Ok(found.rows.iter().map(|r| r.id).collect())
+/// The first few events of the subset that carry the value; empty when the store cannot answer the query.
+fn evidence(store: &dyn QueryPort, window: &Query, filter: &str) -> Vec<u32> {
+    let q = narrowed(window, filter);
+    match store.page(&PageQuery {
+        query: q,
+        offset: 0,
+        limit: EVIDENCE_EVENTS,
+        descending: false,
+        anchor: None,
+    }) {
+        Ok(p) => p.rows.iter().map(|r| crate::analysis::anomaly::sample_id(r.id.0)).collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
-/// The fields to examine, and what was left out of them: more than may be examined, or more than the store lists.
-fn candidate_fields(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResult<(Vec<String>, Vec<Cut>)> {
-    let at_most = |mut fields: Vec<String>, unlisted: &[Cut]| {
-        let all = fields.len() as u64;
-        fields.truncate(MAX_FIELDS);
-        let shown = fields.len() as u64;
-        let cut = Cut::counted_top(&OUTLIER_FIELDS, FieldPath::lit("fields"), shown, all, highest("count"), 0);
-        (fields, cut.into_iter().chain(unlisted.iter().cloned()).collect())
-    };
+fn candidate_fields(store: &dyn QueryPort, req: &OutlierRequest, coverage: &mut Coverage) -> StoreResult<Vec<String>> {
     if !req.fields.is_empty() {
         let mut fields: Vec<String> = Vec::new();
         for f in &req.fields {
@@ -363,18 +342,26 @@ fn candidate_fields(store: &dyn QueryPort, req: &OutlierRequest) -> StoreResult<
                 fields.push(f.clone());
             }
         }
-        return Ok(at_most(fields, &[]));
+        fields.truncate(MAX_FIELDS);
+        return Ok(fields);
     }
     let summary = store.summary()?;
-    let (listed, unlisted) = summary.fields.parts();
-    let mut fields: Vec<_> = listed
+    let mut fields: Vec<_> = summary
+        .fields
         .iter()
         .filter(|f| f.distinct >= 2 && f.distinct <= MAX_DISTINCT && f.count > 0 && addressable(&f.name))
         .collect();
     fields.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
     let mut names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
     names.insert(0, "@source".into());
-    Ok(at_most(names, unlisted))
+    if names.len() > MAX_FIELDS {
+        coverage.limits.push(format!(
+            "{} fields have a handful of values; the {MAX_FIELDS} most populated were examined",
+            names.len()
+        ));
+        names.truncate(MAX_FIELDS);
+    }
+    Ok(names)
 }
 
 #[cfg(test)]

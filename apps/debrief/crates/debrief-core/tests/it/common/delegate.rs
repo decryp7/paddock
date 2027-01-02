@@ -1,11 +1,12 @@
 //! A `Store` that delegates every call to another one, so a test can wrap it and change just the methods it needs.
 #![allow(dead_code, unused_imports)]
 
-use debrief_core::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan, WaterfallRow};
+use debrief_core::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
 use debrief_core::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
-    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, LastWordsRequest, MomentRequest, MomentSummary,
-    ParsePreview, ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, TraceRequest, TraceSummary, WorkspaceState,
+    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
+    ParsePreviewRequest, QueryRequest, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, TraceSummary,
+    WorkspaceState,
 };
 use debrief_core::batch::{EventBatch, EventId, SourceId};
 use debrief_core::exceptions::ExceptionGroup;
@@ -20,7 +21,7 @@ use std::path::PathBuf;
 /// import problems a test decides (the real stores report them only for files that really fail to read).
 pub struct Delegating<'a, S> {
     pub inner: &'a S,
-    pub problems: Option<StoreResult<Bounded<Vec<DiagnosticRow>>>>,
+    pub problems: Option<StoreResult<Vec<DiagnosticRow>>>,
     /// Makes `remove_source` fail with this error instead of removing anything.
     pub remove_source_error: Option<StoreError>,
     /// Makes every `page` call from this call number on (0-based) fail with `Busy`.
@@ -28,24 +29,12 @@ pub struct Delegating<'a, S> {
     /// Makes `run_query` fail with this error instead of running the query.
     pub run_query_error: Option<StoreError>,
     pub pages: std::sync::atomic::AtomicUsize,
-    /// How often `last_words` was asked.
-    pub last_words_asked: std::sync::atomic::AtomicUsize,
     /// Makes `check_query` fail with this error instead of checking anything.
     pub check_query_error: Option<StoreError>,
     /// Makes `summary` fail with this error.
     pub summary_error: Option<StoreError>,
-    /// What `summary` left out of the fields.
-    pub fields_cut: Option<Cut>,
     /// Makes `facet` fail with this error.
     pub facet_error: Option<StoreError>,
-    /// Makes `events` fail with this error.
-    pub events_error: Option<StoreError>,
-    /// What `exception_groups` left out.
-    pub groups_cut: Option<Cut>,
-    /// What `anomalies` answers instead of the wrapped store.
-    pub anomalies: Option<Bounded<Vec<Anomaly>>>,
-    /// Makes `anomalies` fail with this error.
-    pub anomalies_error: Option<StoreError>,
     /// What `store_overview` answers instead of the wrapped store.
     pub overview: Option<StoreOverview>,
 }
@@ -59,15 +48,9 @@ impl<'a, S> Delegating<'a, S> {
             page_fails_from: None,
             run_query_error: None,
             pages: Default::default(),
-            last_words_asked: Default::default(),
             check_query_error: None,
             summary_error: None,
-            fields_cut: None,
             facet_error: None,
-            events_error: None,
-            groups_cut: None,
-            anomalies: None,
-            anomalies_error: None,
             overview: None,
         }
     }
@@ -102,7 +85,7 @@ impl<'a, S> Delegating<'a, S> {
     pub fn with_problems(inner: &'a S, problems: StoreResult<Vec<DiagnosticRow>>) -> Self {
         Delegating {
             inner,
-            problems: Some(problems.map(Bounded::complete)),
+            problems: Some(problems),
             ..Self::new(inner)
         }
     }
@@ -142,30 +125,21 @@ impl<S: Query> Query for Delegating<'_, S> {
     fn summary(&self) -> StoreResult<SummaryReply> {
         match &self.summary_error {
             Some(e) => Err(e.clone()),
-            None => self.inner.summary().map(|s| SummaryReply {
-                fields: s.fields.and(self.fields_cut.clone()),
-                ..s
-            }),
+            None => self.inner.summary(),
         }
     }
-    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
+    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
         let call = self.pages.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.page_fails_from.is_some_and(|n| call >= n) {
             return Err(StoreError::Busy("paging is unavailable".into()));
         }
-        self.inner.read(req)
+        self.inner.page(req)
     }
-    fn events(&self, req: &EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
-        match &self.events_error {
-            Some(e) => Err(e.clone()),
-            None => self.inner.events(req),
-        }
+    fn events(&self, req: &EventsRequest) -> StoreResult<Vec<EventView>> {
+        self.inner.events(req)
     }
-    fn timeline_lanes(&self, req: &debrief_core::ports::LanesRequest) -> StoreResult<debrief_core::ports::LanesReply> {
-        self.inner.timeline_lanes(req)
-    }
-    fn timeline_bars(&self, req: &debrief_core::ports::BarsRequest) -> StoreResult<debrief_core::ports::BarsReply> {
-        self.inner.timeline_bars(req)
+    fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline> {
+        self.inner.timeline(req)
     }
     fn facet(&self, req: &FacetRequest) -> StoreResult<Facet> {
         match &self.facet_error {
@@ -179,7 +153,7 @@ impl<S: Query> Query for Delegating<'_, S> {
     fn chart(&self, req: &ChartRequest) -> StoreResult<ChartData> {
         self.inner.chart(req)
     }
-    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<Bounded<FieldStats>> {
+    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<FieldStats> {
         self.inner.field_stats(req)
     }
     fn source_context(&self, req: &ContextRequest) -> StoreResult<SourceContext> {
@@ -200,7 +174,7 @@ impl<S: Query> Query for Delegating<'_, S> {
             None => self.inner.check_query(text),
         }
     }
-    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
+    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Vec<Completion>> {
         self.inner.complete_query(req)
     }
     fn export(&self, req: &ExportRequest) -> StoreResult<ExportResult> {
@@ -209,53 +183,46 @@ impl<S: Query> Query for Delegating<'_, S> {
 }
 
 impl<S: Positions> Positions for Delegating<'_, S> {
+    fn ids_at(&self, from: u64, len: usize) -> StoreResult<Vec<EventId>> {
+        self.inner.ids_at(from, len)
+    }
+    fn position_of(&self, id: EventId) -> StoreResult<Option<u64>> {
+        self.inner.position_of(id)
+    }
+    fn positioned(&self) -> StoreResult<u64> {
+        self.inner.positioned()
+    }
     fn order_complete(&self) -> StoreResult<bool> {
         self.inner.order_complete()
     }
 }
 
 impl<S: Analysis> Analysis for Delegating<'_, S> {
-    fn patterns(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Pattern>>>> {
+    fn patterns(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Pattern>>> {
         self.inner.patterns(req)
     }
-    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>> {
-        let mut found = self.inner.exception_groups(req)?;
-        found.result = found.result.and(self.groups_cut.clone());
-        Ok(found)
+    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<ExceptionGroup>>> {
+        self.inner.exception_groups(req)
     }
-    fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
-        if let Some(e) = &self.anomalies_error {
-            return Err(e.clone());
-        }
-        let mut found = self.inner.anomalies(req)?;
-        if let Some(instead) = &self.anomalies {
-            found.result = instead.clone();
-        }
-        Ok(found)
+    fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>> {
+        self.inner.anomalies(req)
     }
-    fn last_words(&self, req: &LastWordsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
-        self.last_words_asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        match &self.anomalies_error {
-            Some(e) => Err(e.clone()),
-            None => self.inner.last_words(req),
-        }
-    }
-    fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>> {
+    fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>> {
         self.inner.compare(req)
     }
-    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<AnalysisRun<Bounded<Vec<EventId>>>> {
+    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<Analyzed<Vec<EventId>>> {
         self.inner.correlate(req)
     }
-    fn traces(&self, req: &TraceRequest) -> StoreResult<AnalysisRun<TracesReply>> {
+    fn traces(&self, req: &TraceRequest) -> StoreResult<Analyzed<(Vec<TraceSummary>, Vec<WaterfallRow>)>> {
         self.inner.traces(req)
     }
-    fn requests(&self, req: &RequestsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<RequestSpan>>>> {
+    fn requests(&self, req: &RequestsRequest) -> StoreResult<Analyzed<Vec<RequestSpan>>> {
         self.inner.requests(req)
     }
-    fn moment(&self, req: &MomentRequest) -> StoreResult<Bounded<MomentSummary>> {
+    fn moment(&self, req: &MomentRequest) -> StoreResult<Analyzed<MomentSummary>> {
         self.inner.moment(req)
     }
-    fn overview(&self, req: &QueryRequest) -> StoreResult<Bounded<Vec<Finding>>> {
+    fn overview(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Finding>>> {
         self.inner.overview(req)
     }
     fn runs(&self, req: &debrief_core::spans::RunsRequest) -> StoreResult<debrief_core::spans::RunsReply> {
@@ -273,10 +240,10 @@ impl<S: Profiles> Profiles for Delegating<'_, S> {
     fn set_profile(&self, profile: Profile) -> StoreResult<ImportSession> {
         self.inner.set_profile(profile)
     }
-    fn parsers(&self) -> StoreResult<Bounded<Vec<ParserUse>>> {
+    fn parsers(&self) -> StoreResult<Vec<ParserUse>> {
         self.inner.parsers()
     }
-    fn set_parsers(&self, setup: &debrief_core::parser::ParserSetup) -> StoreResult<Bounded<Vec<SourceId>>> {
+    fn set_parsers(&self, setup: &debrief_core::parser::ParserSetup) -> StoreResult<Vec<SourceId>> {
         self.inner.set_parsers(setup)
     }
     fn reread_parsers(&self) -> StoreResult<ImportSession> {
@@ -291,7 +258,7 @@ impl<S: Profiles> Profiles for Delegating<'_, S> {
     fn preview_parse(&self, req: &ParsePreviewRequest) -> StoreResult<ParsePreview> {
         self.inner.preview_parse(req)
     }
-    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<Bounded<ExtractPreview>> {
+    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<ExtractPreview> {
         self.inner.preview_extractor(req)
     }
     fn propose_span_rule(
@@ -300,19 +267,19 @@ impl<S: Profiles> Profiles for Delegating<'_, S> {
     ) -> StoreResult<debrief_core::spans::infer::SpanProposal> {
         self.inner.propose_span_rule(req)
     }
-    fn preview_spans(&self, req: &debrief_core::spans::SpanPreviewRequest) -> StoreResult<Bounded<debrief_core::spans::SpanPreview>> {
+    fn preview_spans(&self, req: &debrief_core::spans::SpanPreviewRequest) -> StoreResult<debrief_core::spans::SpanPreview> {
         self.inner.preview_spans(req)
     }
     fn evaluate_span_rule(
         &self,
         req: &debrief_core::spans::infer::SpanRuleCheck,
-    ) -> StoreResult<Bounded<debrief_core::spans::infer::SpanEvaluation>> {
+    ) -> StoreResult<Analyzed<debrief_core::spans::infer::SpanEvaluation>> {
         self.inner.evaluate_span_rule(req)
     }
 }
 
 impl<S: Diagnostics> Diagnostics for Delegating<'_, S> {
-    fn problems(&self) -> StoreResult<Bounded<Vec<DiagnosticRow>>> {
+    fn problems(&self) -> StoreResult<Vec<DiagnosticRow>> {
         match &self.problems {
             Some(rows) => rows.clone(),
             None => self.inner.problems(),
@@ -324,7 +291,7 @@ impl<S: Diagnostics> Diagnostics for Delegating<'_, S> {
 }
 
 impl<S: Search> Search for Delegating<'_, S> {
-    fn search(&self, req: &SearchRequest) -> StoreResult<Bounded<Vec<EventId>>> {
+    fn search(&self, req: &SearchRequest) -> StoreResult<SearchReply> {
         self.inner.search(req)
     }
     fn index_status(&self) -> StoreResult<IndexStatus> {
@@ -357,7 +324,7 @@ impl<S: Inspect> Inspect for Delegating<'_, S> {
             None => self.inner.store_overview(),
         }
     }
-    fn store_segments(&self, req: &SegmentsRequest) -> StoreResult<Bounded<Vec<SegmentRow>>> {
+    fn store_segments(&self, req: &SegmentsRequest) -> StoreResult<SegmentsPage> {
         self.inner.store_segments(req)
     }
     fn store_fields(&self) -> StoreResult<StoreFields> {
@@ -384,10 +351,10 @@ impl<S: Console> Console for Delegating<'_, S> {
     fn sql_run(&self, req: &SqlRequest) -> StoreResult<SqlResult> {
         self.inner.sql_run(req)
     }
-    fn sql_page(&self, req: &SqlPageRequest) -> StoreResult<Bounded<Vec<SqlRow>>> {
+    fn sql_page(&self, req: &SqlPageRequest) -> StoreResult<SqlPage> {
         self.inner.sql_page(req)
     }
-    fn sql_ids(&self, req: &SqlIdsRequest) -> StoreResult<Bounded<Vec<EventId>>> {
+    fn sql_ids(&self, req: &SqlIdsRequest) -> StoreResult<SqlIds> {
         self.inner.sql_ids(req)
     }
     fn sql_export(&self, req: &SqlExportRequest) -> StoreResult<SqlExportResult> {
@@ -405,7 +372,7 @@ impl<S: Redaction> Redaction for Delegating<'_, S> {
     fn redaction_summary(
         &self,
         req: &debrief_core::redact::RedactionSummaryRequest,
-    ) -> StoreResult<Bounded<debrief_core::redact::RedactionSummary>> {
+    ) -> StoreResult<debrief_core::redact::RedactionSummary> {
         self.inner.redaction_summary(req)
     }
 }
@@ -420,13 +387,13 @@ impl<S: Skew> Skew for Delegating<'_, S> {
     fn set_source_offset(&self, req: &debrief_core::skew::SetOffsetRequest) -> StoreResult<debrief_core::skew::OffsetChange> {
         self.inner.set_source_offset(req)
     }
-    fn suggest_offsets(&self, req: &debrief_core::skew::SuggestRequest) -> StoreResult<Bounded<debrief_core::skew::SuggestResult>> {
+    fn suggest_offsets(&self, req: &debrief_core::skew::SuggestRequest) -> StoreResult<debrief_core::skew::SuggestResult> {
         self.inner.suggest_offsets(req)
     }
 }
 
 impl<S: Tail> Tail for Delegating<'_, S> {
-    fn tail_files(&self) -> StoreResult<Bounded<Vec<TailFile>>> {
+    fn tail_files(&self) -> StoreResult<Vec<TailFile>> {
         self.inner.tail_files()
     }
     fn open_at_end(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {

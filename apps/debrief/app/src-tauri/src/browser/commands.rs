@@ -9,7 +9,6 @@ use crate::windows::CurrentWindow;
 use crate::{err, CmdResult};
 use debrief_ai::browser::{leak::check_store, query::search_for_event, Exit, PageReader, QuerySource, SearchEngine, WebUrl};
 use debrief_ai::web::SafeQuery;
-use debrief_core::batch::EventId;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -91,21 +90,23 @@ pub struct EventQueryDto {
 /// What the model is asked when it drafts the search for "Search the web for this error".
 const SEARCH_QUESTION: &str = "Find web pages that explain this error and how to fix it.";
 
-pub async fn browser_event_query(app: App, win: CurrentWindow, record_id: EventId) -> CmdResult<EventQueryDto> {
+pub async fn browser_event_query(app: App, win: CurrentWindow, record_id: u32) -> CmdResult<EventQueryDto> {
     let w = win.arc().clone();
     blocking(move || {
         let engine = || {
             let store = w.engine.store()?;
-            let q = search_for_event(store.as_ref(), record_id)?;
-            Ok(EventQueryDto {
-                query: q.query,
-                removed: q.removed,
-                with_sentences: q.with_sentences,
-                not_checked: q.not_checked,
-                source: QuerySource::Engine,
-            })
+            search_for_event(store.as_ref(), record_id)
+                .map(|q| EventQueryDto {
+                    query: q.query,
+                    removed: q.removed,
+                    with_sentences: q.with_sentences,
+                    not_checked: q.not_checked,
+                    source: QuerySource::Engine,
+                })
+                .map_err(|e| crate::CmdError::from(format!("nothing to search for: {e}")))
         };
-        let (_, drafted) = super::research::draft_search(&app, &w, Some(SEARCH_QUESTION), Some(record_id))?;
+        let (_, drafted) = super::research::draft_search(&app, &w, Some(SEARCH_QUESTION), Some(record_id))
+            .map_err(|e| crate::CmdError::from(format!("nothing to search for: {}", e.message)))?;
         if drafted.source == QuerySource::Engine {
             return engine();
         }

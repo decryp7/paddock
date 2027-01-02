@@ -16,7 +16,6 @@ use debrief_ai::engine::pitwall::{Locator, MemoryKeys, Needs, Pitwall, Priority,
 use debrief_ai::llm::{ChatRequest, ChatResponse, LlmProvider};
 use debrief_ai::AiError;
 use debrief_core::api::QueryRequest;
-use debrief_core::batch::EventId;
 use debrief_core::ports::Store;
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
@@ -278,7 +277,7 @@ fn open_store(samples: &Path, profile: &Profile, paths: &[String]) -> Box<dyn St
     Box::new(WorkspaceStore::new(ws))
 }
 
-fn event_ids(store: &dyn Store, ql: &str) -> Result<Vec<u64>, String> {
+fn event_ids(store: &dyn Store, ql: &str) -> Result<Vec<u32>, String> {
     match store.run_query(&QueryRequest {
         query: Query {
             ql: ql.into(),
@@ -287,7 +286,7 @@ fn event_ids(store: &dyn Store, ql: &str) -> Result<Vec<u64>, String> {
     }) {
         Ok(QlResult::Events { mut ids, .. }) => {
             ids.sort_unstable();
-            Ok(ids.into_iter().map(EventId::get).collect())
+            Ok(ids)
         }
         Ok(QlResult::Table { mut rows, .. }) => {
             // Tables are compared by their rows, not by column names or order.
@@ -295,7 +294,7 @@ fn event_ids(store: &dyn Store, ql: &str) -> Result<Vec<u64>, String> {
             Ok(rows
                 .iter()
                 .enumerate()
-                .map(|(i, r)| (i as u64) ^ (serde_json::to_string(r).unwrap_or_default().len() as u64) << 16)
+                .map(|(i, r)| (i as u32) ^ (serde_json::to_string(r).unwrap_or_default().len() as u32) << 16)
                 .collect())
         }
         Err(e) => Err(e.to_string()),
@@ -321,19 +320,17 @@ fn table_signature(store: &dyn Store, ql: &str) -> Option<Vec<String>> {
     }
 }
 
-fn event_exists(store: &dyn Store, id: EventId) -> bool {
+fn event_exists(store: &dyn Store, id: u32) -> bool {
     store
         .events(&debrief_core::ports::EventsRequest {
-            ids: vec![id],
+            ids: vec![debrief_core::batch::EventId(u64::from(id))],
             group_by: Vec::new(),
         })
-        .is_ok_and(|e| !e.rows.is_empty())
+        .is_ok_and(|e| !e.is_empty())
 }
 
-fn first_match(store: &dyn Store, ql: &str) -> Option<EventId> {
-    event_ids(store, ql)
-        .ok()
-        .and_then(|v| v.first().and_then(|n| EventId::new(*n).ok()))
+fn first_match(store: &dyn Store, ql: &str) -> Option<u32> {
+    event_ids(store, ql).ok().and_then(|v| v.first().copied())
 }
 
 fn has_fact(text: &str, facts: &[String]) -> bool {

@@ -287,6 +287,16 @@ pub(crate) mod test_support {
         path
     }
 
+    /// Whether nothing is at `path` any more, for a wait. Windows refuses a look at what it is still removing: that is still there.
+    pub fn is_gone(path: &std::path::Path) -> bool {
+        match paddock_env::there(path.symlink_metadata()) {
+            paddock_env::There::No => true,
+            paddock_env::There::Yes(_) => false,
+            paddock_env::There::NotKnown(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => false,
+            paddock_env::There::NotKnown(e) => panic!("whether {} is gone is not known: {e}", path.display()),
+        }
+    }
+
     /// Notes for what tests write, in one folder of the process.
     pub fn part_notes() -> paddock_env::PartNotes {
         static NOTES: std::sync::OnceLock<paddock_env::PartNotes> = std::sync::OnceLock::new();

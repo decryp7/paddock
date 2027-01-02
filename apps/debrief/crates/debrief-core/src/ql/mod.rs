@@ -48,7 +48,6 @@ pub use parser::{parse, AggFn, AggSpec, FieldRef, Program, SortKeySpec, Stage};
 pub use stats::{json_number, MAX_PERCENTILE_VALUES};
 pub use suggest::{closest, distance, unknown_field, PSEUDO_FIELDS};
 
-use crate::batch::EventId;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -57,7 +56,7 @@ use serde_json::Value;
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum QlResult {
     Events {
-        ids: Vec<EventId>,
+        ids: Vec<u32>,
         /// Set by a `fields` stage: the columns the UI should show.
         fields: Option<Vec<String>>,
     },

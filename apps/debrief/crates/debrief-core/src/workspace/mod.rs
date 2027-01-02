@@ -6,10 +6,10 @@ mod cache_key;
 mod catalogue;
 mod chart;
 mod context;
+mod dashboard;
 mod export;
 mod facet;
 mod insights;
-mod lanes;
 mod page;
 mod ports;
 pub use ports::{event_view, summary_reply, WorkspaceStore};
@@ -26,19 +26,18 @@ mod timeline;
 
 pub use crate::api::*;
 pub use tail::{
-    duration_ms, family, group_of, identity_of, initial_mode, is_network_path, kind_name, mode_of, AlertMutes, AlertRule, AlertRuleCfg,
-    AlertTarget, BatchFn, Clock, Coalescer, DeletedFiles, FallbackFn, FileIdentity, FileWatcher, LiveAlert, LiveCfg, LiveRules, LiveTail,
-    NotJudged, OpenOptions, RotatedSource, StopToken, TailFileChange, TailFileState, TailFileStatus, TailOptions, TailReport, TailStatus,
-    TailTotals, WatchMode, WatchPreference, WatchSettings, WatchSignal, WatchSink, WatchedRoot, WatcherFactory, MAX_DETECT_EVERY_MS,
-    MAX_MUTES, MAX_MUTE_MS, UNWATCHED,
+    duration_ms, family, group_of, identity_of, initial_mode, is_network_path, kind_name, mode_of, AlertMutes, AlertRuleCfg, AlertTarget,
+    BatchFn, Clock, Coalescer, DeletedFiles, FallbackFn, FileIdentity, FileWatcher, LiveAlert, LiveCfg, LiveRules, LiveTail, OpenOptions,
+    RotatedSource, StopToken, TailFileChange, TailFileState, TailFileStatus, TailOptions, TailReport, TailStatus, TailTotals, TimeWindow,
+    WatchMode, WatchPreference, WatchSettings, WatchSignal, WatchSink, WatchedRoot, WatcherFactory, MAX_DETECT_EVERY_MS, MAX_MUTES,
+    MAX_MUTE_MS,
 };
 
 use crate::chart::ChartDef;
 use crate::guard::NotRead;
-use crate::importers::{decode, ImportCtx, Importers, OrdinalKind};
+use crate::importers::{decode, ImportCtx, Importers};
 use crate::model::{Level, Record};
 use crate::plugin::PluginRegistry;
-use crate::ports::Bounded;
 use crate::profile::{CompiledProfile, Profile};
 use crate::query::{CompiledQuery, Query};
 use crate::time::utc_date_of;
@@ -49,26 +48,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// A Cancel that was asked for. It can be asked for and never taken back: what it stops belongs to it alone, and the next work gets a
-/// new one.
-#[derive(Debug, Default)]
-pub struct Cancel(std::sync::atomic::AtomicBool);
-
-impl Cancel {
-    pub fn ask(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    pub fn is_asked(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-/// Progress of one import, readable (and cancellable) without the
-/// workspace lock the import holds. The next import has one of its own.
+/// Progress of the current import, readable (and cancellable) without the
+/// workspace lock the import holds.
 #[derive(Debug, Default)]
 pub struct ImportProgress {
-    cancel: Cancel,
+    cancel: std::sync::atomic::AtomicBool,
     running: std::sync::atomic::AtomicBool,
     done: std::sync::atomic::AtomicUsize,
     total: std::sync::atomic::AtomicUsize,
@@ -208,7 +192,7 @@ fn eta(elapsed_ms: u64, done: u64, total: u64) -> Option<u64> {
 impl ImportProgress {
     /// Asks the running import to stop after the files in flight.
     pub fn cancel(&self) {
-        self.cancel.ask();
+        self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn snapshot(&self) -> ProgressSnapshot {
@@ -240,7 +224,7 @@ impl ImportProgress {
             running,
             done,
             total,
-            cancelled: self.cancel.is_asked(),
+            cancelled: self.cancel.load(SeqCst),
             bytes_done,
             bytes_total,
             phase,
@@ -263,10 +247,11 @@ impl ImportProgress {
     }
 
     /// Starts an import at its first phase, before anything is known: the snapshot reads "finding" with
-    /// zero counts from this moment. A Cancel that came before it stays. Dropping the guard ends the import, also when it
-    /// fails early.
+    /// zero counts from this moment (and a Cancel in any later phase is kept). Dropping the guard ends the
+    /// import, also when it fails early.
     pub fn begin(&self) -> ProgressRun<'_> {
         use std::sync::atomic::Ordering::SeqCst;
+        self.cancel.store(false, SeqCst);
         self.reset_counts();
         *self.detail() = ProgressDetail {
             current: None,
@@ -327,11 +312,13 @@ impl ImportProgress {
         }
     }
 
-    /// Reading `total` files of `bytes`. A cancel asked for earlier stays.
+    /// Reading `total` files of `bytes`. A cancel asked for in an earlier phase stays; a read that did not
+    /// [`begin`](ImportProgress::begin) starts clean.
     pub(crate) fn start(&self, total: usize, bytes: u64) {
         use std::sync::atomic::Ordering::SeqCst;
         let begun = self.running.load(SeqCst);
         if !begun {
+            self.cancel.store(false, SeqCst);
             *self.detail() = ProgressDetail {
                 current: None,
                 stage: None,
@@ -405,14 +392,9 @@ impl ImportProgress {
         self.running.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// What [`ImportProgress::cancel`] asks, for code that checks it in a loop.
-    pub(crate) fn cancel_asked(&self) -> &Cancel {
+    /// The flag [`ImportProgress::cancel`] sets, for code that checks it in a loop.
+    pub fn cancel_flag(&self) -> &std::sync::atomic::AtomicBool {
         &self.cancel
-    }
-
-    /// Whether the import that it belongs to is over.
-    fn is_over(&self) -> bool {
-        self.detail().finished_ms.is_some()
     }
 
     /// Whether Cancel was asked for (also for code outside this crate that decides what to keep).
@@ -421,7 +403,7 @@ impl ImportProgress {
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.cancel.is_asked()
+        self.cancel.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -473,8 +455,6 @@ pub struct Workspace {
     tail: tail::TailBook,
     /// Clock-skew offsets by source path, applied to timestamps on import.
     offsets: crate::skew::ClockOffsets,
-    /// How many events one analysis looks at ([`insights::MAX_ANALYSED`]; a test makes it smaller).
-    analysed_at_most: usize,
     /// The "Redacted view": pages, facets and source context pass through it.
     view_redaction: Option<Arc<crate::redact::Redactor>>,
     /// Runs between lifecycle markers, computed on first use and fed live-tail appends.
@@ -531,7 +511,6 @@ impl Workspace {
             profile_revision: 0,
             tail: tail::TailBook::default(),
             offsets: crate::skew::ClockOffsets::default(),
-            analysed_at_most: insights::MAX_ANALYSED,
             view_redaction: None,
             spans: Mutex::new(spans::SpanBook::default()),
         })
@@ -561,24 +540,21 @@ impl Workspace {
         let start = Instant::now();
         // Files a cancelled import did not read are not "known": this open reads them.
         self.unrecognized.retain(|u| u.reason != NOT_IMPORTED);
-        let mut opened = Vec::new();
+        let mut files = Vec::new();
         for p in paths {
             let p = std::fs::canonicalize(p).map_err(|e| anyhow!("{}: {e}", p.display()))?;
             if !self.roots.contains(&p) {
                 self.roots.push(p.clone());
             }
             self.removed.remove(&p);
-            opened.push(p);
+            self.collect_files(&p, &mut files);
         }
-        let found = crate::ingest::files_to_read(&opened, &self.roots, &self.profile, &self.removed, &HashSet::new());
-        crate::ingest::note_unread(&mut self.unrecognized, &found.unread, |p| opened.iter().any(|o| p.starts_with(o)));
-        let mut files: Vec<PathBuf> = found.files.into_iter().map(|(p, _)| p).collect();
         // Archive entries are recorded as "<archive>!/<entry>"; the archive itself counts as known.
         let known: HashSet<&str> = self
             .sources
             .iter()
             .map(|s| s.path.as_str())
-            .chain(self.unrecognized.iter().filter(|u| !u.unlisted).map(|u| u.path.as_str()))
+            .chain(self.unrecognized.iter().map(|u| u.path.as_str()))
             .map(|p| p.split(crate::archive::ENTRY_SEPARATOR).next().unwrap_or(p))
             .collect();
         files.retain(|f| !known.contains(f.to_string_lossy().as_ref()));
@@ -816,7 +792,11 @@ impl Workspace {
         self.registry.events()
     }
 
-    /// Progress and cancellation of the running import, else of the last one; before the first import, of that one.
+    fn collect_files(&self, path: &Path, out: &mut Vec<PathBuf>) {
+        crate::ingest::collect_files(path, &self.profile, &self.removed, out);
+    }
+
+    /// Progress and cancellation of the current import.
     pub fn progress(&self) -> Arc<ImportProgress> {
         self.progress.clone()
     }
@@ -824,10 +804,6 @@ impl Workspace {
     /// Imports files as new sources; returns their records (not yet in the
     /// workspace) and the new source ids.
     fn import_files(&mut self, files: Vec<PathBuf>) -> (Vec<Record>, Vec<u32>) {
-        // A Cancel belongs to the import it was meant for.
-        if self.progress.is_over() {
-            self.progress = Arc::default();
-        }
         let progress = self.progress.clone();
         let parsers = self.parsers.clone();
         let importers = &self.registry.importers;
@@ -980,15 +956,9 @@ impl Workspace {
         id
     }
 
-    /// The version of the records: it changes with every change of them. Appended ones only change their number.
-    pub(crate) fn data_version(&self) -> crate::ports::page::DataVersion {
-        crate::ports::page::DataVersion::new((self.generation << 32) + self.records.len() as u64)
-    }
-
     /// Re-sorts, re-numbers and re-derives everything after the record set changed.
     fn rebuild(&mut self) {
-        self.records
-            .par_sort_by_key(|r| (r.ts.unwrap_or(i64::MAX), r.source, r.number_in_source()));
+        self.records.par_sort_by_key(|r| (r.ts.unwrap_or(i64::MAX), r.source, r.line));
         self.records.par_iter_mut().enumerate().for_each(|(i, r)| r.id = i as u32);
         self.compute_fields();
         (self.default_group_by, self.key_scopes) = self.pick_group_by();
@@ -1027,41 +997,14 @@ impl Workspace {
         let cfg = &self.profile.profile.instance;
         let scopes = crate::instance::KeyScopes::new(cfg, self.sources.iter().map(|s| (s.name.as_str(), s.identity.as_slice())));
         let names: Vec<String> = self.sources.iter().map(|s| s.name.clone()).collect();
-        let mut uses = crate::instance::FieldUses::new(&scopes, &names);
-        let candidates = crate::instance::candidates(cfg, &identity);
-        for field in self.fields.iter().map(|f| f.name.as_str()) {
-            if !candidates.iter().any(|c| c.eq_ignore_ascii_case(field)) {
-                continue;
-            }
-            let scoped = scopes.sources_of(field).is_some();
-            let of_all = self.field_index.two_values(field);
-            for (i, source) in self.sources.iter().enumerate() {
-                let events = self.field_index.count_in(field, source.id);
-                let values = match scoped {
-                    false => of_all.clone(),
-                    true if events > 0 && uses.applies(field, i) => self.two_values_in(field, source.id),
-                    true => None,
-                };
-                if let Some(values) = &values {
-                    uses.add(field, i, events, values.each_ref().map(String::as_str));
-                }
-            }
-        }
+        let presence = crate::instance::ScopedPresence {
+            inner: self,
+            scopes: &scopes,
+            names: &names,
+        };
         let events: Vec<usize> = self.sources.iter().map(|s| s.records).collect();
-        let key = crate::instance::instance_key(cfg, &identity, &uses, &events);
+        let key = crate::instance::instance_key(cfg, &identity, &self.fields, &events, &presence);
         (key, Arc::new(scopes))
-    }
-
-    /// Two different values that `field` has in one source, or its only one twice.
-    fn two_values_in(&self, field: &str, source: u32) -> Option<[String; 2]> {
-        let of_source = self.records.iter().filter(|r| r.source == source);
-        let mut values = of_source
-            .filter_map(|r| r.fields.get(field))
-            .map(crate::model::value_text)
-            .filter(|v| !v.is_empty());
-        let first = values.next()?;
-        let other = values.find(|v| *v != first).unwrap_or_else(|| first.clone());
-        Some([first.into_owned(), other.into_owned()])
     }
 
     /// The instance (timeline lane) of `r` under the default key.
@@ -1126,12 +1069,10 @@ impl Workspace {
             .collect();
         control.check()?;
         let ids = Arc::new(ids);
-        self.cache.lock().unwrap_or_else(|p| p.into_inner()).put(
-            key,
-            resolved,
-            matches!(q.time, crate::query::Times::Live { .. }),
-            ids.clone(),
-        );
+        self.cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .put(key, resolved, q.window.is_some(), ids.clone());
         Ok(ids)
     }
 
@@ -1145,23 +1086,15 @@ impl Workspace {
                 to = Some(to.map_or(ts, |t| t.max(ts)));
             }
         }
-        let held: HashSet<u32> = self.held().collect();
-        let mut sources = self.sources.clone();
-        for source in sources
-            .iter_mut()
-            .filter(|s| !std::env::args().any(|a| a.ends_with("planted_memory_held")) && held.contains(&s.id))
-        {
-            source.problems.push(crate::ingest::held_back());
-        }
         WorkspaceSummary {
-            sources,
+            sources: self.sources.clone(),
             unrecognized: self.unrecognized.clone(),
             total: self.records.len(),
             untimed: self.records.iter().filter(|r| r.ts.is_none()).count(),
             from,
             to,
             levels,
-            fields: Bounded::complete(self.fields.clone()),
+            fields: self.fields.clone(),
             default_group_by: self.default_group_by.clone(),
             marker_kinds: self
                 .profile
@@ -1239,6 +1172,13 @@ struct Loaded {
     stats: Vec<crate::pipeline::StepStats>,
     seed: Option<tail::TailSeed>,
     timestamp_issue: Option<crate::api::TimestampIssue>,
+}
+
+/// Field counts per source, by position in the source list.
+impl crate::instance::FieldPresence for Workspace {
+    fn count_in(&self, field: &str, source: usize) -> usize {
+        self.sources.get(source).map_or(0, |s| self.field_index.count_in(field, s.id))
+    }
 }
 
 /// The file read, or why it could not be read.
@@ -1387,13 +1327,12 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
     let mut file_kind = FileKind::Text;
     let mut text = None;
     let identity;
-    let (id, numbers, mut imported) = match importers.select_binary(&ctx, &bytes[..bytes.len().min(64 * 1024)]) {
+    let (id, mut imported) = match importers.select_binary(&ctx, &bytes[..bytes.len().min(64 * 1024)]) {
         Some(importer) => {
             file_kind = FileKind::Binary;
             identity = importer.identity_fields();
             (
                 importer.id().to_string(),
-                importer.ordinal(),
                 importer.import(&ctx, bytes).map_err(|e| NotRead::from(&e))?,
             )
         }
@@ -1405,8 +1344,8 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
                 .ok_or_else(|| unread("no importer recognises this format".into()))?;
             identity = importer.identity_fields();
             let imported = importer.import(&ctx, &content).map_err(|e| NotRead::from(&e))?;
-            // Probe: an importer that cannot append is tailed by re-reading the file, and so is one that counts its events.
-            if plain && importer.ordinal() == OrdinalKind::Line && importer.import_tail(&ctx, &head, "").is_some_and(|r| r.is_ok()) {
+            // Probe: an importer that cannot append is tailed by re-reading the file.
+            if plain && importer.import_tail(&ctx, &head, "").is_some_and(|r| r.is_ok()) {
                 append = Some(tail::AppendInfo {
                     importer: importer.id().to_string(),
                     multiline: importer.multiline(),
@@ -1414,10 +1353,9 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
                 });
             }
             text = Some(content);
-            (importer.id().to_string(), importer.ordinal(), imported)
+            (importer.id().to_string(), imported)
         }
     };
-    crate::ordinal::number(&id, numbers, &mut imported.records).map_err(|e| NotRead::from(&e))?;
     if let Some(progress) = file.progress {
         progress.is_read(path);
     }

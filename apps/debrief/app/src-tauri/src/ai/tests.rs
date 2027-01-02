@@ -9,7 +9,6 @@ use crate::test_support::{samples, window, TempDir};
 use crate::tools::tests::ipc;
 use debrief_ai::llm::{LlmProvider, Reply, ScriptedProvider};
 use debrief_ai::AiError;
-use debrief_core::batch::EventId;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -160,10 +159,10 @@ fn proposal_samples_come_from_the_ui_or_the_selected_event() {
     assert_eq!((s.as_str(), f.as_str()), ("a\nb", "x.log"));
     assert_eq!(sample_of(store, None, Some("a".into()), None).unwrap().1, "sample.log");
     assert!(sample_of(store, None, Some("a".repeat(70_000)), None).is_err());
-    let (s, f) = sample_of(store, Some(EventId::from(0)), None, None).unwrap();
+    let (s, f) = sample_of(store, Some(0), None, None).unwrap();
     assert!(!s.is_empty() && !f.is_empty(), "{f}");
     assert_eq!(
-        sample_of(store, Some(EventId::from(u32::MAX)), None, None).unwrap_err().code,
+        sample_of(store, Some(u32::MAX), None, None).unwrap_err().code,
         super::error::AiErrorCode::NotFound
     );
     assert_eq!(
@@ -845,7 +844,7 @@ fn research_with_workspace_data_in_the_search_asks_to_confirm_first() {
     );
     assert_eq!(
         code(ipc(&main, "ai_research", json!({"args": {"recordId": u32::MAX}})).unwrap_err()),
-        "gone"
+        "notFound"
     );
 }
 
@@ -869,7 +868,7 @@ fn the_model_drafts_the_search_text_and_the_leak_guard_still_checks_it() {
     let page = ipc(
         &main,
         "query_page",
-        json!({"request": {"query": {"text": "timed out"}, "anchor": "start", "before": 0, "after": 0, "descending": false}}),
+        json!({"request": {"query": {"text": "timed out"}, "offset": 0, "limit": 1, "descending": false}}),
     )
     .unwrap();
     let id = page["rows"][0]["id"].as_u64().unwrap();
@@ -918,7 +917,7 @@ fn the_model_drafts_the_search_text_and_the_leak_guard_still_checks_it() {
     assert_eq!(code(ipc(&main, "ai_research_draft", json!({"args": {}})).unwrap_err()), "invalid");
     assert_eq!(
         code(ipc(&main, "ai_research_draft", json!({"args": {"recordId": u32::MAX}})).unwrap_err()),
-        "gone"
+        "notFound"
     );
     let long = "x".repeat(2000);
     assert_eq!(
@@ -947,7 +946,7 @@ fn finding_values_builds_the_names_and_never_asks_the_model() {
     });
     // Rule 46: no background job over many names, so nothing can ask the model.
     let reply = ipc(&main, "find_values", json!({"request": {"text": "gateway"}})).unwrap();
-    assert!(reply["values"]["result"].is_array(), "{reply}");
+    assert!(reply["values"].is_array(), "{reply}");
     assert!(provider.requests().is_empty(), "no name is sent to the model unless the user asks");
 }
 
@@ -974,7 +973,7 @@ fn a_search_answers_from_the_last_table_at_once_and_queues_at_most_one_rebuild()
     open_samples(&main);
     for _ in 0..20 {
         let reply = ipc(&main, "find_values", json!({"request": {"text": "gateway"}})).unwrap();
-        assert!(reply["values"]["result"].is_array(), "{reply}");
+        assert!(reply["values"].is_array(), "{reply}");
     }
     assert!(!win.names.names().is_built(), "no request rebuilt the table inline");
     assert_eq!(win.names.rebuild_runs(), 0, "every request joined the one that is running");

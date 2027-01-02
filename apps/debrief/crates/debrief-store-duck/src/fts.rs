@@ -19,11 +19,10 @@
 //!   epoch is recreated and every segment indexed again.
 
 use crate::segments::SEGMENTS_DIR;
-use crate::turns::{wait_after, Gate, Turn};
+use crate::turns::{wait_after, Gate, Turn, WriteLock};
 use crate::writer::{meta_u64, set_meta};
 use anyhow::{Context, Result};
 use debrief_core::batch::EventId;
-use debrief_core::limits::{SEARCH_HITS, SEARCH_PHRASES};
 use debrief_core::stages::Stages;
 use debrief_core::threads::{lower_priority, threads, WorkKind};
 use debrief_core::words::WordQuery;
@@ -91,12 +90,12 @@ impl Default for WriterBudget {
     }
 }
 
-/// Candidates checked for phrases at most; beyond, nobody knows how many match.
-pub const MAX_VERIFY: usize = SEARCH_PHRASES.limit() as usize;
+/// Candidates checked for phrases at most; beyond, the total is the candidate count (not exact).
+pub const MAX_VERIFY: usize = 1_000;
 
 /// Hits returned by default and at most.
 pub const DEFAULT_HITS: usize = 1000;
-pub const MAX_HITS: usize = SEARCH_HITS.limit() as usize;
+pub const MAX_HITS: usize = 10_000;
 
 /// Most ids a word search hands to SQL as the search box's filter; beyond, the filter falls back to substrings
 /// of the words (16 MB of ids).
@@ -341,7 +340,7 @@ impl Fts {
         for (_ts, addr) in hits {
             let col = searcher.segment_reader(addr.segment_ord).fast_fields().u64("id")?;
             if let Some(id) = col.first(addr.doc_id) {
-                ids.push(EventId::new(id)?);
+                ids.push(EventId(id));
             }
         }
         Ok((count as u64, ids))
@@ -567,7 +566,7 @@ impl FtsService {
     pub fn start(
         dir: &Path,
         conn: Connection,
-        write_lock: Arc<Mutex<()>>,
+        write_lock: Arc<WriteLock>,
         bulk_import: Arc<AtomicBool>,
         generation: Arc<AtomicU64>,
         budget: WriterBudget,
@@ -782,7 +781,7 @@ fn stages(cancel: &AtomicBool) -> Stages<'_> {
 
 /// Indexes the next segments (up to [`SEGMENTS_PER_STEP`]) in one commit, if the write lock is free and there are
 /// some.
-fn step(s: &FtsShared, seg_dir: &Path, conn: &Connection, write_lock: &Mutex<()>, epoch: u64) -> Result<Turn> {
+fn step(s: &FtsShared, seg_dir: &Path, conn: &Connection, write_lock: &WriteLock, epoch: u64) -> Result<Turn> {
     // Counted by the exit handler like a borrowed connection: no step starts once the process exits, and a running
     // one is waited for (a step's statement during exit crashed DuckDB in its static destructors).
     let Some(_running) = crate::shutdown::Active::enter() else {
@@ -792,7 +791,7 @@ fn step(s: &FtsShared, seg_dir: &Path, conn: &Connection, write_lock: &Mutex<()>
     if !s.gate.take() {
         return Ok(Turn::Idle);
     }
-    let Ok(_writing) = write_lock.try_lock() else {
+    let Some(_writing) = write_lock.try_hold() else {
         // An import holds the store, with its own memory budget: the index writer's heaps are given back now, so the
         // two never add up; the next step starts a new writer. A brief holder (a live refresh) keeps the writer.
         if s.bulk_import.load(Ordering::SeqCst) {
@@ -883,7 +882,7 @@ fn drop_writer(s: &FtsShared) {
     }
 }
 
-fn run(s: &FtsShared, dir: &Path, conn: &Connection, write_lock: &Mutex<()>, epoch: u64) {
+fn run(s: &FtsShared, dir: &Path, conn: &Connection, write_lock: &WriteLock, epoch: u64) {
     if LOWER_INDEXING_THREAD {
         // For this thread and the writer's threads it starts (they inherit it on macOS and Linux).
         lower_priority();
@@ -930,7 +929,6 @@ fn run(s: &FtsShared, dir: &Path, conn: &Connection, write_lock: &Mutex<()>, epo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use debrief_core::ports::{Search, SearchRequest};
     use std::time::Duration;
 
     #[test]
@@ -987,8 +985,8 @@ mod tests {
             #[cfg(test)]
             kept_at_exit: AtomicBool::new(false),
         };
-        let write_lock = Mutex::new(());
-        let held = write_lock.lock().unwrap();
+        let write_lock = WriteLock::default();
+        let held = write_lock.hold();
         // A brief holder (a live refresh): the writer stays for the next step.
         assert_eq!(step(&s, &dir.join(SEGMENTS_DIR), &conn, &write_lock, 1).unwrap(), Turn::Blocked);
         assert!(crate::lock(&s.writer).is_some(), "a live refresh does not cost the writer");
@@ -1032,7 +1030,7 @@ mod tests {
             #[cfg(test)]
             kept_at_exit: AtomicBool::new(false),
         };
-        let write_lock = Mutex::new(());
+        let write_lock = WriteLock::default();
         let seg_dir = dir.join(SEGMENTS_DIR);
         // The first turn looks (it has never looked); after it the store is idle.
         assert_eq!(step(&s, &seg_dir, &conn, &write_lock, 1).unwrap(), Turn::Idle);
@@ -1080,7 +1078,7 @@ mod tests {
             kept_at_exit: AtomicBool::new(false),
             gate: Gate::new(Arc::new(AtomicU64::new(0))),
         };
-        run(&s, dir.path(), &conn, &Mutex::new(()), 1);
+        run(&s, dir.path(), &conn, &WriteLock::default(), 1);
         assert!(
             crate::lock(&s.writer).is_none(),
             "the writer, and with it its merges, is gone when the thread ends"
@@ -1118,7 +1116,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(&crate::schema::ddl(&debrief_core::batch::EventSchema::plain()))
             .unwrap();
-        conn.execute_batch("INSERT INTO segments VALUES ('missing.parquet', 1, 2, 1, 1, FALSE, '[]', 0, '', 1)")
+        conn.execute_batch("INSERT INTO segments VALUES ('missing.parquet', 1, 2, 1, 1, FALSE, '[]')")
             .unwrap();
         conn
     }
@@ -1129,7 +1127,7 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("debrief-fts-fail-").tempdir().unwrap();
         let s = shared_with_writer(dir.path(), false);
         let conn = conn_with_missing_segment();
-        let e = step(&s, &dir.path().join(SEGMENTS_DIR), &conn, &Mutex::new(()), 1).unwrap_err();
+        let e = step(&s, &dir.path().join(SEGMENTS_DIR), &conn, &WriteLock::default(), 1).unwrap_err();
         assert!(format!("{e:#}").contains("missing.parquet"), "{e:#}");
         assert!(
             crate::lock(&s.writer).is_none(),
@@ -1142,7 +1140,7 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("debrief-fts-cut-").tempdir().unwrap();
         let s = shared_with_writer(dir.path(), true);
         let conn = conn_with_missing_segment();
-        let turn = step(&s, &dir.path().join(SEGMENTS_DIR), &conn, &Mutex::new(()), 1).unwrap();
+        let turn = step(&s, &dir.path().join(SEGMENTS_DIR), &conn, &WriteLock::default(), 1).unwrap();
         assert_eq!(turn, Turn::Idle);
         assert!(
             crate::lock(&s.writer).is_none(),
@@ -1268,17 +1266,16 @@ mod tests {
         }
 
         fn hits(&self) -> Vec<EventId> {
-            let (ids, cuts) = self.search().into_parts();
-            assert!(cuts.is_empty(), "{cuts:?}");
-            ids
-        }
-
-        fn search(&self) -> debrief_core::ports::Bounded<Vec<EventId>> {
-            let words = SearchRequest {
-                text: "alpha".into(),
-                limit: 0,
-            };
-            self.store.search(&words).unwrap()
+            use debrief_core::ports::{Search, SearchRequest};
+            let r = self
+                .store
+                .search(&SearchRequest {
+                    text: "alpha".into(),
+                    limit: 0,
+                })
+                .unwrap();
+            assert_eq!(r.total as usize, r.ids.len());
+            r.ids
         }
 
         fn ids_of(&self, source: u32) -> Vec<EventId> {
@@ -1286,25 +1283,9 @@ mod tests {
             let mut stmt = conn.prepare("SELECT id FROM events WHERE source = ? ORDER BY id").unwrap();
             stmt.query_map(params![source], |r| r.get::<_, u64>(0))
                 .unwrap()
-                .map(|r| EventId::new(r.unwrap()).unwrap())
+                .map(|r| EventId(r.unwrap()))
                 .collect()
         }
-    }
-
-    /// The index holds all that was written, and yet a search is not complete: the logs that are read in now are in no segment.
-    #[test]
-    fn a_search_while_logs_are_read_in_says_what_it_did_not_look_at() {
-        let t = Indexed::new("reading-in");
-        assert!(t.search().is_complete());
-        t.store.inner.importing.store(true, Ordering::SeqCst);
-        let found = t.search();
-        t.store.inner.importing.store(false, Ordering::SeqCst);
-        let (ids, cuts) = found.parts();
-        assert_eq!(ids.len(), 4);
-        assert_eq!(
-            cuts.iter().map(|c| c.limit()).collect::<Vec<_>>(),
-            [debrief_core::limits::SEARCH_INDEXED.row().id]
-        );
     }
 
     /// A write that fails after its operations were queued is rolled back: the next commit does not carry them.
@@ -1375,8 +1356,7 @@ mod tests {
                 },
             })
             .unwrap();
-        let (hits, cuts) = t.search().into_parts();
-        assert_eq!(cuts.len(), 1, "the segments wait for the index: {cuts:?}");
+        let hits = t.hits();
         assert!(
             moved.iter().all(|id| !hits.contains(id)),
             "old documents of the moved events: {hits:?}"

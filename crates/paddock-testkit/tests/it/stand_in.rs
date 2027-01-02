@@ -2,7 +2,9 @@
 //! installed program for real, so a pass means it also runs on Windows, where a `#!/bin/sh` fixture could not.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use paddock_testkit::{Actions, Scratch, Spawn, StandIn, TestCommand, wait_until};
+use paddock_testkit::{
+    Actions, STAND_IN_UNNAMED_CALL, Scratch, Spawn, StandIn, TestCommand, wait_until,
+};
 use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
@@ -379,41 +381,78 @@ fn install_into_a_missing_folder_is_an_error_naming_it() {
 }
 
 #[test]
-fn npm_like_answers_the_common_calls_as_npm_prints_them() {
+fn a_call_that_nobody_named_is_refused_and_says_which_one() {
     let s = Scratch::new();
-    let p = StandIn::npm_like(&s.work()).install().unwrap();
-    assert_eq!(out(&run(p.program(), &["--version"])), "10.9.2\n");
-    let ci = run(p.program(), &["ci"]);
+    let p = StandIn::new(&s.work(), "git")
+        .when_args(&["rev-parse", "HEAD"], Actions::new().stdout("c0"))
+        .records_args()
+        .install()
+        .unwrap();
+    assert_eq!(out(&run(p.program(), &["rev-parse", "HEAD"])), "c0\n");
+    let o = run(p.program(), &["status", "--porcelain"]);
+    assert_eq!(o.status.code(), Some(STAND_IN_UNNAMED_CALL));
+    assert_eq!(out(&o), "");
     assert!(
-        out(&ci).contains("added 3 packages, and audited 4 packages in 1s") && ci.status.success()
+        err(&o).contains("stand-in git: nobody named this call: status --porcelain"),
+        "{}",
+        err(&o)
     );
-    assert!(out(&run(p.program(), &["ls", "--json"])).starts_with("{\n  \"name\": \"fixture\""));
-    let unknown = run(p.program(), &["frobnicate"]);
-    assert_eq!(unknown.status.code(), Some(1));
-    assert!(err(&unknown).contains("npm error"));
-    assert_eq!(p.calls().unwrap().len(), 4);
+    assert_eq!(
+        p.calls().unwrap().len(),
+        2,
+        "a refused call is recorded too"
+    );
 }
 
 #[test]
-fn git_like_answers_the_common_calls_and_a_test_can_override_one() {
+fn whoever_wants_the_silent_answer_writes_it_down() {
     let s = Scratch::new();
-    let p = StandIn::git_like(&s.work())
-        .when_args(&["status"], Actions::new().stdout(" M a.txt"))
+    let named = || StandIn::new(&s.work(), "git").when_args(&["fetch"], Actions::new().exit(3));
+    // Each of these is an answer that somebody wrote: nothing at all, a code, a line.
+    for (written, code, line) in [
+        (named().answers(Actions::new()), 0, ""),
+        (named().exit(0), 0, ""),
+        (named().stdout("x"), 0, "x\n"),
+        (named().exit(4), 4, ""),
+    ] {
+        let p = written.install().unwrap();
+        let o = run(p.program(), &["status"]);
+        assert_eq!((o.status.code(), out(&o).as_str()), (Some(code), line));
+        assert_eq!(run(p.program(), &["fetch"]).status.code(), Some(3));
+    }
+    // Without a case nothing was named, so every call is this one's.
+    let p = StandIn::new(&s.work(), "tool").install().unwrap();
+    assert_eq!(run(p.program(), &["any"]).status.code(), Some(0));
+}
+
+#[test]
+fn a_call_that_nobody_named_goes_to_the_real_program_when_the_test_says_so() {
+    let s = Scratch::new();
+    let seen = s.work().join("seen");
+    let p = StandIn::new(&s.work(), "git")
+        .appends(&seen, "asked\n")
+        .when_args(&["fetch"], Actions::new().stderr("no network").exit(9))
+        .otherwise_real()
+        .unwrap()
         .install()
         .unwrap();
-    assert_eq!(
-        out(&run(p.program(), &["--version"])),
-        "git version 2.47.1\n"
-    );
-    assert_eq!(
-        out(&run(p.program(), &["rev-parse", "HEAD"])).trim().len(),
-        40
-    );
-    assert_eq!(
-        out(&run(p.program(), &["status", "--porcelain"])),
-        " M a.txt\n"
-    );
-    assert_eq!(run(p.program(), &["nope"]).status.code(), Some(1));
+    assert_eq!(run(p.program(), &["fetch"]).status.code(), Some(9));
+    assert!(!seen.try_exists().unwrap());
+    let real = run(p.program(), &["--version"]);
+    assert!(out(&real).starts_with("git version "), "{real:?}");
+    // The real program's own refusal comes through, and what stood before it was done.
+    assert!(!run(p.program(), &["no-such-command"]).status.success());
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "asked\nasked\n");
+}
+
+#[test]
+fn a_real_program_that_is_not_there_is_an_error_and_never_the_stand_in_itself() {
+    let s = Scratch::new();
+    let why = StandIn::new(&s.work(), "no-such-program-here")
+        .otherwise_real()
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("no-such-program-here"), "{why}");
 }
 
 #[test]
@@ -593,7 +632,7 @@ fn a_case_on_the_working_folder_reads_the_folder_the_call_ran_in() {
             .status()
             .unwrap()
             .code(),
-        Some(0)
+        Some(STAND_IN_UNNAMED_CALL)
     );
 }
 
@@ -968,19 +1007,25 @@ fn a_case_on_the_joined_arguments_and_on_file_contents_answers_only_when_they_ho
     let call = |a: &[&str]| run(p.program(), a).status.code();
     assert_eq!(call(&["-C", "x", "rev-parse", "HEAD"]), Some(3));
     // Each condition alone can fail it: the joined text is a whole-word match, the files are read at the call.
-    assert_eq!(call(&["-C", "x", "rev-parse", "HEAD2"]), Some(0));
-    assert_eq!(call(&["-C", "xy", "rev-parse", "HEAD"]), Some(0));
+    assert_eq!(
+        call(&["-C", "x", "rev-parse", "HEAD2"]),
+        Some(STAND_IN_UNNAMED_CALL)
+    );
+    assert_eq!(
+        call(&["-C", "xy", "rev-parse", "HEAD"]),
+        Some(STAND_IN_UNNAMED_CALL)
+    );
     std::fs::write(work.join("b.toml"), "y = base64\n").unwrap();
     assert_eq!(
         call(&["-C", "x", "rev-parse", "HEAD"]),
-        Some(0),
+        Some(STAND_IN_UNNAMED_CALL),
         "file_lacks"
     );
     std::fs::write(work.join("b.toml"), "y = serde\n").unwrap();
     std::fs::write(work.join("a.toml"), "x = serde\n").unwrap();
     assert_eq!(
         call(&["-C", "x", "rev-parse", "HEAD"]),
-        Some(0),
+        Some(STAND_IN_UNNAMED_CALL),
         "file_contains"
     );
     // A missing file holds nothing: file_lacks is true.

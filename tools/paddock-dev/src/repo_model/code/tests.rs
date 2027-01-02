@@ -139,6 +139,12 @@ fn git_grep_status_is_read_exactly_and_a_git_error_is_not_no_candidates() {
         "exit 1 with output is not a clean answer"
     );
     assert!(grep_files(None, "", "", None).is_err(), "a killed git is an error");
+    // A file that can't be read: git leaves it out and ends as it would without it.
+    let unread = "error: 'b.rs': unable to read";
+    for (code, printed) in [(1, ""), (0, "a.rs\n")] {
+        let why = grep_files(Some(code), printed, unread, None).unwrap_err();
+        assert!(why.contains(unread), "{code}: {why}");
+    }
     // With a revision git prefixes each name; a name without the prefix is an error.
     assert_eq!(grep_files(Some(0), "HEAD:a.rs\n", "", Some("HEAD")).unwrap(), ["a.rs"]);
     assert!(grep_files(Some(0), "a.rs\n", "", Some("HEAD")).is_err());
@@ -164,6 +170,38 @@ fn the_adapter_fails_when_git_grep_cannot_run() {
         .unwrap_err();
     assert_eq!((e.extractor, e.file.as_str()), ("code", "git grep"), "{e}");
     assert_eq!(adapter.spawned.get(), 1);
+}
+
+#[test]
+fn a_source_that_git_grep_could_not_read_fails_the_adapter() {
+    let d = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = crate::git_env::git().arg("-C").arg(d.path()).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    // The tree names a source whose text this repository doesn't have.
+    git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("100644,{},lost.rs", "a".repeat(40)),
+    ]);
+    let adapter = CodeExtractor {
+        root: d.path().to_path_buf(),
+        cargo: Graph::new(),
+        npm: Graph::new(),
+        scripts: BTreeSet::new(),
+        rev: Some(git(&["write-tree", "--missing-ok"])),
+        spawned: Default::default(),
+        memo: Default::default(),
+        tests: Vec::new(),
+        dynamic: BTreeMap::new(),
+    };
+    let read = paddock_repo_graph::model::extract::MemoryRead::new();
+    let why = adapter.extract(&["lost.rs".to_string()], &read).unwrap_err();
+    assert!(why.to_string().contains("lost.rs"), "{why}");
 }
 
 #[test]

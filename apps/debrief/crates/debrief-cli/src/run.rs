@@ -8,12 +8,10 @@ use crate::output::{error_json, write_table, Table};
 use crate::{Exit, BIN_NAME};
 use debrief_core::api::QueryRequest;
 use debrief_core::known_issues::{match_known_issues, parse_known_issues, KnowledgeText};
-use debrief_core::limits::EVENTS;
-use debrief_core::ports::{Cut, EventView, EventsRequest, ImportReport, ReadQuery, Store, StoreError};
+use debrief_core::ports::{EventView, EventsRequest, ImportReport, Store, StoreError};
 use debrief_core::ql::QlResult;
 use debrief_core::query::Query;
 use debrief_core::report::{html::HtmlRenderer, ReportRenderer, Theme};
-use debrief_core::time_span::TimeSpan;
 use debrief_core::Profile;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -135,7 +133,8 @@ fn prepare(src: &Source, host: &dyn StoreHost, err: &mut dyn Write) -> Result<(P
         prepared
             .store
             .set_import_window(&debrief_core::ingest::ImportWindow {
-                span: TimeSpan::open(src.since, src.until),
+                from: src.since,
+                to: src.until,
             })
             .map_err(store_message)?;
     }
@@ -268,7 +267,7 @@ fn execute(command: Command, host: &dyn StoreHost, out: &mut dyn Write, err: &mu
         } => {
             debrief_core::overwrite::check_overwrite(&target, overwrite).map_err(|e| e.to_string())?;
             let (prepared, _) = prepare(&src, host, err)?;
-            let bytes = build_report(prepared.store.as_ref(), format, &title, &knowledge, TimeSpan::open(from, to), top)?;
+            let bytes = build_report(prepared.store.as_ref(), format, &title, &knowledge, from, to, top)?;
             write_atomically(&target, &bytes)?;
             if json {
                 writeln!(
@@ -322,7 +321,11 @@ pub fn run_ql(store: &dyn Store, ql: &str, limit: usize) -> Result<Table, String
         }
         QlResult::Events { ids, fields } => {
             let total = ids.len();
-            let wanted: Vec<debrief_core::batch::EventId> = ids.iter().take(limit).copied().collect();
+            let wanted: Vec<debrief_core::batch::EventId> = ids
+                .iter()
+                .take(limit)
+                .map(|i| debrief_core::batch::EventId(u64::from(*i)))
+                .collect();
             let mut columns: Vec<String> = ["id", "time", "level", "source", "message"].map(String::from).to_vec();
             let extra = fields.unwrap_or_default();
             columns.extend(extra.iter().cloned());
@@ -333,8 +336,7 @@ pub fn run_ql(store: &dyn Store, ql: &str, limit: usize) -> Result<Table, String
                         ids: chunk.to_vec(),
                         group_by: Vec::new(),
                     })
-                    .map_err(store_message)?
-                    .rows;
+                    .map_err(store_message)?;
                 for v in &views {
                     let mut row = event_row(v);
                     row.extend(extra.iter().map(|f| v.fields.get(f).cloned().unwrap_or(Value::Null)));
@@ -398,36 +400,31 @@ pub fn analyze(store: &dyn Store, ask: &Ask<'_>) -> Result<Found, String> {
     let (kind, knowledge) = (ask.kind, ask.knowledge);
     let limit = ask.limit.clamp(1, MAX_LIMIT);
     let req = query_with(ask.filter);
-    let events = store
-        .read(&ReadQuery::first(req.query.clone(), 1))
-        .and_then(|found| found.counted())
-        .map_err(store_message)? as u64;
     let mut found = Found {
         kind,
         total: 0,
         items: Vec::new(),
         lines: Vec::new(),
-        matched: events,
-        analysed: events,
+        matched: 0,
+        analysed: 0,
         limits: Vec::new(),
         warnings: Vec::new(),
     };
     match kind {
         AnalyzeKind::Patterns => {
-            let a = store.patterns(&req).map_err(store_message)?.result;
-            let (mut p, cuts) = a.into_parts();
-            left_out(&mut found, &cuts);
+            let a = store.patterns(&req).map_err(store_message)?;
+            let mut p = a.result;
             p.sort_by_key(|x| std::cmp::Reverse(x.count));
             found.total = p.len();
             for x in p.iter().take(limit) {
                 found.lines.push(format!("{:>8}  {}", x.count, x.template));
                 found.items.push(to_value(x));
             }
+            fill_coverage(&mut found, &a.coverage);
         }
         AnalyzeKind::Exceptions => {
-            let a = store.exception_groups(&req).map_err(store_message)?.result;
-            let (mut g, cuts) = a.into_parts();
-            left_out(&mut found, &cuts);
+            let a = store.exception_groups(&req).map_err(store_message)?;
+            let mut g = a.result;
             g.sort_by_key(|x| std::cmp::Reverse(x.count));
             found.total = g.len();
             for x in g.iter().take(limit) {
@@ -436,17 +433,18 @@ pub fn analyze(store: &dyn Store, ask: &Ask<'_>) -> Result<Found, String> {
                     .push(format!("{:>8}  {}: {}", x.count, x.type_name, first_line(&x.message)));
                 found.items.push(to_value(x));
             }
+            fill_coverage(&mut found, &a.coverage);
         }
         AnalyzeKind::Anomalies => {
-            let a = store.anomalies(&req).map_err(store_message)?.result;
-            let (mut v, cuts) = a.into_parts();
-            left_out(&mut found, &cuts);
+            let a = store.anomalies(&req).map_err(store_message)?;
+            let mut v = a.result;
             v.sort_by(|x, y| y.score.total_cmp(&x.score));
             found.total = v.len();
             for x in v.iter().take(limit) {
                 found.lines.push(format!("{:?} {}", x.kind, first_line(&x.message)));
                 found.items.push(to_value(x));
             }
+            fill_coverage(&mut found, &a.coverage);
         }
         AnalyzeKind::Outliers => {
             let a = debrief_core::analysis::error_outliers(
@@ -459,22 +457,15 @@ pub fn analyze(store: &dyn Store, ask: &Ask<'_>) -> Result<Found, String> {
                 },
             )
             .map_err(store_message)?;
-            let (outliers, cuts) = a.outliers.parts();
-            left_out(&mut found, cuts);
-            if !a.partly_examined.is_empty() {
-                let names = a.partly_examined.join(", ");
-                found
-                    .limits
-                    .push(format!("only the most frequent values were examined of: {names}"));
-            }
-            found.total = outliers.len();
-            for o in outliers {
+            found.total = a.result.outliers.len();
+            for o in &a.result.outliers {
                 found.lines.push(format!(
                     "{:>8} vs {:<8}  {:>6.1}x  {}={}",
                     o.subset_count, o.rest_count, o.lift, o.field, o.value
                 ));
                 found.items.push(to_value(o));
             }
+            fill_coverage(&mut found, &a.coverage);
         }
         AnalyzeKind::Issues => {
             let texts = read_knowledge(knowledge)?;
@@ -498,12 +489,10 @@ pub fn analyze(store: &dyn Store, ask: &Ask<'_>) -> Result<Found, String> {
     Ok(found)
 }
 
-/// Puts down what the analysis left out, and how many events it looked at when that is not all of them.
-fn left_out(found: &mut Found, cuts: &[Cut]) {
-    found.limits = cuts.iter().map(Cut::describe).collect();
-    if let Some(events) = cuts.iter().find(|c| c.limit() == EVENTS.row().id) {
-        found.analysed = events.shown();
-    }
+fn fill_coverage(found: &mut Found, c: &debrief_core::ports::Coverage) {
+    found.matched = c.matched;
+    found.analysed = c.analysed;
+    found.limits = c.limits.clone();
 }
 
 fn first_line(s: &str) -> &str {
@@ -549,19 +538,21 @@ pub fn build_report(
     format: ReportFormat,
     title: &str,
     knowledge: &[PathBuf],
-    time: Option<TimeSpan>,
+    from: Option<i64>,
+    to: Option<i64>,
     top: Option<usize>,
 ) -> Result<Vec<u8>, String> {
     let texts = read_knowledge(knowledge)?;
     let files: Vec<KnowledgeText<'_>> = texts.iter().map(|(name, text)| KnowledgeText { name, text }).collect();
-    let issues = match_known_issues(store, &files).map_err(store_message)?;
+    let issues = match_known_issues(store, &files).map_err(store_message)?.matches;
     let now = now_ms();
     let report = debrief_core::incident::build_incident_report(
         store,
         &debrief_core::incident::IncidentOptions {
             id: format!("incident-{now}"),
             title: title.to_string(),
-            time,
+            from,
+            to,
             top,
             notes: String::new(),
             issues,

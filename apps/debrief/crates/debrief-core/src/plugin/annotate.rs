@@ -11,10 +11,7 @@
 
 use crate::api::Severity;
 use crate::guard::{CallKind, Guard};
-use crate::limits::{shorter, FieldPath, ANNOTATIONS};
-use crate::ports::Bounded;
 use crate::query::Query;
-use crate::time_span::TimeSpan;
 use anyhow::Result;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -90,13 +87,10 @@ impl AnnotationView for ControlledView<'_> {
 
 /// Most annotations kept per annotator.
 pub const MAX_ANNOTATIONS: usize = 10_000;
-/// As many of `found` as one answer holds.
-pub(crate) fn first_found(found: Bounded<Vec<AnnotationDto>>) -> Bounded<Vec<AnnotationDto>> {
-    shorter(found, ANNOTATIONS.limit() as usize, &ANNOTATIONS, FieldPath::lit("annotations"))
-}
-
 /// Most records one [`AnnotationView`] call returns.
 pub const MAX_VIEW_RECORDS: usize = 100_000;
+/// Most annotations one [`super::PluginRegistry::annotations`] reply holds.
+pub const MAX_REPLY: usize = 20_000;
 
 pub use debrief_plugin_api::annotate::{RecordCursor, ViewFilter, ViewRecord};
 
@@ -119,13 +113,14 @@ pub trait AnnotationView {
 
 pub use debrief_plugin_api::annotate::FieldMatch;
 
-/// A moment (one millisecond) or range an annotator found.
+/// A point (`from == to`) or range an annotator found.
 #[derive(Debug, Clone)]
 pub struct Annotation {
     /// Short kind (namespaced `<plugin-id>/<kind>` when stored), ideally one
     /// of the plugin's marker kinds so it shares their style.
     pub kind: String,
-    pub span: TimeSpan,
+    pub from: i64,
+    pub to: i64,
     /// The instance it applies to; `None` = every instance (or those
     /// matching `on`).
     pub instance: Option<String>,
@@ -153,7 +148,8 @@ pub struct AnnotationDto {
     pub owner: String,
     /// `<plugin-id>/<kind>`.
     pub kind: String,
-    pub span: TimeSpan,
+    pub from: i64,
+    pub to: i64,
     pub instance: Option<String>,
     pub on: Option<FieldMatch>,
     pub label: String,
@@ -168,8 +164,9 @@ pub struct AnnotationDto {
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AnnotationsRequest {
-    /// Only those that share a time with this range; `None`: all.
-    pub time: Option<TimeSpan>,
+    /// Overlapping `[from, to]` (inclusive); open-ended when absent.
+    pub from: Option<i64>,
+    pub to: Option<i64>,
     /// Only those for this instance (plus the ones for every instance).
     pub instance: Option<String>,
 }
@@ -316,7 +313,8 @@ impl Store {
                             } else {
                                 format!("{}/{}", a.owner, x.kind)
                             },
-                            span: x.span,
+                            from: x.from.min(x.to),
+                            to: x.from.max(x.to),
                             instance: x.instance,
                             on: x.on,
                             label: x.label.chars().take(500).collect(),
@@ -335,21 +333,22 @@ impl Store {
     }
 
     /// Stored annotations overlapping the request, of available plugins, by start time.
-    pub fn query(&self, req: &AnnotationsRequest, available: &dyn Fn(&str) -> bool) -> Bounded<Vec<AnnotationDto>> {
+    pub fn query(&self, req: &AnnotationsRequest, available: &dyn Fn(&str) -> bool) -> Vec<AnnotationDto> {
         let by = self.lock();
         let mut out: Vec<AnnotationDto> = by
             .values()
             .flatten()
             .filter(|a| available(&a.owner))
-            .filter(|a| req.time.is_none_or(|time| a.span.overlaps(time)))
+            .filter(|a| req.from.is_none_or(|f| a.to >= f) && req.to.is_none_or(|t| a.from <= t))
             .filter(|a| match (&req.instance, &a.instance) {
                 (Some(want), Some(have)) => want == have,
                 _ => true,
             })
+            .take(MAX_REPLY)
             .cloned()
             .collect();
-        out.sort_by(|a, b| a.span.from().cmp(&b.span.from()).then_with(|| a.kind.cmp(&b.kind)));
-        first_found(Bounded::complete(out))
+        out.sort_by(|a, b| a.from.cmp(&b.from).then_with(|| a.kind.cmp(&b.kind)));
+        out
     }
 }
 

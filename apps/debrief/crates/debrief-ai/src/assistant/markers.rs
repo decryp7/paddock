@@ -1,7 +1,7 @@
 //! propose_markers and propose_extractors: `[[marker]]` and `[[extract]]` entries for a goal. The engine
 //! compiles the candidate profile and counts how many sample events each entry matches.
 
-use super::pipeline::{base_profile, preview, read_of, regex_hint, related_messages, sample_lines, step_schema};
+use super::pipeline::{base_profile, preview, regex_hint, related_messages, sample_lines, step_schema};
 use super::proposals::{ExtractorReport, ExtractorsProposal, MarkerReport, MarkersProposal};
 use super::regex::valid_group_name;
 use super::Assistant;
@@ -137,10 +137,10 @@ impl<P: LlmProvider> Assistant<P> {
             marker.append(&mut cand.marker);
             cand.marker = marker;
             let (profile_toml, pv) = preview(store, &cand, sample, "sample.log")?;
-            let sampled = read_of(&pv).len();
+            let sampled = pv.records.len();
             let mut reports = Vec::new();
             for m in &ms {
-                let n = read_of(&pv).iter().filter(|r| r.markers.contains(&m.kind)).count();
+                let n = pv.records.iter().filter(|r| r.markers.contains(&m.kind)).count();
                 if n == 0 {
                     return Err(format!(
                         "marker '{}' matches none of the {sampled} sample events; use wording that really occurs in the sample.{}",
@@ -238,7 +238,8 @@ impl<P: LlmProvider> Assistant<P> {
                 } else {
                     e.fields.keys().cloned().collect()
                 };
-                let hits: Vec<&debrief_core::api::ParsedPreview> = read_of(&pv)
+                let hits: Vec<&debrief_core::api::ParsedPreview> = pv
+                    .records
                     .iter()
                     .filter(|r| fields.iter().any(|f| r.fields.contains_key(f)))
                     .collect();
@@ -246,7 +247,7 @@ impl<P: LlmProvider> Assistant<P> {
                     return Err(format!(
                         "extractor '{}' extracted nothing from the {} sample events; the regex must match the message text exactly.{}",
                         e.name,
-                        read_of(&pv).len(),
+                        pv.records.len(),
                         related_messages(&goal_text, &base_preview, 3)
                     ));
                 }
@@ -276,7 +277,7 @@ impl<P: LlmProvider> Assistant<P> {
                 toml,
                 profile_toml,
                 extractors: reports,
-                sampled: read_of(&pv).len(),
+                sampled: pv.records.len(),
                 rationale: a.rationale.trim().to_string(),
             })
         })?;

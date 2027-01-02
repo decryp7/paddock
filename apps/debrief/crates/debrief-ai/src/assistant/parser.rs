@@ -256,7 +256,10 @@ impl<P: LlmProvider> Assistant<P> {
         let preview = |req: &debrief_core::api::ParsePreviewRequest| {
             store
                 .with(|s| s.preview_parse(req))
-                .unwrap_or_else(|e| debrief_core::api::ParsePreview::failed(format!("the engine cannot preview this parser: {e}")))
+                .unwrap_or_else(|e| debrief_core::api::ParsePreview {
+                    error: Some(format!("the engine cannot preview this parser: {e}")),
+                    ..Default::default()
+                })
         };
         let judge = |toml: &str, metrics: &[MetricRule]| verify::verify_text(toml, &check, job.file_name, &job.facts, metrics, preview);
 
@@ -511,7 +514,7 @@ impl<P: LlmProvider> Assistant<P> {
             importer: pv.importer,
             parsed: verdict.events,
             with_timestamp: verdict.with_timestamp,
-            preview: pv.records.into_without_cuts("the first five, as examples"),
+            preview: pv.records.into_iter().take(5).collect(),
             rationale: best.rationale,
             status,
             charts_toml: verify::fields::metric_charts_toml(&verdict.metrics),
@@ -541,7 +544,7 @@ impl<P: LlmProvider> Assistant<P> {
             importer: pv.importer,
             parsed: verdict.events,
             with_timestamp: verdict.with_timestamp,
-            preview: pv.records.into_without_cuts("the first five, as examples"),
+            preview: pv.records,
             rationale: "Debrief's built-in parsers already read this file; no changes are needed.".into(),
             status: ParserStatus::Builtin,
             verdict: Some(Box::new(verdict)),

@@ -16,14 +16,10 @@ const GENERIC: &[&str] = &[
 /// Three to five questions, most relevant first.
 pub fn suggested_prompts<'s>(store: impl Into<StoreRef<'s>>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let findings = store.into().with(|s| s.overview(&QueryRequest { query: Query::default() }));
-    if let Err(e) = &findings {
-        log::warn!("only general questions are suggested: {e}");
-    }
-    if let Ok(findings) = findings {
-        for f in findings.without_cuts("the first four give the questions").iter().take(4) {
+    if let Ok(findings) = store.into().with(|s| s.overview(&QueryRequest { query: Query::default() })) {
+        for f in findings.result.iter().take(4) {
             let q = match &f.action {
-                Some(FindingAction::Zoom { span, .. }) => format!("What happened around {} ({})?", format_hm(span.from()), f.title),
+                Some(FindingAction::Zoom { from, .. }) => format!("What happened around {} ({})?", format_hm(*from), f.title),
                 Some(FindingAction::Exception { .. }) => format!("Why is \"{}\" happening and what should I do?", f.title),
                 _ => format!("Explain this finding: {}", f.title),
             };

@@ -6,6 +6,7 @@ use debrief_core::query::Query;
 use debrief_core::spans::{RunsRequest, SpanDraft, SpanPreviewRequest};
 use debrief_core::workspace::ImportProgress;
 use debrief_core::{LogStore, Profile, Workspace};
+use std::sync::atomic::Ordering;
 
 fn store(tag: &str) -> (Box<dyn LogStore>, std::path::PathBuf) {
     let dir = crate::scratch::scratch_dir(&format!("forward-{tag}"));
@@ -42,19 +43,19 @@ fn coverage_runs_and_span_previews_come_through_the_trait() {
 
     // The built-in run rule pairs the two starts with the stop between them.
     let runs = ws.runs(&RunsRequest::default());
-    assert!(!runs.runs.parts().0.is_empty(), "{runs:?}");
+    assert!(!runs.runs.is_empty(), "{runs:?}");
     let none = ws.runs(&RunsRequest {
         kind: Some("no-such-kind".into()),
         ..RunsRequest::default()
     });
-    assert!(none.runs.parts().0.is_empty());
+    assert!(none.runs.is_empty());
 
     let draft: SpanDraft = serde_json::from_value(serde_json::json!({
         "kind": "svc", "label": "Service", "start": {"type": "markers", "kinds": ["start"]}, "stop": {"type": "markers", "kinds": ["stop"]}, "per": "instance"
     }))
     .unwrap();
     let preview = ws.preview_spans(&SpanPreviewRequest { draft }).unwrap();
-    assert!(preview.errors.is_empty() && !preview.runs.parts().0.is_empty(), "{preview:?}");
+    assert!(preview.errors.is_empty() && !preview.runs.is_empty(), "{preview:?}");
 
     // The configuration parsers include the built-in formats.
     assert!(ws
@@ -66,10 +67,10 @@ fn coverage_runs_and_span_previews_come_through_the_trait() {
 }
 
 #[test]
-fn a_cancel_shows_in_the_snapshot_too() {
+fn the_cancel_flag_is_the_one_cancel_sets() {
     let progress = ImportProgress::default();
-    assert!(!progress.is_cancelled_flag());
+    assert!(!progress.cancel_flag().load(Ordering::SeqCst));
     progress.cancel();
-    assert!(progress.is_cancelled_flag());
+    assert!(progress.cancel_flag().load(Ordering::SeqCst));
     assert!(progress.snapshot().cancelled);
 }

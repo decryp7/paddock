@@ -8,10 +8,9 @@
 //! `DEBRIEF_BENCH_PARSE_THREADS=<n>` gives the worker n parse threads (`StoreTuning::parse_threads`) instead of its
 //! default (cores - 1, at most 8) in normal mode, so a machine with fewer cores can measure what the CI runner (8) uses.
 
-use debrief_core::api::FacetRequest;
+use debrief_core::api::{FacetRequest, TimelineRequest};
 use debrief_core::batch::SourceId;
-use debrief_core::ports::timeline::{BarsOf, LaneOrder, LanesRequest};
-use debrief_core::ports::{Analysis, Ingest, Projects, Query, ReadQuery, Search, SearchRequest, StoreError};
+use debrief_core::ports::{Analysis, Ingest, PageQuery, Positions, Projects, Query, Search, SearchRequest, StoreError};
 use debrief_core::ql::QueryControl;
 use debrief_core::Profile;
 use debrief_store_worker::{MemoryMode, StoreTuning, StoreWorker, WorkerConfig};
@@ -325,32 +324,37 @@ fn imports_and_queries_within(mode: MemoryMode, import_budget_mb: u64) {
     // Queries.
     let summary = store.summary().unwrap();
     assert_eq!(summary.total, report.events);
-    let page = store.read(&ReadQuery::first(Default::default(), 200)).unwrap();
+    let page = store
+        .page(&PageQuery {
+            limit: 200,
+            ..Default::default()
+        })
+        .unwrap();
     assert_eq!(page.rows.len(), 200);
-    let asked = LanesRequest::first(Default::default(), LaneOrder::Events, 100).unwrap();
-    let lanes = store.timeline_lanes(&asked).unwrap();
-    let asked = lanes.bars(Default::default(), BarsOf::Together, 400).unwrap();
-    assert!(!store.timeline_bars(&asked).unwrap().rows[0].bars.is_empty());
+    assert_eq!(store.ids_at(0, 200).unwrap(), page.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+    let t = store
+        .timeline(&TimelineRequest {
+            query: Default::default(),
+            buckets: 400,
+            always_show_lifecycle: true,
+        })
+        .unwrap();
+    assert_eq!(t.histogram.len(), 400);
     let f = store
         .facet(&FacetRequest {
             query: Default::default(),
             field: "@level".into(),
             limit: 10,
-            search: String::new(),
         })
         .unwrap();
-    assert!(!f.values.parts().0.is_empty());
+    assert!(!f.values.is_empty());
     let hits = store
         .search(&SearchRequest {
             text: "timeout".into(),
             limit: 10,
         })
         .unwrap();
-    assert!(!hits.parts().0.is_empty());
-    assert!(matches!(
-        debrief_core::limits::found(&hits),
-        debrief_core::ports::Total::Exact { .. }
-    ));
+    assert!(hits.total > 0 && hits.exact);
     let query_peak = sampler.take_mb();
     let client_after = own_rss() >> 20;
     eprintln!(
@@ -385,18 +389,18 @@ fn errors_pass_through_and_a_crash_is_recovered() {
     assert_eq!(store.summary().unwrap().total, 2);
     // Typed errors come back as they were.
     assert!(matches!(store.remove_source(SourceId(999)), Err(StoreError::NotFound(_))));
-    let bad_regex = ReadQuery::first(
-        debrief_core::ports::Filter {
+    let bad_regex = PageQuery {
+        query: debrief_core::ports::Filter {
             text: "(".into(),
             regex: true,
             ..Default::default()
         },
-        500,
-    );
+        ..Default::default()
+    };
     assert!(
-        matches!(store.read(&bad_regex), Err(StoreError::Invalid(_))),
+        matches!(store.page(&bad_regex), Err(StoreError::Invalid(_))),
         "{:?}",
-        store.read(&bad_regex)
+        store.page(&bad_regex)
     );
     // The worker dies: the next call fails (retryable) or already runs on a new worker; then all is back.
     let pid = w.status().pid.unwrap();
@@ -543,35 +547,6 @@ fn kill_and_wait(w: &StoreWorker) {
     let _ = pid;
 }
 
-/// Which files were not read is known after the worker was started again. Else a text would be "not in the logs" that stands in one of them.
-#[test]
-fn a_worker_that_starts_again_still_knows_which_files_were_not_read() {
-    let logs = TempDir::new("unread-logs");
-    std::fs::write(logs.0.join("a.log"), "2026-10-14 10:00:00 INFO a\n").unwrap();
-    std::fs::write(logs.0.join("b.bin"), [0u8, 159, 146, 150, 0, 1, 2, 3]).unwrap();
-    let dir = TempDir::new("unread-store");
-    let w = worker();
-    let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
-    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
-    let unread = store.summary().unwrap().unrecognized;
-    assert_eq!(unread.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["b.bin"]);
-    kill_and_wait(&w);
-    // The first call says that the worker is gone, and the next one starts it.
-    let again = match store.summary() {
-        Ok(s) => s,
-        Err(e) => {
-            assert!(e.is_retryable(), "{e}");
-            store.summary().unwrap()
-        }
-    };
-    assert_eq!(again.unrecognized, unread);
-    match debrief_core::ports::in_logs::in_logs(&store, "nothing of this") {
-        debrief_core::ports::in_logs::InLogs::NotKnown(why) => assert!(why.contains("files that were not read: 1"), "{why}"),
-        other => panic!("{other:?}"),
-    }
-    w.shutdown();
-}
-
 #[test]
 fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
     let logs = TempDir::new("killed-logs");
@@ -627,136 +602,6 @@ fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
             Err(e) => panic!("{e}"),
         }
     }
-    w.shutdown();
-}
-
-/// Waits for the import, also of a store whose worker has just been ended: then the first call says so, and the next one starts it.
-fn reads_again(store: &debrief_store_worker::RemoteStore) {
-    let session = match store.reload() {
-        Ok(s) => s,
-        Err(e) => {
-            assert!(e.is_retryable(), "{e}");
-            store.reload().unwrap()
-        }
-    };
-    session.wait().unwrap();
-}
-
-/// The files of the store, by name.
-fn names(store: &debrief_store_worker::RemoteStore) -> Vec<String> {
-    let sources = store.summary().unwrap().sources;
-    let mut names: Vec<String> = sources
-        .iter()
-        .map(|s| Path::new(&s.path).file_name().unwrap().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    names
-}
-
-/// A folder with `a.log` and `b.log`, opened, and `b.log` removed from it.
-fn one_of_two_removed(w: &StoreWorker, dir: &Path, logs: &Path) -> debrief_store_worker::RemoteStore {
-    for name in ["a.log", "b.log"] {
-        std::fs::write(logs.join(name), format!("2026-10-14 10:00:00 INFO {name}\n")).unwrap();
-    }
-    let store = w.open_store(dir, Profile::default_profile(), true, None).unwrap();
-    store.open(&[logs.to_path_buf()]).unwrap().wait().unwrap();
-    assert_eq!(names(&store), ["a.log", "b.log"]);
-    let sources = store.summary().unwrap().sources;
-    let b = sources.iter().find(|s| s.path.ends_with("b.log")).unwrap().id;
-    store.remove_source(SourceId(b)).unwrap();
-    store
-}
-
-#[test]
-fn a_store_whose_worker_broke_off_still_knows_its_folder_and_what_was_removed_from_it() {
-    let (dir, logs) = (TempDir::new("broke-off"), TempDir::new("broke-off-logs"));
-    let w = worker();
-    let store = one_of_two_removed(&w, &dir.0, &logs.0);
-    kill_and_wait(&w);
-    std::fs::write(logs.0.join("c.log"), "2026-10-14 10:00:01 INFO c.log\n").unwrap();
-    reads_again(&store);
-    assert_eq!(names(&store), ["a.log", "c.log"], "the new file, and not the removed one");
-    w.shutdown();
-}
-
-#[test]
-fn a_folder_is_read_again_by_the_next_worker_when_the_first_one_broke_off() {
-    let (dir, logs) = (TempDir::new("right-after"), TempDir::new("right-after-logs"));
-    std::fs::write(logs.0.join("a.log"), "2026-10-14 10:00:00 INFO a.log\n").unwrap();
-    let w = worker();
-    let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
-    let _session = store.open(std::slice::from_ref(&logs.0)).unwrap();
-    kill_and_wait(&w);
-    reads_again(&store);
-    assert_eq!(names(&store), ["a.log"]);
-    w.shutdown();
-}
-
-#[test]
-fn a_store_that_is_opened_again_gets_its_lists_back() {
-    use debrief_core::ports::OpenedFiles;
-    let (dir, logs) = (TempDir::new("again"), TempDir::new("again-logs"));
-    let first = worker();
-    drop(one_of_two_removed(&first, &dir.0, &logs.0));
-    first.shutdown();
-    std::fs::write(logs.0.join("c.log"), "2026-10-14 10:00:01 INFO c.log\n").unwrap();
-    let folder = std::fs::canonicalize(&logs.0).unwrap();
-    let files = OpenedFiles {
-        removed: vec![folder.join("b.log")],
-        roots: vec![folder],
-        ..OpenedFiles::default()
-    };
-    let second = worker();
-    let store = second.reopen_store(&dir.0, Profile::default_profile(), None, files).unwrap();
-    reads_again(&store);
-    assert_eq!(names(&store), ["a.log", "c.log"]);
-    // And it still has them when this worker breaks off.
-    kill_and_wait(&second);
-    std::fs::write(logs.0.join("d.log"), "2026-10-14 10:00:02 INFO d.log\n").unwrap();
-    reads_again(&store);
-    assert_eq!(names(&store), ["a.log", "c.log", "d.log"]);
-    second.shutdown();
-}
-
-/// A person chose the time window. A worker that starts again reads no other time than before.
-#[test]
-fn planted_window_not_sent() {
-    a_store_that_is_opened_again_reads_the_same_time();
-}
-
-#[test]
-fn a_store_that_is_opened_again_reads_the_same_time() {
-    let (dir, logs) = (TempDir::new("window-again"), TempDir::new("window-again-logs"));
-    let log = |name: &str| {
-        std::fs::write(
-            logs.0.join(name),
-            format!("2026-10-14 10:00:00 INFO {name}\n2026-10-15 10:00:00 INFO {name}\n"),
-        )
-    };
-    let w = worker();
-    let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
-    // 15 October 2026, 00:00 UTC.
-    let window = debrief_core::ingest::ImportWindow::new(Some(1_792_022_400_000), None);
-    store.set_import_window(&window.unwrap().unwrap()).unwrap();
-    log("a.log").unwrap();
-    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
-    assert_eq!(store.summary().unwrap().total, 1);
-    kill_and_wait(&w);
-    log("b.log").unwrap();
-    reads_again(&store);
-    assert_eq!((names(&store).len(), store.summary().unwrap().total), (2, 2));
-    w.shutdown();
-}
-
-#[test]
-fn a_store_that_was_cleared_does_not_get_its_old_files_back() {
-    let (dir, logs) = (TempDir::new("cleared"), TempDir::new("cleared-logs"));
-    let w = worker();
-    let store = one_of_two_removed(&w, &dir.0, &logs.0);
-    store.clear().unwrap();
-    kill_and_wait(&w);
-    reads_again(&store);
-    assert_eq!(names(&store), [] as [&str; 0]);
     w.shutdown();
 }
 
@@ -827,10 +672,8 @@ fn the_store_pane_reaches_the_worker() {
     let report = store.open(&[samples]).unwrap().wait().unwrap();
     let overview = store.store_overview().unwrap();
     assert_eq!(overview.events, report.events as u64);
-    let segments = store.store_segments(&SegmentsRequest::default()).unwrap();
-    assert!(segments.is_complete());
-    assert_eq!(segments.parts().0.len() as u64, overview.segments);
-    assert!(!store.store_fields().unwrap().fields.parts().0.is_empty());
+    assert_eq!(store.store_segments(&SegmentsRequest::default()).unwrap().total, overview.segments);
+    assert!(!store.store_fields().unwrap().fields.is_empty());
     assert_eq!(store.store_index().unwrap().events, overview.events);
     let memory = store.store_memory().unwrap();
     let worker = memory.worker.expect("the worker fills in its process");
@@ -846,7 +689,7 @@ fn the_store_pane_reaches_the_worker() {
         ..SqlRequest::default()
     };
     let n = store.sql_run(&sql("SELECT count(*) FROM events")).unwrap();
-    assert_eq!(n.rows.parts().0[0][0], report.events as u64);
+    assert_eq!(n.rows[0][0], report.events as u64);
     assert!(matches!(store.sql_run(&sql("ATTACH 'x' AS y")), Err(StoreError::Query(_))));
     let many = store.sql_run(&sql("SELECT * FROM range(2000)")).unwrap();
     let page = store
@@ -855,7 +698,7 @@ fn the_store_pane_reaches_the_worker() {
             offset: 1500,
         })
         .unwrap();
-    assert_eq!(page.parts().0.len(), 500);
+    assert_eq!(page.rows.len(), 500);
     let control = debrief_core::ql::QueryControl::new();
     let c = control.clone();
     let cancel = std::thread::spawn(move || {
@@ -868,7 +711,7 @@ fn the_store_pane_reaches_the_worker() {
     assert!(matches!(out, Err(StoreError::Cancelled)), "{out:?}");
     assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(
-        store.sql_run(&sql("SELECT 7")).unwrap().rows.parts().0[0][0],
+        store.sql_run(&sql("SELECT 7")).unwrap().rows[0][0],
         7,
         "the console works after a cancel"
     );
@@ -899,11 +742,13 @@ fn warm_up_reports_a_worker_that_cannot_start() {
     assert!(w.warm_up().is_err());
 }
 
-/// What the worker computes takes as long as it takes: nothing moves but its processor time, for longer than it may stand still.
+/// What the worker computes counts as work, so the call waits for as long as it takes: nothing moves but its processor time. (That
+/// computing has no limit is in the tables beside `waiting::moved` and `worker_patience`. In Debrief a worker may stand still for twice
+/// `paddock_proc::STALL`, which are 10 minutes; only tests set less, with `impatient`.)
 #[cfg(debug_assertions)] // the hold is not compiled into a release build
 #[test]
 fn a_long_statement_is_waited_for() {
-    let (w, store, dir) = impatient("long");
+    let (w, store, dir) = held("long", None);
     let worker = paddock_proc::ProcessId::of(w.status().pid.unwrap()).expect("the worker runs");
     std::fs::write(dir.0.join("query"), "computes").unwrap();
     let (tx, ended) = std::sync::mpsc::channel();
@@ -911,10 +756,20 @@ fn a_long_statement_is_waited_for() {
         let _ = tx.send(QueryControl::new().scope(|| store.overview(&anything())).map(drop));
     });
     reaches("query", &dir, &ended);
-    let used = || paddock_proc::tree_progress(worker).expect("the worker runs").cpu_micros;
-    let before = used();
-    // One thread computes, so three seconds of work take longer than the two that the worker may stand still.
-    wait_beside(&ended, "the worker has computed", || used() - before > 3_000_000);
+    let used = || Progress {
+        io_bytes: 0,
+        ..paddock_proc::tree_progress(worker).expect("the worker runs")
+    };
+    let (mut looked, mut before) = (Instant::now(), used());
+    wait_beside(&ended, "a look sees that the worker computes", || {
+        if looked.elapsed() < ONE_LOOK {
+            return false;
+        }
+        let (now, passed) = (used(), looked.elapsed());
+        let works = debrief_ipc::waiting::moved(before, now, passed);
+        (looked, before) = (Instant::now(), now);
+        works
+    });
     std::fs::remove_file(dir.0.join("query")).unwrap();
     let answer = ended
         .recv_timeout(paddock_testkit::HANG_GUARD)
@@ -922,6 +777,10 @@ fn a_long_statement_is_waited_for() {
     assert!(answer.is_ok(), "{answer:?}");
     assert_eq!(worker.presence(), paddock_proc::Presence::Running);
 }
+
+/// As often as Debrief looks at a worker.
+#[cfg(debug_assertions)]
+const ONE_LOOK: Duration = Duration::from_secs(1);
 
 /// The project's file is a pipe that nobody writes to, so the worker waits for it and does nothing at all. It is ended, and the next call
 /// gets a fresh one.
@@ -982,8 +841,6 @@ fn the_threads_beside_a_query_use_less_than_what_counts_as_work() {
     });
     reaches("query", &dir, &ended);
     let used = || paddock_proc::tree_progress(worker).expect("the worker runs");
-    // As often as Debrief looks. This measures, and ends nothing.
-    const ONE_LOOK: Duration = Duration::from_secs(1);
     // What the worker still does because it has just started is no part of it: the half minute begins
     // again with a look that saw work.
     let (mut looked, mut before) = (Instant::now(), used());

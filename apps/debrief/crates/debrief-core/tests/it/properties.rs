@@ -11,11 +11,9 @@ use debrief_core::model::{Level, Record};
 use debrief_core::patterns::{self, MinerConfig};
 use debrief_core::pipeline::{Pipeline, StepCfg};
 use debrief_core::profile::CompiledProfile;
-use debrief_core::query::Times;
 use debrief_core::query::{FieldFilter, Query};
 use debrief_core::template;
 use debrief_core::time::{self, TimestampParser};
-use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::{PageRequest, TimelineRequest};
 use debrief_core::{exceptions, ql, user_regex, Profile, Workspace};
 use paddock_testkit::HANG_GUARD;
@@ -819,7 +817,7 @@ proptest! {
     fn exception_group_never_panics(texts in prop::collection::vec(prop_oneof![any::<String>(), (any::<prop::sample::Index>(), ops()).prop_map(|(i, o)| mutate_str(EXC_SEEDS[i.index(EXC_SEEDS.len())], &o))], 0..6)) {
         guard(move || {
             let recs: Vec<Record> = texts.iter().map(|_| Record::new(1)).collect();
-            let _ = exceptions::group(recs.iter().zip(texts.iter().map(|key| debrief_core::query::Instance { key: key.clone(), ..Default::default() })), &[]);
+            let _ = exceptions::group(recs.iter().zip(texts.iter().map(String::as_str)));
         });
     }
 
@@ -980,6 +978,8 @@ fn gen_query() -> impl Strategy<Value = Query> {
                 ("@message", "contains", "a"),
             ]),
         ),
+        // About one case in ten keeps the range as generated, so a reversed one is still tried.
+        prop::bool::weighted(0.1),
         prop::sample::select(vec![
             "",
             "Cpu > 10",
@@ -988,8 +988,18 @@ fn gen_query() -> impl Strategy<Value = Query> {
             "not exists(nope)",
         ]),
     )
-        .prop_map(|(from, to, levels, text, filter, ql)| Query {
-            time: TimeSpan::open(from, to).map_or(Times::All, Times::During),
+        .prop_map(|(from, to, levels, text, filter, keep_order, ql)| Query {
+            // Mostly a range that runs forwards (a reversed one matches nothing).
+            from: if keep_order {
+                from
+            } else {
+                from.zip(to).map(|(a, b)| a.min(b)).or(from)
+            },
+            to: if keep_order {
+                to
+            } else {
+                from.zip(to).map(|(a, b)| a.max(b)).or(to)
+            },
             levels: levels.into_iter().map(|i| Level::ALL[i]).collect(),
             text: text.to_string(),
             filters: filter
@@ -1051,7 +1061,6 @@ fn a_case_workspace_shows_only_the_files_of_its_own_case() {
             query: q,
             buckets: 10,
             always_show_lifecycle: true,
-            lanes: debrief_core::api::DEFAULT_LANES,
         })
         .unwrap();
     });
@@ -1078,7 +1087,6 @@ fn a_case_workspace_shows_only_the_files_of_its_own_case() {
                 query: Query::default(),
                 buckets: 10,
                 always_show_lifecycle: true,
-                lanes: debrief_core::api::DEFAULT_LANES,
             })
             .unwrap();
         assert_eq!(tl.histogram.iter().flat_map(|b| b.iter()).map(|n| *n as u64).sum::<u64>(), 1);
@@ -1133,7 +1141,7 @@ proptest! {
             ws.open(std::slice::from_ref(&dir.0)).unwrap();
             let matching = ws.matching(&q).unwrap();
             let with_ts = matching.iter().filter(|id| ws.records()[**id as usize].ts.is_some()).count();
-            let tl = ws.timeline(&TimelineRequest { query: q.clone(), buckets, always_show_lifecycle: true, lanes: debrief_core::api::DEFAULT_LANES, }).unwrap();
+            let tl = ws.timeline(&TimelineRequest { query: q.clone(), buckets, always_show_lifecycle: true }).unwrap();
             let total: u64 = tl.histogram.iter().flat_map(|b| b.iter()).map(|n| *n as u64).sum();
             prop_assert_eq!(total, with_ts as u64);
             prop_assert_eq!(tl.histogram.len(), buckets);

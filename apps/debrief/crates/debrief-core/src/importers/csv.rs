@@ -47,9 +47,6 @@ impl Importer for CsvImporter {
     fn id(&self) -> &'static str {
         "csv"
     }
-    fn ordinal(&self) -> crate::importers::OrdinalKind {
-        crate::importers::OrdinalKind::Position
-    }
 
     fn sniff(&self, ctx: &ImportCtx, head: &str) -> u8 {
         let cfg = &ctx.profile.format.csv;

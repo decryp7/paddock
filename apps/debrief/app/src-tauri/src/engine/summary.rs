@@ -83,7 +83,7 @@ when = [{ field = "@message", op = "contains", value = "boom" }]
             levels: Default::default(),
             sources: vec![],
             unrecognized: vec![],
-            fields: debrief_core::ports::Bounded::complete(vec![]),
+            fields: vec![],
             default_group_by: vec!["Host".into()],
             marker_kinds: vec!["boom".into(), "unknown".into()],
             profile_name: "T".into(),

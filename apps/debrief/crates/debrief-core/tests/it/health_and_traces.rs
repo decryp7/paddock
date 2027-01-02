@@ -2,9 +2,7 @@
 //! errors, on small purpose-built folders.
 
 use debrief_core::api::{Finding, FindingAction, MomentRequest, QueryRequest, Severity, TraceRequest};
-use debrief_core::ports::TracesReply;
 use debrief_core::query::Query;
-use debrief_core::time_span::TimeSpan;
 use debrief_core::{LogStore, Profile, Workspace};
 use std::path::PathBuf;
 
@@ -135,32 +133,28 @@ fn traces_are_listed_longest_first_and_expand_into_a_waterfall() {
     );
     let ws = open(Profile::default_profile(), &d);
     let store: &dyn LogStore = &ws;
-    let TracesReply { traces, waterfall: rows } = store
+    let (traces, rows) = store
         .traces(&TraceRequest {
             query: Query::default(),
             trace_id: String::new(),
         })
         .unwrap();
-    assert!(rows.parts().0.is_empty());
+    assert!(rows.is_empty());
     let summary: Vec<(&str, usize, u32, f64, &str)> = traces
-        .parts()
-        .0
         .iter()
         .map(|t| (t.trace_id.as_str(), t.spans, t.errors, t.duration_ms, t.root.as_str()))
         .collect();
     assert_eq!(summary, vec![("t1", 2, 1, 1000.0, "/orders"), ("t2", 1, 0, 50.0, "orphan work")]);
-    assert_eq!(traces.parts().0[0].start, ms("2026-10-14T10:00:00Z"));
+    assert_eq!(traces[0].start, ms("2026-10-14T10:00:00Z"));
 
-    let TracesReply { traces: none, waterfall } = store
+    let (none, waterfall) = store
         .traces(&TraceRequest {
             query: Query::default(),
             trace_id: "t1".into(),
         })
         .unwrap();
-    assert!(none.parts().0.is_empty());
+    assert!(none.is_empty());
     let rows: Vec<(&str, u32, i64, u32)> = waterfall
-        .parts()
-        .0
         .iter()
         .map(|r| (r.span_id.as_str(), r.depth, r.start_offset_ms, r.errors))
         .collect();
@@ -188,13 +182,12 @@ fn perfmon_counters_are_series_per_machine_and_instance() {
     let m = ws
         .moment(&MomentRequest {
             query: Query::default(),
-            span: TimeSpan::holding(ms("2026-10-14T10:00:10Z"), ms("2026-10-14T10:00:19Z")),
+            from: ms("2026-10-14T10:00:10Z"),
+            to: ms("2026-10-14T10:00:19Z"),
         })
         .unwrap();
     let series: Vec<(&str, &str, usize, f64, Option<f64>)> = m
         .metrics
-        .parts()
-        .0
         .iter()
         .map(|w| (w.series.as_str(), w.metric.as_str(), w.samples, w.avg, w.change_pct))
         .collect();
@@ -229,7 +222,7 @@ fn analyses_group_by_the_query_and_report_bad_searches() {
         .unwrap();
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].count, 3);
-    assert_eq!(groups[0].instance_count(), 1, "{:?}", groups[0].instances);
+    assert_eq!(groups[0].instances.len(), 1, "{:?}", groups[0].instances);
     let by_machine = ws
         .exception_groups(&QueryRequest {
             query: Query {
@@ -238,7 +231,7 @@ fn analyses_group_by_the_query_and_report_bad_searches() {
             },
         })
         .unwrap();
-    assert_eq!(by_machine[0].instance_count(), 2);
+    assert_eq!(by_machine[0].instances.len(), 2);
 
     // An invalid search regex is reported as a query-language error.
     let err = ws

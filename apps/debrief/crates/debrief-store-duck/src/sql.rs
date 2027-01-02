@@ -142,10 +142,10 @@ pub fn rows_sql(schema: &EventSchema) -> String {
 /// Sort key of time order: untimed events last.
 pub const TIME_KEY: &str = "coalesce(e.ts, 9223372036854775807)";
 
-/// `ORDER BY` of time order (ties by source, ordinal, id), or its reverse.
+/// `ORDER BY` of time order (ties by source, line, id), or its reverse.
 pub fn order_by(descending: bool) -> String {
     let d = if descending { " DESC" } else { "" };
-    format!("ORDER BY {TIME_KEY}{d}, e.source{d}, e.ordinal{d}, e.id{d}")
+    format!("ORDER BY {TIME_KEY}{d}, e.source{d}, e.line{d}, e.id{d}")
 }
 
 /// A SQL string literal, or `None` for text that cannot be one (a NUL character).
@@ -176,18 +176,6 @@ fn contains_pattern(text: &str) -> String {
     p
 }
 
-/// Finds `text` anywhere in the value of a field: in the columns of the declared fields, and in the map of all others.
-fn field_values_sql(text: &str, case_sensitive: bool, schema: &EventSchema) -> Option<String> {
-    let p = lit(&contains_pattern(text))?;
-    let op = if case_sensitive { "LIKE" } else { "ILIKE" };
-    let declared = schema.declared().iter().map(|c| format!("CAST(e.{} AS VARCHAR)", ident(&c.column)));
-    let mut parts: Vec<String> = declared.map(|v| format!("coalesce({v} {op} {p} ESCAPE '\\', FALSE)")).collect();
-    parts.push(format!(
-        "coalesce(len(list_filter(map_values(e.extra), lambda v: v {op} {p} ESCAPE '\\')) > 0, FALSE)"
-    ));
-    Some(format!("({})", parts.join(" OR ")))
-}
-
 /// Finds `text` anywhere in the message, exception or template.
 fn substring_sql(text: &str, case_sensitive: bool) -> Option<String> {
     let p = lit(&contains_pattern(text))?;
@@ -202,9 +190,6 @@ fn substring_sql(text: &str, case_sensitive: bool) -> Option<String> {
 /// scan checks the words exactly.
 fn search_superset(e: &Expr) -> Option<String> {
     let Expr::Search(s) = e else { return None };
-    if s.fields {
-        return None;
-    }
     let words = s.words.as_ref()?;
     let parts = words
         .terms
@@ -456,21 +441,8 @@ pub fn expr_sql(e: &Expr, schema: &dyn FieldSource, group_by: &[String]) -> Opti
             }
         }
         Expr::Search(s) => {
-            let literal = s.literal.as_deref()?;
-            let text = substring_sql(literal, s.case_sensitive)?;
-            let Some(words) = &s.words else {
-                return match s.fields {
-                    true => Some(format!(
-                        "({text} OR {})",
-                        field_values_sql(literal, s.case_sensitive, schema.events())?
-                    )),
-                    false => Some(text),
-                };
-            };
-            // The index holds no fields.
-            if s.fields {
-                return None;
-            }
+            let text = substring_sql(s.literal.as_deref()?, s.case_sensitive)?;
+            let Some(words) = &s.words else { return Some(text) };
             // Word hits from the index (else not expressible: see `search_superset`). Phrases ignore separators
             // and case boundaries, which SQL cannot say: a search with phrases is checked by the scan.
             if !words.phrases.is_empty() {
@@ -500,14 +472,18 @@ pub fn expr_sql(e: &Expr, schema: &dyn FieldSource, group_by: &[String]) -> Opti
                 format!("e.source IN ({})", ids.join(", "))
             }
         }
-        Expr::Time(span) => {
-            let from = span.begin().map(|from| format!("e.ts >= {from}"));
-            let until = span.until().map(|until| format!("e.ts < {until}"));
-            let ends: Vec<String> = from.into_iter().chain(until).collect();
-            if ends.is_empty() {
-                "e.ts IS NOT NULL".into()
+        Expr::Time { from, to } => {
+            let mut parts = Vec::new();
+            if let Some(f) = from {
+                parts.push(format!("e.ts >= {f}"));
+            }
+            if let Some(t) = to {
+                parts.push(format!("e.ts <= {t}"));
+            }
+            if parts.is_empty() {
+                "TRUE".into()
             } else {
-                format!("coalesce({}, FALSE)", ends.join(" AND "))
+                format!("coalesce({}, FALSE)", parts.join(" AND "))
             }
         }
         Expr::Group { set, scopes, .. } => {
@@ -601,6 +577,9 @@ pub fn compile_scoped(
     marker_kinds: &[String],
     schema: &dyn FieldSource,
 ) -> StoreResult<(SqlFilter, CompiledQuery)> {
+    if q.window.is_some() {
+        return Err(StoreError::unsupported("live time windows", "6c"));
+    }
     let cq = CompiledQuery::new_scoped(q, default_group_by, key_scopes, marker_kinds).map_err(|e| StoreError::Invalid(format!("{e:#}")))?;
     Ok((compile_query(&cq, schema), cq))
 }
@@ -609,8 +588,6 @@ pub fn compile_scoped(
 mod tests {
     use super::*;
     use debrief_core::query::FieldFilter;
-    use debrief_core::query::Times;
-    use debrief_core::time_span::TimeSpan;
 
     fn plain() -> EventSchema {
         EventSchema::plain()
@@ -624,7 +601,7 @@ mod tests {
         assert_eq!(contains_pattern("50%_off\\"), "%50\\%\\_off\\\\%");
         assert_eq!(
             order_by(true),
-            "ORDER BY coalesce(e.ts, 9223372036854775807) DESC, e.source DESC, e.ordinal DESC, e.id DESC"
+            "ORDER BY coalesce(e.ts, 9223372036854775807) DESC, e.source DESC, e.line DESC, e.id DESC"
         );
         assert_eq!(double(f64::NAN), None);
         assert_eq!(double(2.5).unwrap(), "CAST('2.5' AS DOUBLE)");
@@ -680,7 +657,8 @@ mod tests {
     #[test]
     fn simple_filters_compile_exactly() {
         let q = Filter {
-            time: Times::During(TimeSpan::holding(10, 20)),
+            from: Some(10),
+            to: Some(20),
             levels: vec![Level::Warning, Level::Error],
             text: " it's ".into(),
             markers: vec!["start".into()],
@@ -691,7 +669,7 @@ mod tests {
         assert!(f.exact);
         assert_eq!(
             f.structural_sql(),
-            "(e.source IN (1, 2)) AND (coalesce(e.ts >= 10 AND e.ts < 21, FALSE))"
+            "(e.source IN (1, 2)) AND (coalesce(e.ts >= 10 AND e.ts <= 20, FALSE))"
         );
         let content = f.content_sql();
         assert!(content.contains("e.level IN (3, 4)"), "{content}");
@@ -791,10 +769,10 @@ mod tests {
         };
         assert!(matches!(compile(&bad, &[], &[], &plain()), Err(StoreError::Invalid(_))));
         let live = Filter {
-            time: debrief_core::query::Times::Live { last_ms: 5 },
+            window: Some(debrief_core::query::TimeWindow::Live { last_ms: 5 }),
             ..Filter::default()
         };
-        assert!(matches!(compile(&live, &[], &[], &plain()), Err(StoreError::Invalid(why)) if why.contains("live window")));
+        assert!(matches!(compile(&live, &[], &[], &plain()), Err(StoreError::Unsupported { .. })));
     }
 
     #[test]

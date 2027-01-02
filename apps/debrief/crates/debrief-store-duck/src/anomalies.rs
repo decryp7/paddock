@@ -13,33 +13,19 @@
 use crate::engine;
 use crate::sql::{double, lit, number_expr, text_expr, Fields, FROM};
 use debrief_core::analysis::anomaly::{
-    says_stopped, BucketCount, CountedMedian, Gaps, Instance, InstanceRange, Latency, Layout, Line, OutlierBucket,
+    sample_id, says_stopped, BucketCount, CountedMedian, Ending, Gaps, Instance, InstanceRange, Latency, Layout, OutlierBucket, Trigger,
 };
 use debrief_core::analysis::trend::counter_place;
-use debrief_core::analysis::{AnomalyInputs, GrowthSeries, LastWords, TrendConfig};
-use debrief_core::api::LogLook;
-use debrief_core::batch::{EventId, SourceId};
+use debrief_core::analysis::{AnomalyInputs, GrowthSeries, TrendConfig};
 use debrief_core::model::Level;
 use debrief_core::ports::{StoreError, StoreResult};
-use duckdb::arrow::array::{
-    Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray, StructArray, UInt32Array, UInt64Array, UInt8Array,
-};
+use duckdb::arrow::array::{Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray, StructArray, UInt64Array};
 use duckdb::Connection;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// What is read of the message of a fatal event or an exception: it is shown in one short line.
-const TRIGGER_CHARS: usize = 400;
-
-/// What stands between the number of a log and the name of an instance in it ([`SqlInputs::in_logs`]).
-const IN_LOG: char = '\u{1f}';
-
-/// Takes the number of the log from the name of the instance.
-pub(crate) fn without_log(words: &mut LastWords) {
-    if let Some((_, name)) = words.instance.split_once(IN_LOG) {
-        words.instance = name.into();
-    }
-}
+/// Ids looked up by message at once.
+const IDS_PER_STATEMENT: usize = 2_000;
 
 static NEXT_TABLE: AtomicU64 = AtomicU64::new(0);
 
@@ -56,8 +42,6 @@ pub(crate) struct SqlInputs<'c> {
     key: String,
     /// The SQL of the values the key is made of (besides the source).
     parts: Vec<String>,
-    /// The temporary table of the logs that are looked at, each by itself (see [`Self::in_logs`]).
-    logs: Option<String>,
     fields: &'c Fields,
     /// The temporary table of instances: `i` (index, in key order), `k`, `n`, `first`, `last`.
     table: String,
@@ -74,7 +58,7 @@ pub(crate) struct SqlInputs<'c> {
 impl Drop for SqlInputs<'_> {
     fn drop(&mut self) {
         let _ = self.conn.execute_batch(&format!(
-            "DROP TABLE IF EXISTS {0}; DROP TABLE IF EXISTS {0}_parts; DROP TABLE IF EXISTS {0}_logs; DROP TABLE IF EXISTS {1}",
+            "DROP TABLE IF EXISTS {0}; DROP TABLE IF EXISTS {0}_parts; DROP TABLE IF EXISTS {1}",
             self.table, self.of
         ));
     }
@@ -135,9 +119,10 @@ fn values(rows: impl IntoIterator<Item = String>, columns: &str) -> Option<Strin
 }
 
 /// Comma-separated ids (as `string_agg` gives them) parsed.
-fn ids(text: &str) -> Vec<EventId> {
+fn ids(text: &str) -> Vec<u32> {
     text.split(',')
-        .filter_map(|s| s.trim().parse().ok().and_then(|n| EventId::new(n).ok()))
+        .filter_map(|s| s.trim().parse::<u64>().ok())
+        .map(sample_id)
         .collect()
 }
 
@@ -158,7 +143,6 @@ impl<'c> SqlInputs<'c> {
             filter: format!("({filter}) AND e.ts IS NOT NULL"),
             key: key.to_string(),
             parts,
-            logs: None,
             fields,
             table: format!("anomaly_instances_{n}"),
             of: format!("anomaly_instance_of_{n}"),
@@ -166,36 +150,6 @@ impl<'c> SqlInputs<'c> {
             events: Vec::new(),
             keys: None,
         }
-    }
-
-    /// Looks at each of `logs` by itself: an instance that writes into two of them counts as two. Its name then begins with the
-    /// number of the log, which [`without_log`] takes away again.
-    pub(crate) fn in_logs(&mut self, logs: &[&LogLook]) -> StoreResult<()> {
-        let table = format!("{}_logs", self.table);
-        let nul = || StoreError::Invalid("the name of an instance contains a NUL character".into());
-        let mut rows = Vec::new();
-        for (i, log) in logs.iter().enumerate() {
-            let who: Vec<String> = match &log.instances[..] {
-                [] => vec!["NULL::VARCHAR".into()],
-                named => named.iter().map(|w| lit(w)).collect::<Option<_>>().ok_or_else(nul)?,
-            };
-            let (from, last) = (log.span.from(), log.span.last());
-            for source in &log.sources {
-                rows.extend(who.iter().map(|who| format!("{i}, {source}, {from}, {last}, {who}")));
-            }
-        }
-        let rows = values(rows, "log, src, a, z, who").ok_or_else(|| StoreError::Engine("no log to look at".into()))?;
-        self.conn
-            .execute_batch(&format!(
-                "CREATE OR REPLACE TEMP TABLE {table} AS SELECT log, src, CAST(a AS BIGINT) AS a, CAST(z AS BIGINT) AS z, who FROM {rows}"
-            ))
-            .map_err(engine)?;
-        self.filter = format!(
-            "{} AND EXISTS (SELECT 1 FROM {table} q WHERE q.src = e.source AND e.ts BETWEEN q.a AND q.z AND (q.who IS NULL OR q.who = ({})))",
-            self.filter, self.key
-        );
-        self.logs = Some(table);
-        Ok(())
     }
 
     /// `JOIN <instance of> t ON ...`: an event's instance `t.i` (and its `t.last`), by its source and key parts.
@@ -241,7 +195,12 @@ impl<'c> SqlInputs<'c> {
         }
         if self.keys.is_none() {
             let read = || -> duckdb::Result<Option<std::collections::HashSet<String>>> {
-                if crate::stats::may_miss_fields(self.conn)? {
+                let widest: i64 = self.conn.query_row(
+                    "SELECT coalesce(max(c), 0) FROM (SELECT count(*) AS c FROM segment_fields GROUP BY file)",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if widest >= crate::stats::MAX_FIELDS as i64 {
                     return Ok(None);
                 }
                 let mut stmt = self.conn.prepare("SELECT DISTINCT key FROM segment_fields")?;
@@ -276,7 +235,7 @@ impl<'c> SqlInputs<'c> {
     /// For each of `count` requests, the first `n` ids of `events` ordered by the columns `order` (the last ones
     /// when `last`), where `events` selects the request `r`, `id` and those columns. A top-n per request (no sort
     /// of the events, no window).
-    fn first_ids(&self, count: usize, events: &str, order: &[&str], last: bool, n: usize) -> StoreResult<Vec<Vec<EventId>>> {
+    fn first_ids(&self, count: usize, events: &str, order: &[&str], last: bool, n: usize) -> StoreResult<Vec<Vec<u32>>> {
         let mut out = vec![Vec::new(); count];
         if count == 0 {
             return Ok(out);
@@ -294,6 +253,17 @@ impl<'c> SqlInputs<'c> {
         }
         Ok(out)
     }
+
+    /// The messages of events by id.
+    fn messages(&self, wanted: &[u64]) -> StoreResult<HashMap<u64, String>> {
+        let mut out = HashMap::new();
+        for chunk in wanted.chunks(IDS_PER_STATEMENT) {
+            let list: Vec<String> = chunk.iter().map(u64::to_string).collect();
+            let sql = format!("SELECT e.id, e.message FROM {FROM} WHERE e.id IN ({})", list.join(", "));
+            out.extend(self.rows(&sql, |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?)))?);
+        }
+        Ok(out)
+    }
 }
 
 impl AnomalyInputs for SqlInputs<'_> {
@@ -303,16 +273,11 @@ impl AnomalyInputs for SqlInputs<'_> {
         // The one statement that builds the key: per source and key parts (a few per source), then per key.
         let part_values: String = self.parts.iter().enumerate().map(|(j, p)| format!(", ({p}) AS p{j}")).collect();
         let part_columns: String = (0..self.parts.len()).map(|j| format!(", p.p{j}")).collect();
-        // The logs in their order, so that the names are in the order of their bytes.
-        let named = match &self.logs {
-            Some(logs) => format!("printf('%010d', (SELECT min(q.log) FROM {logs} q WHERE q.src = p.src)) || '{IN_LOG}' || p.k"),
-            None => "p.k".into(),
-        };
         self.conn
             .execute_batch(&format!(
-                "CREATE OR REPLACE TEMP TABLE {t}_parts AS SELECT p.* REPLACE ({named} AS k) FROM (
+                "CREATE OR REPLACE TEMP TABLE {t}_parts AS
                    SELECT e.source AS src{part_values}, ({key}) AS k, count(*) AS n, min(e.ts) AS first, max(e.ts) AS last
-                   FROM {FROM} WHERE {filter} GROUP BY ALL) p;
+                   FROM {FROM} WHERE {filter} GROUP BY ALL;
                  CREATE OR REPLACE TEMP TABLE {t} AS SELECT CAST(row_number() OVER (ORDER BY k) - 1 AS INTEGER) AS i, k, n, first, last FROM (
                    SELECT k, CAST(sum(n) AS BIGINT) AS n, min(first) AS first, max(last) AS last FROM {t}_parts GROUP BY k);
                  CREATE OR REPLACE TEMP TABLE {of} AS SELECT p.src{part_columns}, t.i, t.last FROM {t}_parts p JOIN {t} t ON t.k = p.k;
@@ -358,24 +323,24 @@ impl AnomalyInputs for SqlInputs<'_> {
         })
     }
 
-    fn error_ids(&mut self, ranges: &[InstanceRange], n: usize) -> StoreResult<Vec<Vec<EventId>>> {
+    fn error_ids(&mut self, ranges: &[InstanceRange], n: usize) -> StoreResult<Vec<Vec<u32>>> {
         let Some(v) = values(
             ranges
                 .iter()
                 .enumerate()
-                .map(|(r, x)| format!("{r}, {}, {}, {}", x.instance, x.span.from(), x.span.last())),
+                .map(|(r, x)| format!("{r}, {}, {}, {}", x.instance, x.from, x.to)),
             "r, i, a, z",
         ) else {
             return Ok(Vec::new());
         };
         let events = format!(
-            "SELECT v.r AS r, e.id AS id, e.ts AS ts, e.source AS source, e.ordinal AS ordinal FROM {FROM} {}
+            "SELECT v.r AS r, e.id AS id, e.ts AS ts, e.source AS source, e.line AS line FROM {FROM} {}
              JOIN {v} ON v.i = t.i AND e.ts BETWEEN v.a AND v.z WHERE {} AND e.level >= {}",
             self.join(),
             self.filter,
             Level::Error.index()
         );
-        self.first_ids(ranges.len(), &events, &["ts", "source", "ordinal", "id"], false, n)
+        self.first_ids(ranges.len(), &events, &["ts", "source", "line", "id"], false, n)
     }
 
     fn gaps(&mut self, instances: &[usize], at_least: f64) -> StoreResult<Vec<Gaps>> {
@@ -416,49 +381,64 @@ impl AnomalyInputs for SqlInputs<'_> {
         Ok(out)
     }
 
-    fn stopped(&mut self) -> StoreResult<Vec<bool>> {
-        let sql = format!(
-            "SELECT t.i, arg_max(e.message, struct_pack(ts := e.ts, source := e.source, ordinal := e.ordinal, id := e.id)) FROM {} GROUP BY t.i",
-            self.from()
-        );
-        let mut out = vec![false; self.events.len()];
-        for (i, message) in self.rows(&sql, |r| Ok((r.get::<_, i32>(0)?, r.get::<_, String>(1)?)))? {
-            if let Some(stopped) = usize::try_from(i).ok().and_then(|i| out.get_mut(i)) {
-                *stopped = says_stopped(&message);
+    fn endings(&mut self, crash_window: i64) -> StoreResult<Vec<Ending>> {
+        let last_of = |extra: &str| {
+            format!(
+                "SELECT i, struct_extract(f, 'ts'), struct_extract(f, 'id'), struct_extract(f, 'level') FROM (
+                   SELECT t.i AS i, max(struct_pack(ts := e.ts, source := e.source, line := e.line, id := e.id, level := e.level)) AS f
+                   FROM {} {extra} GROUP BY t.i)",
+                self.from()
+            )
+        };
+        let last = self.rows(&last_of(""), |r| Ok((r.get::<_, i32>(0)?, r.get::<_, u64>(2)?)))?;
+        let triggers = self.rows(
+            &last_of(&format!(
+                "AND (e.level = {} OR (e.exception IS NOT NULL AND e.level >= {})) AND e.ts >= t.last - ({crash_window})",
+                Level::Fatal.index(),
+                Level::Error.index()
+            )),
+            |r| Ok((r.get::<_, i32>(0)?, r.get::<_, i64>(1)?, r.get::<_, u64>(2)?, r.get::<_, u8>(3)?)),
+        )?;
+        let wanted: Vec<u64> = last.iter().map(|l| l.1).chain(triggers.iter().map(|t| t.2)).collect();
+        let messages = self.messages(&wanted)?;
+        let message = |id: u64| messages.get(&id).cloned().unwrap_or_default();
+        let mut out: Vec<Ending> = (0..self.events.len())
+            .map(|_| Ending {
+                last_id: 0,
+                stopped: false,
+                trigger: None,
+            })
+            .collect();
+        for (i, id) in last {
+            if let Some(e) = usize::try_from(i).ok().and_then(|i| out.get_mut(i)) {
+                e.last_id = sample_id(id);
+                e.stopped = says_stopped(&message(id));
+            }
+        }
+        for (i, ts, id, level) in triggers {
+            if let Some(e) = usize::try_from(i).ok().and_then(|i| out.get_mut(i)) {
+                e.trigger = Some(Trigger {
+                    ts,
+                    id: sample_id(id),
+                    level: Level::ALL[usize::from(level).min(5)],
+                    message: message(id),
+                });
             }
         }
         Ok(out)
     }
 
-    fn lines(&mut self, f: &mut dyn FnMut(usize, Line<'_>)) -> StoreResult<()> {
-        let trigger = format!(
-            "(e.level = {} OR (e.exception IS NOT NULL AND e.level >= {}))",
-            Level::Fatal.index(),
+    fn latest_error_ids(&mut self, instances: &[usize], n: usize) -> StoreResult<Vec<Vec<u32>>> {
+        let Some(v) = values(instances.iter().enumerate().map(|(r, i)| format!("{r}, {i}")), "r, i") else {
+            return Ok(Vec::new());
+        };
+        let events = format!(
+            "SELECT v.r AS r, e.id AS id, e.ts AS ts, e.source AS source, e.line AS line FROM {FROM} {} JOIN {v} ON v.i = t.i WHERE {} AND e.level >= {}",
+            self.join(),
+            self.filter,
             Level::Error.index()
         );
-        // Sorted here, and judged line by line there: a sort spills to disk, and a window operator does not.
-        let sql = format!(
-            "SELECT t.i, e.ts, e.id, e.source, e.level, CASE WHEN {trigger} THEN left(e.message, {TRIGGER_CHARS}) END FROM {from}
-               AND t.i IN (SELECT t.i FROM {from} AND {trigger})
-             ORDER BY t.i, e.ts, e.source, e.ordinal, e.id",
-            from = self.from()
-        );
-        self.stream(&sql, &mut |rb| {
-            let (i, ts) = (column::<Int32Array>(rb, 0)?, column::<Int64Array>(rb, 1)?);
-            let (id, source) = (column::<UInt64Array>(rb, 2)?, column::<UInt32Array>(rb, 3)?);
-            let (level, message) = (column::<UInt8Array>(rb, 4)?, column::<StringArray>(rb, 5)?);
-            for row in 0..rb.num_rows() {
-                let line = Line {
-                    ts: ts.value(row),
-                    id: EventId::new(id.value(row)).map_err(engine)?,
-                    source: SourceId(source.value(row)),
-                    level: Level::ALL[usize::from(level.value(row)).min(5)],
-                    trigger: (!message.is_null(row)).then(|| message.value(row)),
-                };
-                f(i.value(row).max(0) as usize, line);
-            }
-            Ok(())
-        })
+        self.first_ids(instances.len(), &events, &["ts", "source", "line", "id"], true, n)
     }
 
     fn latency(&mut self, field: &str) -> StoreResult<Latency> {
@@ -563,8 +543,8 @@ impl AnomalyInputs for SqlInputs<'_> {
         };
         let sql = format!(
             "SELECT b, count(*), max(v), min(i), count(DISTINCT i),
-                    array_to_string(list(id ORDER BY i, ts, source, ordinal, id)[1:{}], ',')
-             FROM (SELECT t.i AS i, {} AS b, {} AS v, e.id AS id, e.ts AS ts, e.source AS source, e.ordinal AS ordinal FROM {})
+                    array_to_string(list(id ORDER BY i, ts, source, line, id)[1:{}], ',')
+             FROM (SELECT t.i AS i, {} AS b, {} AS v, e.id AS id, e.ts AS ts, e.source AS source, e.line AS line FROM {})
              WHERE v > {above} AND v >= {at_least} GROUP BY b ORDER BY b",
             debrief_core::analysis::anomaly::MAX_SAMPLES,
             Self::bucket(layout),
@@ -594,17 +574,17 @@ impl AnomalyInputs for SqlInputs<'_> {
             .collect())
     }
 
-    fn bucket_ids(&mut self, layout: &Layout, runs: &[(usize, usize)], n: usize) -> StoreResult<Vec<Vec<EventId>>> {
+    fn bucket_ids(&mut self, layout: &Layout, runs: &[(usize, usize)], n: usize) -> StoreResult<Vec<Vec<u32>>> {
         let Some(v) = values(runs.iter().enumerate().map(|(r, (a, z))| format!("{r}, {a}, {z}")), "r, a, z") else {
             return Ok(Vec::new());
         };
         let events = format!(
-            "SELECT v.r AS r, x.* FROM (SELECT t.i AS i, {} AS b, e.id AS id, e.ts AS ts, e.source AS source, e.ordinal AS ordinal FROM {}) x
+            "SELECT v.r AS r, x.* FROM (SELECT t.i AS i, {} AS b, e.id AS id, e.ts AS ts, e.source AS source, e.line AS line FROM {}) x
              JOIN {v} ON x.b BETWEEN v.a AND v.z",
             Self::bucket(layout),
             self.from()
         );
-        self.first_ids(runs.len(), &events, &["b", "i", "ts", "source", "ordinal", "id"], false, n)
+        self.first_ids(runs.len(), &events, &["b", "i", "ts", "source", "line", "id"], false, n)
     }
 
     fn growth_series(&mut self, cfg: &TrendConfig, f: &mut dyn FnMut(GrowthSeries)) -> StoreResult<()> {
@@ -626,8 +606,8 @@ impl AnomalyInputs for SqlInputs<'_> {
             let values = (0..fields.len()).map(|k| format!("v{k}")).collect::<Vec<_>>().join(", ");
             let sql = format!(
                 "SELECT i, ts, CAST(id AS UBIGINT), {values} FROM (
-                   SELECT t.i AS i, e.ts AS ts, {columns}, e.id AS id, e.source AS source, e.ordinal AS ordinal FROM {})
-                 WHERE {any} ORDER BY i, ts, source, ordinal, id",
+                   SELECT t.i AS i, e.ts AS ts, {columns}, e.id AS id, e.source AS source, e.line AS line FROM {})
+                 WHERE {any} ORDER BY i, ts, source, line, id",
                 self.from()
             );
             let names = &self.names;
@@ -668,8 +648,7 @@ impl AnomalyInputs for SqlInputs<'_> {
                     if let Some((_, series)) = &mut current {
                         for (s, v) in series.iter_mut().zip(&vs) {
                             if !v.is_null(row) {
-                                s.points
-                                    .push((ts.value(row), v.value(row), EventId::new(id.value(row)).map_err(engine)?));
+                                s.points.push((ts.value(row), v.value(row), sample_id(id.value(row))));
                             }
                         }
                     }
@@ -688,10 +667,10 @@ impl AnomalyInputs for SqlInputs<'_> {
         let sql = format!(
             "SELECT m, p, idx, c, ts, v, CAST(id AS UBIGINT) FROM (
                SELECT coalesce({}, '') AS m, coalesce({}, {}, '') AS p, {} AS idx, {} AS c, {} AS v,
-                      t.i AS i, e.ts AS ts, e.id AS id, e.source AS source, e.ordinal AS ordinal
+                      t.i AS i, e.ts AS ts, e.id AS id, e.source AS source, e.line AS line
                FROM {})
              WHERE c IN ({}) AND v IS NOT NULL
-             ORDER BY m, p, idx NULLS FIRST, c, ts, i, source, ordinal, id",
+             ORDER BY m, p, idx NULLS FIRST, c, ts, i, source, line, id",
             self.text("MachineName")?,
             self.text("ProcessName")?,
             self.text("Instance")?,
@@ -734,8 +713,7 @@ impl AnomalyInputs for SqlInputs<'_> {
                     current = Some((key, series));
                 }
                 if let Some((_, s)) = &mut current {
-                    s.points
-                        .push((ts.value(row), v.value(row), EventId::new(id.value(row)).map_err(engine)?));
+                    s.points.push((ts.value(row), v.value(row), sample_id(id.value(row))));
                 }
             }
             Ok(())
@@ -755,7 +733,7 @@ mod tests {
     fn helpers_build_values_and_parse_id_lists() {
         assert_eq!(values(Vec::<String>::new(), "a"), None);
         assert_eq!(values(["1, 2".to_string()], "a, b").as_deref(), Some("(VALUES (1, 2)) AS v(a, b)"));
-        assert_eq!(ids("3,4, x,99999999999"), [3, 4, 99_999_999_999].map(|n| EventId::new(n).unwrap()));
+        assert_eq!(ids("3,4, x,99999999999"), vec![3, 4, u32::MAX]);
         assert!(ids("").is_empty());
     }
 
@@ -772,7 +750,7 @@ mod tests {
             g,
             Gaps {
                 median: 4.0,
-                long: vec![(5, 20), (25, 40)],
+                long: vec![(5, 20), (25, 40)]
             }
         );
         assert_eq!(GapCounter::new(1.0).finish(), Gaps::default());

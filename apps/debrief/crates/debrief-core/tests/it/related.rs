@@ -1,12 +1,13 @@
 //! "Find related logs" on the generated incident in /samples: screenshot facts (what a model reads off an error
-//! dialog, a frozen window, a console) against real events, through the store's `Query` port.
+//! dialog, a frozen window, a console) against real events, through both adapters of the port (the in-memory
+//! store and the store's `Query` port), which must agree.
 
 use debrief_core::api::{
     ChartData, ChartRequest, ContextRequest, ExportRequest, ExportResult, Facet, FacetRequest, FieldStatsRequest, PageRequest,
 };
-use debrief_core::api::{CompletionRequest, QueryRequest, SourceContext};
+use debrief_core::api::{CompletionRequest, QueryRequest, SourceContext, Timeline, TimelineRequest};
 use debrief_core::batch::{EventBatch, EventId, SourceId, TsState};
-use debrief_core::ports::{Bounded, EventView, Filter, Query, ReadQuery, ReadReply, StoreError, StoreResult, SummaryReply};
+use debrief_core::ports::{EventView, Filter, PageQuery, PageReply, Query, StoreError, StoreResult, SummaryReply};
 use debrief_core::ql::{Completion, QlError, QlResult, QueryControl};
 use debrief_core::related::*;
 use debrief_core::{LogStore, Profile, Workspace};
@@ -56,28 +57,32 @@ impl Query for Port {
             levels: Default::default(),
             sources: s.sources,
             unrecognized: vec![],
-            fields: debrief_core::ports::Bounded::complete(vec![]),
+            fields: vec![],
             default_group_by: vec![],
             marker_kinds: vec![],
             profile_name: String::new(),
         })
     }
-    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
+    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
         let p = self
             .0
             .page(&PageRequest {
-                query: req.page.query.clone(),
-                offset: 0,
-                limit: req.page.rows_asked()?,
-                descending: req.page.descending,
+                query: req.query.clone(),
+                offset: req.offset,
+                limit: req.rows(),
+                descending: req.descending,
                 anchor: None,
             })
             .map_err(|e| StoreError::Invalid(e.to_string()))?;
-        Ok(ReadReply::whole(
-            p.rows
+        Ok(PageReply {
+            total: p.total,
+            offset: p.offset,
+            anchor_index: None,
+            rows: p
+                .rows
                 .into_iter()
                 .map(|r| EventView {
-                    id: EventId::from(r.id),
+                    id: EventId(u64::from(r.id)),
                     ts: r.ts,
                     ts_state: TsState::Parsed,
                     level: r.level,
@@ -88,22 +93,18 @@ impl Query for Port {
                     source: SourceId(r.source),
                     source_name: r.source_name.to_string(),
                     line: r.line,
-                    ordinal: u64::from(r.line),
                     byte_offset: 0,
                     group: r.group,
                     markers: vec![],
                     search_match: None,
                 })
                 .collect(),
-        ))
+        })
     }
-    fn events(&self, _: &debrief_core::ports::EventsRequest) -> StoreResult<debrief_core::ports::EventsReply> {
+    fn events(&self, _: &debrief_core::ports::EventsRequest) -> StoreResult<Vec<EventView>> {
         unsupported()
     }
-    fn timeline_lanes(&self, _: &debrief_core::ports::LanesRequest) -> StoreResult<debrief_core::ports::LanesReply> {
-        unsupported()
-    }
-    fn timeline_bars(&self, _: &debrief_core::ports::BarsRequest) -> StoreResult<debrief_core::ports::BarsReply> {
+    fn timeline(&self, _: &TimelineRequest) -> StoreResult<Timeline> {
         unsupported()
     }
     fn facet(&self, _: &FacetRequest) -> StoreResult<Facet> {
@@ -115,7 +116,7 @@ impl Query for Port {
     fn chart(&self, _: &ChartRequest) -> StoreResult<ChartData> {
         unsupported()
     }
-    fn field_stats(&self, _: &FieldStatsRequest) -> StoreResult<Bounded<debrief_core::analysis::FieldStats>> {
+    fn field_stats(&self, _: &FieldStatsRequest) -> StoreResult<debrief_core::analysis::FieldStats> {
         unsupported()
     }
     fn source_context(&self, _: &ContextRequest) -> StoreResult<SourceContext> {
@@ -127,7 +128,7 @@ impl Query for Port {
     fn check_query(&self, _: &str) -> StoreResult<Option<QlError>> {
         unsupported()
     }
-    fn complete_query(&self, _: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
+    fn complete_query(&self, _: &CompletionRequest) -> StoreResult<Vec<Completion>> {
         unsupported()
     }
     fn export(&self, _: &ExportRequest) -> StoreResult<ExportResult> {
@@ -135,8 +136,13 @@ impl Query for Port {
     }
 }
 
+/// Both adapters give the same answer; returns it.
 fn find(req: &RelatedRequest) -> RelatedResult {
-    find_related(&QuerySource(&Port(store())), req).unwrap()
+    let a = find_related(&LogStoreSource(store()), req).unwrap();
+    let port = Port(store());
+    let b = find_related(&QuerySource(&port), req).unwrap();
+    assert_eq!(a, b, "the ports adapter and the in-memory adapter disagree");
+    a
 }
 
 fn shown(text: &str, has_date: bool) -> TimeEvidence {
@@ -169,7 +175,7 @@ fn an_error_dialog_links_to_its_event_first() {
         prefer_errors: true,
         ..RelatedRequest::default()
     });
-    let top = &r.links.parts().0[0];
+    let top = &r.links[0];
     assert!(top.event.message.contains("91698"), "{:?}", top.event.message);
     assert_eq!(top.event.ts.map(|t| (t - ms(10, 41, 14)) / 1000), Some(0));
     let labels: Vec<String> = top.reasons.iter().map(Reason::label).collect();
@@ -184,7 +190,7 @@ fn an_error_dialog_links_to_its_event_first() {
     );
     assert!(labels.iter().any(|l| l == "text 'WEB01'"), "{labels:?}");
     assert!(r.notes.is_empty(), "{:?}", r.notes);
-    assert!(r.links.parts().0.len() <= DEFAULT_LIMIT && r.links.parts().0.len() > 1);
+    assert!(r.links.len() <= DEFAULT_LIMIT && r.links.len() > 1);
 }
 
 #[test]
@@ -207,7 +213,7 @@ fn a_frozen_window_at_a_time_of_day_finds_the_worker() {
         (t.at_ms, t.precision_ms, t.source),
         (ms(9, 0, 0), 60_000, TimeSource::ScreenTimeOfDay)
     );
-    let top = &r.links.parts().0[0];
+    let top = &r.links[0];
     assert!(top.event.source_name.starts_with("worker"), "{:?}", top.event);
     assert!(top
         .reasons
@@ -227,11 +233,7 @@ fn without_a_readable_time_the_text_decides_and_says_so() {
         ..RelatedRequest::default()
     });
     assert_eq!(r.notes, [RelatedNote::NoTime]);
-    assert!(
-        r.links.parts().0[0].event.message.contains("91534"),
-        "{:?}",
-        r.links.parts().0[0].event.message
-    );
+    assert!(r.links[0].event.message.contains("91534"), "{:?}", r.links[0].event.message);
 }
 
 #[test]
@@ -242,7 +244,7 @@ fn a_screen_clock_two_hours_off_is_reported_with_the_source_to_correct() {
         assume_timezone: "UTC".into(),
         ..RelatedRequest::default()
     });
-    assert!(r.links.parts().0[0].event.message.contains("91698"));
+    assert!(r.links[0].event.message.contains("91698"));
     let n = r.notes.iter().find_map(|n| match n {
         RelatedNote::ClockDisagreement { delta_ms, source_name, .. } => Some((*delta_ms, source_name.clone())),
         _ => None,
@@ -262,5 +264,5 @@ fn a_screen_clock_two_hours_off_is_reported_with_the_source_to_correct() {
         "{:?}",
         local.notes
     );
-    assert!(local.links.parts().0[0].reasons.iter().any(|x| matches!(x, Reason::Time { .. })));
+    assert!(local.links[0].reasons.iter().any(|x| matches!(x, Reason::Time { .. })));
 }

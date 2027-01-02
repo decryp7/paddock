@@ -209,7 +209,6 @@ pub fn import_files_parallel(
                 reason: NOT_IMPORTED.into(),
                 crashed: false,
                 limit: None,
-                unlisted: false,
             })]
         } else {
             progress.reading(path);
@@ -379,7 +378,7 @@ mod tests {
         }
         fn write(&self, batch: PendingBatch) -> Result<()> {
             let first = self.next_id.fetch_add(batch.len() as u64, Ordering::SeqCst);
-            self.batches.lock().unwrap().push(batch.assign_ids(EventId::new(first)?)?);
+            self.batches.lock().unwrap().push(batch.assign_ids(EventId(first))?);
             Ok(())
         }
         fn finish_source(&self, r: &SourceReport) -> Result<()> {

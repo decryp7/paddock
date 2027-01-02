@@ -22,7 +22,7 @@ use crate::lifecycle::keep::{Asks, HeldStore, Kept};
 use crate::lifecycle::Lifecycle;
 use crate::ErrorCode;
 use debrief_core::package::ProjectManifest;
-use debrief_core::ports::{ScreenStore, Store, StoreError, StoreResult};
+use debrief_core::ports::{Store, StoreError, StoreResult};
 use debrief_core::profile::CompiledProfile;
 use debrief_core::redact::Redactor;
 use debrief_core::{PluginRegistry, Profile};
@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// A store, shared by the commands of one window.
-pub(crate) type SharedStore = Arc<dyn ScreenStore>;
+pub(crate) type SharedStore = Arc<dyn Store>;
 
 /// How stores are created and opened: the store worker in the app, the store in process in tests.
 pub trait StoreHost: Send + Sync {
@@ -342,12 +342,7 @@ impl Engine {
     fn hand_parsers(&self, store: &dyn Store) {
         let setup = crate::sync::lock(&self.parsers).clone();
         match store.set_parsers(&setup) {
-            Ok(stale) => {
-                *crate::sync::lock(&self.stale_parsers) = match debrief_core::limits::found(&stale) {
-                    debrief_core::ports::Total::Exact { n } => usize::try_from(n).unwrap_or(usize::MAX),
-                    _ => stale.without_cuts("the number only asks to read again").len(),
-                }
-            }
+            Ok(stale) => *crate::sync::lock(&self.stale_parsers) = stale.len(),
             Err(e) => log::warn!("the parser library could not be handed to the store: {e}"),
         }
     }
@@ -681,8 +676,6 @@ pub(crate) fn store_error(e: StoreError) -> CmdError {
         StoreError::Locked(m) => {
             CmdError::new(ErrorCode::Busy, m).hint("Close the other Debrief window or program that has this project open, then try again.")
         }
-        e @ (StoreError::EventGone(_) | StoreError::ResultGone | StoreError::RuleChanged) => CmdError::new(ErrorCode::Gone, e.to_string()),
-        e @ StoreError::PlaceNotKnown => CmdError::busy(e.to_string()),
     }
 }
 
@@ -758,7 +751,7 @@ impl Host {
 /// Runs `f` with the window's store on the blocking pool (a store call may wait for the worker).
 pub(crate) async fn with_store<T: Send + 'static>(
     win: &crate::windows::WindowState,
-    f: impl FnOnce(&dyn ScreenStore) -> StoreResult<T> + Send + 'static,
+    f: impl FnOnce(&dyn Store) -> StoreResult<T> + Send + 'static,
 ) -> CmdResult<T> {
     let store = win.engine.store()?;
     crate::sync::blocking("the log store", move || f(store.as_ref()).map_err(CmdError::from)).await
@@ -965,16 +958,6 @@ mod tests {
         let e: CmdError = StoreError::Busy("an import runs".into()).into();
         assert_eq!(e.code, ErrorCode::Busy);
         assert!(e.retryable);
-        for gone in [
-            StoreError::EventGone(debrief_core::batch::EventId::from(7)),
-            StoreError::ResultGone,
-            StoreError::RuleChanged,
-        ] {
-            let e = store_error(gone.clone());
-            assert_eq!((e.code, e.retryable, e.message), (ErrorCode::Gone, true, gone.to_string()));
-        }
-        let e = store_error(StoreError::NotFound("no such log".into()));
-        assert_eq!((e.code, e.retryable), (ErrorCode::NotFound, false));
         let e: CmdError = StoreError::Cancelled.into();
         assert_eq!(e.code, ErrorCode::Cancelled);
         let e: CmdError = StoreError::unsupported("live tail", "6c").into();

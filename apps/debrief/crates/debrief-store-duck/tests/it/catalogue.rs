@@ -6,8 +6,8 @@ use crate::common;
 use common::TempDir;
 use debrief_core::catalogue::{CatalogueRequest, Scope};
 use debrief_core::entities::EntityKind;
-use debrief_core::find::{find, resolve_names, ValueMatch, Via, ENTITY_FIELD};
-use debrief_core::ports::{Cut, Ingest, Query, Total};
+use debrief_core::find::{find, resolve_terms, Via, ENTITY_FIELD};
+use debrief_core::ports::{Ingest, Query};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
 use std::path::Path;
@@ -33,8 +33,6 @@ fn lookup(store: &DuckStore, text: &str) -> Vec<(Scope, String, u64)> {
         })
         .unwrap()
         .candidates
-        .into_parts()
-        .0
         .into_iter()
         .map(|c| (c.scope, c.name, c.count))
         .collect()
@@ -45,11 +43,6 @@ fn setup(name: &str) -> (TempDir, TempDir, DuckStore) {
     let dir = TempDir::new(&format!("cat-store-{name}"));
     let store = DuckStore::create(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
     (logs, dir, store)
-}
-
-/// The values that the words mean, without a book of names.
-fn values_of(s: &DuckStore, text: &str, limit: usize) -> Vec<ValueMatch> {
-    resolve_names(s, text, limit, None).unwrap().values.into_parts().0
 }
 
 #[test]
@@ -68,7 +61,7 @@ fn a_name_only_in_message_text_is_resolved_with_typos_and_kind() {
     built(&store);
 
     for text in ["graphic builder", "grafic bilder", "GraphicBuilder"] {
-        let v = values_of(&store, text, 5);
+        let v = resolve_terms(&store, text, 5).unwrap();
         let top = v
             .iter()
             .find(|m| m.value == "CompanyA.Graphic.Builder.exe")
@@ -81,7 +74,7 @@ fn a_name_only_in_message_text_is_resolved_with_typos_and_kind() {
         assert_eq!(top.seen_in, ["a.log"]);
         assert!(top.first_seen.is_some() && top.last_seen >= top.first_seen);
     }
-    let typo = values_of(&store, "grafic bilder", 5);
+    let typo = resolve_terms(&store, "grafic bilder", 5).unwrap();
     assert_eq!(typo[0].via, Via::Fuzzy);
     let r = find(&store, "timeoutexception", 0, 5).unwrap();
     assert!(r.total >= 1, "{r:#?}");
@@ -179,7 +172,7 @@ fn field_values_are_catalogued_and_numbers_and_ids_are_not() {
             .any(|(s, n, c)| *s == Scope::Field("Service".into()) && n == "billing-api" && *c == 30),
         "{v:?}"
     );
-    let r = values_of(&store, "billing api", 3);
+    let r = resolve_terms(&store, "billing api", 3).unwrap();
     assert_eq!((r[0].field.as_str(), r[0].kind), ("Service", None));
     assert!(lookup(&store, "event")
         .iter()
@@ -195,7 +188,7 @@ fn an_unbuilt_catalogue_falls_back_to_facets_and_reports_pending() {
             ..Default::default()
         })
         .unwrap();
-    assert!(reply.built && reply.candidates.parts().0.is_empty() && reply.pending == 0);
+    assert!(reply.built && reply.candidates.is_empty() && reply.pending == 0);
 }
 
 /// A source whose build failed is given up on, not retried until the store is reopened: it counts as done (the catalogue is
@@ -232,53 +225,6 @@ fn a_source_whose_build_failed_counts_as_done_and_is_reported() {
     assert_eq!((reply.built, reply.pending), (false, 1));
 }
 
-/// A field with 250 values keeps 200 of them, and one with 501 keeps none. Without a word, "no such name" would be wrong.
-#[test]
-fn a_catalogue_that_did_not_keep_every_name_says_so() {
-    for (values, kept) in [(3, 3), (250, 200), (501, 0)] {
-        let (logs, _dir, store) = setup(&format!("not-kept-{values}"));
-        let event = |i: usize| {
-            let (m, s) = (i / 60, i % 60);
-            format!("{{\"@t\":\"2026-10-14T10:{m:02}:{s:02}Z\",\"@m\":\"login\",\"User\":\"user{i}x\"}}\n")
-        };
-        std::fs::write(logs.0.join("a.clef"), (0..values).map(event).collect::<String>()).unwrap();
-        store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
-        built(&store);
-        let all = CatalogueRequest {
-            all: true,
-            ..Default::default()
-        };
-        let names = store.catalogue(&all).unwrap().candidates;
-        let users = names.parts().0.iter().filter(|c| c.name.starts_with("user")).count();
-        let totals: Vec<Total> = names.cuts().iter().map(Cut::total).collect();
-        let expected = if kept == values { vec![] } else { vec![Total::Unknown] };
-        assert_eq!((users, totals), (kept, expected), "{values} values");
-    }
-}
-
-#[test]
-fn more_names_alike_than_an_answer_holds_are_named_as_a_cut() {
-    let (logs, _dir, store) = setup("alike");
-    // 200 names are kept of each field, so 11 fields have 2,200; an answer holds 2,000.
-    let event = |i: usize| {
-        let fields: String = (0..11).map(|f| format!(",\"User{f}\":\"user{i}x\"")).collect();
-        format!(
-            "{{\"@t\":\"2026-10-14T10:{:02}:{:02}Z\",\"@m\":\"login\"{fields}}}\n",
-            i / 60,
-            i % 60
-        )
-    };
-    std::fs::write(logs.0.join("a.clef"), (0..200).map(event).collect::<String>()).unwrap();
-    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
-    built(&store);
-    let asked = CatalogueRequest {
-        text: "user".into(),
-        ..Default::default()
-    };
-    let names = store.catalogue(&asked).unwrap().candidates;
-    assert_eq!((names.parts().0.len(), names.cuts().len()), (2_000, 1), "{:?}", names.cuts());
-}
-
 #[test]
 fn every_name_is_listed_for_the_name_book_and_graphic_builder_groups_its_spellings() {
     use debrief_core::names::Names;
@@ -301,10 +247,8 @@ fn every_name_is_listed_for_the_name_book_and_graphic_builder_groups_its_spellin
             ..Default::default()
         })
         .unwrap();
-    assert!(all.built && all.candidates.is_complete());
-    let names = all.candidates.parts().0;
-    assert!(names.len() >= 3, "{names:?}");
-    assert!(names.windows(2).all(|w| w[0].count >= w[1].count), "most events first");
+    assert!(all.built && all.candidates.len() >= 3, "{:?}", all.candidates);
+    assert!(all.candidates.windows(2).all(|w| w[0].count >= w[1].count), "most events first");
 
     let names = Names::default();
     assert!(names.refresh(&store).unwrap() >= 2);
@@ -326,9 +270,9 @@ fn every_name_is_listed_for_the_name_book_and_graphic_builder_groups_its_spellin
         })
     };
     let r = layer_find("graphic builder");
-    assert_eq!(r.values.parts().0[0].group.as_deref(), Some("executable|graphic builder"), "{r:#?}");
-    assert_eq!(r.values.parts().0[0].spellings.len(), 2);
-    assert!(!r.values.parts().0[0].evidence.is_empty());
+    assert_eq!(r.values[0].group.as_deref(), Some("executable|graphic builder"), "{r:#?}");
+    assert_eq!(r.values[0].spellings.len(), 2);
+    assert!(!r.values[0].evidence.is_empty());
 }
 
 /// A live-follow step (`append_tail`) bumps the store's generation; the idle catalogue loop runs no statement without

@@ -403,18 +403,10 @@ fn run(shared: &Shared) {
             q.writing = true;
             std::mem::take(&mut q.pending).into_iter().collect()
         };
-        // A bug in a write must not end the autosave for the rest of the run.
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shared.store.apply(&batch)));
+        let error = problem_of(|| shared.store.apply(&batch));
         let mut q = lock(&shared.queue);
         q.writing = false;
         q.batches += 1;
-        let error = match result {
-            Ok(Ok(())) => None,
-            Ok(Err(e)) => Some(e.to_string()),
-            // conformance: dropped-error — a panic: the hook logged it, and the text says that it was one
-            Err(_) => Some("the session writer panicked".to_string()),
-        };
         if error != q.last_error {
             if let Some(e) = &error {
                 log::warn!("Session autosave: {e}");
@@ -422,6 +414,16 @@ fn run(shared: &Shared) {
             q.last_error = error;
         }
         shared.idle.notify_all();
+    }
+}
+
+/// What went wrong in this write. A bug in it must not end the autosave for the rest of the run.
+fn problem_of(write: impl FnOnce() -> Result<(), SessionError>) -> Option<String> {
+    match paddock_log::caught(write) {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(e.to_string()),
+        // conformance: dropped-error — a panic: the hook logged it, and the text says that it was one
+        Err(_) => Some("the session writer panicked".to_string()),
     }
 }
 

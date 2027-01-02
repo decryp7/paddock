@@ -104,18 +104,11 @@ pub(crate) fn preview(
     }
 }
 
-/// The events that the engine read of a sample.
-pub(crate) fn read_of(p: &ParsePreview) -> &[debrief_core::api::ParsedPreview] {
-    p.records
-        .without_cuts("a proposal is tried on the first thousand events of the sample, before and after alike")
-}
-
 /// What the sample contains, as kinds of events with counts: the model sees every kind (also the rare ones)
 /// instead of a handful of identical lines, so it can pick distinctive wording.
 pub(crate) fn sample_lines(p: &ParsePreview, max_chars: usize) -> String {
-    let (records, more) = p.records.parts();
     let mut kinds: Vec<(String, usize, String, String)> = Vec::new();
-    for r in records {
+    for r in &p.records {
         let key: String = normalise_message(&r.message);
         match kinds.iter_mut().find(|k| k.0 == key) {
             Some(k) => k.1 += 1,
@@ -125,10 +118,7 @@ pub(crate) fn sample_lines(p: &ParsePreview, max_chars: usize) -> String {
     kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
     let mut out = format!(
         "The sample has {} events of these kinds (count x [level] example message):\n",
-        match more {
-            [] => records.len().to_string(),
-            _ => format!("{} events; the first {}", p.total, records.len()),
-        }
+        p.records.len()
     );
     for (_, n, level, example) in kinds.iter().take(16) {
         let line = format!("- {n} x [{level}] {}\n", truncate_chars(&example.replace('\n', " "), 140));
@@ -138,7 +128,7 @@ pub(crate) fn sample_lines(p: &ParsePreview, max_chars: usize) -> String {
         out.push_str(&line);
     }
     let mut fields: Vec<&str> = Vec::new();
-    for r in records {
+    for r in &p.records {
         for k in r.fields.keys() {
             if !fields.contains(&k.as_str()) && fields.len() < 20 {
                 fields.push(k);
@@ -160,7 +150,7 @@ pub(crate) fn related_messages(text: &str, p: &ParsePreview, n: usize) -> String
         .collect();
     let mut seen: Vec<String> = Vec::new();
     let mut scored: Vec<(usize, String)> = Vec::new();
-    for r in read_of(p) {
+    for r in &p.records {
         let key = normalise_message(&r.message);
         if seen.contains(&key) {
             continue;
@@ -191,7 +181,7 @@ pub(crate) fn regex_hint(goal: &str, p: &ParsePreview) -> String {
         .map(str::to_string)
         .collect();
     let mut best: Option<(usize, String)> = None;
-    for r in read_of(p) {
+    for r in &p.records {
         let low = r.message.to_lowercase();
         let score = words.iter().filter(|w| low.contains(w.as_str())).count();
         if score > 0 && best.as_ref().is_none_or(|b| score > b.0) {
@@ -199,7 +189,8 @@ pub(crate) fn regex_hint(goal: &str, p: &ParsePreview) -> String {
         }
     }
     let Some((_, key)) = best else { return String::new() };
-    let messages: Vec<String> = read_of(p)
+    let messages: Vec<String> = p
+        .records
         .iter()
         .filter(|r| normalise_message(&r.message) == key && !r.message.contains('\n'))
         .map(|r| r.message.clone())
@@ -353,10 +344,10 @@ impl<P: LlmProvider> Assistant<P> {
             cand.pipeline.extend(steps.iter().cloned());
             let (profile_toml, fin) = preview(store, &cand, sample, "sample.log")?;
             let before: std::collections::HashMap<u32, &debrief_core::api::ParsedPreview> =
-                read_of(&base_preview).iter().map(|r| (r.line, r)).collect();
+                base_preview.records.iter().map(|r| (r.line, r)).collect();
             let mut changed = 0;
             let mut examples = Vec::new();
-            for r in read_of(&fin) {
+            for r in &fin.records {
                 if let Some(b) = before.get(&r.line) {
                     if !same(b, r) {
                         changed += 1;

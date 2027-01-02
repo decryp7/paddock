@@ -5,10 +5,7 @@
 pub mod corpus;
 pub mod rss;
 
-use debrief_core::api::{LastWordsRequest, LogLook};
 use debrief_core::ports::{Filter, Ingest, Query, StoreResult};
-use debrief_core::query::Times;
-use debrief_core::time_span::TimeSpan;
 use debrief_core::Workspace;
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
@@ -95,10 +92,7 @@ pub fn store_with(dir: &TempDir, profile: Profile, paths: &[PathBuf]) -> StoreRe
     store_with_options(dir, profile, paths, test_options())
 }
 
-/// More than any test counts: an answer is whole, however busy the machine is.
-pub const TIME_TO_COUNT: std::time::Duration = std::time::Duration::from_secs(3_600);
-
-/// [`store_with`] with the given options (`DEBRIEF_PARSE_THREADS` still sets the parse workers). Its answers are whole ones.
+/// [`store_with`] with the given options (`DEBRIEF_PARSE_THREADS` still sets the parse workers).
 pub fn store_with_options(
     dir: &TempDir,
     profile: Profile,
@@ -109,28 +103,8 @@ pub fn store_with_options(
         opts.parse_threads = n;
     }
     let store = DuckStore::create_with(&dir.0, profile, PluginRegistry::new(), opts)?;
-    store.set_time_to_count(TIME_TO_COUNT);
     let report = store.open(paths)?.wait()?;
     Ok((store, report))
-}
-
-/// Each log of the store as a whole, as live tail asks for the ends of programs in it.
-pub fn whole_logs(store: &DuckStore) -> LastWordsRequest {
-    let mut logs: std::collections::BTreeMap<String, LogLook> = Default::default();
-    for s in store.summary().unwrap().sources {
-        let (Some(from), Some(to)) = (s.from, s.to) else { continue };
-        let of_source = LogLook {
-            span: TimeSpan::holding(from, to),
-            sources: vec![],
-            instances: vec![],
-        };
-        let log = logs.entry(s.group).or_insert(of_source);
-        log.span = TimeSpan::holding(log.span.from().min(from), log.span.last().max(to));
-        log.sources.push(s.id);
-    }
-    LastWordsRequest {
-        logs: logs.into_values().collect(),
-    }
 }
 
 pub struct Pair {
@@ -185,10 +159,8 @@ pub fn pair_of_with(profile: Profile, paths: &[PathBuf], opts: debrief_store_duc
 
 pub fn ranged(p: &Pair, q: Filter) -> Filter {
     Filter {
-        time: q
-            .time
-            .shown(Some(TimeSpan::holding(p.range.0, p.range.1)))
-            .map_or(q.time, Times::During),
+        from: q.from.or(Some(p.range.0)),
+        to: q.to.or(Some(p.range.1)),
         ..q
     }
 }
@@ -197,12 +169,20 @@ pub fn ranged(p: &Pair, q: Filter) -> Filter {
 /// and every block belongs to a listed segment and lies within its id range, no two blocks overlap whatever file holds
 /// them, and every row of every segment file lies in a block of its own file.
 pub fn assert_blocks_consistent(store: &DuckStore, dir: &std::path::Path) {
+    assert_blocks_consistent_with(store, dir, false);
+}
+
+/// [`assert_blocks_consistent`]; with `unscanned` a segment may have no blocks at all (an overlapping range from before
+/// `segment_blocks`, left for ADR 0062's WP-4 scan), but one that has blocks must hold every row in them.
+pub fn assert_blocks_consistent_with(store: &DuckStore, dir: &std::path::Path, unscanned: bool) {
     let count = |sql: &str| store.bench_sql(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
-    assert_eq!(
-        count("SELECT 1 FROM segments s WHERE NOT EXISTS (SELECT 1 FROM segment_blocks b WHERE b.file = s.file)"),
-        0,
-        "a listed segment without id blocks"
-    );
+    if !unscanned {
+        assert_eq!(
+            count("SELECT 1 FROM segments s WHERE NOT EXISTS (SELECT 1 FROM segment_blocks b WHERE b.file = s.file)"),
+            0,
+            "a listed segment without id blocks"
+        );
+    }
     assert_eq!(
         count("SELECT 1 FROM segment_blocks WHERE file NOT IN (SELECT file FROM segments)"),
         0,

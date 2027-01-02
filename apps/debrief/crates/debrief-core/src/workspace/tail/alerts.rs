@@ -10,9 +10,7 @@ use super::types::LiveAlert;
 use crate::analysis::{self, AnomalyConfig, AnomalyKind};
 use crate::api::Severity;
 use crate::model::{Level, Record};
-use crate::query::Times;
 use crate::query::{group_key_in, CompiledQuery, Query};
-use crate::time_span::TimeSpan;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -33,14 +31,13 @@ pub struct LiveCfg {
     /// Detectors raising live alerts: error_spike, silence, crash,
     /// slow_outlier, rate_change, memory_growth.
     pub alerts: Vec<String>,
-    /// An instance is reported when no line of it arrived for this long ("60s"). It is watched once three of its lines arrived
-    /// within `window` after live tail began: one that writes more seldom, or wrote just before and never again, isn't told.
+    /// An instance silent this long is reported ("60s").
     pub silence_after: String,
-    /// The same kind of alert for the same instance is raised at most once per cooldown; a second silence in it only counts.
+    /// The same kind of alert for the same instance is raised at most once per cooldown.
     pub cooldown: String,
     /// Recent window the detectors evaluate after each batch.
     pub window: String,
-    /// "Now" for live windows and alert rules: "data" (newest record) or "wall" (system clock).
+    /// "Now" for live windows and silence: "data" (newest record) or "wall" (system clock).
     pub clock: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rule: Vec<AlertRuleCfg>,
@@ -109,7 +106,7 @@ pub struct AlertRule {
 impl LiveCfg {
     /// Parses durations, detector names and rule conditions; fails with a message naming the bad key.
     pub fn compile(&self) -> Result<LiveRules> {
-        let mut kinds = self
+        let kinds = self
             .alerts
             .iter()
             .map(|a| {
@@ -120,10 +117,6 @@ impl LiveCfg {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        // One detector finds both: what it can't be sure of is a possible crash.
-        if kinds.contains(&AnomalyKind::Crash) && !kinds.contains(&AnomalyKind::PossibleCrash) {
-            kinds.push(AnomalyKind::PossibleCrash);
-        }
         let wall_clock = match self.clock.to_ascii_lowercase().as_str() {
             "data" | "" => false,
             "wall" => true,
@@ -155,15 +148,7 @@ impl LiveCfg {
                     name,
                 })
             })
-            .collect::<Result<Vec<AlertRule>>>()?;
-        for (i, rule) in rules.iter().enumerate() {
-            if rules[..i].iter().any(|r| r.name == rule.name) {
-                return Err(anyhow!(
-                    "two live.rule entries are called \"{}\": give one of them another name",
-                    rule.name
-                ));
-            }
-        }
+            .collect::<Result<Vec<_>>>()?;
         Ok(LiveRules {
             kinds,
             silence_after: duration_ms(&self.silence_after).context("live.silence_after")?,
@@ -185,7 +170,6 @@ fn kind_of(name: &str) -> Option<AnomalyKind> {
         "errorspike" => AnomalyKind::ErrorSpike,
         "silence" => AnomalyKind::Silence,
         "crash" => AnomalyKind::Crash,
-        "possiblecrash" => AnomalyKind::PossibleCrash,
         "slowoutlier" => AnomalyKind::SlowOutlier,
         "ratechange" => AnomalyKind::RateChange,
         "memorygrowth" => AnomalyKind::MemoryGrowth,
@@ -199,7 +183,6 @@ pub fn kind_name(kind: AnomalyKind) -> &'static str {
         AnomalyKind::ErrorSpike => "errorSpike",
         AnomalyKind::Silence => "silence",
         AnomalyKind::Crash => "crash",
-        AnomalyKind::PossibleCrash => "possibleCrash",
         AnomalyKind::SlowOutlier => "slowOutlier",
         AnomalyKind::RateChange => "rateChange",
         AnomalyKind::MemoryGrowth => "memoryGrowth",
@@ -218,7 +201,7 @@ fn severity_of(s: &str) -> Option<Severity> {
 fn kind_severity(kind: AnomalyKind) -> Severity {
     match kind {
         AnomalyKind::Crash | AnomalyKind::ErrorSpike => Severity::Critical,
-        AnomalyKind::PossibleCrash | AnomalyKind::Silence | AnomalyKind::SlowOutlier | AnomalyKind::MemoryGrowth => Severity::Warning,
+        AnomalyKind::Silence | AnomalyKind::SlowOutlier | AnomalyKind::MemoryGrowth => Severity::Warning,
         AnomalyKind::RateChange => Severity::Info,
     }
 }
@@ -249,7 +232,7 @@ pub fn duration_ms(text: &str) -> Result<i64> {
 /// The stable id of an alert (see [`LiveAlert::id`]).
 fn alert_id(a: &LiveAlert, cooldown: i64) -> String {
     let who = a.rule.as_deref().or(a.instance.as_deref()).unwrap_or("");
-    format!("{}:{who}:{}", a.kind, a.span.from().div_euclid(cooldown.max(1)))
+    format!("{}:{who}:{}", a.kind, a.from.div_euclid(cooldown.max(1)))
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -365,13 +348,12 @@ impl AlertState {
                 if self.cooled(b.mutes, "rule", Some(&rule.name), b.now, rules.cooldown) {
                     out.push(LiveAlert {
                         id: String::new(),
-                        count: 1,
-                        quiet: false,
                         kind: "rule".into(),
                         rule: Some(rule.name.clone()),
                         instance: None,
                         severity: rule.severity,
-                        span: TimeSpan::holding(from, b.now),
+                        from,
+                        to: b.now,
                         message: format!(
                             "{}: {n} matching events in the last {}",
                             rule.name,
@@ -379,7 +361,8 @@ impl AlertState {
                         ),
                         evidence_query: Query {
                             ql: rule.query.ql.clone(),
-                            time: Times::During(TimeSpan::holding(from, b.now)),
+                            from: Some(from),
+                            to: Some(b.now),
                             ..Query::default()
                         },
                     });
@@ -402,16 +385,16 @@ impl AlertState {
             if self.cooled(b.mutes, "silence", Some(key), b.now, rules.cooldown) {
                 out.push(LiveAlert {
                     id: String::new(),
-                    count: 1,
-                    quiet: false,
                     kind: "silence".into(),
                     rule: None,
                     instance: Some(key.clone()),
                     severity: kind_severity(AnomalyKind::Silence),
-                    span: TimeSpan::holding(seen.last_ts, b.now),
+                    from: seen.last_ts,
+                    to: b.now,
                     message: format!("{key} has not logged for {}", analysis::util::fmt_duration(b.now - seen.last_ts)),
                     evidence_query: Query {
-                        time: Times::During(TimeSpan::holding(seen.last_ts - rules.window, b.now)),
+                        from: Some(seen.last_ts - rules.window),
+                        to: Some(b.now),
                         groups: vec![key.clone()],
                         ..Query::default()
                     },
@@ -434,7 +417,7 @@ impl AlertState {
         let prev = self.prev_detect.replace(b.now);
         for a in found {
             // Silence has its own live detector; old findings were reported (or not) before.
-            if a.kind == AnomalyKind::Silence || !rules.kinds.contains(&a.kind) || prev.is_some_and(|p| a.span.last() < p) {
+            if a.kind == AnomalyKind::Silence || !rules.kinds.contains(&a.kind) || prev.is_some_and(|p| a.to < p) {
                 continue;
             }
             let kind = kind_name(a.kind);
@@ -442,20 +425,20 @@ impl AlertState {
                 continue;
             }
             let levels = match a.kind {
-                AnomalyKind::ErrorSpike | AnomalyKind::Crash | AnomalyKind::PossibleCrash => vec![Level::Error, Level::Fatal],
+                AnomalyKind::ErrorSpike | AnomalyKind::Crash => vec![Level::Error, Level::Fatal],
                 _ => Vec::new(),
             };
             out.push(LiveAlert {
                 id: String::new(),
-                count: 1,
-                quiet: false,
                 kind: kind.into(),
                 rule: None,
                 severity: kind_severity(a.kind),
-                span: a.span,
+                from: a.from,
+                to: a.to,
                 message: a.message.clone(),
                 evidence_query: Query {
-                    time: Times::During(a.span),
+                    from: Some(a.from),
+                    to: Some(a.to),
                     groups: a.instance.iter().cloned().collect(),
                     levels,
                     ..Query::default()
@@ -473,7 +456,7 @@ mod tests {
     #[test]
     fn config() {
         let rules = LiveCfg::default().compile().unwrap();
-        assert_eq!(rules.kinds.len(), 7);
+        assert_eq!(rules.kinds.len(), 6);
         assert_eq!((rules.silence_after, rules.cooldown, rules.window), (60_000, 300_000, 300_000));
         assert!(!rules.wall_clock);
         let mut cfg = LiveCfg {
@@ -543,7 +526,6 @@ mod tests {
             (AnomalyKind::ErrorSpike, "errorSpike"),
             (AnomalyKind::Silence, "silence"),
             (AnomalyKind::Crash, "crash"),
-            (AnomalyKind::PossibleCrash, "possibleCrash"),
             (AnomalyKind::SlowOutlier, "slowOutlier"),
             (AnomalyKind::RateChange, "rateChange"),
             (AnomalyKind::MemoryGrowth, "memoryGrowth"),

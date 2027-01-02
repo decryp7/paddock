@@ -7,27 +7,24 @@
 //! search, projects, quick fixes, span rule inference).
 
 use super::Workspace;
-use crate::analysis::{Anomaly, Comparison, FieldStats, LastWords, RequestSpan};
+use crate::analysis::{Anomaly, Comparison, FieldStats, RequestSpan, WaterfallRow};
 use crate::api::{
     ChartData, ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExportResult,
-    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, LastWordsRequest, MomentRequest, MomentSummary,
-    ParsePreview, ParsePreviewRequest, QueryRequest, RecordView, RequestsRequest, SourceContext, TraceRequest, WorkspaceState,
-    WorkspaceSummary,
+    ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, FieldStatsRequest, Finding, MomentRequest, MomentSummary, ParsePreview,
+    ParsePreviewRequest, QueryRequest, RecordView, RequestsRequest, SourceContext, Timeline, TimelineRequest, TraceRequest, TraceSummary,
+    WorkspaceState, WorkspaceSummary,
 };
 use crate::batch::{EventBatch, EventId, SourceId, TsState};
 use crate::exceptions::ExceptionGroup;
-use crate::limits::{EVENTS, SEARCH_HITS};
 use crate::patterns::Pattern;
 use crate::ports::{
-    page, Analysis, AnalysisRun, BarsReply, BarsRequest, Bounded, Cut, DiagnosticRow, Diagnostics, EventView, EventsReply, EventsRequest,
-    Filter, FixEvaluation, ImportReport, ImportSession, IndexStatus, Ingest, LanesReply, LanesRequest, PageQuery, PageReply,
-    PartialMatches, Positions, Profiles, Projects, Query, QuickFix, ReadQuery, ReadReply, ScreenPages, Search, SearchRequest, StoreError,
-    StoreResult, SummaryReply, TracesReply,
+    Analysis, Analyzed, Coverage, DiagnosticRow, Diagnostics, EventView, EventsRequest, Filter, FixEvaluation, ImportReport, ImportSession,
+    IndexStatus, Ingest, PageQuery, PageReply, PartialMatches, Positions, Profiles, Projects, Query, QuickFix, Search, SearchReply,
+    SearchRequest, StoreError, StoreResult, SummaryReply,
 };
-use crate::ql::{Completion, QlError, QlResult, QueryControl};
+use crate::ql::{Completion, QlError, QlResult, QueryControl, RunError};
 use crate::store::LogStore;
 use crate::Profile;
-use paddock_limits::{FieldPath, Total};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -35,7 +32,7 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 /// A [`Workspace`] behind the store ports (locks recover from poisoning).
 pub struct WorkspaceStore(RwLock<Workspace>);
 
-pub(super) fn invalid(e: anyhow::Error) -> StoreError {
+fn invalid(e: anyhow::Error) -> StoreError {
     StoreError::Invalid(format!("{e:#}"))
 }
 
@@ -78,45 +75,22 @@ impl WorkspaceStore {
         ImportSession::spawn(progress, move |_| Ok(report))
     }
 
-    fn look(&self, req: &PageQuery) -> StoreResult<page::Look> {
-        let ws = self.read();
-        let (rows, cut, total) = ws.look(req)?;
-        let mut rows: Vec<EventView> = rows.iter().map(event_view).collect();
-        crate::ports::mark_search_matches(&mut rows, &req.query);
-        Ok(page::Look {
-            rows,
-            place: page::Placed::Cut(cut),
-            matches: Total::Exact { n: total },
-            // An import holds the workspace until it is over.
-            reading_in: false,
-            version: ws.data_version(),
-        })
+    fn coverage(&self, query: &crate::query::Query) -> Coverage {
+        match self.read().analysis_coverage(&QueryRequest { query: query.clone() }) {
+            Ok(c) => Coverage {
+                matched: c.total as u64,
+                analysed: c.analysed as u64,
+                limits: Vec::new(),
+            },
+            Err(_) => Coverage::default(),
+        }
     }
 
-    /// What an analysis of `query` says about the events it didn't look at, in its list `of`.
-    fn unread(&self, query: &crate::query::Query, of: &'static str) -> StoreResult<Option<Cut>> {
-        let looked_at = self
-            .read()
-            .analysis_coverage(&QueryRequest { query: query.clone() })
-            .map_err(invalid)?;
-        Ok(looked_at.cut(&EVENTS, FieldPath::lit(of)))
-    }
-
-    /// The answer of `look` with the version of the data. It is read before the look: then it is never newer than what was read.
-    fn run<T>(&self, look: impl FnOnce() -> StoreResult<T>) -> StoreResult<AnalysisRun<T>> {
-        let version = self.read().data_version();
-        Ok(AnalysisRun::not_kept(look()?, version))
-    }
-
-    /// The answer of an analysis that lists `found` from the events of `query`.
-    fn listed<T>(
-        &self,
-        query: &crate::query::Query,
-        look: impl FnOnce(&Workspace) -> anyhow::Result<Vec<T>>,
-    ) -> StoreResult<AnalysisRun<Bounded<Vec<T>>>> {
-        self.run(|| {
-            let found = look(&self.read()).map_err(invalid)?;
-            Ok(Bounded::with(found, self.unread(query, "events")?))
+    fn analysed<T>(&self, query: &crate::query::Query, r: anyhow::Result<T>) -> StoreResult<Analyzed<T>> {
+        let result = r.map_err(invalid)?;
+        Ok(Analyzed {
+            result,
+            coverage: self.coverage(query),
         })
     }
 }
@@ -141,7 +115,7 @@ pub fn summary_reply(s: WorkspaceSummary) -> SummaryReply {
 /// A grid row of the workspace as the store's event view.
 pub fn event_view(r: &RecordView<'_>) -> EventView {
     EventView {
-        id: EventId::from(r.id),
+        id: EventId(u64::from(r.id)),
         ts: r.ts,
         ts_state: if r.ts.is_some() { TsState::Parsed } else { TsState::Untimed },
         level: r.level,
@@ -152,7 +126,6 @@ pub fn event_view(r: &RecordView<'_>) -> EventView {
         source: SourceId(r.source),
         source_name: r.source_name.to_string(),
         line: r.line,
-        ordinal: r.ordinal,
         byte_offset: 0,
         group: r.group.clone(),
         markers: r.markers.iter().map(|m| m.to_string()).collect(),
@@ -199,16 +172,9 @@ impl Ingest for WorkspaceStore {
             deleted: r.deleted,
             held: Vec::new(),
             first_new: None,
-            wrote: r.wrote,
             notices: Vec::new(),
             order_incomplete: false,
         })
-    }
-}
-
-impl ScreenPages for WorkspaceStore {
-    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
-        Ok(self.look(req)?.screen(None))
     }
 }
 
@@ -216,48 +182,63 @@ impl Query for WorkspaceStore {
     fn summary(&self) -> StoreResult<SummaryReply> {
         Ok(summary_reply(self.read().summary()))
     }
-    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply> {
-        self.look(&req.page)?.read()
+    fn page(&self, req: &PageQuery) -> StoreResult<PageReply> {
+        let ws = self.read();
+        let page = ws
+            .page(&crate::api::PageRequest {
+                query: req.query.clone(),
+                offset: req.offset,
+                limit: req.rows(),
+                descending: req.descending,
+                anchor: req.anchor.map(|a| u32::try_from(a.0).unwrap_or(u32::MAX)),
+            })
+            .map_err(invalid)?;
+        Ok(PageReply {
+            total: page.total,
+            offset: page.offset,
+            rows: {
+                let mut rows: Vec<EventView> = page.rows.iter().map(event_view).collect();
+                crate::ports::mark_search_matches(&mut rows, &req.query);
+                rows
+            },
+            anchor_index: page.anchor_index,
+        })
     }
-    fn events(&self, req: &EventsRequest) -> StoreResult<EventsReply> {
-        req.check()?;
+    fn events(&self, req: &EventsRequest) -> StoreResult<Vec<EventView>> {
         let ws = self.read();
         let cq = ws.compile(&Filter {
             group_by: req.group_by.clone(),
             ..Filter::default()
         });
         let cq = cq.map_err(invalid)?;
-        Ok(EventsReply::of(&req.ids, |id| {
-            let r = ws
-                .records
-                .get(usize::try_from(id.get()).ok()?)
-                .filter(|r| u64::from(r.id) == id.get())?;
-            let source_name = ws.source_name(r.source);
-            Some(EventView {
-                id,
-                ts: r.ts,
-                ts_state: if r.ts.is_some() { TsState::Parsed } else { TsState::Untimed },
-                level: r.level,
-                message: r.message.clone(),
-                template: r.template.clone(),
-                exception: r.exception.clone(),
-                fields: r.fields.clone(),
-                source: SourceId(r.source),
-                source_name: source_name.to_string(),
-                line: r.line,
-                ordinal: r.number_in_source(),
-                byte_offset: 0,
-                group: cq.group_key(r, source_name),
-                markers: Vec::new(),
-                search_match: None,
+        Ok(req
+            .ids
+            .iter()
+            .filter_map(|id| {
+                let r = ws.records.get(usize::try_from(id.0).ok()?).filter(|r| u64::from(r.id) == id.0)?;
+                let source_name = ws.source_name(r.source);
+                Some(EventView {
+                    id: *id,
+                    ts: r.ts,
+                    ts_state: if r.ts.is_some() { TsState::Parsed } else { TsState::Untimed },
+                    level: r.level,
+                    message: r.message.clone(),
+                    template: r.template.clone(),
+                    exception: r.exception.clone(),
+                    fields: r.fields.clone(),
+                    source: SourceId(r.source),
+                    source_name: source_name.to_string(),
+                    line: r.line,
+                    byte_offset: 0,
+                    group: cq.group_key(r, source_name),
+                    markers: Vec::new(),
+                    search_match: None,
+                })
             })
-        }))
+            .collect())
     }
-    fn timeline_lanes(&self, req: &LanesRequest) -> StoreResult<LanesReply> {
-        self.read().lanes(req)
-    }
-    fn timeline_bars(&self, req: &BarsRequest) -> StoreResult<BarsReply> {
-        self.read().bars(req)
+    fn timeline(&self, req: &TimelineRequest) -> StoreResult<Timeline> {
+        self.read().timeline(req).map_err(invalid)
     }
     fn facet(&self, req: &FacetRequest) -> StoreResult<Facet> {
         self.read().facet(req).map_err(invalid)
@@ -268,21 +249,23 @@ impl Query for WorkspaceStore {
     fn chart(&self, req: &ChartRequest) -> StoreResult<ChartData> {
         self.read().chart(req).map_err(invalid)
     }
-    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<Bounded<FieldStats>> {
-        let found = self.read().field_stats(req).map_err(invalid)?;
-        Ok(Bounded::with(found, self.unread(&req.query, "events")?))
+    fn field_stats(&self, req: &FieldStatsRequest) -> StoreResult<FieldStats> {
+        self.read().field_stats(req).map_err(invalid)
     }
     fn source_context(&self, req: &ContextRequest) -> StoreResult<SourceContext> {
         self.read().source_context(req).map_err(invalid)
     }
     fn run_query_with(&self, req: &QueryRequest, control: &QueryControl) -> StoreResult<QlResult> {
-        Ok(LogStore::run_query_with(&*self.read(), req, control)?)
+        LogStore::run_query_with(&*self.read(), req, control).map_err(|e| match e {
+            RunError::Invalid(q) => StoreError::Query(q),
+            RunError::Cancelled => StoreError::Cancelled,
+        })
     }
     fn check_query(&self, text: &str) -> StoreResult<Option<QlError>> {
         Ok(self.read().check_query(text))
     }
-    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
-        Ok(Bounded::complete(self.read().complete_query(req)))
+    fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Vec<Completion>> {
+        Ok(self.read().complete_query(req))
     }
     fn export(&self, req: &ExportRequest) -> StoreResult<ExportResult> {
         self.read().export(req).map_err(invalid)
@@ -293,72 +276,60 @@ impl Query for WorkspaceStore {
 }
 
 impl Positions for WorkspaceStore {
+    fn ids_at(&self, _from: u64, _len: usize) -> StoreResult<Vec<EventId>> {
+        Err(unsupported("positions"))
+    }
+    fn position_of(&self, _id: EventId) -> StoreResult<Option<u64>> {
+        Err(unsupported("positions"))
+    }
+    fn positioned(&self) -> StoreResult<u64> {
+        Err(unsupported("positions"))
+    }
     fn order_complete(&self) -> StoreResult<bool> {
         Err(unsupported("positions"))
     }
 }
 
 impl Analysis for WorkspaceStore {
-    fn patterns(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Pattern>>>> {
-        // 7a: the events beyond `analysis.patterns` are counted as other messages, and the live index doesn't say so.
-        self.listed(&req.query, |ws| ws.patterns(req))
+    fn patterns(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Pattern>>> {
+        self.analysed(&req.query, self.read().patterns(req))
     }
-    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<ExceptionGroup>>>> {
-        self.listed(&req.query, |ws| ws.exception_groups(req))
+    fn exception_groups(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<ExceptionGroup>>> {
+        self.analysed(&req.query, self.read().exception_groups(req))
     }
-    fn anomalies(&self, req: &QueryRequest) -> StoreResult<AnalysisRun<Bounded<Vec<Anomaly>>>> {
-        self.listed(&req.query, |ws| ws.anomalies(req))
+    fn anomalies(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Anomaly>>> {
+        self.analysed(&req.query, self.read().anomalies(req))
     }
-    fn last_words(&self, req: &LastWordsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<LastWords>>>> {
-        req.check().map_err(StoreError::Invalid)?;
-        self.run(|| {
-            let (mut all, mut cuts) = (Vec::new(), Vec::new());
-            for log in req.logs.iter().filter(|log| !log.sources.is_empty()) {
-                let query = crate::query::Query {
-                    time: crate::query::Times::During(log.span),
-                    sources: log.sources.clone(),
-                    groups: log.instances.clone(),
-                    ..Default::default()
-                };
-                let (found, cut) = self.read().last_words(&query).map_err(invalid)?.into_parts();
-                all.extend(found);
-                cuts.extend(cut);
-                cuts.extend(self.unread(&query, "events")?);
-            }
-            Ok(cuts.into_iter().fold(Bounded::with(all, None), |all, cut| all.and(Some(cut))))
+    fn compare(&self, req: &CompareRequest) -> StoreResult<Analyzed<Comparison>> {
+        let result = self.read().compare(req).map_err(invalid)?;
+        Ok(Analyzed {
+            result,
+            coverage: self.coverage(&req.a).and(self.coverage(&req.b)),
         })
     }
-    fn compare(&self, req: &CompareRequest) -> StoreResult<Bounded<Comparison>> {
-        let found = self.read().compare(req).map_err(invalid)?;
-        let (a, b) = (self.unread(&req.a, "a.events")?, self.unread(&req.b, "b.events")?);
-        Ok(Bounded::with(found, a).and(b))
-    }
-    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<AnalysisRun<Bounded<Vec<EventId>>>> {
-        self.run(|| Ok(self.read().correlate(req)))
-    }
-    fn traces(&self, req: &TraceRequest) -> StoreResult<AnalysisRun<TracesReply>> {
-        self.run(|| {
-            let found = self.read().traces(req).map_err(invalid)?;
-            Ok(found.and(self.unread(&req.query, "events")?))
+    fn correlate(&self, req: &CorrelateRequest) -> StoreResult<Analyzed<Vec<EventId>>> {
+        let ids: Vec<EventId> = self.read().correlate(req).into_iter().map(|i| EventId(u64::from(i))).collect();
+        let n = ids.len() as u64;
+        Ok(Analyzed {
+            result: ids,
+            coverage: Coverage {
+                matched: n,
+                analysed: n,
+                limits: Vec::new(),
+            },
         })
     }
-    fn requests(&self, req: &RequestsRequest) -> StoreResult<AnalysisRun<Bounded<Vec<RequestSpan>>>> {
-        self.run(|| {
-            let found = self.read().requests(req).map_err(invalid)?;
-            Ok(found.and(self.unread(&req.query, "events")?))
-        })
+    fn traces(&self, req: &TraceRequest) -> StoreResult<Analyzed<(Vec<TraceSummary>, Vec<WaterfallRow>)>> {
+        self.analysed(&req.query, self.read().traces(req))
     }
-    fn moment(&self, req: &MomentRequest) -> StoreResult<Bounded<MomentSummary>> {
-        let found = self.read().moment(req).map_err(invalid)?;
-        let (window, previous, all) = crate::analysis::moment::moment_queries(&req.query, req.span);
-        let before = previous.map(|q| self.unread(&q, "before.events")).transpose()?.flatten();
-        Ok(Bounded::with(found, self.unread(&window, "events")?)
-            .and(before)
-            .and(self.unread(&all, "anomalies.events")?))
+    fn requests(&self, req: &RequestsRequest) -> StoreResult<Analyzed<Vec<RequestSpan>>> {
+        self.analysed(&req.query, self.read().requests(req))
     }
-    fn overview(&self, req: &QueryRequest) -> StoreResult<Bounded<Vec<Finding>>> {
-        let found = self.read().overview(req).map_err(invalid)?;
-        Ok(Bounded::with(found, self.unread(&req.query, "events")?))
+    fn moment(&self, req: &MomentRequest) -> StoreResult<Analyzed<MomentSummary>> {
+        self.analysed(&req.query, self.read().moment(req))
+    }
+    fn overview(&self, req: &QueryRequest) -> StoreResult<Analyzed<Vec<Finding>>> {
+        self.analysed(&req.query, self.read().overview(req))
     }
     fn runs(&self, req: &crate::spans::RunsRequest) -> StoreResult<crate::spans::RunsReply> {
         Ok(self.read().runs(req))
@@ -378,37 +349,35 @@ impl Profiles for WorkspaceStore {
     fn preview_parse(&self, req: &ParsePreviewRequest) -> StoreResult<ParsePreview> {
         Ok(LogStore::preview_parse(&*self.read(), req))
     }
-    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<Bounded<ExtractPreview>> {
-        Ok(Bounded::complete(LogStore::preview_extractor(&*self.read(), req)))
+    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<ExtractPreview> {
+        Ok(LogStore::preview_extractor(&*self.read(), req))
     }
-    fn parsers(&self) -> StoreResult<Bounded<Vec<crate::ports::ParserUse>>> {
+    fn parsers(&self) -> StoreResult<Vec<crate::ports::ParserUse>> {
         let ws = self.read();
-        let mut uses: Vec<(crate::ports::ParserRef, Vec<SourceId>)> = Vec::new();
+        let mut uses: Vec<crate::ports::ParserUse> = Vec::new();
         for s in ws.sources() {
             let Some(r) = ws.parser_of(s.id) else { continue };
-            match uses.iter_mut().find(|(parser, _)| parser == r) {
-                Some((_, sources)) => sources.push(SourceId(s.id)),
-                None => uses.push((r.clone(), vec![SourceId(s.id)])),
+            match uses.iter_mut().find(|u| u.parser == *r) {
+                Some(u) => u.sources.push(SourceId(s.id)),
+                // The in-memory store has no "Parse with…": every source is matched automatically.
+                None => uses.push(crate::ports::ParserUse {
+                    parser: r.clone(),
+                    sources: vec![SourceId(s.id)],
+                    chosen: Vec::new(),
+                }),
             }
         }
-        uses.sort_by(|(a, _), (b, _)| (&a.id, &a.hash).cmp(&(&b.id, &b.hash)));
-        let uses = uses.into_iter().map(|(parser, mut sources)| {
-            sources.sort_by_key(|s| s.0);
-            crate::ports::ParserUse {
-                parser,
-                sources: Bounded::complete(sources),
-                // The in-memory store has no "Parse with…": every source is matched automatically.
-                chosen: Bounded::complete(Vec::new()),
-            }
-        });
-        Ok(Bounded::complete(uses.collect()))
+        for u in &mut uses {
+            u.sources.sort_by_key(|s| s.0);
+        }
+        uses.sort_by(|a, b| (&a.parser.id, &a.parser.hash).cmp(&(&b.parser.id, &b.parser.hash)));
+        Ok(uses)
     }
-    fn set_parsers(&self, setup: &crate::parser::ParserSetup) -> StoreResult<Bounded<Vec<SourceId>>> {
+    fn set_parsers(&self, setup: &crate::parser::ParserSetup) -> StoreResult<Vec<SourceId>> {
         let mut ws = self.write();
         let mut setup = setup.clone();
         setup.overrides = ws.parsers().setup().overrides.clone();
-        let stale = ws.set_parsers(&setup).map_err(invalid)?;
-        Ok(Bounded::complete(stale.into_iter().map(SourceId).collect()))
+        Ok(ws.set_parsers(&setup).map_err(invalid)?.into_iter().map(SourceId).collect())
     }
     fn reread_parsers(&self) -> StoreResult<ImportSession> {
         self.done(|ws| {
@@ -433,7 +402,7 @@ impl Profiles for WorkspaceStore {
                 crate::profile_change::ChangeClass::Parsing
             },
             sections: if sources.is_empty() { Vec::new() } else { vec!["format".into()] },
-            sources: Bounded::complete(sources),
+            sources,
         })
     }
     fn assign_parser(&self, source: SourceId, parser: Option<&str>) -> StoreResult<ImportSession> {
@@ -459,29 +428,20 @@ impl Profiles for WorkspaceStore {
             ws.reread(&[source.0])
         })
     }
-    fn preview_spans(&self, req: &crate::spans::SpanPreviewRequest) -> StoreResult<Bounded<crate::spans::SpanPreview>> {
-        Ok(Bounded::complete(self.read().preview_spans(req)))
+    fn preview_spans(&self, req: &crate::spans::SpanPreviewRequest) -> StoreResult<crate::spans::SpanPreview> {
+        Ok(self.read().preview_spans(req))
     }
     fn propose_span_rule(&self, _req: &crate::spans::infer::SpanRuleRequest) -> StoreResult<crate::spans::infer::SpanProposal> {
         Err(unsupported("span rule inference"))
     }
-    fn evaluate_span_rule(&self, _req: &crate::spans::infer::SpanRuleCheck) -> StoreResult<Bounded<crate::spans::infer::SpanEvaluation>> {
+    fn evaluate_span_rule(&self, _req: &crate::spans::infer::SpanRuleCheck) -> StoreResult<Analyzed<crate::spans::infer::SpanEvaluation>> {
         Err(unsupported("span rule evaluation"))
     }
 }
 
 impl Diagnostics for WorkspaceStore {
-    fn problems(&self) -> StoreResult<Bounded<Vec<DiagnosticRow>>> {
-        let s = self.read().summary();
-        let logs = s.sources.into_iter().flat_map(|log| {
-            let (id, name, path) = (SourceId(log.id), log.name, log.path);
-            log.problems
-                .into_iter()
-                .map(move |p| DiagnosticRow::new(id, name.clone(), path.clone(), p))
-        });
-        Ok(Bounded::complete(
-            logs.chain(s.unrecognized.into_iter().map(DiagnosticRow::not_read)).collect(),
-        ))
+    fn problems(&self) -> StoreResult<Vec<DiagnosticRow>> {
+        Ok(Vec::new())
     }
     fn evaluate_fix(&self, _fix: &QuickFix) -> StoreResult<FixEvaluation> {
         Err(unsupported("quick-fix evaluation"))
@@ -489,14 +449,10 @@ impl Diagnostics for WorkspaceStore {
 }
 
 impl Search for WorkspaceStore {
-    fn search(&self, req: &SearchRequest) -> StoreResult<Bounded<Vec<EventId>>> {
+    fn search(&self, req: &SearchRequest) -> StoreResult<SearchReply> {
         let ws = self.read();
         let words = crate::words::WordQuery::parse(&req.text);
-        let limit = if req.limit == 0 {
-            1000
-        } else {
-            req.limit.min(SEARCH_HITS.limit() as usize)
-        };
+        let limit = if req.limit == 0 { 1000 } else { req.limit.min(10_000) };
         let mut total = 0u64;
         let mut ids = Vec::new();
         for r in ws.records() {
@@ -507,11 +463,11 @@ impl Search for WorkspaceStore {
             if words.matches(&texts) {
                 total += 1;
                 if ids.len() < limit {
-                    ids.push(EventId::from(r.id));
+                    ids.push(EventId(u64::from(r.id)));
                 }
             }
         }
-        Ok(Bounded::counted(ids, total, &SEARCH_HITS, FieldPath::root()))
+        Ok(SearchReply { total, ids, exact: true })
     }
     fn partial_matches(&self, filter: &Filter) -> StoreResult<PartialMatches> {
         let ws = self.read();
@@ -531,9 +487,7 @@ impl Search for WorkspaceStore {
                 added += 1;
             }
         }
-        Ok(PartialMatches {
-            added: Total::Exact { n: added },
-        })
+        Ok(PartialMatches { added, complete: true })
     }
     fn index_status(&self) -> StoreResult<IndexStatus> {
         let total = self.read().records().len() as u64;
@@ -566,7 +520,7 @@ impl crate::ports::Console for WorkspaceStore {}
 
 /// The reference the store's redaction summary is checked against.
 impl crate::ports::Redaction for WorkspaceStore {
-    fn redaction_summary(&self, req: &crate::redact::RedactionSummaryRequest) -> StoreResult<Bounded<crate::redact::RedactionSummary>> {
+    fn redaction_summary(&self, req: &crate::redact::RedactionSummaryRequest) -> StoreResult<crate::redact::RedactionSummary> {
         self.read().redaction_summary(req).map_err(invalid)
     }
 }
@@ -586,17 +540,17 @@ impl crate::ports::Skew for WorkspaceStore {
     fn set_source_offset(&self, req: &crate::skew::SetOffsetRequest) -> StoreResult<crate::skew::OffsetChange> {
         self.write().set_source_offset(req).map_err(|e| StoreError::Invalid(e.to_string()))
     }
-    fn suggest_offsets(&self, req: &crate::skew::SuggestRequest) -> StoreResult<Bounded<crate::skew::SuggestResult>> {
+    fn suggest_offsets(&self, req: &crate::skew::SuggestRequest) -> StoreResult<crate::skew::SuggestResult> {
         Ok(self.read().suggest_offsets(req))
     }
 }
 
 /// Opening at the end; the per-file state is the workspace's own (`Workspace::tail_status`).
 impl crate::ports::Tail for WorkspaceStore {
-    fn tail_files(&self) -> StoreResult<Bounded<Vec<crate::ports::TailFile>>> {
+    fn tail_files(&self) -> StoreResult<Vec<crate::ports::TailFile>> {
         let ws = self.read();
         let records: std::collections::HashMap<u32, usize> = ws.sources().iter().map(|s| (s.id, s.records)).collect();
-        let files = ws
+        Ok(ws
             .tail_status()
             .files
             .into_iter()
@@ -615,8 +569,7 @@ impl crate::ports::Tail for WorkspaceStore {
                 note: None,
                 changed_ms: f.last_event,
             })
-            .collect();
-        Ok(Bounded::complete(files))
+            .collect())
     }
 
     fn open_at_end(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {
@@ -657,24 +610,27 @@ mod tests {
         assert_eq!(s.total, report.events);
         let page = store
             .page(&PageQuery {
-                query: Filter::default(),
-                anchor: page::PageAnchor::Start,
-                before: 0,
-                after: 4,
-                descending: false,
+                limit: 5,
+                ..PageQuery::default()
             })
             .unwrap();
         assert_eq!(page.rows.len(), 5);
         let again = store
             .events(&EventsRequest {
-                ids: vec![page.rows[2].id, EventId::from(u32::MAX)],
+                ids: vec![page.rows[2].id, EventId(u64::MAX)],
                 group_by: vec![],
             })
             .unwrap();
-        assert_eq!((again.rows.len(), again.missing), (1, vec![EventId::from(u32::MAX)]));
-        assert_eq!(again.rows[0].message, page.rows[2].message);
-        let patterns = store.patterns(&QueryRequest { query: Filter::default() }).unwrap().result;
-        assert!(patterns.is_complete() && !patterns.parts().0.is_empty());
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].message, page.rows[2].message);
+        assert!(
+            store
+                .patterns(&QueryRequest { query: Filter::default() })
+                .unwrap()
+                .coverage
+                .analysed
+                > 0
+        );
         let first = page.rows[0].message.split_whitespace().next().unwrap_or_default().to_string();
         let hits = store
             .search(&SearchRequest {
@@ -682,14 +638,13 @@ mod tests {
                 limit: 1,
             })
             .unwrap();
-        assert_eq!(hits.parts().0.len(), 1, "{first}: {hits:?}");
-        assert!(matches!(crate::limits::found(&hits), Total::Exact { .. }), "{first}: {hits:?}");
+        assert!(hits.total >= 1 && hits.ids.len() == 1 && hits.exact, "{first}: {hits:?}");
         let words = Filter {
             text: first,
             text_mode: crate::query::TextMode::Words,
             ..Filter::default()
         };
-        assert!(matches!(store.partial_matches(&words).unwrap().added, Total::Exact { .. }));
+        assert!(store.partial_matches(&words).unwrap().complete);
         let control = QueryControl::new();
         control.cancel();
         assert!(matches!(

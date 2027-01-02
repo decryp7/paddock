@@ -375,7 +375,6 @@ pub fn ask(app: &App, label: &str, cmd: &str, body: Value, op: Option<&str>) -> 
             app.clone(),
             win.clone(),
             arg(&body, "request")?,
-            |_| {},
         ))),
         "paste_log" => reply(block(crate::paste::paste_log(
             app.clone(),
@@ -456,7 +455,6 @@ pub fn ask(app: &App, label: &str, cmd: &str, body: Value, op: Option<&str>) -> 
             app.clone(),
             win.clone(),
             arg(&body, "request")?,
-            |_| {},
         ))),
         "query_page" => reply(block(crate::workspace_commands::query_page(win.clone(), arg(&body, "request")?))),
         "reload_workspace" => reply(block(crate::workspace_commands::reload_workspace(app.clone(), win.clone()))),

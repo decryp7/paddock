@@ -1,13 +1,10 @@
 //! Time-window import (ADR 0047): only events inside the window reach the store; old files are not opened.
 
 use crate::common;
-use debrief_core::time_span::TimeSpan;
 
 use common::{store_with, TempDir};
-use debrief_core::api::Severity;
-use debrief_core::ingest::{ImportWindow, ProblemKind};
-use debrief_core::ports::in_logs::{in_logs, InLogs};
-use debrief_core::ports::{Diagnostics, Ingest, Query};
+use debrief_core::ingest::ImportWindow;
+use debrief_core::ports::{Ingest, Query, StoreError};
 use debrief_core::PluginRegistry;
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
@@ -41,7 +38,8 @@ fn only_events_inside_the_window_are_imported() {
     let to = DAY_OF_LOG + 3 * HOUR + 30 * 60_000;
     store
         .set_import_window(&ImportWindow {
-            span: Some(TimeSpan::holding(from, to)),
+            from: Some(from),
+            to: Some(to),
         })
         .unwrap();
     let report = store.open(std::slice::from_ref(&file)).unwrap().wait().unwrap();
@@ -51,42 +49,6 @@ fn only_events_inside_the_window_are_imported() {
     let s = store.summary().unwrap();
     assert_eq!((s.from, s.to), (Some(from), Some(to)));
     assert_eq!(s.untimed, 0, "an event without a time is outside any window");
-    // What was left out is said, as a note and not as a fault.
-    let words = "43 events outside the time window of the import, from 2026-10-14 02:00:00 to 2026-10-14 03:30:00 UTC, were left out";
-    let problems = store.problems().unwrap().into_parts().0;
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert_eq!((problems[0].kind, problems[0].count), (ProblemKind::LeftOut, 43));
-    assert_eq!((problems[0].severity, problems[0].detail.as_deref()), (Severity::Info, Some(words)));
-    assert_eq!(s.sources[0].problems[0].detail.as_deref(), Some(words));
-    // What was not read may hold the text; what was found is found.
-    assert!(matches!(in_logs(&store, "tick 2:1"), InLogs::Found));
-    match in_logs(&store, "tick 5:1") {
-        InLogs::NotKnown(why) => assert!(why.ends_with(words), "{why}"),
-        other => panic!("{other:?}"),
-    }
-}
-
-/// Such a log was read, and it is not a file that nobody could read.
-#[test]
-fn a_log_with_all_events_outside_the_window_is_there_and_says_why_it_is_empty() {
-    let data = TempDir::new("win-data5");
-    let file = log(&data, "a.log");
-    let dir = TempDir::new("win-store5");
-    let (store, _) = store_with(&dir, Profile::default_profile(), &[]).unwrap();
-    store
-        .set_import_window(&ImportWindow {
-            span: Some(TimeSpan::up_to(DAY_OF_LOG - HOUR)),
-        })
-        .unwrap();
-    let report = store.open(&[file]).unwrap().wait().unwrap();
-    assert!(report.unrecognized.is_empty(), "{:?}", report.unrecognized);
-    assert_eq!((report.sources.len(), report.events), (1, 0));
-    let problems = store.problems().unwrap().into_parts().0;
-    assert_eq!((problems[0].kind, problems[0].count), (ProblemKind::LeftOut, 60));
-    assert!(
-        problems[0].detail.as_deref().unwrap().contains("up to 2026-10-13 23:00:00 UTC"),
-        "{problems:?}"
-    );
 }
 
 #[test]
@@ -97,13 +59,27 @@ fn an_open_ended_window_and_clearing_it() {
     let (store, _) = store_with(&dir, Profile::default_profile(), &[]).unwrap();
     store
         .set_import_window(&ImportWindow {
-            span: Some(TimeSpan::since(DAY_OF_LOG + 5 * HOUR)),
+            from: Some(DAY_OF_LOG + 5 * HOUR),
+            to: None,
         })
         .unwrap();
     assert_eq!(store.open(std::slice::from_ref(&file)).unwrap().wait().unwrap().events, 10);
     store.clear().unwrap();
     store.set_import_window(&ImportWindow::default()).unwrap();
     assert_eq!(store.open(&[file]).unwrap().wait().unwrap().events, 60);
+}
+
+#[test]
+fn a_backwards_window_is_refused() {
+    let dir = TempDir::new("win-store3");
+    let (store, _) = store_with(&dir, Profile::default_profile(), &[]).unwrap();
+    let e = store
+        .set_import_window(&ImportWindow {
+            from: Some(5),
+            to: Some(1),
+        })
+        .unwrap_err();
+    assert!(matches!(&e, StoreError::Invalid(m) if m.contains("before")), "{e:?}");
 }
 
 #[test]
@@ -122,7 +98,8 @@ fn files_that_stopped_growing_before_the_window_are_not_read() {
     let (store, _) = store_with(&dir, Profile::default_profile(), &[]).unwrap();
     store
         .set_import_window(&ImportWindow {
-            span: Some(TimeSpan::since(DAY_OF_LOG)),
+            from: Some(DAY_OF_LOG),
+            to: None,
         })
         .unwrap();
     let report = store.open(&[old, fresh]).unwrap().wait().unwrap();
@@ -134,10 +111,6 @@ fn files_that_stopped_growing_before_the_window_are_not_read() {
     );
     assert!(report.sources[0].name.ends_with("fresh.log"));
     assert!(report.unrecognized.is_empty(), "skipping by age is not a failure");
-    assert_eq!(
-        report.notices,
-        ["files that were not opened, because they were last changed before the time window of the import, from 2026-10-14 00:00:00 UTC on: 1"]
-    );
 }
 
 /// 2026-10-14 00:00:00 UTC in epoch ms.

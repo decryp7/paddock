@@ -4,9 +4,8 @@
 use super::dto::SourceGroup;
 use super::SurveyStore;
 use super::{SurveyControl, SurveyError, SurveyLimits, SurveyStage};
-use crate::batch::EventId;
 use crate::model::Record;
-use crate::ports::{ReadQuery, SummaryReply};
+use crate::ports::{PageQuery, SummaryReply};
 use crate::query::Query;
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -19,7 +18,6 @@ const PAGE: usize = 5_000;
 /// One sampled event with what the survey needs besides the record.
 #[derive(Debug, Clone)]
 pub struct Sample {
-    pub id: EventId,
     pub rec: Record,
     pub source_name: String,
     /// Marker kinds the active profile gave the event.
@@ -37,45 +35,10 @@ pub struct Sampled {
     pub truncated: bool,
 }
 
-struct File {
-    id: u32,
-    events: usize,
-    from: Option<i64>,
-}
-
-/// As many files as one question can name, and how many events they have.
-struct Part {
-    sources: Vec<u32>,
-    events: usize,
-}
-
-/// The files by the time in which they begin, in parts of `most`: so a place in the group is about as far on in its time.
-fn in_parts(mut files: Vec<File>, most: usize) -> Vec<Part> {
-    files.sort_by_key(|f| (f.from, f.id));
-    let parts = files.chunks(most.max(1));
-    parts
-        .map(|files| Part {
-            sources: files.iter().map(|f| f.id).collect(),
-            events: files.iter().map(|f| f.events).sum(),
-        })
-        .collect()
-}
-
-/// The part in which the event at `place` of the group stands, and its place in there.
-fn part_at(parts: &[Part], mut place: usize) -> Option<(&Part, usize)> {
-    for part in parts {
-        if place < part.events {
-            return Some((part, place));
-        }
-        place -= part.events;
-    }
-    None
-}
-
 struct GroupAcc {
     importer: String,
     name: String,
-    files: Vec<File>,
+    ids: Vec<u32>,
     events: usize,
     from: Option<i64>,
     to: Option<i64>,
@@ -93,16 +56,12 @@ pub(super) fn collect<S: SurveyStore + ?Sized>(
         let g = by_key.entry((s.importer.clone(), s.group.clone())).or_insert_with(|| GroupAcc {
             importer: s.importer.clone(),
             name: s.group.clone(),
-            files: Vec::new(),
+            ids: Vec::new(),
             events: 0,
             from: None,
             to: None,
         });
-        g.files.push(File {
-            id: s.id,
-            events: s.records,
-            from: s.from,
-        });
+        g.ids.push(s.id);
         g.events += s.records;
         g.from = min_opt(g.from, s.from);
         g.to = max_opt(g.to, s.to);
@@ -136,17 +95,15 @@ pub(super) fn collect<S: SurveyStore + ?Sized>(
         }
         let want = if stopped { 0 } else { limits.per_group.min(remaining) };
         let before = out.events.len();
-        let files = acc.files.len();
         if want > 0 {
-            let parts = in_parts(acc.files, limits.files_at_once);
-            read_group(store, &parts, acc.events, want, index, &mut out.events, control)?;
+            read_group(store, &acc.ids, acc.events, want, index, &mut out.events, control)?;
         }
         let sampled = out.events.len() - before;
         out.groups.push(SourceGroup {
             id: format!("{}:{}", acc.importer, acc.name),
             importer: acc.importer,
             name: acc.name,
-            files,
+            files: acc.ids.len(),
             events: acc.events,
             sampled,
             from: acc.from,
@@ -159,13 +116,17 @@ pub(super) fn collect<S: SurveyStore + ?Sized>(
 
 fn read_group<S: SurveyStore + ?Sized>(
     store: &S,
-    parts: &[Part],
+    ids: &[u32],
     events: usize,
     want: usize,
     group: usize,
     out: &mut Vec<Sample>,
     control: &SurveyControl,
 ) -> Result<(), SurveyError> {
+    let query = Query {
+        sources: ids.iter().copied().take(crate::query::MAX_QUERY_SOURCES).collect(),
+        ..Query::default()
+    };
     let slices = if events <= want { 1 } else { SLICES };
     let base = want / slices;
     for i in 0..slices {
@@ -174,22 +135,20 @@ fn read_group<S: SurveyStore + ?Sized>(
         let mut taken = 0;
         let per_slice = base + usize::from(i < want % slices);
         while taken < per_slice {
-            let Some((part, place)) = part_at(parts, offset + taken) else {
-                break;
+            let req = PageQuery {
+                query: query.clone(),
+                offset: offset + taken,
+                limit: (per_slice - taken).min(PAGE),
+                descending: false,
+                anchor: None,
             };
-            let query = Query {
-                sources: part.sources.clone(),
-                ..Query::default()
-            };
-            let req = ReadQuery::first(query, (per_slice - taken).min(PAGE)).from_place(place as u64);
-            let page = store.read(&req).map_err(|e| SurveyError::Invalid(format!("{e:#}")))?;
+            let page = store.page(&req).map_err(|e| SurveyError::Invalid(format!("{e:#}")))?;
             if page.rows.is_empty() {
                 break;
             }
             taken += page.rows.len();
             for v in page.rows {
                 out.push(Sample {
-                    id: v.id,
                     rec: v.to_record(),
                     source_name: v.source_name,
                     markers: v.markers,

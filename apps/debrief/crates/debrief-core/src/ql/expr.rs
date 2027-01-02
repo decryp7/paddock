@@ -139,8 +139,6 @@ pub struct TextSearch {
     pub words: Option<std::sync::Arc<crate::words::WordQuery>>,
     /// Whether the text found anywhere (`re`) also matches.
     pub substring: bool,
-    /// Whether the values of all fields are searched too.
-    pub fields: bool,
 }
 
 impl TextSearch {
@@ -151,15 +149,10 @@ impl TextSearch {
     /// Whether the event holds the search's words (false without words).
     pub fn word_match(&self, row: &dyn RowRef) -> bool {
         self.words.as_ref().is_some_and(|w| {
-            let mut values = Vec::new();
-            if self.fields {
-                row.for_each_field(&mut |_, value| values.push(value_text(&value).into_owned()));
-            }
-            let mut texts: Vec<&str> = [Some(row.message()), row.exception(), row.template()]
+            let texts: Vec<&str> = [Some(row.message()), row.exception(), row.template()]
                 .into_iter()
                 .flatten()
                 .collect();
-            texts.extend(values.iter().map(String::as_str));
             w.matches(&texts)
         })
     }
@@ -168,13 +161,6 @@ impl TextSearch {
         self.re.is_match(row.message())
             || row.exception().is_some_and(|x| self.re.is_match(x))
             || row.template().is_some_and(|t| self.re.is_match(t))
-            || self.fields && self.field_match(row)
-    }
-
-    fn field_match(&self, row: &dyn RowRef) -> bool {
-        let mut found = false;
-        row.for_each_field(&mut |_, value| found = found || self.re.is_match(&value_text(&value)));
-        found
     }
 }
 
@@ -240,8 +226,11 @@ pub enum Expr {
     Markers(MarkerMask),
     /// The event comes from one of these source ids.
     Sources(Arc<BTreeSet<u32>>),
-    /// The events of this range; one without a time is in none.
-    Time(crate::time_span::TimeSpan),
+    /// Timed events within the inclusive bounds; untimed events never match a bound.
+    Time {
+        from: Option<i64>,
+        to: Option<i64>,
+    },
     /// The event's instance key (over `by`, see [`crate::query::group_key_row`]) is one of `set`.
     Group {
         by: Vec<FieldKey>,
@@ -316,7 +305,10 @@ impl Expr {
             Expr::Levels(mask) => row.level().is_some_and(|l| mask & (1 << l.index()) != 0),
             Expr::Markers(mask) => row.event().is_some_and(|e| e.markers() & mask != 0),
             Expr::Sources(set) => row.event().is_some_and(|e| set.contains(&e.source())),
-            Expr::Time(span) => row.event().and_then(|e| e.ts()).is_some_and(|ts| span.contains(ts)),
+            Expr::Time { from, to } => row.event().is_some_and(|e| match e.ts() {
+                Some(ts) => from.is_none_or(|f| ts >= f) && to.is_none_or(|t| ts <= t),
+                None => from.is_none() && to.is_none(),
+            }),
             Expr::Group { by, set, scopes } => row
                 .event()
                 .is_some_and(|e| set.contains(&crate::query::group_key_row_in(by, scopes, e))),

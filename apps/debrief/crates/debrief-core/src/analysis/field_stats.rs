@@ -1,16 +1,14 @@
 //! Distribution of one field over a set of events.
 
 use super::util::{percentile_sorted, sorted};
-use crate::limits::{highest, FIELD_DISTINCT, FIELD_VALUES};
 use crate::row::RowRef;
-use paddock_limits::{Bounded, Cut, FieldPath, Selection};
 use serde::Serialize;
 use std::collections::HashMap;
 
 /// Distinct values tracked before further new values are ignored.
-pub const MAX_DISTINCT: usize = FIELD_DISTINCT.limit() as usize;
+pub const MAX_DISTINCT: usize = 10_000;
 /// Most frequent values listed.
-pub const TOP: usize = FIELD_VALUES.limit() as usize;
+pub const TOP: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,19 +46,11 @@ pub struct FieldStats {
     pub count: u64,
     /// Events without it.
     pub missing: u64,
+    /// Distinct values, capped at [`MAX_DISTINCT`].
+    pub distinct: usize,
     /// Present only when every value is a number.
     pub numeric: Option<NumericStats>,
-    /// The most frequent values; its cut says how many different ones there are.
-    pub top: Bounded<Vec<ValueCount>>,
-}
-
-impl FieldStats {
-    /// The first values of `distinct` different ones, all of them counted.
-    pub fn top(listed: Vec<ValueCount>, distinct: u64) -> Bounded<Vec<ValueCount>> {
-        let of = FieldPath::lit("top");
-        let cut = Cut::counted_top(&FIELD_VALUES, of, listed.len() as u64, distinct, highest("count"), 0);
-        Bounded::with(listed, cut)
-    }
+    pub top: Vec<ValueCount>,
 }
 
 /// Statistics of `field` (a field name or `@pseudo` field; `@source` is empty
@@ -69,7 +59,6 @@ pub fn field_stats<R: RowRef>(records: impl IntoIterator<Item = R>, field: &str,
     let (mut count, mut missing) = (0u64, 0u64);
     let mut values: HashMap<String, u64> = HashMap::new();
     let mut numbers: Vec<f64> = Vec::new();
-    let mut ignored = false;
     for r in records {
         let Some(text) = r.text_of(field) else {
             missing += 1;
@@ -83,8 +72,6 @@ pub fn field_stats<R: RowRef>(records: impl IntoIterator<Item = R>, field: &str,
             *c += 1;
         } else if values.len() < MAX_DISTINCT {
             values.insert(text.into_owned(), 1);
-        } else {
-            ignored = true;
         }
     }
     let numeric = (count > 0 && numbers.len() as u64 == count).then(|| numeric_stats(&numbers, buckets));
@@ -92,17 +79,10 @@ pub fn field_stats<R: RowRef>(records: impl IntoIterator<Item = R>, field: &str,
     let mut top: Vec<ValueCount> = values.into_iter().map(|(value, count)| ValueCount { value, count }).collect();
     top.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
     top.truncate(TOP);
-    let top = if ignored {
-        // Values that came later were not counted: nobody knows how many there are, or whether one of them belongs here.
-        let (shown, key) = (top.len() as u64, highest("count"));
-        let kept = Selection::TopBy { key, from: 0 };
-        Bounded::with(top, Some(Cut::maybe(&FIELD_DISTINCT, FieldPath::lit("top"), shown, kept)))
-    } else {
-        FieldStats::top(top, distinct as u64)
-    };
     FieldStats {
         count,
         missing,
+        distinct,
         numeric,
         top,
     }

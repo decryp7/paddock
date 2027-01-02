@@ -4,17 +4,14 @@
 
 use debrief_core::api::{
     ChartRequest, CompareRequest, CompletionRequest, ContextRequest, CorrelateRequest, ExportRequest, ExtractPreviewRequest, FacetRequest,
-    FieldStatsRequest, MomentRequest, ParsePreviewRequest, QueryRequest, RequestsRequest, TraceRequest,
+    FieldStatsRequest, MomentRequest, ParsePreviewRequest, QueryRequest, RequestsRequest, TimelineRequest, TraceRequest,
 };
-use debrief_core::batch::SourceId;
-use debrief_core::ports::timeline::{BarsOf, LaneOrder, LanesRequest};
+use debrief_core::batch::{EventId, SourceId};
 use debrief_core::ports::{
     Analysis, Diagnostics, Ingest, ParserDef, Positions, Profiles, Projects, Query as QueryPort, QuickFix, Search, StoreError,
 };
 use debrief_core::profile_change::ChangeClass;
 use debrief_core::query::Query;
-use debrief_core::query::Times;
-use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{LogStore, Profile, Workspace};
 use serde::de::DeserializeOwned;
@@ -64,18 +61,15 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
         ..Query::default()
     };
 
-    let lanes = LanesRequest::first(errors.clone(), LaneOrder::Events, 50).unwrap();
-    let found = store.timeline_lanes(&lanes).unwrap();
-    same(&found, ws.lanes(&lanes).unwrap());
-    let bars = found.bars(errors.clone(), BarsOf::Together, 50).unwrap();
-    same(store.timeline_bars(&bars).unwrap(), ws.bars(&bars).unwrap());
+    let t: TimelineRequest = req(json!({"query": errors, "buckets": 50}));
+    same(store.timeline(&t).unwrap(), ws.timeline(&t).unwrap());
     let f: FacetRequest = req(json!({"field": "@level"}));
     same(store.facet(&f).unwrap(), ws.facet(&f).unwrap());
     let c: ChartRequest =
         req(json!({"def": {"id": "c", "title": "c", "y": "count()", "bucket": "auto", "split_by": [], "kind": "line", "unit": ""}}));
     same(store.chart(&c).unwrap(), ws.chart(&c).unwrap());
     let s: FieldStatsRequest = req(json!({"field": "ProcessId"}));
-    same(store.field_stats(&s).unwrap().into_parts().0, ws.field_stats(&s).unwrap());
+    same(store.field_stats(&s).unwrap(), ws.field_stats(&s).unwrap());
     let x: ContextRequest = req(json!({"recordId": 3, "before": 2, "after": 2}));
     same(store.source_context(&x).unwrap(), ws.source_context(&x).unwrap());
     assert_eq!(
@@ -87,35 +81,35 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
         text: "lev".into(),
         cursor: 3,
     };
-    same(store.complete_query(&comp).unwrap().into_parts().0, ws.complete_query(&comp));
+    same(store.complete_query(&comp).unwrap(), ws.complete_query(&comp));
 
     let q = QueryRequest { query: errors.clone() };
-    same(store.patterns(&q).unwrap().result.into_parts().0, ws.patterns(&q).unwrap());
-    same(
-        store.exception_groups(&q).unwrap().result.into_parts().0,
-        ws.exception_groups(&q).unwrap(),
-    );
-    same(store.anomalies(&q).unwrap().result.into_parts().0, ws.anomalies(&q).unwrap());
-    same(store.overview(&q).unwrap().into_parts().0, ws.overview(&q).unwrap());
-    assert!(store.patterns(&q).unwrap().result.is_complete());
+    same(store.patterns(&q).unwrap().result, ws.patterns(&q).unwrap());
+    same(store.exception_groups(&q).unwrap().result, ws.exception_groups(&q).unwrap());
+    same(store.anomalies(&q).unwrap().result, ws.anomalies(&q).unwrap());
+    same(store.overview(&q).unwrap().result, ws.overview(&q).unwrap());
+    let analysed = store.patterns(&q).unwrap().coverage;
+    assert!(analysed.analysed > 0 && analysed.analysed <= analysed.matched, "{analysed:?}");
 
     let summary = QueryPort::summary(&store).unwrap();
     let (from, to) = (summary.from.unwrap(), summary.to.unwrap());
     let cmp = CompareRequest {
         a: Query {
-            time: Times::During(TimeSpan::holding(from, (from + to) / 2)),
+            from: Some(from),
+            to: Some((from + to) / 2),
             ..Query::default()
         },
         b: Query {
-            time: Times::During(TimeSpan::holding((from + to) / 2 + 1, to)),
+            from: Some((from + to) / 2 + 1),
+            to: Some(to),
             ..Query::default()
         },
     };
     let compared = store.compare(&cmp).unwrap();
-    same(compared.parts().0, ws.compare(&cmp).unwrap());
-    assert!(compared.parts().0.a.count > 0);
-    let m: MomentRequest = req(json!({"span": TimeSpan::holding(from, from + 60_000)}));
-    same(store.moment(&m).unwrap().into_parts().0, ws.moment(&m).unwrap());
+    same(&compared.result, ws.compare(&cmp).unwrap());
+    assert!(compared.coverage.matched > 0);
+    let m: MomentRequest = req(json!({"from": from, "to": from + 60_000}));
+    same(store.moment(&m).unwrap().result, ws.moment(&m).unwrap());
     let tr: TraceRequest = req(json!({}));
     same(store.traces(&tr).unwrap().result, ws.traces(&tr).unwrap());
     let rq: RequestsRequest = req(json!({}));
@@ -124,9 +118,12 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
         field: "MachineName".into(),
         value: "WEB01".into(),
     };
-    let correlated = store.correlate(&corr).unwrap().result;
-    assert!(correlated.is_complete());
-    assert_eq!(correlated, ws.correlate(&corr));
+    let correlated = store.correlate(&corr).unwrap();
+    assert_eq!(correlated.result.len() as u64, correlated.coverage.matched);
+    assert_eq!(
+        correlated.result,
+        ws.correlate(&corr).into_iter().map(|i| EventId(u64::from(i))).collect::<Vec<_>>()
+    );
     same(store.runs(&Default::default()).unwrap(), ws.runs(&Default::default()));
 
     // Bad input is a typed error, not a panic.
@@ -134,27 +131,6 @@ fn queries_through_the_ports_answer_what_the_workspace_answers() {
     assert!(matches!(store.facet(&bad), Err(StoreError::Invalid(_))), "{:?}", store.facet(&bad));
     let index = store.index_status().unwrap();
     assert_eq!((index.total, index.ready), (summary.total as u64, false));
-}
-
-#[test]
-fn the_last_event_of_a_log_is_inside_its_whole_time() {
-    let store = opened(&[samples().join("serilog-clef")]);
-    let summary = store.summary().unwrap();
-    let whole = summary.span().unwrap().unwrap();
-    assert!(whole.contains(summary.to.unwrap()));
-    let count = |from: i64, until: i64| {
-        let mut query = Query::default();
-        query.during(TimeSpan::new(from, until).unwrap());
-        let facet: FacetRequest = req(json!({"field": "@level", "query": query}));
-        store.facet(&facet).unwrap().total
-    };
-    let (from, until) = (whole.from(), whole.until().unwrap());
-    let timed = summary.total - summary.untimed;
-    assert_eq!(count(from, until), timed);
-    // Cut at the last event: it is in the second part only, and nothing is lost.
-    let last = summary.to.unwrap();
-    assert!(count(last, until) > 0);
-    assert_eq!(count(from, last) + count(last, until), timed);
 }
 
 #[test]
@@ -177,7 +153,7 @@ regex = \"(\"
     same(store.preview_parse(&p).unwrap(), LogStore::preview_parse(&*store.read(), &p));
     let e: ExtractPreviewRequest = req(json!({"toml": "", "extractor": "x"}));
     same(
-        store.preview_extractor(&e).unwrap().into_parts().0,
+        store.preview_extractor(&e).unwrap(),
         LogStore::preview_extractor(&*store.read(), &e),
     );
 
@@ -192,15 +168,15 @@ regex = \"(\"
 #[test]
 fn parser_ports_report_assign_and_classify() {
     let store = opened(&[samples().join("serilog-clef"), samples().join("csv")]);
-    let uses = store.parsers().unwrap().into_parts().0;
+    let uses = store.parsers().unwrap();
     assert!(!uses.is_empty());
-    let sources: usize = uses.iter().map(|u| u.sources.parts().0.len()).sum();
+    let sources: usize = uses.iter().map(|u| u.sources.len()).sum();
     assert_eq!(sources, store.read().sources().len(), "every source is read by one parser");
     assert!(uses
         .windows(2)
         .all(|w| (&w[0].parser.id, &w[0].parser.hash) <= (&w[1].parser.id, &w[1].parser.hash)));
     for u in &uses {
-        assert!(u.sources.parts().0.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(u.sources.windows(2).all(|w| w[0].0 < w[1].0));
     }
 
     // A changed version of a parser in use touches its sources; an unrelated one touches none.
@@ -225,10 +201,7 @@ fn parser_ports_report_assign_and_classify() {
             toml: current.parser.canonical_toml(),
         })
         .unwrap();
-    assert_eq!(
-        (same_parser.class, same_parser.sources.parts().0.len()),
-        (ChangeClass::Presentation, 0)
-    );
+    assert_eq!((same_parser.class, same_parser.sources.len()), (ChangeClass::Presentation, 0));
     assert!(matches!(
         store.classify_parser(&ParserDef {
             id: "x".into(),
@@ -244,44 +217,32 @@ fn parser_ports_report_assign_and_classify() {
         store
             .parsers()
             .unwrap()
-            .parts()
-            .0
             .iter()
             .filter(|u| u.parser.id == id)
-            .map(|u| u.sources.parts().0.len())
+            .map(|u| u.sources.len())
             .sum::<usize>()
     };
     let clef = store
         .parsers()
         .unwrap()
-        .into_parts()
-        .0
         .into_iter()
         .find(|u| u.parser.id == "serilog-clef")
         .expect("the clef samples");
     let (clefs, generics) = (count("serilog-clef"), count("generic"));
     assert!(matches!(store.assign_parser(SourceId(9_999), None), Err(StoreError::NotFound(_))));
     assert!(matches!(
-        store.assign_parser(clef.sources.parts().0[0], Some("no-such-parser")),
+        store.assign_parser(clef.sources[0], Some("no-such-parser")),
         Err(StoreError::NotFound(_))
     ));
-    store
-        .assign_parser(clef.sources.parts().0[0], Some("generic"))
-        .unwrap()
-        .wait()
-        .unwrap();
+    store.assign_parser(clef.sources[0], Some("generic")).unwrap().wait().unwrap();
     assert_eq!((count("serilog-clef"), count("generic")), (clefs - 1, generics + 1));
     let moved = store
         .parsers()
         .unwrap()
-        .into_parts()
-        .0
         .into_iter()
         .find(|u| u.parser.id == "generic")
         .unwrap()
         .sources
-        .into_parts()
-        .0
         .into_iter()
         .max_by_key(|s| s.0)
         .unwrap();
@@ -296,10 +257,7 @@ fn parser_ports_report_assign_and_classify() {
         let ws = store.read();
         ws.parsers().setup().clone()
     };
-    assert!(
-        store.set_parsers(&setup).unwrap().parts().0.is_empty(),
-        "the same setup changes no source"
-    );
+    assert!(store.set_parsers(&setup).unwrap().is_empty(), "the same setup changes no source");
     store.reread_parsers().unwrap().wait().unwrap();
 }
 
@@ -371,7 +329,9 @@ fn exports_go_through_the_port() {
 fn what_the_workspace_cannot_do_is_unsupported() {
     let store = opened(&[samples().join("serilog-clef")]);
     let unsupported = |r: Result<(), StoreError>| assert!(matches!(r, Err(StoreError::Unsupported { .. })), "{r:?}");
-    unsupported(store.order_complete().map(|_| ()));
+    unsupported(store.ids_at(0, 1).map(|_| ()));
+    unsupported(store.position_of(EventId(0)).map(|_| ()));
+    unsupported(store.positioned().map(|_| ()));
     unsupported(store.scan(&Default::default(), &mut |_| std::ops::ControlFlow::Continue(())));
     unsupported(store.propose_span_rule(&req(json!({"field": "x"}))).map(|_| ()));
     unsupported(store.export_project(&Default::default(), Path::new("x.debriefz")).map(|_| ()));
@@ -379,7 +339,7 @@ fn what_the_workspace_cannot_do_is_unsupported() {
     if let Ok(fix) = fix {
         unsupported(store.evaluate_fix(&fix).map(|_| ()));
     }
-    assert!(store.problems().unwrap().parts().0.is_empty());
+    assert!(store.problems().unwrap().is_empty());
     assert_eq!(store.store_dir(), PathBuf::new());
     // A poisoned lock is recovered, not propagated.
     let s = std::sync::Arc::new(opened(&[samples().join("serilog-clef")]));

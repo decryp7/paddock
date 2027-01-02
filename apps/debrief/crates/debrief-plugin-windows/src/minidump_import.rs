@@ -50,9 +50,6 @@ impl BinaryImporter for MinidumpImporter {
     fn id(&self) -> &'static str {
         "minidump"
     }
-    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
-        debrief_plugin_api::importer::OrdinalKind::Position
-    }
 
     fn sniff(&self, _ctx: &ImportCtx, head: &[u8]) -> u8 {
         if is_minidump(head) {

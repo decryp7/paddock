@@ -6,7 +6,7 @@ use crate::common;
 
 use common::{store_with, TempDir};
 use debrief_core::package::ProjectManifest;
-use debrief_core::ports::{Projects, Query, ReadQuery, Redaction, Search, SearchRequest, StoreError};
+use debrief_core::ports::{PageQuery, Projects, Query, Redaction, Search, SearchRequest, StoreError};
 use debrief_core::redact::copy::RedactedExportRequest;
 use debrief_core::redact::{Detector, Mode, RedactCfg, RedactRuleCfg};
 use debrief_core::{PluginRegistry, Profile};
@@ -82,15 +82,14 @@ fn contains(hay: &[u8], needle: &str) -> bool {
     hay.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
-fn found(store: &impl Search, text: &str) -> usize {
-    let hits = store
+fn found(store: &impl Search, text: &str) -> u64 {
+    store
         .search(&SearchRequest {
             text: text.into(),
             limit: 10,
         })
-        .unwrap();
-    assert!(hits.is_complete());
-    hits.parts().0.len()
+        .unwrap()
+        .total
 }
 
 #[test]
@@ -141,7 +140,13 @@ fn the_copy_holds_no_original_secret_anywhere_and_still_opens() {
     let (copy, manifest) = DuckStore::open_project(&out, &open_root.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
     assert_eq!(manifest.name, "shared");
     assert!(manifest.roots.is_empty() && !manifest.profile_overrides.contains("hunter2"));
-    let rows = copy.read(&ReadQuery::first(Default::default(), 10)).unwrap().rows;
+    let rows = copy
+        .page(&PageQuery {
+            limit: 10,
+            ..PageQuery::default()
+        })
+        .unwrap()
+        .rows;
     assert_eq!(rows.len(), 3);
     copy.wait_for_index(std::time::Duration::from_secs(60)).unwrap();
     assert!(

@@ -6,9 +6,7 @@ use crate::common;
 
 use common::{store_with, TempDir};
 use debrief_core::api::WorkspaceState;
-use debrief_core::ingest::ProblemKind;
-use debrief_core::ports::in_logs::{in_logs, InLogs};
-use debrief_core::ports::{Diagnostics, Ingest, Query, ReadQuery, Search, SearchRequest, Tail, TailAppend, TailRead, WhoWrote};
+use debrief_core::ports::{Ingest, PageQuery, Positions, Query, Search, SearchRequest, Tail, TailRead};
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
 use std::io::Write;
@@ -19,92 +17,6 @@ fn append(path: &std::path::Path, text: &str) {
     f.write_all(text.as_bytes()).unwrap();
 }
 
-/// Each program that wrote, as "name new read".
-fn writers(r: &TailAppend) -> Vec<String> {
-    match &r.wrote {
-        WhoWrote::Programs { programs, .. } => {
-            assert!(programs.is_complete());
-            let of = programs.parts().0.iter().map(|w| format!("{} {} {}", w.who, w.new, w.read));
-            of.collect()
-        }
-        WhoWrote::Nobody => vec![],
-        WhoWrote::NotKnown { why } => panic!("{why}"),
-    }
-}
-
-/// 2380: whom the events of a refresh are from says the store, whatever stands on their clocks.
-#[test]
-fn a_refresh_says_whom_its_events_are_from() {
-    let event = |day: u32, second: u32, who: &str| {
-        format!("{{\"@t\":\"2026-10-{day}T10:00:{second:02}Z\",\"@m\":\"m{second}\",\"MachineName\":\"{who}\"}}")
-    };
-    let lines = |of: &[(u32, u32, &str)]| of.iter().map(|(d, s, who)| event(*d, *s, who) + "\n").collect::<String>();
-    let document = |of: &[(u32, u32, &str)]| {
-        format!(
-            "[{}]",
-            of.iter().map(|(d, s, who)| event(*d, *s, who)).collect::<Vec<_>>().join(",")
-        )
-    };
-    let logs = TempDir::new("writers-logs");
-    let (a, doc, c) = (logs.0.join("a.clef"), logs.0.join("doc.json"), logs.0.join("c.clef"));
-    std::fs::write(&a, lines(&[(14, 1, "A"), (14, 2, "B")])).unwrap();
-    std::fs::write(&doc, document(&[(14, 1, "D"), (14, 2, "D"), (14, 3, "E")])).unwrap();
-    let dir = TempDir::new("writers-store");
-    let profile = Profile::from_toml("[instance]\nkey = [\"MachineName\"]\n").unwrap();
-    let (store, _) = store_with(&dir, profile, std::slice::from_ref(&logs.0)).unwrap();
-    let refresh = |path: &std::path::PathBuf| store.append_tail(std::slice::from_ref(path)).unwrap();
-    // A clock that is set back, and one that is a day ahead.
-    append(&a, &lines(&[(13, 1, "A"), (15, 1, "A"), (14, 3, "B")]));
-    assert_eq!(writers(&refresh(&a)), ["A 2 0", "B 1 0"]);
-    // A file that is read again whole, and dropped its oldest event.
-    std::fs::write(&doc, document(&[(14, 2, "D"), (14, 3, "E"), (14, 4, "D"), (14, 5, "D")])).unwrap();
-    let r = refresh(&doc);
-    assert_eq!((r.reimported.len(), r.appended), (1, 4), "{r:?}");
-    assert_eq!(writers(&r), ["D 2 0"]);
-    // The same event once more, and the file is as long as before.
-    std::fs::write(&doc, document(&[(14, 3, "E"), (14, 3, "E"), (14, 4, "D"), (14, 5, "D")])).unwrap();
-    assert_eq!(writers(&refresh(&doc)), ["E 1 0"]);
-    // A new file, and one that begins anew.
-    std::fs::write(&c, lines(&[(14, 5, "C"), (14, 6, "C")])).unwrap();
-    assert_eq!(writers(&refresh(&c)), ["C 0 2"]);
-    std::fs::write(&a, lines(&[(14, 9, "A")])).unwrap();
-    assert_eq!(writers(&refresh(&a)), ["A 0 1"]);
-    assert_eq!(refresh(&a).wrote, WhoWrote::Nobody);
-}
-
-/// 2393: a file that is read whole is not read again because a file beside it changed.
-#[test]
-fn a_file_read_whole_is_left_alone_while_only_its_neighbour_changes() {
-    let logs = TempDir::new("beside-logs");
-    let (a, doc) = (logs.0.join("a.log"), logs.0.join("doc.json"));
-    let document = |messages: &[&str]| {
-        let events = messages
-            .iter()
-            .map(|m| format!("{{\"@t\":\"2026-10-14T10:00:00Z\",\"@m\":\"{m}\"}}"));
-        format!("[{}]", events.collect::<Vec<_>>().join(","))
-    };
-    let write = |messages: &[&str], minutes_ago: u64| {
-        std::fs::write(&doc, document(messages)).unwrap();
-        let file = std::fs::File::options().write(true).open(&doc).unwrap();
-        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60 * minutes_ago))
-            .unwrap();
-    };
-    std::fs::write(&a, "2026-10-14 10:00:00 INFO first\n").unwrap();
-    write(&["one"], 9);
-    let dir = TempDir::new("beside-store");
-    let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
-    let folder = || store.append_tail(std::slice::from_ref(&logs.0)).unwrap().reimported.len();
-    write(&["one", "two"], 8);
-    assert_eq!(folder(), 1, "it grew");
-    append(&a, "2026-10-14 10:00:01 INFO second\n");
-    assert_eq!(folder(), 0, "only its neighbour changed");
-    write(&["one", "six"], 7);
-    assert_eq!(folder(), 1, "as long as before, and written later");
-    // Whoever names the file itself has seen it change.
-    let named = store.append_tail(std::slice::from_ref(&doc)).unwrap();
-    assert_eq!(named.reimported.len(), 1);
-}
-
 #[test]
 fn appended_lines_new_files_and_truncation_are_followed() {
     let logs = TempDir::new("tail-logs");
@@ -113,7 +25,14 @@ fn appended_lines_new_files_and_truncation_are_followed() {
     let dir = TempDir::new("tail-store");
     let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
     assert_eq!(store.summary().unwrap().total, 1);
-    let first_id = store.read(&ReadQuery::first(Default::default(), 5)).unwrap().rows[0].id;
+    let first_id = store
+        .page(&PageQuery {
+            limit: 5,
+            ..PageQuery::default()
+        })
+        .unwrap()
+        .rows[0]
+        .id;
 
     // Plain text events may continue on the next lines: the last one is held back until the file is idle.
     append(
@@ -131,7 +50,12 @@ fn appended_lines_new_files_and_truncation_are_followed() {
     assert_eq!((r.appended, r.held.len()), (1, 0), "{r:?}");
     assert_eq!(store.summary().unwrap().total, 3);
     // Ids are stable: the first event kept its id; positions follow the new events.
-    let page = store.read(&ReadQuery::first(Default::default(), 10)).unwrap();
+    let page = store
+        .page(&PageQuery {
+            limit: 10,
+            ..PageQuery::default()
+        })
+        .unwrap();
     assert_eq!(page.rows[0].id, first_id);
     assert_eq!(
         page.rows.iter().map(|r| r.message.as_str()).collect::<Vec<_>>(),
@@ -145,10 +69,10 @@ fn appended_lines_new_files_and_truncation_are_followed() {
             limit: 5,
         })
         .unwrap();
-    assert_eq!(hits.parts().0.len(), 1, "appended events are searchable");
+    assert_eq!(hits.total, 1, "appended events are searchable");
 
     // The file's tail state.
-    let files = store.tail_files().unwrap().into_parts().0;
+    let files = store.tail_files().unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(
         (files[0].read, files[0].lines, files[0].offset == files[0].size),
@@ -214,150 +138,6 @@ fn clef(n: u32) -> String {
     format!("{{\"@t\":\"2026-10-14T10:00:{n:02}Z\",\"@m\":\"event {n}\",\"@l\":\"Information\"}}\n")
 }
 
-/// A file that can't be read at the moment is not a deleted one: its events stay, the answer is "not known" with the reason, and the next
-/// refresh that can read it goes on by itself. In the place of the file stands first a folder, which opens but can't be read, and then a
-/// link to itself, of which the system can't say what it is.
-#[cfg(unix)]
-#[test]
-fn planted_gone_any() {
-    a_followed_file_that_cannot_be_read_is_no_deleted_one();
-}
-
-#[test]
-fn planted_not_retried() {
-    a_followed_file_that_cannot_be_read_is_no_deleted_one();
-}
-
-#[test]
-fn planted_not_asked() {
-    a_followed_file_that_cannot_be_read_is_no_deleted_one();
-}
-
-#[test]
-fn planted_gone_noted() {
-    a_followed_file_that_cannot_be_read_is_no_deleted_one();
-}
-
-#[test]
-fn planted_note_forgotten() {
-    a_followed_file_that_cannot_be_read_is_no_deleted_one();
-}
-
-#[test]
-fn a_followed_file_that_cannot_be_read_is_no_deleted_one() {
-    let logs = TempDir::new("unreadable-logs");
-    let folder = std::fs::canonicalize(&logs.0).unwrap();
-    let (a, aside) = (folder.join("a.clef"), folder.join("aside"));
-    std::fs::write(&a, clef(0)).unwrap();
-    let dir = TempDir::new("unreadable-store");
-    let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
-    std::fs::rename(&a, &aside).unwrap();
-    // As many names as a folder needs to be longer than the file, on every file system.
-    let busy = folder.join("busy");
-    std::fs::create_dir(&busy).unwrap();
-    for n in 0..40 {
-        std::fs::write(busy.join(format!("{n}-{}", "n".repeat(100))), "").unwrap();
-    }
-    std::os::unix::fs::symlink("a.clef", folder.join("loop")).unwrap();
-    for (n, stand_in) in [(1, "busy"), (2, "loop")] {
-        std::fs::rename(folder.join(stand_in), &a).unwrap();
-        let r = store.append_tail(std::slice::from_ref(&a)).unwrap();
-        assert_eq!(
-            (r.deleted.len(), r.reimported.len(), r.truncated.len()),
-            (0, 0, 0),
-            "{stand_in}: {r:?}"
-        );
-        let s = store.summary().unwrap();
-        assert_eq!((s.total, s.sources.len()), (n, 1), "{stand_in}: its events stay");
-        let [note] = &s.unrecognized[..] else {
-            panic!("{stand_in}: {:?}", s.unrecognized)
-        };
-        assert!(
-            note.name == "a.clef" && note.reason.starts_with("the file can't be read at the moment"),
-            "{note:?}"
-        );
-        assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotKnown(_)), "{stand_in}");
-        // The file is back with one line more. Nothing names it: a file with such a note is looked at each time.
-        std::fs::rename(&a, folder.join(stand_in)).unwrap();
-        append(&aside, &clef(n as u32));
-        std::fs::rename(&aside, &a).unwrap();
-        store.append_tail(&[]).unwrap();
-        let s = store.summary().unwrap();
-        assert_eq!((s.total, s.unrecognized.len()), (n + 1, 0), "{stand_in}: {:?}", s.unrecognized);
-        assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotInLogs(_)), "{stand_in}");
-        std::fs::rename(&a, &aside).unwrap();
-    }
-    // One that is really gone afterwards keeps no note.
-    std::fs::rename(&busy, &a).unwrap();
-    store.append_tail(std::slice::from_ref(&a)).unwrap();
-    drop(store);
-    let store = DuckStore::open(&dir.0, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap();
-    assert_eq!(store.summary().unwrap().unrecognized.len(), 1, "also after opening the store again");
-    std::fs::rename(&a, &busy).unwrap();
-    let r = store.append_tail(&[]).unwrap();
-    assert_eq!((r.deleted.len(), store.summary().unwrap().unrecognized.len()), (1, 0), "{r:?}");
-}
-
-/// The last line may go on, so it is not among the events yet. Until then nobody says that it is in no log.
-#[test]
-fn planted_held_unsaid() {
-    a_line_that_is_held_back_is_not_known_yet();
-}
-
-#[test]
-fn a_line_that_is_held_back_is_not_known_yet() {
-    let logs = TempDir::new("held-logs");
-    let a = logs.0.join("a.log");
-    std::fs::write(&a, "2026-10-14 10:00:00 INFO first\n").unwrap();
-    let dir = TempDir::new("held-store");
-    let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
-    append(&a, "2026-10-14 10:00:01 INFO second\n2026-10-14 10:00:02 INFO third\n");
-    let r = store.append_tail(std::slice::from_ref(&a)).unwrap();
-    assert_eq!(r.held.len(), 1, "{r:?}");
-    assert!(matches!(in_logs(&store, "second"), InLogs::Found));
-    match in_logs(&store, "third") {
-        InLogs::NotKnown(why) => assert!(why.contains("held back until it is sure"), "{why}"),
-        other => panic!("{other:?}"),
-    }
-    store.append_tail(&[]).unwrap();
-    assert!(matches!(in_logs(&store, "third"), InLogs::Found));
-    assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotInLogs(_)));
-}
-
-/// A folder that can't be listed is a file not read, also after the store was opened again. A name that no system takes stands for a
-/// folder without rights: an administrator may list those.
-#[cfg(unix)]
-#[test]
-fn a_folder_that_cannot_be_listed_is_known_as_not_read() {
-    let logs = TempDir::new("unlisted-logs");
-    std::fs::write(logs.0.join("a.clef"), clef(0)).unwrap();
-    let dir = TempDir::new("unlisted-store");
-    let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
-    assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotInLogs(_)));
-    let refused = logs.0.join("x".repeat(300));
-    let version = || store.read(&ReadQuery::first(Default::default(), 1)).unwrap().version;
-    store.append_tail(std::slice::from_ref(&refused)).unwrap();
-    let after = version();
-    // Told once, and the next look that finds the same changes nothing.
-    store.append_tail(std::slice::from_ref(&refused)).unwrap();
-    assert_eq!(version(), after);
-    let check = |store: &DuckStore| {
-        let unread = store.summary().unwrap().unrecognized;
-        let [folder] = &unread[..] else { panic!("{unread:?}") };
-        assert!(
-            folder.unlisted && folder.reason.starts_with("the folder can't be listed"),
-            "{folder:?}"
-        );
-        match in_logs(store, "nothing of this") {
-            InLogs::NotKnown(why) => assert!(why.contains("files that were not read: 1"), "{why}"),
-            other => panic!("{other:?}"),
-        }
-    };
-    check(&store);
-    drop(store);
-    check(&DuckStore::open(&dir.0, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap());
-}
-
 #[test]
 fn events_of_one_line_are_not_held_back_and_a_file_opened_at_its_end_follows_from_there() {
     let logs = TempDir::new("tail-end-logs");
@@ -370,32 +150,22 @@ fn events_of_one_line_are_not_held_back_and_a_file_opened_at_its_end_follows_fro
     assert_eq!((report.events, report.sources.len()), (0, 1));
     let s = store.summary().unwrap();
     assert_eq!((s.total, s.sources.len()), (0, 1));
-    let files = store.tail_files().unwrap().into_parts().0;
+    let files = store.tail_files().unwrap();
     assert_eq!(
         (files[0].read, files[0].lines, files[0].offset),
         (TailRead::Append, 2, std::fs::metadata(&a).unwrap().len())
     );
     assert_eq!(files[0].note.as_deref(), Some("opened at its end"));
-    // What stood in it before is not read, and the store says so.
-    let problems = store.problems().unwrap().into_parts().0;
-    let left_out: Vec<_> = problems.iter().map(|p| (p.kind, p.count, p.detail.as_deref().unwrap())).collect();
-    let words = format!(
-        "the first {} bytes of the file stood in it before it was opened at its end",
-        files[0].offset
-    );
-    assert!(
-        matches!(left_out[..], [(ProblemKind::LeftOut, 0, why)] if why.starts_with(&words)),
-        "{left_out:?}"
-    );
-    match in_logs(&store, "event 1") {
-        InLogs::NotKnown(why) => assert!(why.contains(&words), "{why}"),
-        other => panic!("{other:?}"),
-    }
     // Lines written from now on are the events; a one-line format needs no holding back.
     append(&a, &format!("{}{}", clef(2), clef(3)));
     let r = store.append_tail(std::slice::from_ref(&a)).unwrap();
     assert_eq!((r.appended, r.held.len()), (2, 0), "{r:?}");
-    let page = store.read(&ReadQuery::first(Default::default(), 10)).unwrap();
+    let page = store
+        .page(&PageQuery {
+            limit: 10,
+            ..PageQuery::default()
+        })
+        .unwrap();
     assert_eq!(
         page.rows.iter().map(|r| (r.message.as_str(), r.line)).collect::<Vec<_>>(),
         [("event 2", 3), ("event 3", 4)]
@@ -409,7 +179,7 @@ fn events_of_one_line_are_not_held_back_and_a_file_opened_at_its_end_follows_fro
     std::fs::write(&doc, "[{\"@t\":\"2026-10-14T10:00:00Z\",\"@m\":\"x\"}]").unwrap();
     let report = store.open_at_end(std::slice::from_ref(&doc)).unwrap().wait().unwrap();
     assert_eq!(report.events, 1);
-    let tracked = store.tail_files().unwrap().into_parts().0;
+    let tracked = store.tail_files().unwrap();
     let t = tracked.iter().find(|f| f.path.ends_with("doc.json")).unwrap();
     assert_eq!(t.read, TailRead::Whole);
     assert!(t.note.as_deref().unwrap().contains("JSON document"), "{t:?}");
@@ -434,14 +204,17 @@ fn a_file_whose_last_line_was_unfinished_when_opened_is_read_in_full_when_it_gro
     let r = store.append_tail(std::slice::from_ref(&a)).unwrap();
     assert_eq!((r.reimported.len(), r.appended), (1, 2), "{r:?}");
     let messages: Vec<String> = store
-        .read(&ReadQuery::first(Default::default(), 10))
+        .page(&PageQuery {
+            limit: 10,
+            ..PageQuery::default()
+        })
         .unwrap()
         .rows
         .iter()
         .map(|r| r.message.clone())
         .collect();
     assert_eq!(messages, ["one", "two"], "no duplicate of the half line");
-    let t = &store.tail_files().unwrap().into_parts().0[0];
+    let t = &store.tail_files().unwrap()[0];
     assert_eq!(t.read, TailRead::Whole);
     assert!(t.note.as_deref().unwrap().contains("not finished"), "{t:?}");
 }
@@ -479,7 +252,12 @@ fn events_out_of_time_order_renumber_the_positions() {
     let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
     append(&a, &format!("{}{}", clef(5), clef(30)));
     store.append_tail(std::slice::from_ref(&a)).unwrap();
-    let page = store.read(&ReadQuery::first(Default::default(), 10)).unwrap();
+    let page = store
+        .page(&PageQuery {
+            limit: 10,
+            ..PageQuery::default()
+        })
+        .unwrap();
     assert_eq!(
         page.rows.iter().map(|r| r.message.as_str()).collect::<Vec<_>>(),
         ["event 5", "event 10", "event 20", "event 30"]
@@ -493,9 +271,36 @@ fn events_out_of_time_order_renumber_the_positions() {
     );
 }
 
+#[test]
+fn a_store_written_before_live_tail_state_gains_its_tables_when_opened() {
+    let logs = TempDir::new("tail-old-logs");
+    let a = logs.0.join("a.clef");
+    std::fs::write(&a, format!("{}{}", clef(0), clef(1))).unwrap();
+    let dir = TempDir::new("tail-old-store");
+    {
+        let (store, _) = store_with(&dir, Profile::default_profile(), std::slice::from_ref(&logs.0)).unwrap();
+        assert_eq!(store.summary().unwrap().total, 2);
+    }
+    {
+        // As an older build left it: without the tables added since.
+        let conn = duckdb::Connection::open(dir.0.join(debrief_store_duck::DB_FILE)).unwrap();
+        conn.execute_batch("DROP TABLE tail_offsets; DROP TABLE clock_offsets;").unwrap();
+    }
+    let store = DuckStore::open(&dir.0, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap();
+    assert_eq!(store.tail_files().unwrap().len(), 1);
+    assert!(debrief_core::ports::Skew::clock_offsets(&store).unwrap().is_empty());
+    append(&a, &clef(2));
+    let r = store.append_tail(std::slice::from_ref(&a)).unwrap();
+    assert_eq!(r.appended, 1, "{r:?}");
+    assert_eq!(store.summary().unwrap().total, 3);
+}
+
 fn messages(store: &DuckStore) -> Vec<String> {
     store
-        .read(&ReadQuery::first(Default::default(), 50))
+        .page(&PageQuery {
+            limit: 50,
+            ..PageQuery::default()
+        })
         .unwrap()
         .rows
         .iter()

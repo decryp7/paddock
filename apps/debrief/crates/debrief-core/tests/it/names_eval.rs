@@ -520,9 +520,9 @@ fn layered(b: &NameBook, settings: NameSettings, use_context: bool) -> impl FnMu
             ctx: &ctx,
             settings,
         }
-        .resolve(&q.text, None);
+        .resolve(&q.text, 5, None);
         Answer {
-            ids: r.matches.iter().take(5).map(|m| entity_of(&m.id)).collect(),
+            ids: r.matches.iter().map(|m| entity_of(&m.id)).collect(),
             asked: r.clarify.is_some(),
         }
     }
@@ -750,7 +750,7 @@ fn abbreviations_survive_two_thousand_distractors() {
     };
     let (mut right, mut wrong) = (0, Vec::new());
     for e in ENTS.iter().filter(|e| !e.abbrev.is_empty()) {
-        let res = r.resolve(e.abbrev, None);
+        let res = r.resolve(e.abbrev, 5, None);
         let first = res.matches.first().map(|m| entity_of(&m.id));
         if first.as_deref() == Some(e.words) && res.clarify.is_none() {
             right += 1;
@@ -766,6 +766,6 @@ fn abbreviations_survive_two_thousand_distractors() {
     }
     assert!(right >= 22, "{right} of 24; misses {wrong:?}");
     for n in NEGATIVES {
-        assert!(r.resolve(n, None).matches.is_empty(), "negative {n}");
+        assert!(r.resolve(n, 5, None).matches.is_empty(), "negative {n}");
     }
 }

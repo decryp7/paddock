@@ -2,8 +2,6 @@
 //! itself (its folder, segments, fields, full-text index and memory) and the maintenance it can run. Everything is
 //! computed by the store; the UI only formats it. camelCase on the wire.
 
-use crate::limits::{SEGMENTS, STORE_FIELDS};
-use paddock_limits::Bounded;
 use serde::{Deserialize, Serialize};
 
 /// Resident memory the store worker may use while importing (ADR 0014 §2).
@@ -11,10 +9,12 @@ pub const IMPORT_BUDGET_BYTES: u64 = 768 << 20;
 /// Resident memory the store worker may use while idle or answering queries (ADR 0014 §2).
 pub const QUERY_BUDGET_BYTES: u64 = 300 << 20;
 /// Most segments of one page of [`SegmentsRequest`].
-pub const MAX_SEGMENT_ROWS: usize = SEGMENTS.limit() as usize;
+pub const MAX_SEGMENT_ROWS: usize = 500;
+/// Most sources listed per segment (the count is exact).
+pub const SEGMENT_SOURCES: usize = 8;
 /// Most fields [`Inspect::store_fields`](super::Inspect::store_fields) lists (the store tracks at most 512 per
 /// segment).
-pub const MAX_FIELD_ROWS: usize = STORE_FIELDS.limit() as usize;
+pub const MAX_FIELD_ROWS: usize = 2_000;
 
 /// What the store is doing now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,14 +110,23 @@ pub struct SegmentRow {
     pub to: Option<i64>,
     /// The Parquet compression codec (e.g. `ZSTD`).
     pub compression: String,
-    /// The sources of its rows.
-    pub sources: Bounded<Vec<u32>>,
+    /// The first [`SEGMENT_SOURCES`] source ids of its rows.
+    pub sources: Vec<u32>,
+    pub source_count: u64,
     /// In the full-text index.
     pub indexed: bool,
     /// Fields stored in their own column in this segment.
     pub promoted: Vec<String>,
     /// The next compaction rewrites it.
     pub pending_compaction: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentsPage {
+    pub total: u64,
+    pub offset: usize,
+    pub rows: Vec<SegmentRow>,
 }
 
 /// How a field is stored.
@@ -167,8 +176,9 @@ pub struct StoreField {
 #[serde(rename_all = "camelCase")]
 pub struct StoreFields {
     pub events: u64,
-    /// The fields of the most events first.
-    pub fields: Bounded<Vec<StoreField>>,
+    pub fields: Vec<StoreField>,
+    /// More fields than [`MAX_FIELD_ROWS`]: the rarest were left out.
+    pub truncated: bool,
 }
 
 /// The full-text index (Tantivy).

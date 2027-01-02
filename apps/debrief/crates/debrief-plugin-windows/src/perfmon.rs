@@ -22,9 +22,6 @@ impl TextImporter for PerfmonCsvImporter {
     fn id(&self) -> &'static str {
         "perfmon-csv"
     }
-    fn ordinal(&self) -> debrief_plugin_api::importer::OrdinalKind {
-        debrief_plugin_api::importer::OrdinalKind::Position
-    }
 
     fn sniff(&self, _ctx: &ImportCtx, head: &str) -> u8 {
         if signature(head).is_some() {

@@ -5,7 +5,6 @@
 //! This crate links no database: the app depends on it, the worker binary (`debrief-store-worker`) on the store.
 
 pub mod allocator;
-pub mod answer;
 pub mod arrow_wire;
 pub mod client;
 pub mod port_table;

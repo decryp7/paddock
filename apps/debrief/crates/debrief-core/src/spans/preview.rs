@@ -4,12 +4,8 @@
 
 use super::draft::{self, Checked};
 use super::{book, summarize, to_annotation, Pairer, RunStatus, RunStyle, SpanIssue, SpanPreview, SpanPreviewRequest};
-use crate::batch::EventId;
-use crate::limits::SPAN_PREVIEW;
 use crate::model::Record;
-use crate::plugin::annotate::AnnotationDto;
 use crate::profile::CompiledProfile;
-use paddock_limits::{Bounded, FieldPath};
 
 /// Pairs a draft's runs over the events it is fed.
 pub struct SpanPreviewer {
@@ -41,16 +37,9 @@ impl SpanPreviewer {
     }
 
     /// One timed event, in time order (`lane` is its instance key).
-    pub fn add(&mut self, id: EventId, r: &Record, source: &str, lane: &str) {
+    pub fn add(&mut self, r: &Record, source: &str, lane: &str) {
         if let Some((c, pairer)) = &mut self.checked {
-            book::feed_one(
-                id,
-                r,
-                source,
-                lane,
-                &[(&c.rule, c.classifier.clone())],
-                std::slice::from_mut(pairer),
-            );
+            book::feed_one(r, source, lane, &[(&c.rule, c.classifier.clone())], std::slice::from_mut(pairer));
         }
     }
 
@@ -59,38 +48,30 @@ impl SpanPreviewer {
             return SpanPreview {
                 errors: self.errors,
                 warnings: self.warnings,
-                summary: None,
-                runs: Bounded::complete(Vec::new()),
-                anomalies: Bounded::complete(Vec::new()),
-                plan: None,
+                ..Default::default()
             };
         };
         let style = RunStyle::of(&checked.rule);
         let mut all: Vec<_> = pairer.runs().iter().map(|run| to_annotation(&style, run, &self.group_by)).collect();
-        all.sort_by_key(|a| a.span.from());
+        all.sort_by_key(|a| a.from);
         let summary = summarize(&checked.rule, &all, pairer.dropped_runs + pairer.ignored_events);
-        let first = |list: Vec<AnnotationDto>, name: &'static str| {
-            let total = list.len() as u64;
-            let shown: Vec<AnnotationDto> = list.into_iter().take(SPAN_PREVIEW.limit() as usize).collect();
-            let not_kept = pairer.not_kept(name, shown.len());
-            let list = Bounded::counted(shown, total, &SPAN_PREVIEW, FieldPath::lit(name));
-            not_kept.fold(list, |list, cut| list.and(Some(cut)))
-        };
-        let anomalies: Vec<AnnotationDto> = all
+        let anomalies = all
             .iter()
             .filter(|a| {
                 a.run
                     .as_ref()
                     .is_some_and(|r| r.too_long || matches!(r.status, RunStatus::NoStop | RunStatus::NoStart))
             })
+            .take(super::dto::PREVIEW_RUNS)
             .cloned()
             .collect();
+        all.truncate(super::dto::PREVIEW_RUNS);
         SpanPreview {
             errors: self.errors,
             warnings: self.warnings,
             summary: Some(summary),
-            runs: first(all, "runs"),
-            anomalies: first(anomalies, "anomalies"),
+            runs: all,
+            anomalies,
             plan: Some(checked.plan),
         }
     }

@@ -2,14 +2,11 @@
 
 use super::{ChartData, ChartRequest, LifecycleEvent, Workspace};
 use crate::chart::{chart_value, parse_y, Buckets, SeriesBuilder};
-use crate::limits::CHART_MARKS;
 use crate::model::Record;
 use crate::profile::compile_conditions;
 use crate::query::group_key;
 use crate::row::RecordRow;
-use crate::time_span::TimeSpan;
 use anyhow::{anyhow, Result};
-use paddock_limits::{Bounded, FieldPath};
 
 impl Workspace {
     pub fn chart(&self, req: &ChartRequest) -> Result<ChartData> {
@@ -35,8 +32,8 @@ impl Workspace {
             .filter(|r| r.ts.is_some() && when.iter().all(|c| c.eval(r, self.source_name(r.source))))
             .collect();
         let query = self.resolve_window(&req.query);
-        let shown = query.time.shown(TimeSpan::of_times(rows.iter().filter_map(|r| r.ts)));
-        let (from, to) = shown.map_or((0, 0), |s| (s.from(), s.last()));
+        let from = query.from.or_else(|| rows.first().and_then(|r| r.ts)).unwrap_or(0);
+        let to = query.to.or_else(|| rows.last().and_then(|r| r.ts)).unwrap_or(from);
         let buckets = Buckets::of(&def, from, to, req.buckets)?;
         let bucket_ms = buckets.bucket_ms;
         let mut builder = SeriesBuilder::new(buckets);
@@ -59,18 +56,19 @@ impl Workspace {
         let series = builder.finish(&def, agg);
 
         let lifecycle_mask = (self.profile.lifecycle_mask | self.fatal_mask()) & self.visible_markers();
-        let marks = self
+        let lifecycle = self
             .records
             .iter()
             .filter(|r| r.markers & lifecycle_mask != 0 && r.ts.is_some_and(|ts| ts >= from && ts <= to))
             .filter(|r| cq.structural(r, self.source_name(r.source), None))
+            .take(500)
             .map(|r| LifecycleEvent {
                 kind: self.marker_kinds[(r.markers & lifecycle_mask).trailing_zeros() as usize].clone(),
                 ts: r.ts.unwrap(),
                 group: cq.group_key(r, self.source_name(r.source)),
-                id: r.id.into(),
-            });
-        let lifecycle = Bounded::first(marks, &CHART_MARKS, FieldPath::lit("lifecycle"));
+                id: r.id,
+            })
+            .collect();
 
         Ok(ChartData {
             def,

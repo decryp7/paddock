@@ -18,12 +18,9 @@ mod common;
 static GLOBAL: debrief_alloc::MiMalloc = debrief_alloc::MiMalloc;
 
 use common::{log_samples, TempDir};
-use debrief_core::api::QueryRequest;
+use debrief_core::api::{QueryRequest, TimelineRequest};
 use debrief_core::model::Level;
-use debrief_core::ports::timeline::{BarsOf, LaneOrder, LanesRequest};
-use debrief_core::ports::{Analysis, Diagnostics, Filter, PageAnchor, PageQuery, Query, ScreenPages, Search};
-use debrief_core::query::Times;
-use debrief_core::time_span::TimeSpan;
+use debrief_core::ports::{Analysis, Diagnostics, Filter, PageQuery, Query, Search};
 use debrief_core::{PluginRegistry, Profile};
 use debrief_store_duck::DuckStore;
 use serde_json::json;
@@ -31,21 +28,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// What the window asks: the list of lanes, the bars of the first fifty and those of all together. How many bars there are.
-/// Each answer is a whole one, so the time is that of all counting.
-fn timeline(store: &DuckStore, query: &debrief_core::ports::Filter, most: u64) -> debrief_core::ports::StoreResult<u64> {
-    store.set_time_to_count(Duration::from_secs(3_600));
-    let lanes = store.timeline_lanes(&LanesRequest::first(query.clone(), LaneOrder::Events, 2_000)?)?;
-    let first = lanes.lanes.parts().0.iter().take(50).map(|l| l.key.clone()).collect();
-    let mut bars = 0;
-    for of in [BarsOf::Each(first), BarsOf::Together] {
-        if let Some(asked) = lanes.bars(query.clone(), of, most) {
-            bars += store.timeline_bars(&asked)?.rows.iter().map(|r| r.bars.len() as u64).sum::<u64>();
-        }
-    }
-    Ok(bars)
-}
 
 const BUDGET_MS: u128 = 500;
 const QUERY_RSS_MB: u64 = 300;
@@ -88,7 +70,7 @@ fn read_operations_meet_the_budget() {
         Some(folder) if folder.join(debrief_store_duck::DB_FILE).is_file() => {
             // Cold analyses: results cached by an earlier run are dropped.
             if let Ok(conn) = duckdb::Connection::open(folder.join(debrief_store_duck::DB_FILE)) {
-                let _ = conn.execute_batch("DELETE FROM analysis_rows; DELETE FROM analysis_runs; CHECKPOINT;");
+                let _ = conn.execute_batch("DELETE FROM analysis_cache; CHECKPOINT;");
             }
             DuckStore::open(folder, Profile::default_profile(), PluginRegistry::new()).unwrap()
         }
@@ -156,15 +138,15 @@ fn read_operations_meet_the_budget() {
         ..Filter::default()
     };
     let window = Filter {
-        time: Times::During(TimeSpan::holding(mid - 3_600_000, mid + 3_600_000)),
+        from: Some(mid - 3_600_000),
+        to: Some(mid + 3_600_000),
         ..Filter::default()
     };
     let page = |q: &Filter, offset: usize| PageQuery {
         query: q.clone(),
-        anchor: PageAnchor::Position(offset as u64),
-        before: 0,
-        after: 499,
-        descending: false,
+        offset,
+        limit: 500,
+        ..PageQuery::default()
     };
     let mut results: Vec<(&str, u128, bool, u64, bool)> = Vec::new();
     let op_peak = peak.clone();
@@ -213,7 +195,14 @@ fn read_operations_meet_the_budget() {
         store.page(&page(&words, 0)).map_err(|e| eprintln!("{e}")).is_ok()
     });
     time("timeline words (smart search)", true, &mut || {
-        timeline(&store, &words, 400).map_err(|e| eprintln!("{e}")).is_ok()
+        store
+            .timeline(&TimelineRequest {
+                query: words.clone(),
+                buckets: 400,
+                always_show_lifecycle: true,
+            })
+            .map_err(|e| eprintln!("{e}"))
+            .is_ok()
     });
     time("partial matches (background scan)", false, &mut || {
         store.partial_matches(&words).map_err(|e| eprintln!("{e}")).is_ok()
@@ -225,11 +214,25 @@ fn read_operations_meet_the_budget() {
     // ones read them.
     for name in ["timeline 400 (cold)", "timeline 400"] {
         time(name, !name.contains("cold"), &mut || {
-            timeline(&store, &any, 400).map_err(|e| eprintln!("{e}")).is_ok()
+            store
+                .timeline(&TimelineRequest {
+                    query: any.clone(),
+                    buckets: 400,
+                    always_show_lifecycle: true,
+                })
+                .map_err(|e| eprintln!("{e}"))
+                .is_ok()
         });
     }
     time("timeline errors", true, &mut || {
-        timeline(&store, &errors, 400).map_err(|e| eprintln!("{e}")).is_ok()
+        store
+            .timeline(&TimelineRequest {
+                query: errors.clone(),
+                buckets: 400,
+                always_show_lifecycle: true,
+            })
+            .map_err(|e| eprintln!("{e}"))
+            .is_ok()
     });
     for field in ["@level", "@source", "MachineName"] {
         let name: &'static str = Box::leak(format!("facet {field}").into_boxed_str());
@@ -296,7 +299,7 @@ fn read_operations_meet_the_budget() {
     time("compare halves", false, &mut || {
         store
             .compare(&req(
-                json!({"a": Filter { time: Times::During(TimeSpan::up_to(mid)), ..any.clone() }, "b": Filter { time: Times::During(TimeSpan::since(mid + 1)), ..any.clone() }}),
+                json!({"a": Filter { to: Some(mid), ..any.clone() }, "b": Filter { from: Some(mid + 1), ..any.clone() }}),
             ))
             .map_err(|e| eprintln!("{e}"))
             .is_ok()
@@ -315,9 +318,7 @@ fn read_operations_meet_the_budget() {
     });
     time("moment 1 h", true, &mut || {
         store
-            .moment(&req(
-                json!({"query": any, "span": TimeSpan::holding(mid - 1_800_000, mid + 1_800_000)}),
-            ))
+            .moment(&req(json!({"query": any, "from": mid - 1_800_000, "to": mid + 1_800_000})))
             .map_err(|e| eprintln!("{e}"))
             .is_ok()
     });

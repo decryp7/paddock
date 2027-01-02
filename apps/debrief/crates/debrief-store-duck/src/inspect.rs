@@ -3,15 +3,13 @@
 //! [`Maintain::maintain`] changes anything.
 
 use crate::promote::{PType, Promotion};
-use crate::read::minutes;
 use crate::writer::meta_u64;
 use crate::{engine, lock, read_lock, DuckStore, FORMAT_VERSION};
 use debrief_core::batch::ColumnType;
-use debrief_core::limits::{highest, FieldPath, Selection, KEPT_FIELDS, SEGMENTS, SEGMENT_LOGS, STORE_FIELDS};
 use debrief_core::ports::{
-    parse_size, Bounded, Cut, FieldStorage, FieldType, ImportReport, Inspect, LastImport, Maintain, MaintenanceAction, MaintenanceReport,
-    SegmentRow, SegmentsRequest, StoreActivity, StoreError, StoreField, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
-    IMPORT_BUDGET_BYTES, MAX_FIELD_ROWS, QUERY_BUDGET_BYTES, SQL_MEMORY_LIMIT,
+    parse_size, FieldStorage, FieldType, ImportReport, Inspect, LastImport, Maintain, MaintenanceAction, MaintenanceReport, SegmentRow,
+    SegmentsPage, SegmentsRequest, StoreActivity, StoreError, StoreField, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
+    IMPORT_BUDGET_BYTES, MAX_FIELD_ROWS, QUERY_BUDGET_BYTES, SEGMENT_SOURCES, SQL_MEMORY_LIMIT,
 };
 use duckdb::{params, Connection};
 use std::collections::HashMap;
@@ -140,87 +138,6 @@ impl DuckStore {
             }
         }
     }
-
-    /// The fields with the most events, at most `at_most` of them.
-    pub(crate) fn fields_up_to(&self, at_most: u64) -> StoreResult<StoreFields> {
-        let conn = self.inner.conn()?;
-        let (events, _) = totals(&conn)?;
-        // Promoted columns per key: in how many segments, and with which type.
-        let mut promoted: HashMap<String, (u64, PType)> = HashMap::new();
-        {
-            let mut stmt = conn.prepare("SELECT promoted FROM segments").map_err(engine)?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(engine)?;
-            for row in rows {
-                for (k, t) in Promotion::decode(&row.map_err(engine)?).keys {
-                    let e = promoted.entry(k).or_insert((0, t));
-                    e.0 += 1;
-                    if e.1 != t {
-                        e.1 = PType::Text;
-                    }
-                }
-            }
-        }
-        let mut total = 0;
-        let declared: HashMap<String, ColumnType> = self.inner.schema.declared().iter().map(|c| (c.name.clone(), c.ty)).collect();
-        let mut stmt = conn
-            .prepare(
-                "SELECT key, sum(rows)::UBIGINT AS n, sum(numeric_rows)::UBIGINT, max(distinct_est), count(*), count(*) OVER () FROM segment_fields \
-                 GROUP BY key ORDER BY n DESC, key LIMIT ?",
-            )
-            .map_err(engine)?;
-        let rows = stmt
-            .query_map(params![at_most], |r| {
-                total = r.get(5)?;
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, u64>(1)?,
-                    r.get::<_, u64>(2)?,
-                    r.get::<_, u64>(3)?,
-                    r.get::<_, u64>(4)?,
-                ))
-            })
-            .map_err(engine)?
-            .collect::<duckdb::Result<Vec<_>>>()
-            .map_err(engine)?;
-        let fields: Vec<StoreField> = rows
-            .into_iter()
-            .map(|(key, n, numeric, distinct, with_key)| {
-                let all_numeric = n > 0 && numeric == n;
-                let (ty, storage, promoted_segments) = match (declared.get(&key), promoted.get(&key)) {
-                    (Some(t), _) => (declared_type(*t), FieldStorage::Declared, with_key),
-                    (None, Some((p, t))) => (
-                        ptype(*t, all_numeric),
-                        if *p >= with_key {
-                            FieldStorage::Promoted
-                        } else {
-                            FieldStorage::Partly
-                        },
-                        *p,
-                    ),
-                    (None, None) => (
-                        if all_numeric { FieldType::Number } else { FieldType::Text },
-                        FieldStorage::Overflow,
-                        0,
-                    ),
-                };
-                StoreField {
-                    fill_rate: if events == 0 { 0.0 } else { (n as f64 / events as f64).min(1.0) },
-                    approx_distinct: distinct,
-                    events: n,
-                    segments: with_key,
-                    promoted_segments,
-                    key,
-                    ty,
-                    storage,
-                }
-            })
-            .collect();
-        let (of, shown) = (|| FieldPath::lit("fields"), fields.len() as u64);
-        let unknown = crate::stats::may_miss_fields(&conn).map_err(engine)?;
-        let fields = Bounded::with(fields, Cut::counted_top(&STORE_FIELDS, of(), shown, total, highest("events"), 0))
-            .and(unknown.then(|| Cut::maybe(&KEPT_FIELDS, of(), shown, Selection::First { from: 0 })));
-        Ok(StoreFields { events, fields })
-    }
 }
 
 impl Inspect for DuckStore {
@@ -251,7 +168,7 @@ impl Inspect for DuckStore {
         })
     }
 
-    fn store_segments(&self, req: &SegmentsRequest) -> StoreResult<Bounded<Vec<SegmentRow>>> {
+    fn store_segments(&self, req: &SegmentsRequest) -> StoreResult<SegmentsPage> {
         let conn = self.inner.conn()?;
         let total: u64 = conn.query_row("SELECT count(*) FROM segments", [], |r| r.get(0)).map_err(engine)?;
         let mut stmt = conn
@@ -265,16 +182,20 @@ impl Inspect for DuckStore {
             .map_err(engine)?
             .collect::<duckdb::Result<_>>()
             .map_err(engine)?;
-        let page = |rows| Bounded::page(rows, (req.offset as u64).min(total), total, &SEGMENTS, FieldPath::root());
         if listed.is_empty() {
-            return Ok(page(Vec::new()));
+            return Ok(SegmentsPage {
+                total,
+                offset: req.offset,
+                rows: Vec::new(),
+            });
         }
         let files: Vec<String> = listed.iter().map(|l| l.0.clone()).collect();
-        // Time range and sources, from the writers of each segment.
-        let sql = minutes::sql(&minutes::Ask::PerFile {
-            files: &quoted(&files),
-            most: SEGMENT_LOGS.limit() as usize,
-        });
+        // Time range (to the minute) and sources, from the histogram the writer kept.
+        let sql = format!(
+            "SELECT file, min(minute), max(minute), count(DISTINCT source), list(DISTINCT source ORDER BY source)[1:{SEGMENT_SOURCES}] \
+             FROM histogram WHERE file IN ({}) GROUP BY file",
+            quoted(&files)
+        );
         let mut stmt = conn.prepare(&sql).map_err(engine)?;
         type Hist = (Option<i64>, Option<i64>, u64, Vec<u32>);
         let mut hist: HashMap<String, Hist> = HashMap::new();
@@ -310,23 +231,100 @@ impl Inspect for DuckStore {
                     compression: codecs.get(&file).cloned().unwrap_or_else(|| "?".into()),
                     pending_compaction: pending.contains(&file),
                     promoted: Promotion::decode(&promoted).keys.into_iter().map(|(k, _)| k).collect(),
-                    from,
-                    to,
+                    from: from.map(|m| m.saturating_mul(60_000)),
+                    to: to.map(|m| m.saturating_mul(60_000)),
                     file,
                     first_id,
                     end_id,
                     rows,
                     live,
-                    sources: Bounded::counted(sources, source_count, &SEGMENT_LOGS, FieldPath::lit("sources")),
+                    sources,
+                    source_count,
                     indexed,
                 }
             })
             .collect();
-        Ok(page(rows))
+        Ok(SegmentsPage {
+            total,
+            offset: req.offset,
+            rows,
+        })
     }
 
     fn store_fields(&self) -> StoreResult<StoreFields> {
-        self.fields_up_to(MAX_FIELD_ROWS as u64)
+        let conn = self.inner.conn()?;
+        let (events, _) = totals(&conn)?;
+        // Promoted columns per key: in how many segments, and with which type.
+        let mut promoted: HashMap<String, (u64, PType)> = HashMap::new();
+        {
+            let mut stmt = conn.prepare("SELECT promoted FROM segments").map_err(engine)?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(engine)?;
+            for row in rows {
+                for (k, t) in Promotion::decode(&row.map_err(engine)?).keys {
+                    let e = promoted.entry(k).or_insert((0, t));
+                    e.0 += 1;
+                    if e.1 != t {
+                        e.1 = PType::Text;
+                    }
+                }
+            }
+        }
+        let declared: HashMap<String, ColumnType> = self.inner.schema.declared().iter().map(|c| (c.name.clone(), c.ty)).collect();
+        let mut stmt = conn
+            .prepare(
+                "SELECT key, sum(rows)::UBIGINT AS n, sum(numeric_rows)::UBIGINT, max(distinct_est), count(*) FROM segment_fields \
+                 GROUP BY key ORDER BY n DESC, key LIMIT ?",
+            )
+            .map_err(engine)?;
+        let rows = stmt
+            .query_map(params![MAX_FIELD_ROWS as u64 + 1], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, u64>(2)?,
+                    r.get::<_, u64>(3)?,
+                    r.get::<_, u64>(4)?,
+                ))
+            })
+            .map_err(engine)?
+            .collect::<duckdb::Result<Vec<_>>>()
+            .map_err(engine)?;
+        let truncated = rows.len() > MAX_FIELD_ROWS;
+        let fields = rows
+            .into_iter()
+            .take(MAX_FIELD_ROWS)
+            .map(|(key, n, numeric, distinct, with_key)| {
+                let all_numeric = n > 0 && numeric == n;
+                let (ty, storage, promoted_segments) = match (declared.get(&key), promoted.get(&key)) {
+                    (Some(t), _) => (declared_type(*t), FieldStorage::Declared, with_key),
+                    (None, Some((p, t))) => (
+                        ptype(*t, all_numeric),
+                        if *p >= with_key {
+                            FieldStorage::Promoted
+                        } else {
+                            FieldStorage::Partly
+                        },
+                        *p,
+                    ),
+                    (None, None) => (
+                        if all_numeric { FieldType::Number } else { FieldType::Text },
+                        FieldStorage::Overflow,
+                        0,
+                    ),
+                };
+                StoreField {
+                    fill_rate: if events == 0 { 0.0 } else { (n as f64 / events as f64).min(1.0) },
+                    approx_distinct: distinct,
+                    events: n,
+                    segments: with_key,
+                    promoted_segments,
+                    key,
+                    ty,
+                    storage,
+                }
+            })
+            .collect();
+        Ok(StoreFields { events, fields, truncated })
     }
 
     fn store_index(&self) -> StoreResult<StoreIndex> {
@@ -378,7 +376,14 @@ impl Inspect for DuckStore {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(engine)?;
-        let (cached, cached_bytes) = crate::results::size(&conn).map_err(engine)?;
+        let version = meta_u64(&conn, "data_version");
+        let (cached, cached_bytes): (u64, u64) = conn
+            .query_row(
+                "SELECT count(*), coalesce(sum(strlen(value)), 0)::UBIGINT FROM analysis_cache WHERE version = ?",
+                params![version],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(engine)?;
         let opts = read_lock(&self.inner.options).clone();
         Ok(StoreMemory {
             worker: None,
@@ -404,9 +409,9 @@ impl Maintain for DuckStore {
         let message = match action {
             MaintenanceAction::Compact => {
                 let c = {
-                    let _writing = lock(&self.inner.write_lock);
+                    let _writing = self.inner.write_lock.hold();
                     let conn = self.inner.conn()?;
-                    let c = crate::compact::compact_with(&conn, &self.inner.dir, &self.inner.layout(), true).map_err(|e| {
+                    let c = crate::compact::compact_with(&conn, &self.inner.dir, &self.inner.schema, true).map_err(|e| {
                         if e.is::<crate::compact::CompactCancelled>() {
                             StoreError::Cancelled
                         } else {
@@ -442,7 +447,7 @@ impl Maintain for DuckStore {
                     .as_ref()
                     .ok_or_else(|| StoreError::Engine(self.inner.fts_error.clone().unwrap_or_else(|| "no full-text index".into())))?;
                 let n = {
-                    let _writing = lock(&self.inner.write_lock);
+                    let _writing = self.inner.write_lock.hold();
                     let conn = self.inner.conn()?;
                     f.rebuild(&conn).map_err(|e| engine(format!("{e:#}")))?
                 };
@@ -452,14 +457,14 @@ impl Maintain for DuckStore {
             }
             MaintenanceAction::ClearCachedAnalyses => {
                 let conn = self.inner.conn()?;
-                let n = crate::results::forget(&conn).map_err(engine)?;
+                let n = conn.execute("DELETE FROM analysis_cache", []).map_err(engine)?;
+                conn.execute_batch(&crate::lanes::prune_sql(u64::MAX)).map_err(engine)?;
                 *lock(&self.inner.derived) = None;
-                *lock(&self.inner.rule) = None;
                 format!("Cleared {n} cached analyses; they are computed again when next used.")
             }
             MaintenanceAction::OrderEvents => {
                 {
-                    let _writing = lock(&self.inner.write_lock);
+                    let _writing = self.inner.write_lock.hold();
                     let conn = self.inner.conn()?;
                     let notice = self.inner.reorder(&conn);
                     // Cancel interrupted the ordering: it rolled back, the old positions and their mark are kept.

@@ -78,7 +78,7 @@ fn guids_are_all_counted_and_a_few_listed() {
         1,
         None,
     );
-    assert_eq!((t.guids, t.dropped), ((MAX_GUIDS + 51) as u64, 50));
+    assert_eq!(t.guids, (MAX_GUIDS + 51) as u64);
     assert_eq!(t.finish().len(), MAX_GUIDS);
 }
 
@@ -98,10 +98,10 @@ fn candidates_are_found_by_shared_groups_and_merged_across_sources() {
         ("a.log".to_string(), entry("CompanyA.Graphic.Builder.exe", 3)),
         ("a.log".to_string(), entry("other.exe", 9)),
     ];
-    let c = candidates_from(&rows, "grafic bilder").into_parts().0;
+    let c = candidates_from(&rows, "grafic bilder");
     assert_eq!(c.len(), 1, "{c:?}");
     assert_eq!((c[0].count, c[0].first_ts, c[0].last_ts), (5, Some(2), Some(6)));
     assert_eq!(c[0].seen_in, ["a.log", "b.log"]);
-    assert_eq!(candidates_from(&rows, "ot").parts().0[0].name, "other.exe", "short text: a prefix");
-    assert!(candidates_from(&rows, "--").parts().0.is_empty() && candidates_from(&rows, "zzzz").parts().0.is_empty());
+    assert_eq!(candidates_from(&rows, "ot")[0].name, "other.exe", "short text: a prefix");
+    assert!(candidates_from(&rows, "--").is_empty() && candidates_from(&rows, "zzzz").is_empty());
 }

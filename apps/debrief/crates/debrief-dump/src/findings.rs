@@ -319,7 +319,6 @@ fn symbols(doc: u32, d: &Dump, out: &mut Vec<DumpFinding>) {
         .filter(|m| !m.symbols.is_loaded() && !is_framework(&m.path))
         .map(|m| m.name())
         .collect();
-    let more = missing.len().saturating_sub(5);
     missing.truncate(5);
     let servers_off = d.modules.iter().any(|m| m.symbols == crate::model::SymbolStatus::ServersDisabled);
     let next_step = if servers_off {
@@ -337,8 +336,7 @@ fn symbols(doc: u32, d: &Dump, out: &mut Vec<DumpFinding>) {
             if missing.is_empty() {
                 String::new()
             } else {
-                let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-                format!(" Missing for: {}{more}.", missing.join(", "))
+                format!(" Missing for: {}.", missing.join(", "))
             }
         ),
         evidence: evidence(doc),
@@ -468,12 +466,6 @@ mod tests {
         let f = findings(1, &d);
         let sym = f.iter().find(|f| f.kind == FindingKind::MissingSymbols).unwrap();
         assert!(sym.detail.contains("Enable symbol servers in Settings ▸ Symbols"), "{}", sym.detail);
-        assert!(!sym.detail.contains(" more"), "{}", sym.detail);
-        let shop = d.modules[3].clone();
-        d.modules.extend(std::iter::repeat_n(shop, 7));
-        let f = findings(1, &d);
-        let sym = f.iter().find(|f| f.kind == FindingKind::MissingSymbols).unwrap();
-        assert!(sym.detail.ends_with("Shop.Orders.dll and 3 more."), "{}", sym.detail);
 
         let mut no_runtime = sample_dump();
         no_runtime.exception.as_mut().unwrap().code = 0xE043_4352;
