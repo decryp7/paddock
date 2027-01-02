@@ -15,6 +15,7 @@ mod diag;
 mod encodings;
 mod fts;
 mod hits;
+mod importing;
 mod inspect;
 mod lanes;
 mod mining;
@@ -65,6 +66,7 @@ use debrief_core::wait_log;
 use debrief_core::workspace::{ImportProgress, NOT_IMPORTED};
 use debrief_core::PluginRegistry;
 use duckdb::{params, Config, Connection};
+use importing::Importing;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -357,7 +359,8 @@ pub(crate) struct Inner {
     /// The SQL console's sandboxed database and its kept results (ADR 0030).
     pub(crate) console: console::ConsoleState,
     options: RwLock<StoreOptions>,
-    pub(crate) progress: Arc<ImportProgress>,
+    /// The progress and the Cancel of the import that holds the store, else of the last one (`importing`).
+    progress: Mutex<Arc<ImportProgress>>,
     pub(crate) derived: Mutex<Option<(u64, Arc<read::Derived>)>>,
     /// Analyses being computed now, by kind and query: a second identical request waits for the first and reads its
     /// cached result instead of computing the same thing again (Home, the health check and the headline ask together).
@@ -463,7 +466,7 @@ impl Inner {
         // ran out of memory beside eight catalogue workers once, leaving the events unordered.
         let _heavy = lock(&self.heavy);
         // Cancel may have come while waiting for the lock: then only the ordering runs (what was read stays usable).
-        if progress.is_some_and(|p| p.cancel_flag().load(Ordering::SeqCst)) {
+        if progress.is_some_and(|p| p.is_cancelled_flag()) {
             log::info!("import cancelled: segment compaction skipped");
         } else {
             stage("Compacting segments");
@@ -1107,7 +1110,7 @@ impl DuckStore {
                 hits: hits::HitsCache::new(&dir.join("tmp").join("hits")),
                 console: console::ConsoleState::default(),
                 options: RwLock::new(opts),
-                progress: Arc::new(ImportProgress::default()),
+                progress: Mutex::default(),
                 derived: Mutex::new(None),
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),
@@ -1221,26 +1224,7 @@ impl DuckStore {
 
     /// Progress of the running (or last) import.
     pub fn progress(&self) -> Arc<ImportProgress> {
-        self.inner.progress.clone()
-    }
-}
-
-/// Clears the "import running" flag (and the bulk import's) when the job ends, however it ends.
-pub(crate) struct Importing(pub(crate) Arc<Inner>);
-
-impl Importing {
-    /// A bulk import (open, reload, open at the end): it also sets `bulk_import`, for which the index writer gives its
-    /// heaps back (an import's memory budget and the writer's never add up). The caller set `importing`.
-    pub(crate) fn bulk(inner: Arc<Inner>) -> Importing {
-        inner.bulk_import.store(true, Ordering::SeqCst);
-        Importing(inner)
-    }
-}
-
-impl Drop for Importing {
-    fn drop(&mut self) {
-        self.0.bulk_import.store(false, Ordering::SeqCst);
-        self.0.importing.store(false, Ordering::SeqCst);
+        lock(&self.inner.progress).clone()
     }
 }
 
@@ -1297,10 +1281,7 @@ impl Ingest for DuckStore {
     }
 
     fn open(&self, paths: &[PathBuf]) -> StoreResult<ImportSession> {
-        if self.inner.importing.swap(true, Ordering::SeqCst) {
-            return Err(StoreError::Busy("an import is running; wait for it or cancel it".into()));
-        }
-        let guard = Importing::bulk(self.inner.clone());
+        let importing = Importing::bulk(&self.inner)?;
         let canonical = paths
             .iter()
             .map(|p| std::fs::canonicalize(p).map_err(|e| StoreError::Io(format!("{}: {e}", p.display()))))
@@ -1316,11 +1297,7 @@ impl Ingest for DuckStore {
                 s.removed.remove(p);
             }
         }
-        let inner = self.inner.clone();
-        ImportSession::spawn(self.inner.progress.clone(), move |progress| {
-            let _guard = guard;
-            inner.import(&canonical, progress)
-        })
+        importing.run(move |inner, progress| inner.import(&canonical, progress))
     }
 
     fn reload(&self) -> StoreResult<ImportSession> {

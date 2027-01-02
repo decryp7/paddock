@@ -50,11 +50,26 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// Progress of the current import, readable (and cancellable) without the
-/// workspace lock the import holds.
+/// A Cancel that was asked for. It can be asked for and never taken back: what it stops belongs to it alone, and the next work gets a
+/// new one.
+#[derive(Debug, Default)]
+pub struct Cancel(std::sync::atomic::AtomicBool);
+
+impl Cancel {
+    pub fn ask(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn is_asked(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Progress of one import, readable (and cancellable) without the
+/// workspace lock the import holds. The next import has one of its own.
 #[derive(Debug, Default)]
 pub struct ImportProgress {
-    cancel: std::sync::atomic::AtomicBool,
+    cancel: Cancel,
     running: std::sync::atomic::AtomicBool,
     done: std::sync::atomic::AtomicUsize,
     total: std::sync::atomic::AtomicUsize,
@@ -194,7 +209,7 @@ fn eta(elapsed_ms: u64, done: u64, total: u64) -> Option<u64> {
 impl ImportProgress {
     /// Asks the running import to stop after the files in flight.
     pub fn cancel(&self) {
-        self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.cancel.ask();
     }
 
     pub fn snapshot(&self) -> ProgressSnapshot {
@@ -226,7 +241,7 @@ impl ImportProgress {
             running,
             done,
             total,
-            cancelled: self.cancel.load(SeqCst),
+            cancelled: self.cancel.is_asked(),
             bytes_done,
             bytes_total,
             phase,
@@ -249,11 +264,10 @@ impl ImportProgress {
     }
 
     /// Starts an import at its first phase, before anything is known: the snapshot reads "finding" with
-    /// zero counts from this moment (and a Cancel in any later phase is kept). Dropping the guard ends the
-    /// import, also when it fails early.
+    /// zero counts from this moment. A Cancel that came before it stays. Dropping the guard ends the import, also when it
+    /// fails early.
     pub fn begin(&self) -> ProgressRun<'_> {
         use std::sync::atomic::Ordering::SeqCst;
-        self.cancel.store(false, SeqCst);
         self.reset_counts();
         *self.detail() = ProgressDetail {
             current: None,
@@ -314,13 +328,11 @@ impl ImportProgress {
         }
     }
 
-    /// Reading `total` files of `bytes`. A cancel asked for in an earlier phase stays; a read that did not
-    /// [`begin`](ImportProgress::begin) starts clean.
+    /// Reading `total` files of `bytes`. A cancel asked for earlier stays.
     pub(crate) fn start(&self, total: usize, bytes: u64) {
         use std::sync::atomic::Ordering::SeqCst;
         let begun = self.running.load(SeqCst);
         if !begun {
-            self.cancel.store(false, SeqCst);
             *self.detail() = ProgressDetail {
                 current: None,
                 stage: None,
@@ -394,9 +406,14 @@ impl ImportProgress {
         self.running.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// The flag [`ImportProgress::cancel`] sets, for code that checks it in a loop.
-    pub fn cancel_flag(&self) -> &std::sync::atomic::AtomicBool {
+    /// What [`ImportProgress::cancel`] asks, for code that checks it in a loop.
+    pub(crate) fn cancel_asked(&self) -> &Cancel {
         &self.cancel
+    }
+
+    /// Whether the import that it belongs to is over.
+    fn is_over(&self) -> bool {
+        self.detail().finished_ms.is_some()
     }
 
     /// Whether Cancel was asked for (also for code outside this crate that decides what to keep).
@@ -405,7 +422,7 @@ impl ImportProgress {
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.cancel.load(std::sync::atomic::Ordering::SeqCst)
+        self.cancel.is_asked()
     }
 }
 
@@ -801,7 +818,7 @@ impl Workspace {
         crate::ingest::collect_files(path, &self.profile, &self.removed, out);
     }
 
-    /// Progress and cancellation of the current import.
+    /// Progress and cancellation of the running import, else of the last one; before the first import, of that one.
     pub fn progress(&self) -> Arc<ImportProgress> {
         self.progress.clone()
     }
@@ -809,6 +826,10 @@ impl Workspace {
     /// Imports files as new sources; returns their records (not yet in the
     /// workspace) and the new source ids.
     fn import_files(&mut self, files: Vec<PathBuf>) -> (Vec<Record>, Vec<u32>) {
+        // A Cancel belongs to the import it was meant for.
+        if self.progress.is_over() {
+            self.progress = Arc::default();
+        }
         let progress = self.progress.clone();
         let parsers = self.parsers.clone();
         let importers = &self.registry.importers;

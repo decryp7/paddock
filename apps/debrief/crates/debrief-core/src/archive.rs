@@ -3,10 +3,10 @@
 //! files they contain. Decompressed sizes are capped so a hostile archive
 //! (a "zip bomb") fails with a message instead of exhausting memory.
 
+use crate::workspace::Cancel;
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Largest decompressed size of one entry (1 GiB).
 pub const MAX_ENTRY_BYTES: u64 = 1 << 30;
@@ -46,11 +46,11 @@ pub fn is_zip(bytes: &[u8]) -> bool {
 /// 2026-10-29 (docs/plans/debrief-1-2.md, section 6). The per-entry and per-archive limits apply to every entry,
 /// renamed or not, and an archive of more than [`MAX_ENTRIES`] entries is refused.
 pub fn expand(file_name: &str, bytes: Vec<u8>) -> Result<Vec<Entry>> {
-    expand_cancellable(file_name, bytes, &AtomicBool::new(false))
+    expand_cancellable(file_name, bytes, &Cancel::default())
 }
 
-/// [`expand`] that stops between two entries once `cancel` is set, with an [`ExpandCancelled`] error.
-pub fn expand_cancellable(file_name: &str, bytes: Vec<u8>, cancel: &AtomicBool) -> Result<Vec<Entry>> {
+/// [`expand`] that stops between two entries once `cancel` is asked for, with an [`ExpandCancelled`] error.
+pub fn expand_cancellable(file_name: &str, bytes: Vec<u8>, cancel: &Cancel) -> Result<Vec<Entry>> {
     expand_with(file_name, bytes, Limits::DEFAULT, cancel)
 }
 
@@ -78,10 +78,10 @@ fn expand_capped(file_name: &str, bytes: Vec<u8>, max_entry: u64, max_archive: u
         archive: max_archive,
         entries: MAX_ENTRIES,
     };
-    expand_with(file_name, bytes, limits, &AtomicBool::new(false))
+    expand_with(file_name, bytes, limits, &Cancel::default())
 }
 
-fn expand_with(file_name: &str, bytes: Vec<u8>, limits: Limits, cancel: &AtomicBool) -> Result<Vec<Entry>> {
+fn expand_with(file_name: &str, bytes: Vec<u8>, limits: Limits, cancel: &Cancel) -> Result<Vec<Entry>> {
     let Limits {
         entry: max_entry,
         archive: max_archive,
@@ -159,8 +159,8 @@ impl std::fmt::Display for ExpandCancelled {
 
 impl std::error::Error for ExpandCancelled {}
 
-fn check_cancel(cancel: &AtomicBool) -> Result<()> {
-    if cancel.load(Ordering::Relaxed) {
+fn check_cancel(cancel: &Cancel) -> Result<()> {
+    if cancel.is_asked() {
         return Err(ExpandCancelled.into());
     }
     Ok(())
@@ -309,7 +309,7 @@ fn check_ranges(bytes: &[u8], records: &[Record], central_start: u64) -> Result<
 /// [`expand_with`] for a zip whose central directory names a path more than once: each entry is read from its own
 /// local header, with the CRC-32 and sizes of its central record (a local header written with a data descriptor holds
 /// none), and repeated paths are renamed (see [`expand`]).
-fn expand_repeated(bytes: &[u8], records: &[Record], mut namer: Namer, limits: Limits, cancel: &AtomicBool) -> Result<Vec<Entry>> {
+fn expand_repeated(bytes: &[u8], records: &[Record], mut namer: Namer, limits: Limits, cancel: &Cancel) -> Result<Vec<Entry>> {
     let mut out = Vec::new();
     let mut total = 0u64;
     for r in records {
@@ -644,12 +644,13 @@ mod tests {
             entries: 1,
             ..Limits::DEFAULT
         };
-        let e = expand_with("dup.zip", z.clone(), limits, &AtomicBool::new(false))
+        let e = expand_with("dup.zip", z.clone(), limits, &Cancel::default())
             .err()
             .unwrap()
             .to_string();
         assert!(e.contains("more than 1 entries"), "{e}");
-        let cancelled = AtomicBool::new(true);
+        let cancelled = Cancel::default();
+        cancelled.ask();
         let e = expand_cancellable("dup.zip", z, &cancelled).err().unwrap();
         assert!(e.is::<ExpandCancelled>(), "{e:#}");
     }

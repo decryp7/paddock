@@ -7,7 +7,8 @@
 //!   message naming the files. Re-deriving from the stored `raw` text without the files needs the
 //!   segment writer of R2b (events are read-only Parquet segments there); see ADR 0014 notes (R2c).
 
-use crate::{engine, read_lock, write_lock, DuckStore, Importing, Inner};
+use crate::importing::Importing;
+use crate::{engine, read_lock, write_lock, DuckStore, Inner};
 use debrief_core::api::{ExtractPreview, ExtractPreviewRequest, FileKind, ParsePreview, ParsePreviewRequest};
 use debrief_core::limits::{FieldPath, EXTRACTED_EVENTS};
 use debrief_core::parser::ParserSet;
@@ -15,7 +16,6 @@ use debrief_core::ports::{Bounded, ImportReport, ImportSession, Profiles, StoreE
 use debrief_core::profile::Profile;
 use debrief_core::profile_change::{classify, ChangeClass};
 use debrief_core::workspace::{preview_parse, preview_profile, ExtractPreviewer};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 impl Inner {
@@ -100,21 +100,9 @@ impl Inner {
 }
 
 impl DuckStore {
-    fn begin_job(&self) -> StoreResult<Importing> {
-        if self.inner.importing.swap(true, Ordering::SeqCst) {
-            return Err(StoreError::Busy("an import is running; wait for it or cancel it".into()));
-        }
-        Ok(Importing::bulk(self.inner.clone()))
-    }
-
     /// Re-imports every opened root (the files are read again).
     pub(crate) fn reload_job(&self) -> StoreResult<ImportSession> {
-        let guard = self.begin_job()?;
-        let inner = self.inner.clone();
-        ImportSession::spawn(self.inner.progress.clone(), move |progress| {
-            let _guard = guard;
-            inner.reimport(progress)
-        })
+        Importing::bulk(&self.inner)?.run(Inner::reimport)
     }
 }
 
@@ -138,7 +126,7 @@ impl Profiles for DuckStore {
         let change = classify(&self.inner.profile().profile, &compiled.profile);
         if change.class == ChangeClass::Presentation {
             self.inner.swap_profile(parsers);
-            return ImportSession::spawn(self.inner.progress.clone(), |_| Ok(ImportReport::default()));
+            return ImportSession::nothing_to_read();
         }
         if !debrief_core::ingest::schema_for(&compiled).same_columns(&self.inner.schema) {
             return Err(StoreError::Invalid(
@@ -161,12 +149,7 @@ impl Profiles for DuckStore {
         // The profile's extractors, pipeline and markers apply to every source whatever its parser, so a
         // derivation or parsing change reads every source again (a parser change reads only its sources).
         self.inner.swap_profile(parsers);
-        let guard = self.begin_job()?;
-        let inner = self.inner.clone();
-        ImportSession::spawn(self.inner.progress.clone(), move |progress| {
-            let _guard = guard;
-            inner.reimport(progress)
-        })
+        Importing::bulk(&self.inner)?.run(Inner::reimport)
     }
 
     fn preview_parse(&self, req: &ParsePreviewRequest) -> StoreResult<ParsePreview> {
