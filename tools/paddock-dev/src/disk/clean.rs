@@ -9,7 +9,7 @@
 //! `./dev worktree drop`. This module only finds folders. Whether one may go is asked by the function that deletes it,
 //! [`crate::safe_remove::leftover::remove`]; its text has the questions, and what it can't see.
 
-use super::config::{CommonArgs, Settings, gib};
+use super::config::{CommonArgs, Settings, WORKTREES, gib};
 use super::index::Index;
 use super::record::Kind;
 use super::scan::{Sizes, discover, scan};
@@ -233,7 +233,12 @@ impl Tally<'_> {
     fn sums(&mut self) -> u64 {
         let bytes_of = |v: &[Value]| v.iter().filter_map(|r| r["bytes"].as_u64()).sum::<u64>();
         let verb = if self.apply { "Removed" } else { "Would remove" };
-        for kind in ["build folder", "build output in a worktree", "test leftovers"] {
+        for kind in [
+            "build folder",
+            "build output in a worktree",
+            "test leftovers",
+            "rest of a removed worktree",
+        ] {
             let of: Vec<Value> = self.removed.iter().filter(|r| r["kind"] == kind).cloned().collect();
             self.text
                 .push_str(&format!("{verb} {} folder(s), {}: {kind}\n", of.len(), gib(bytes_of(&of))));
@@ -375,9 +380,15 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
             }
             (None, None) if test_tmp => t.keep(&f.path, "no owner record says whose it is"),
             (None, None) => {
-                t.one(What::Build, "build folder", &f.path, false);
+                let rest = crate::safe_remove::is_going(&f.path) && f.path.parent().is_some_and(|p| p.ends_with(WORKTREES));
+                let kind = if rest { "rest of a removed worktree" } else { "build folder" };
+                t.one(What::Build, kind, &f.path, false);
             }
             (Some(r), None) => match r.kind {
+                // A delete that had asked gave it its name, so nobody needs what is left.
+                Kind::Worktree if crate::safe_remove::is_going(&f.path) => {
+                    t.one(What::Build, "rest of a removed worktree", &f.path, true);
+                }
                 Kind::Worktree => t.worktree(&f.path),
                 Kind::Build if test_tmp => {
                     t.one(What::TestTmp, "test leftovers", &f.path, true);
@@ -574,6 +585,48 @@ mod tests {
             r.text
         );
         assert_eq!(r.data["old_worktrees"], json!([]), "{}", r.text);
+    }
+
+    /// What a removal of a worktree could not delete goes, with our record in it or without. A folder that is a repository still stays, and so
+    /// does a worktree whose removal stopped before git had forgotten it.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_rest_of_a_removed_worktree_goes() {
+        let (d, mut a) = setup();
+        a.apply = true;
+        let wt = d.path().join("dev-targets").join(WORKTREES);
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400);
+        for (name, recorded, git) in [
+            ("a.leaving.going", true, false),
+            ("b.leaving.going", false, false),
+            ("c.leaving.going", true, true),
+            ("d.leaving", true, true),
+        ] {
+            let folder = wt.join(name);
+            std::fs::create_dir_all(folder.join("src")).unwrap();
+            std::fs::write(folder.join("src/f"), "x").unwrap();
+            if recorded {
+                record::write(&folder, &Record::new(Kind::Worktree, "implementer:t")).unwrap();
+            }
+            if git {
+                std::fs::write(folder.join(".git"), "gitdir: /no/such/entry\n").unwrap();
+            }
+            for f in ["src/f", "src", ".git", ".paddock-owner.toml", ""] {
+                if folder.join(f).try_exists().unwrap() {
+                    paddock_env::file_time::set_modified(&folder.join(f), at).unwrap();
+                }
+            }
+        }
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        let stay: Vec<bool> = ["a.leaving.going", "b.leaving.going", "c.leaving.going", "d.leaving"]
+            .map(|n| wt.join(n).join("src/f").try_exists().unwrap())
+            .to_vec();
+        assert_eq!(stay, [false, false, true, true], "{}", r.text);
+        assert!(
+            r.text.contains("Removed 2 folder(s), 0.0 GiB: rest of a removed worktree") && r.text.contains("it is a repository"),
+            "{}",
+            r.text
+        );
     }
 
     /// Only `--apply` removes, and only a finished real clean moves the next scheduled one.
