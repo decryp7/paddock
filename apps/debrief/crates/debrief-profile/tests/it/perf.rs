@@ -75,11 +75,15 @@ fn synthetic(samples: usize, frames: u32) -> Profile {
 fn time<T>(label: &str, budget_ms: u64, f: impl FnOnce() -> T) -> T {
     let start = Instant::now();
     let out = f();
+    // clock: data — a budget that only the measuring build asserts
     let took = start.elapsed();
     println!("{label:<36} {:>9.1} ms (budget {} ms)", took.as_secs_f64() * 1e3, budget_ms);
-    // clock: data — a budget that only the measuring build asserts
-    let in_time = took <= Duration::from_millis(budget_ms);
-    assert!(in_time || cfg!(debug_assertions), "{label} took {took:?}, budget {budget_ms} ms");
+    if !cfg!(debug_assertions) {
+        assert!(
+            took <= Duration::from_millis(budget_ms),
+            "{label} took {took:?}, budget {budget_ms} ms"
+        );
+    }
     out
 }
 
