@@ -636,6 +636,7 @@ fn unrecognised_files_are_grouped_with_their_first_lines() {
             crashed: false,
             limit: None,
             unlisted: false,
+            links: 0,
         },
         crate::api::UnrecognizedFile {
             path: "x.zip!/inner.bin".into(),
@@ -644,6 +645,7 @@ fn unrecognised_files_are_grouped_with_their_first_lines() {
             crashed: false,
             limit: None,
             unlisted: false,
+            links: 0,
         },
     ];
     let g = unrecognised::groups(&files);

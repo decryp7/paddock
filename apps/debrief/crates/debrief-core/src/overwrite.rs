@@ -1,6 +1,7 @@
-//! No silent overwrite: every command that writes a file the user chose
-//! refuses to replace an existing file unless the user confirmed it.
+//! No silent overwrite. A file that a person made, changed or chose is written by [`write_file`], or by [`write_asking`] when its
+//! content comes in pieces. Whoever calls says what may give way; whatever else stands there stays, also when it can't be read.
 
+use paddock_env::{there, There};
 use std::path::{Path, PathBuf};
 
 /// Suffix of the error message; the UI recognises it and asks before retrying with `overwrite`.
@@ -11,12 +12,102 @@ pub const FILE_EXISTS_SUFFIX: &str = " already exists; confirm to replace it";
 #[error("{}{FILE_EXISTS_SUFFIX}", .0.display())]
 pub struct FileExists(pub PathBuf);
 
-/// Ok when `path` may be written: it does not exist yet, or `overwrite` is set.
-pub fn check_overwrite(path: &Path, overwrite: bool) -> Result<(), FileExists> {
-    if !overwrite && std::fs::symlink_metadata(path).is_ok() {
-        return Err(FileExists(path.to_path_buf()));
+/// Ok when `path` may be written: it does not exist yet, or `overwrite` is set. Where nobody can look, a file may stand: that is refused with
+/// its reason, and is no question whether to replace it.
+pub fn check_overwrite(path: &Path, overwrite: bool) -> Result<(), NotWritten> {
+    if overwrite {
+        return Ok(());
     }
-    Ok(())
+    match there(path.symlink_metadata()) {
+        There::No => Ok(()),
+        There::Yes(_) => Err(FileExists(path.to_path_buf()).into()),
+        There::NotKnown(why) => Err(NotWritten::Io {
+            path: path.to_path_buf(),
+            why,
+        }),
+    }
+}
+
+/// What may give way where a file of the person's is written.
+pub enum Over<'a> {
+    /// Nothing: the file is new.
+    Nothing,
+    /// A file that the check accepts, for example one that still holds what was read before ([`same_as`]). Its reason is told.
+    Known(&'a dyn Fn(&[u8]) -> Result<(), String>),
+    /// Whatever stands there: the person confirmed it.
+    Confirmed,
+}
+
+impl Over<'_> {
+    /// For a command that has asked the person, or not.
+    pub fn asked(overwrite: bool) -> Over<'static> {
+        if overwrite {
+            Over::Confirmed
+        } else {
+            Over::Nothing
+        }
+    }
+}
+
+/// Accepts a file that still holds `read`.
+pub fn same_as(read: &[u8]) -> impl Fn(&[u8]) -> Result<(), String> + '_ {
+    move |found| {
+        let same = found == read;
+        same.then_some(()).ok_or_else(|| "another program changed it meanwhile".into())
+    }
+}
+
+/// Why [`write_file`] wrote nothing. What stood there is as it was.
+#[derive(Debug, thiserror::Error)]
+pub enum NotWritten {
+    #[error(transparent)]
+    Exists(#[from] FileExists),
+    #[error("{} was not replaced: {why}. Move that file to another folder, then try again", .path.display())]
+    Kept { path: PathBuf, why: String },
+    #[error("cannot write {}: {why}", .path.display())]
+    Io { path: PathBuf, why: std::io::Error },
+}
+
+/// Writes `bytes` to `path` whole or not at all, making its folder. Only what `over` names gives way.
+pub fn write_file(path: &Path, bytes: &[u8], over: Over) -> Result<(), NotWritten> {
+    let io = |why| NotWritten::Io {
+        path: path.to_path_buf(),
+        why,
+    };
+    let kept = |why| NotWritten::Kept {
+        path: path.to_path_buf(),
+        why,
+    };
+    let write = || paddock_env::write_atomic(path, bytes, false).map_err(|e| io(e.into()));
+    match over {
+        Over::Confirmed => return write(),
+        Over::Known(check) => match std::fs::read(path) {
+            // An empty one holds nothing. A program that ended in the middle of its write leaves one.
+            Ok(found) => {
+                if !found.is_empty() {
+                    check(&found).map_err(kept)?;
+                }
+                return write();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(kept(format!("the file that is there can't be read ({e})"))),
+        },
+        Over::Nothing => {}
+    }
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(io)?;
+    }
+    // Making the file is the look: no other program can put one there in between. It is empty until the whole one takes its place.
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(FileExists(path.to_path_buf()).into()),
+        Err(e) => return Err(io(e)),
+    }
+    write().inspect_err(|_| {
+        if let Err(e) = paddock_env::remove_file(path) {
+            log::warn!("an empty file that was made for a write that failed is left: {e}");
+        }
+    })
 }
 
 /// The folder in Debrief's data folder where Debrief, its store worker and its plugins note their unfinished files.
@@ -24,7 +115,7 @@ pub const PART_NOTES: &str = "exports";
 
 /// Writes `path` whole or not at all ([`paddock_env::write_atomic_with`]). Where something stands it is refused without `overwrite`:
 /// before the work, and again before the new file takes its place, because another program may have made a file meanwhile.
-pub fn write_asking<T, E: From<std::io::Error> + From<FileExists>>(
+pub fn write_asking<T, E: From<std::io::Error> + From<NotWritten>>(
     notes: &paddock_env::PartNotes,
     path: &Path,
     overwrite: bool,
@@ -57,13 +148,61 @@ mod tests {
             })
         };
         let e = export(false, "somebody else's").unwrap_err();
-        assert_eq!(e.downcast_ref::<FileExists>(), Some(&FileExists(file.clone())));
+        assert!(matches!(e.downcast_ref(), Some(NotWritten::Exists(FileExists(there))) if *there == file));
         assert_eq!(std::fs::read(&file).unwrap(), b"somebody else's");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nothing else is left");
         assert!(export(false, "never written").is_err(), "refused before the work, too");
         assert_eq!(std::fs::read(&file).unwrap(), b"somebody else's");
         export(true, "somebody else's").unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn only_what_the_caller_names_gives_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("new/mine.txt");
+        let holds = || std::fs::read(&file).unwrap();
+        write_file(&file, b"one", Over::Nothing).unwrap();
+        assert!(matches!(write_file(&file, b"two", Over::Nothing), Err(NotWritten::Exists(_))));
+        let changed = write_file(&file, b"two", Over::Known(&same_as(b"none"))).unwrap_err();
+        assert!(changed.to_string().contains("another program changed it meanwhile"), "{changed}");
+        assert_eq!(holds(), b"one");
+        write_file(&file, b"two", Over::Known(&same_as(b"one"))).unwrap();
+        assert_eq!(holds(), b"two");
+        std::fs::write(&file, "").unwrap();
+        write_file(&file, b"two", Over::Known(&same_as(b"one"))).unwrap();
+        assert_eq!(holds(), b"two", "an empty file holds nothing that could be lost");
+        write_file(&file, b"three", Over::asked(true)).unwrap();
+        assert_eq!(holds(), b"three");
+        assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+        // A folder in its place can't be read as a file.
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        for over in [Over::Nothing, Over::Known(&|_| Ok(()))] {
+            assert!(write_file(&folder, b"x", over).is_err());
+        }
+        assert!(folder.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!(
+                "what a file's rights forbid is allowed here (an administrator)",
+                "run the test as a user whose file rights hold"
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mine.txt");
+        std::fs::write(&file, "mine").unwrap();
+        let rights = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o000);
+        let refused = write_file(&file, b"new", Over::Known(&|_| Ok(())));
+        rights(0o600);
+        assert!(refused.unwrap_err().to_string().contains("can't be read"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"mine");
     }
 
     #[test]
@@ -82,6 +221,12 @@ mod tests {
             format!("{}{FILE_EXISTS_SUFFIX}", file.display())
         );
         assert!(check_overwrite(&file, true).is_ok());
+        // A file in the place of the folder: nobody can look there, and there is nothing to confirm.
+        let below = check_overwrite(&file.join("x.csv"), false);
+        #[cfg(unix)]
+        assert!(matches!(below, Err(NotWritten::Io { .. })), "{below:?}");
+        #[cfg(windows)]
+        assert!(below.is_ok(), "{below:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

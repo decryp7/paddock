@@ -122,10 +122,13 @@ pub struct UnrecognizedFile {
     /// The limit that stopped its importer ([`crate::limits::REGISTRY`] knows the setting that raises it).
     #[serde(default)]
     pub limit: Option<paddock_limits::LimitExceeded>,
-    /// A folder that could not be listed, or an entry that could not be looked at: nobody knows what it holds, and the next import
+    /// A folder that could not be listed, or a file that could not be looked at or read: nobody knows what it holds, and the next import
     /// looks again.
     #[serde(default)]
     pub unlisted: bool,
+    /// Links whose targets were not read: 1 for a link, more for a folder with many of them, else 0. Trying again changes nothing.
+    #[serde(default)]
+    pub links: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

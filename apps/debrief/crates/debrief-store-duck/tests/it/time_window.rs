@@ -4,10 +4,10 @@ use crate::common;
 use debrief_core::time_span::TimeSpan;
 
 use common::{store_with, TempDir};
-use debrief_core::api::Severity;
+use debrief_core::api::{FindingKind, Severity};
 use debrief_core::ingest::{ImportWindow, ProblemKind};
 use debrief_core::ports::in_logs::{in_logs, InLogs};
-use debrief_core::ports::{Diagnostics, Ingest, Query};
+use debrief_core::ports::{Analysis, Diagnostics, Ingest, Query};
 use debrief_core::PluginRegistry;
 use debrief_core::Profile;
 use debrief_store_duck::DuckStore;
@@ -136,8 +136,94 @@ fn files_that_stopped_growing_before_the_window_are_not_read() {
     assert!(report.unrecognized.is_empty(), "skipping by age is not a failure");
     assert_eq!(
         report.notices,
-        ["files that were not opened, because they were last changed before the time window of the import, from 2026-10-14 00:00:00 UTC on: 1"]
+        [
+            "files that were not opened, because they were last changed before the time window of the import, from 2026-10-14 00:00:00 UTC on: 1"
+        ]
     );
+}
+
+/// The summary's number of files that were too old to be opened, and what a search for a text of the old one says.
+fn old_file(store: &DuckStore) -> (usize, InLogs) {
+    (store.summary().unwrap().too_old, in_logs(store, "only here"))
+}
+
+/// Nobody looked into a file that is too old, so nobody can say that a text doesn't stand in the logs. The store knows it after it
+/// is opened again and after a reload that was cancelled, and until an import comes to the file.
+#[test]
+fn a_file_that_was_too_old_to_be_opened_is_not_taken_for_looked_at() {
+    let data = TempDir::new("win-data5");
+    let (old, fresh) = (data.0.join("old.log"), log(&data, "fresh.log"));
+    std::fs::write(&old, "2026-10-10 08:00:00.000 +00:00 [INF] only here\n").unwrap();
+    let last_change = std::time::UNIX_EPOCH + std::time::Duration::from_millis((DAY_OF_LOG - 4 * 24 * HOUR) as u64);
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(last_change)
+        .unwrap();
+    let dir = TempDir::new("win-store5");
+    let not_known = |store: &DuckStore, when: &str| match old_file(store) {
+        (1, InLogs::NotKnown(why)) => assert!(why.contains("because of their age: 1"), "{when}: {why}"),
+        other => panic!("{when}: {other:?}"),
+    };
+
+    let store = DuckStore::create(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
+    let since = |span| store.set_import_window(&ImportWindow { span }).unwrap();
+    since(Some(TimeSpan::since(DAY_OF_LOG)));
+    store.open(std::slice::from_ref(&data.0)).unwrap().wait().unwrap();
+    not_known(&store, "after the import");
+    let all = debrief_core::api::QueryRequest { query: Default::default() };
+    let found = store.overview(&all).unwrap().into_parts().0;
+    assert!(
+        found
+            .iter()
+            .any(|f| f.kind == FindingKind::FileNotOpened && f.detail.ends_with("without the window") && f.detail.contains(": 1.")),
+        "{found:?}"
+    );
+    let report = store.reload().unwrap().wait().unwrap();
+    assert!(
+        report.notices.iter().any(|n| n.starts_with("files that were not opened")),
+        "{report:?}"
+    );
+    not_known(&store, "after a reload");
+    let reload = store.reload().unwrap();
+    store.progress().cancel();
+    drop(reload.wait());
+    not_known(&store, "after a reload that was cancelled");
+    store.open(std::slice::from_ref(&fresh)).unwrap().wait().unwrap();
+    not_known(&store, "after an import of another file");
+
+    since(None);
+    store.open(std::slice::from_ref(&data.0)).unwrap().wait().unwrap();
+    assert!(matches!(old_file(&store), (0, InLogs::Found)), "{:?}", old_file(&store));
+}
+
+/// The store is opened again in another program.
+#[test]
+fn a_store_that_is_opened_again_knows_of_the_files_that_were_too_old() {
+    let data = TempDir::new("win-data6");
+    let old = log(&data, "old.log");
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let dir = TempDir::new("win-store6");
+    let store = DuckStore::create(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
+    store
+        .set_import_window(&ImportWindow {
+            span: Some(TimeSpan::since(DAY_OF_LOG)),
+        })
+        .unwrap();
+    store.open(std::slice::from_ref(&old)).unwrap().wait().unwrap();
+    drop(store);
+    let again = DuckStore::open(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();
+    assert!(matches!(old_file(&again), (1, InLogs::NotKnown(_))), "{:?}", old_file(&again));
+    assert!(again.summary().unwrap().unrecognized.is_empty(), "skipping by age is not a failure");
+    again.clear().unwrap();
+    assert_eq!(old_file(&again).0, 0);
 }
 
 /// 2026-10-14 00:00:00 UTC in epoch ms.

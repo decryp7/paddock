@@ -2,6 +2,7 @@
 //! one is copying a file. Reads tolerate damage (a bad file is skipped with a warning); writes are atomic.
 
 use super::{valid_id, Playbook, MAX_FILE_BYTES};
+use crate::overwrite::{write_file, Over};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
@@ -34,9 +35,14 @@ fn read_file(path: &Path) -> Result<Playbook> {
 /// The playbooks in `dir` (a missing folder is an empty library), by title.
 pub fn list_library(dir: &Path) -> Library {
     let mut lib = Library::default();
-    let Ok(rd) = std::fs::read_dir(dir) else { return lib };
-    let mut paths: Vec<PathBuf> = rd
-        .filter_map(|e| e.ok().map(|e| e.path()))
+    let entries = paddock_env::list_folder(dir, |why| {
+        lib.warnings.push(format!(
+            "the folder of the playbooks can't be listed in full, so some may be missing: {why}"
+        ));
+    });
+    let mut paths: Vec<PathBuf> = entries
+        .into_iter()
+        .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .collect();
     paths.sort();
@@ -56,11 +62,18 @@ pub fn list_library(dir: &Path) -> Library {
     lib
 }
 
-/// Saves (or replaces) a playbook in the library, atomically.
+/// Saves (or replaces) a playbook in the library, atomically. A file that is no playbook of this id stays: the list names it as one to
+/// repair.
 pub fn save_to_library(dir: &Path, playbook: &Playbook) -> Result<()> {
     playbook.check()?;
     let target = file_of(dir, &playbook.id)?;
-    paddock_env::write_atomic(&target, playbook.to_json().as_bytes(), false).context("the playbook cannot be saved")
+    let replaceable = |found: &[u8]| {
+        let text = std::str::from_utf8(found).map_err(|e| format!("it can't be read as text ({e})"))?;
+        let there = Playbook::parse_str(text).map_err(|e| format!("it can't be read as a playbook ({e:#})"))?;
+        let same = there.id == playbook.id;
+        same.then_some(()).ok_or_else(|| format!("it holds the playbook \"{}\"", there.id))
+    };
+    write_file(&target, playbook.to_json().as_bytes(), Over::Known(&replaceable)).context("the playbook cannot be saved")
 }
 
 /// Removes a playbook from the library; `false` when there was none.
@@ -81,7 +94,8 @@ pub fn import_from(path: &Path) -> Result<Playbook> {
 /// Writes a playbook to a file the user chose.
 pub fn export_to(path: &Path, playbook: &Playbook) -> Result<()> {
     playbook.check()?;
-    paddock_env::write_atomic(path, playbook.to_json().as_bytes(), false).context("the playbook cannot be written")
+    // The save dialog has asked before it gave a file that is there.
+    write_file(path, playbook.to_json().as_bytes(), Over::Confirmed).context("the playbook cannot be written")
 }
 
 #[cfg(test)]
@@ -92,6 +106,19 @@ mod tests {
     fn dir(tag: &str) -> PathBuf {
         let d = crate::test_dirs::scratch_dir(&format!("playbooks-{tag}"));
         d
+    }
+
+    /// A file stands where the folder should be: no system lists it.
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_no_empty_library() {
+        let scratch = tempfile::tempdir().unwrap();
+        let folder = scratch.path().join("playbooks");
+        std::fs::write(&folder, "no folder").unwrap();
+        let lib = list_library(&folder);
+        assert!(
+            lib.warnings.len() == 1 && lib.warnings[0].contains("some may be missing"),
+            "{lib:?}"
+        );
     }
 
     #[test]
@@ -131,6 +158,14 @@ mod tests {
         other.id = "someone-else".into();
         std::fs::write(d.join("misnamed.json"), other.to_json()).unwrap();
         std::fs::write(d.join("huge.json"), vec![b' '; MAX_FILE_BYTES + 1]).unwrap();
+        for id in ["broken", "misnamed"] {
+            let mut same_name = templates()[1].clone();
+            same_name.id = id.into();
+            let before = std::fs::read(d.join(format!("{id}.json"))).unwrap();
+            let refused = save_to_library(&d, &same_name).unwrap_err();
+            assert!(format!("{refused:#}").contains("was not replaced"), "{refused:#}");
+            assert_eq!(std::fs::read(d.join(format!("{id}.json"))).unwrap(), before);
+        }
         let lib = list_library(&d);
         assert_eq!(lib.playbooks.len(), 1);
         assert_eq!(lib.warnings.len(), 3, "{:?}", lib.warnings);

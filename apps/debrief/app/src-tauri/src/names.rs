@@ -21,6 +21,7 @@ use debrief_core::names::book::{NameBook, UserFact, MAX_TERM_CHARS};
 use debrief_core::names::{Names, RebuildControl, RebuildEnd, RebuildPhase, RebuildProgress};
 use debrief_core::ports::Store;
 use debrief_core::search_all::SearchSource;
+use paddock_env::VersionedFile;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -71,7 +72,7 @@ pub enum RebuildOutcome {
 #[derive(Default)]
 struct Inner {
     names: Arc<Names>,
-    file: Option<PathBuf>,
+    file: Option<VersionedFile<NameBook>>,
     /// The workspace version of the table now in use.
     built_for: Mutex<Option<Version>>,
     /// Requests that found a rebuild queued and left it to that job, since the last job ended (the job's log line says).
@@ -104,9 +105,10 @@ fn job_phase(p: RebuildProgress) -> (&'static str, PhaseScale, u64, u64) {
 }
 
 impl WindowNames {
-    /// The layer with its book read from `file` (a missing or damaged file gives an empty book and a log line).
+    /// The layer with its book read from `file` (one that can't be used gives an empty book and a log line).
     pub fn open(file: Option<PathBuf>) -> WindowNames {
         let names = Arc::new(Names::default());
+        let file = file.as_deref().map(NameBook::file);
         if let Some(f) = &file {
             let (book, note) = NameBook::load(f);
             if let Some(n) = note {
@@ -128,13 +130,7 @@ impl WindowNames {
     /// Writes the book (user corrections and old AI aliases). A failure is logged: the session keeps working.
     pub fn save(&self) {
         let Some(file) = &self.0.file else { return };
-        if let Some(dir) = file.parent() {
-            if let Err(e) = std::fs::create_dir_all(dir) {
-                log::warn!("the name book folder cannot be created: {e}");
-                return;
-            }
-        }
-        if let Err(e) = self.0.names.read(|b, _| b.save(file)) {
+        if let Err(e) = self.0.names.read(|b, _| file.save(b)) {
             log::warn!("the name book cannot be saved: {e}");
         }
     }

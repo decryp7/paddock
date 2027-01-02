@@ -47,8 +47,8 @@ pub enum Outcome {
     /// Something the user should know that is not a failure (the import report's notices): an archive entry kept
     /// under a new name because the archive names its path more than once.
     Notice(String),
-    /// A file that was not opened: it was last changed before the time window of the import. Not a failure.
-    BeforeWindow,
+    /// The file at this path was not opened: it was last changed before the time window of the import. Not a failure.
+    BeforeWindow(String),
 }
 
 fn unrecognized(path: &str, name: &str, why: impl Into<NotRead>) -> Outcome {
@@ -91,9 +91,13 @@ pub(super) fn import_path_with(
     let mut file = match crate::workspace::open_with_retry(path) {
         Ok(f) => f,
         Err(e) if crate::workspace::is_locked(&e) => {
-            return vec![unrecognized(&path_s, name, format!("the file is locked by another process ({e})"))];
+            return vec![unrecognized(
+                &path_s,
+                name,
+                NotRead::not_looked_at(format!("the file is locked by another process ({e})")),
+            )];
         }
-        Err(e) => return vec![unrecognized(&path_s, name, e.to_string())],
+        Err(e) => return vec![unrecognized(&path_s, name, NotRead::not_looked_at(e.to_string()))],
     };
     let meta = file.metadata().ok();
     let size = meta.as_ref().map_or(0, |m| m.len());
@@ -105,12 +109,12 @@ pub(super) fn import_path_with(
     // A file that stopped growing before the window began cannot hold an event of it (ADR 0047).
     if let (Some(w), Some(ms)) = (env.window, modified_ms(meta.as_ref())) {
         if w.rules_out_file(ms) {
-            return vec![Outcome::BeforeWindow];
+            return vec![Outcome::BeforeWindow(path_s)];
         }
     }
     let (head, whole) = match read_head(&mut file, HEAD_BYTES) {
         Ok(h) => h,
-        Err(e) => return vec![unrecognized(&path_s, name, e.to_string())],
+        Err(e) => return vec![unrecognized(&path_s, name, NotRead::not_looked_at(e.to_string()))],
     };
     let compressed = crate::archive::is_zip(&head);
     if !compressed && !crate::archive::is_gzip(&head) {
@@ -138,7 +142,7 @@ pub(super) fn import_path_with(
         .seek(SeekFrom::Start(bytes.len() as u64))
         .and_then(|_| file.read_to_end(&mut bytes))
     {
-        return vec![unrecognized(&path_s, name, e.to_string())];
+        return vec![unrecognized(&path_s, name, NotRead::not_looked_at(e.to_string()))];
     }
     let file_name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let entries = match crate::archive::expand_cancellable(&file_name, bytes, env.progress.cancel_asked()) {
@@ -795,7 +799,7 @@ mod tests {
         let f = write(&dir, "old.log", b"2026-10-14 10:00:00 INFO a\n");
         assert!(matches!(
             import_path(&env, &f, "old.log", &HashSet::new(), &mut sink)[..],
-            [Outcome::BeforeWindow]
+            [Outcome::BeforeWindow(ref path)] if Path::new(path) == f
         ));
         assert!(sink.batches.is_empty() && sink.finished.is_empty() && sink.aborted.is_empty());
         std::fs::remove_dir_all(dir).ok();

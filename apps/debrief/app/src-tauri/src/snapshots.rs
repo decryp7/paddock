@@ -68,8 +68,8 @@ impl fmt::Display for SnapshotError {
 
 impl std::error::Error for SnapshotError {}
 
-impl From<debrief_core::overwrite::FileExists> for SnapshotError {
-    fn from(e: debrief_core::overwrite::FileExists) -> Self {
+impl From<debrief_core::overwrite::NotWritten> for SnapshotError {
+    fn from(e: debrief_core::overwrite::NotWritten) -> Self {
         Self::Io(e.to_string())
     }
 }
@@ -344,12 +344,12 @@ impl SnapshotStore {
     }
 
     /// Every snapshot that has a readable sidecar and its image, oldest first.
-    pub fn list(&self) -> Vec<SnapshotInfo> {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
-        let mut ids: Vec<String> = entries
-            .flatten()
+    ///
+    /// # Errors
+    /// Their folder can't be listed in full: a list that lacks some would look whole.
+    pub fn list(&self) -> Result<Vec<SnapshotInfo>, SnapshotError> {
+        let mut ids: Vec<String> = paddock_env::list_whole_folder(&self.dir)?
+            .into_iter()
             .filter_map(|e| {
                 let name = e.file_name().into_string().ok()?;
                 let stem = name.strip_suffix(".json")?;
@@ -357,7 +357,7 @@ impl SnapshotStore {
             })
             .collect();
         ids.sort();
-        ids.iter().filter_map(|id| self.read_sidecar(id)).map(SnapshotInfo::from).collect()
+        Ok(ids.iter().filter_map(|id| self.read_sidecar(id)).map(SnapshotInfo::from).collect())
     }
 
     /// Mime type and bytes of one image. The id must be in the listing.
@@ -443,7 +443,13 @@ impl SnapshotStore {
     /// unless it is itself older than the age limit.
     pub fn prune_at(&self, now: Timestamp) {
         paddock_env::test_guard::before_removing(&self.dir);
-        let all = self.list();
+        let all = match self.list() {
+            Ok(all) => all,
+            Err(why) => {
+                log::warn!("the error snapshots can't be listed ({why}), so old ones stay until the next one is saved");
+                return;
+            }
+        };
         let too_old = |info: &SnapshotInfo| {
             self.limits.max_age.is_some_and(|max| {
                 debrief_core::strptime::parse_rfc3339_ms(&info.created_at)
@@ -722,7 +728,7 @@ fn publish_snapshot_taken(app: &App, id: &str) {
 }
 
 pub async fn list_error_snapshots(app: App) -> CmdResult<Vec<SnapshotInfo>> {
-    let mut all = store(&app)?.list();
+    let mut all = store(&app)?.list().map_err(|e| e.to_string())?;
     all.reverse(); // newest first
     Ok(all)
 }
@@ -818,6 +824,15 @@ mod tests {
         SnapshotStore::new(d.join("snapshots"), Some(d.join("debrief.log")), limits)
     }
 
+    /// A file stands where the folder should be: no system lists it.
+    #[test]
+    fn snapshots_that_cannot_be_listed_are_no_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("snapshots"), "no folder").unwrap();
+        assert!(matches!(store_in(dir.path(), Limits::default()).list(), Err(SnapshotError::Io(_))));
+        assert!(store_in(&dir.path().join("none"), Limits::default()).list().unwrap().is_empty());
+    }
+
     #[test]
     fn validates_mime_encoding_magic_and_size() {
         let ok = STANDARD.encode(PNG);
@@ -877,7 +892,7 @@ mod tests {
         )
         .unwrap();
         let store = store_in(&d, Limits::default());
-        assert!(store.list().is_empty());
+        assert!(store.list().unwrap().is_empty());
         let a = store.save(ImageFormat::Png, &png(10), &ctx("panel"), &env()).unwrap();
         let b = store
             .save(ImageFormat::Jpeg, &[0xFF, 0xD8, 0xFF, 1], &ctx("manual"), &env())
@@ -892,7 +907,7 @@ mod tests {
         assert!(files.contains(&format!("{a}.png")) && files.contains(&format!("{a}.json")));
         assert!(files.contains(&format!("{b}.jpg")) && files.contains(&format!("{b}.json")));
 
-        let all = store.list();
+        let all = store.list().unwrap();
         assert_eq!(all.len(), 2);
         let first = all.iter().find(|i| i.id == a).unwrap();
         assert_eq!(
@@ -925,7 +940,7 @@ mod tests {
         let (format, bytes) = store.read_image(&a).unwrap();
         assert_eq!((format, bytes), (ImageFormat::Png, png(10)));
         store.delete(&a).unwrap();
-        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.list().unwrap().len(), 1);
         assert_eq!(store.delete(&a), Err(SnapshotError::NotFound(a.clone())));
         assert_eq!(store.read_image(&a).unwrap_err(), SnapshotError::NotFound(a));
         std::fs::remove_dir_all(d).unwrap();
@@ -953,7 +968,7 @@ mod tests {
         assert_eq!(store.delete(&ghost), Err(SnapshotError::NotFound(ghost.clone())));
         // A sidecar that names another id, or an unsupported mime, is not listed.
         std::fs::write(store.sidecar_path(&ghost), "{\"id\":\"20200101T000000000-00000000\"}").unwrap();
-        assert!(store.list().iter().all(|i| i.id != ghost));
+        assert!(store.list().unwrap().iter().all(|i| i.id != ghost));
         assert!(d.join("victim.png").exists());
         assert!(!d.join("o.zip").exists());
         std::fs::remove_dir_all(d).unwrap();
@@ -975,7 +990,7 @@ mod tests {
             ids.push(store.save(ImageFormat::Png, &png(i), &ctx("x"), &env()).unwrap());
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
-        let kept: Vec<String> = store.list().into_iter().map(|i| i.id).collect();
+        let kept: Vec<String> = store.list().unwrap().into_iter().map(|i| i.id).collect();
         assert_eq!(kept, ids[3..].to_vec());
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -996,7 +1011,7 @@ mod tests {
             ids.push(store.save(ImageFormat::Png, &png(1_000), &ctx("x"), &env()).unwrap());
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
-        let kept: Vec<String> = store.list().into_iter().map(|i| i.id).collect();
+        let kept: Vec<String> = store.list().unwrap().into_iter().map(|i| i.id).collect();
         assert!(kept.len() < 4 && !kept.is_empty());
         assert_eq!(kept.last(), ids.last());
         let total: u64 = std::fs::read_dir(store.dir())
@@ -1016,8 +1031,8 @@ mod tests {
             },
         );
         let id = tiny.save(ImageFormat::Png, &png(500), &ctx("x"), &env()).unwrap();
-        assert_eq!(tiny.list().len(), 1);
-        assert_eq!(tiny.list()[0].id, id);
+        assert_eq!(tiny.list().unwrap().len(), 1);
+        assert_eq!(tiny.list().unwrap()[0].id, id);
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -1034,7 +1049,7 @@ mod tests {
             ..Default::default()
         };
         store.save(ImageFormat::Png, &png(1), &long, &env()).unwrap();
-        let info = &store.list()[0];
+        let info = &store.list().unwrap()[0];
         assert_eq!(info.reason.chars().count(), MAX_REASON + 1);
         assert_eq!(info.message.chars().count(), MAX_MESSAGE + 1);
         assert_eq!(info.stack.as_ref().unwrap().chars().count(), MAX_STACK + 1);
@@ -1160,10 +1175,10 @@ mod tests {
         let a = store.save(ImageFormat::Png, &png(1), &ctx("x"), &env()).unwrap();
         let b = store.save(ImageFormat::Png, &png(2), &ctx("y"), &env()).unwrap();
         store.prune_at(day_later(1));
-        assert_eq!(store.list().len(), 2);
+        assert_eq!(store.list().unwrap().len(), 2);
         // Three days later both are past the limit, even the newest.
         store.prune_at(day_later(3));
-        assert!(store.list().is_empty(), "{a} {b}");
+        assert!(store.list().unwrap().is_empty(), "{a} {b}");
         // 0 means no age limit.
         let forever = Limits::from(&crate::diagnostics::SnapshotLimits {
             max_age_days: 0,
@@ -1173,7 +1188,7 @@ mod tests {
         let store = store_in(&d, forever);
         store.save(ImageFormat::Png, &png(1), &ctx("x"), &env()).unwrap();
         store.prune_at(day_later(3650));
-        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.list().unwrap().len(), 1);
         // Limits convert from the shared settings: count and megabytes.
         let l = Limits::from(&crate::diagnostics::SnapshotLimits {
             max_count: 7,
@@ -1208,7 +1223,7 @@ mod tests {
         c.breadcrumbs = (0..40).map(|i| crumb(&format!("op{i}"))).collect();
         c.breadcrumbs.push(crumb("export.csv"));
         let id = store.save(ImageFormat::Png, &png(1), &c, &env()).unwrap();
-        let info = store.list().into_iter().find(|i| i.id == id).unwrap();
+        let info = store.list().unwrap().into_iter().find(|i| i.id == id).unwrap();
         assert_eq!(info.breadcrumbs.len(), crate::activity::BREADCRUMBS_PER_ERROR);
         assert_eq!(info.breadcrumbs.last().unwrap().operation, "export.csv");
         assert_eq!(info.steps.last().unwrap(), &format!("{}. Error: boom", info.steps.len()));
@@ -1219,7 +1234,7 @@ mod tests {
         );
         // Without breadcrumbs there are no steps.
         let plain = store.save(ImageFormat::Png, &png(2), &ctx("x"), &env()).unwrap();
-        assert!(store.list().into_iter().find(|i| i.id == plain).unwrap().steps.is_empty());
+        assert!(store.list().unwrap().into_iter().find(|i| i.id == plain).unwrap().steps.is_empty());
 
         let out = d.join("crumbs.zip");
         assert_eq!(store.export(&part_notes(), &[id.clone(), plain], &out, true).unwrap(), 5);
@@ -1244,7 +1259,7 @@ mod tests {
         o.remove("breadcrumbs");
         o.remove("steps");
         std::fs::write(&path, v.to_string()).unwrap();
-        let info = store.list().into_iter().find(|i| i.id == id).unwrap();
+        let info = store.list().unwrap().into_iter().find(|i| i.id == id).unwrap();
         assert!(info.breadcrumbs.is_empty() && info.steps.is_empty());
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -1257,7 +1272,7 @@ mod tests {
         assert!(store.take_first_time());
         assert!(!store.take_first_time());
         // The marker is not mistaken for a snapshot.
-        assert!(store.list().is_empty());
+        assert!(store.list().unwrap().is_empty());
         std::fs::remove_dir_all(d).unwrap();
     }
 

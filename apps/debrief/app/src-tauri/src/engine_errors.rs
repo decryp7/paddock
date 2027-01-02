@@ -130,6 +130,7 @@ mod tests {
             crashed: reason.contains(" crashed: "),
             limit: None,
             unlisted: false,
+            links: 0,
         }
     }
 

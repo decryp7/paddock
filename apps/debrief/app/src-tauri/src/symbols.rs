@@ -182,7 +182,9 @@ impl Download {
         );
         let arrived = outcomes.iter().any(|(_, o)| matches!(o, Outcome::Downloaded(_)));
         let reimported = if arrived {
-            debrief_symbols::cache::prune(&self.cache, self.config.cache_max_bytes);
+            if let Some(why) = debrief_symbols::cache::prune(&self.cache, self.config.cache_max_bytes).unread {
+                log::warn!("The symbol cache may be larger than its limit: {why}");
+            }
             reimport().ok()
         } else {
             None

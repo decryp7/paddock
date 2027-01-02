@@ -1121,6 +1121,7 @@ impl Inner {
         let inputs = OverviewInputs {
             sources: &summary.sources,
             unrecognized: &summary.unrecognized,
+            too_old: summary.too_old,
             quarantined,
         };
         let ((anomalies, cut), (groups, more)) = (anomalies.parts(), groups.parts());

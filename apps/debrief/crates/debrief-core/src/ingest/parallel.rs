@@ -210,6 +210,7 @@ pub fn import_files_parallel(
                 crashed: false,
                 limit: None,
                 unlisted: false,
+                links: 0,
             })]
         } else {
             progress.reading(path);

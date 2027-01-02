@@ -197,13 +197,21 @@ pub fn build_program(manifest_path: &Path, meta: &PluginMeta, release: bool, tar
     Ok(exe)
 }
 
-/// The sample files of a project (`tests/samples/*`), for the conformance checks.
-pub fn samples(project: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = std::fs::read_dir(project.join("tests").join("samples"))
-        .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect())
-        .unwrap_or_default();
+/// The sample files of a project (`tests/samples/*`), for the conformance checks. A project without that folder has none.
+///
+/// # Errors
+/// The folder can't be listed in full: the checks would pass without having seen every sample.
+pub fn samples(project: &Path) -> Result<Vec<PathBuf>> {
+    let dir = project.join("tests").join("samples");
+    let listed = std::fs::read_dir(&dir).and_then(|all| all.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>());
+    let mut out = match listed {
+        Ok(all) => all,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => bail!("the samples in {} can't be listed: {e}", dir.display()),
+    };
+    out.retain(|p| p.is_file());
     out.sort();
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -245,8 +253,8 @@ publisher = "Me"
             let meta = PluginMeta::read(&examples.join(format!("{}-example/Cargo.toml", kind.name()))).unwrap();
             assert!(meta.id.starts_with("net.decryptology.example."), "{meta:?}");
         }
-        assert_eq!(samples(&examples.join("importer-example")).len(), 1);
-        assert!(samples(&examples.join("tool-example")).is_empty());
+        assert_eq!(samples(&examples.join("importer-example")).unwrap().len(), 1);
+        assert!(samples(&examples.join("tool-example")).unwrap().is_empty());
     }
 
     #[test]

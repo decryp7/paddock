@@ -6,13 +6,13 @@
 //! behind small ports so tests drive them with fakes.
 
 use crate::config::{LogTrigger, Metric, ProcessTrigger};
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use debrief_core::query::Query;
 use debrief_core::workspace::OpenOptions;
 use debrief_core::{Profile, Workspace};
 use debrief_monitor::config::Targets;
 use debrief_monitor::source::{ProcSample, ProcessSource, SysinfoSource};
-use std::path::{Path, PathBuf};
+use paddock_env::{there, There};
 
 /// Port: samples the processes matching `targets`.
 pub trait Sampler: Send {
@@ -153,11 +153,9 @@ impl ProcessWatch {
     }
 }
 
-/// Most new records examined per poll (a burst beyond that is still detected by count).
-const MAX_FILES: usize = 512;
-
 /// A log trigger: tails the file (or the files of a folder) from its end and
-/// fires when the number of records matching the query grows.
+/// fires when the number of records matching the query grows. A log that can't be opened at the start is read from its beginning once it
+/// opens, like a new file: older lines in it can fire the trigger.
 pub struct LogWatch {
     spec: LogTrigger,
     query: Query,
@@ -165,6 +163,8 @@ pub struct LogWatch {
     seen: usize,
     next_ms: i64,
     last_fired: Option<i64>,
+    /// What was wrong at the last look, as it was told.
+    told: Option<String>,
 }
 
 /// What the two rules that judge one poll read.
@@ -212,22 +212,8 @@ impl LogWatch {
             seen: 0,
             next_ms: i64::MIN,
             last_fired: None,
+            told: None,
         }
-    }
-
-    fn files(path: &Path) -> Vec<PathBuf> {
-        if path.is_file() {
-            return vec![path.to_path_buf()];
-        }
-        let Ok(entries) = std::fs::read_dir(path) else { return Vec::new() };
-        let mut v: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file())
-            .take(MAX_FILES)
-            .collect();
-        v.sort();
-        v
     }
 
     fn open(&mut self) -> Result<()> {
@@ -239,23 +225,40 @@ impl LogWatch {
     }
 
     /// Reads what was appended; returns the newest matching message when it fires.
-    /// A missing file is not an error: it is opened once it appears.
+    /// A missing file is not an error: it is opened once it appears. What is wrong is told once, and again when it changes.
     pub fn poll(&mut self, now_ms: i64) -> Result<Option<String>> {
         if now_ms < self.next_ms {
             return Ok(None);
         }
         self.next_ms = now_ms + self.spec.poll.as_millis() as i64;
+        let look = self.look(now_ms);
+        match &look {
+            Err(e) => {
+                let why = Some(format!("{e:#}"));
+                if self.told == why {
+                    return Ok(None);
+                }
+                self.told = why;
+            }
+            Ok(None) => self.told = None,
+            // Whether everything was read is asked when nothing fires.
+            Ok(Some(_)) => {}
+        }
+        look
+    }
+
+    fn look(&mut self, now_ms: i64) -> Result<Option<String>> {
         if self.ws.is_none() {
-            if !self.spec.path.exists() {
-                return Ok(None);
+            match there(self.spec.path.metadata()) {
+                There::Yes(_) => {}
+                There::No => return Ok(None),
+                There::NotKnown(why) => return Err(why.into()),
             }
             self.open()?;
             return Ok(None);
         }
         let Some(ws) = self.ws.as_mut() else { return Ok(None) };
-        let mut changed = Self::files(&self.spec.path);
-        changed.push(self.spec.path.clone());
-        ws.refresh_tail(&changed)?;
+        ws.refresh_tail(std::slice::from_ref(&self.spec.path))?;
         let ids = ws.matching(&self.query)?;
         let count = ids.len();
         let facts = LogFacts {
@@ -265,7 +268,13 @@ impl LogWatch {
         // Whatever the decision, the matches are counted as seen: that is what drops them in the cooldown.
         self.seen = count;
         match decide(facts) {
-            LogDecision::Quiet | LogDecision::DropInCooldown => return Ok(None),
+            LogDecision::Quiet | LogDecision::DropInCooldown => {
+                // Lines that could not be read may hold what the trigger waits for.
+                return match ws.not_read() {
+                    Some(why) => Err(anyhow!("the logs were not read whole. {why}")),
+                    None => Ok(None),
+                };
+            }
             LogDecision::Fire => {}
         }
         self.last_fired = Some(now_ms);

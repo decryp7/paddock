@@ -44,6 +44,7 @@ pub(crate) fn summary_now(state: &CurrentWindow) -> CmdResult<WorkspaceSummary> 
             levels: debrief_core::model::Level::ALL.iter().map(|l| (*l, 0)).collect(),
             sources: vec![],
             unrecognized: vec![],
+            too_old: 0,
             fields: Bounded::complete(vec![]),
             default_group_by: vec![],
             marker_kinds: win.host.compiled().markers.iter().map(|m| m.kind.clone()).collect(),
@@ -1759,6 +1760,7 @@ mod tests {
                 crashed: false,
                 limit: None,
                 unlisted: false,
+                links: 0,
             },
             debrief_core::api::UnrecognizedFile {
                 path: "/secret/b.log".into(),
@@ -1767,6 +1769,7 @@ mod tests {
                 crashed: true,
                 limit: None,
                 unlisted: false,
+                links: 0,
             },
         ];
         log_unrecognized(&files);
@@ -1792,6 +1795,7 @@ mod tests {
                 crashed: false,
                 limit: None,
                 unlisted: false,
+                links: 0,
             })
             .collect();
         log_unrecognized(&many);

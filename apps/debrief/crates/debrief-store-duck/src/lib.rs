@@ -370,6 +370,9 @@ pub(crate) struct Inner {
     /// When each kept result of an analysis was last used.
     pub(crate) results: Mutex<results::LastUsed>,
     /// How the files looked that live tail read whole, by path; only those that are still followed.
+    /// When the live tail tries again what could not be read ([`Inner::to_try_again`]), since `started`.
+    pub(crate) retries: Mutex<debrief_core::retries::Retries<String>>,
+    pub(crate) started: std::time::Instant,
     pub(crate) read_whole: Mutex<std::collections::HashMap<String, tail::Look>>,
     /// From this many events on, timelines use the counts that the store keeps, where whole ones answer, instead of grouping the
     /// events.
@@ -408,7 +411,7 @@ const ASIDE_TABLES: [&str; 11] = [
 /// What a reload keeps until the new data is complete: the old segment files and the unrecognised list.
 pub(crate) struct Aside {
     files: Vec<String>,
-    unrecognized: Vec<debrief_core::api::UnrecognizedFile>,
+    unread: unread::Left,
 }
 
 /// A connection borrowed from the pool, returned on drop.
@@ -660,10 +663,10 @@ impl Inner {
             }
         }
         lock(&self.tallies).forget();
-        let unrecognized = self.take_unread();
+        let unread = self.take_unread();
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.bump_version(&conn)?;
-        Ok(Aside { files, unrecognized })
+        Ok(Aside { files, unread })
     }
 
     fn delete_data_file(&self, conn: &Connection, name: &str) {
@@ -707,7 +710,7 @@ impl Inner {
             }
         }
         lock(&self.tallies).forget();
-        self.change_unread(&conn, |all| *all = aside.unrecognized)?;
+        self.change_unread(&conn, |all| *all = aside.unread)?;
         self.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(f) = &self.fts {
             f.wake();
@@ -736,7 +739,7 @@ impl Inner {
             self.delete_data_file(&conn, &f);
         }
         lock(&self.tallies).forget();
-        self.change_unread(&conn, Vec::clear)?;
+        self.change_unread(&conn, |all| *all = unread::Left::default())?;
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.bump_version(&conn)
     }
@@ -841,7 +844,7 @@ impl Inner {
             ..ImportReport::default()
         };
         let mut unrecognized = Vec::new();
-        let mut before_window = 0;
+        let mut too_old = Vec::new();
         for o in outcomes {
             match o {
                 Outcome::Imported(r) => {
@@ -851,19 +854,25 @@ impl Inner {
                 }
                 Outcome::Unrecognized(u) => unrecognized.push(u),
                 Outcome::Notice(n) => report.notices.push(n),
-                Outcome::BeforeWindow => before_window += 1,
+                Outcome::BeforeWindow(path) => too_old.push(path),
             }
         }
-        if let (1.., Some(window)) = (before_window, env.window) {
+        if let (1.., Some(window)) = (too_old.len(), env.window) {
             report.notices.push(format!(
-                "files that were not opened, because they were last changed before the time window of the import, {}: {before_window}",
-                window.words()
+                "files that were not opened, because they were last changed before the time window of the import, {}: {}",
+                window.words(),
+                too_old.len()
             ));
         }
         // After a Cancel nobody knows how far the walk came.
         let walked = if progress.is_cancelled_flag() { &[] } else { paths };
+        let opened = read_lock(&self.state).roots.clone();
         self.change_unread(&conn, |all| {
-            ingest::note_unread(all, &unrecognized, |p| walked.iter().any(|w| p.starts_with(w)));
+            let looked_again = |p: &Path| walked.iter().any(|w| p.starts_with(w));
+            ingest::note_unread(&mut all.files, &unrecognized, |u| looked_again(Path::new(&u.path)));
+            ingest::links::gather(&mut all.files, &opened);
+            all.forget_age(looked_again);
+            all.too_old.extend(too_old);
         })?;
         report.unrecognized = unrecognized;
         report.elapsed_ms = started.elapsed().as_millis() as u64;
@@ -1137,6 +1146,8 @@ impl DuckStore {
                 results: Mutex::default(),
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),
+                retries: Mutex::default(),
+                started: std::time::Instant::now(),
                 read_whole: Mutex::default(),
                 tallies: Mutex::default(),
                 pace: Mutex::default(),
@@ -1399,7 +1410,7 @@ impl Ingest for DuckStore {
     /// the `tail` module); with no paths, only what is due. Waits for a running import first (at most
     /// [`tail::TAIL_WAIT`]).
     fn append_tail(&self, changed: &[PathBuf]) -> StoreResult<TailAppend> {
-        self.tail_refresh(changed)
+        self.tail_refresh(changed, self.inner.started.elapsed())
     }
 }
 
@@ -1413,7 +1424,8 @@ impl DuckStore {
         {
             // Files a cancelled import did not read are read by this one.
             let conn = self.inner.conn()?;
-            self.inner.change_unread(&conn, |all| all.retain(|u| u.reason != NOT_IMPORTED))?;
+            self.inner
+                .change_unread(&conn, |all| all.files.retain(|u| u.reason != NOT_IMPORTED))?;
             let mut s = write_lock(&self.inner.state);
             for p in &canonical {
                 if !s.roots.contains(p) {
@@ -1442,7 +1454,7 @@ impl DuckStore {
                 gone.extend(paths::sources_of(&conn, &path)?);
                 let inside = format!("{path}{}", debrief_core::archive::ENTRY_SEPARATOR);
                 self.inner.change_unread(&conn, |all| {
-                    all.retain(|u| u.path != path && !u.path.starts_with(&inside));
+                    all.files.retain(|u| u.path != path && !u.path.starts_with(&inside));
                 })?;
             }
             if !gone.is_empty() {

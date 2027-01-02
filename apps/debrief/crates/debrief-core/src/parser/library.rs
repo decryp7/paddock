@@ -5,6 +5,7 @@
 //! does not parse is listed as broken and never used. Writes go through a temporary file and a rename.
 
 use super::{builtin, Parser, ParserError, ParserSetup, SetupParser};
+use crate::overwrite::{same_as, write_file, NotWritten, Over};
 use paddock_env::{Problem, VersionedFile};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -229,16 +230,19 @@ impl Library {
     pub fn save(&mut self, toml: &str, previous: Option<&str>, overwrite: bool) -> Result<String, LibraryError> {
         let parser = Parser::from_toml(toml).map_err(LibraryError::Invalid)?;
         let id = parser.id.to_string();
-        let taken = self.get(&id).is_some_and(|p| p.origin != Origin::Builtin);
-        if taken && previous != Some(id.as_str()) && !overwrite {
-            return Err(LibraryError::Conflict(id));
-        }
         let dir = self.dir()?.to_path_buf();
-        write_atomic(&dir, &format!("{id}.toml"), toml)?;
+        self.write(&dir, &id, toml, previous == Some(id.as_str()), overwrite)?;
         if let Some(old) = previous.filter(|old| *old != id) {
             let was_disabled = self.get(old).is_some_and(|p| !p.enabled);
-            if self.get(old).is_some_and(|p| p.origin != Origin::Builtin) {
-                remove_file(&dir.join(format!("{old}.toml")))?;
+            if let Some(read) = self.get(old).filter(|p| p.origin != Origin::Builtin) {
+                let file = dir.join(format!("{old}.toml"));
+                match std::fs::read(&file) {
+                    Ok(found) if found == read.toml.as_bytes() => remove_file(&file)?,
+                    Err(e) if crate::ingest::is_gone(&e) => {}
+                    // Both are in the list then, and the person decides.
+                    Ok(_) => log::warn!("the parser {old} got the id {id}; its old file stays, because another program changed it"),
+                    Err(e) => log::warn!("the parser {old} got the id {id}; its old file stays, because it can't be read: {e}"),
+                }
             }
             if was_disabled {
                 self.write_enabled(&id, false)?;
@@ -246,6 +250,22 @@ impl Library {
         }
         self.reload();
         Ok(id)
+    }
+
+    /// Writes the file of the parser `id`. With `edited`, the text that the library has gives way. The library may lack a file that could not
+    /// be read, so the disk is asked.
+    fn write(&self, dir: &Path, id: &str, toml: &str, edited: bool, overwrite: bool) -> Result<(), LibraryError> {
+        let read = self.get(id).filter(|p| edited && p.origin != Origin::Builtin);
+        let same = read.map(|p| same_as(p.toml.as_bytes()));
+        let over = match &same {
+            _ if overwrite => Over::Confirmed,
+            Some(same) => Over::Known(same),
+            None => Over::Nothing,
+        };
+        write_file(&dir.join(format!("{id}.toml")), toml.as_bytes(), over).map_err(|e| match e {
+            NotWritten::Exists(_) | NotWritten::Kept { .. } => LibraryError::Conflict(id.into()),
+            NotWritten::Io { .. } => LibraryError::Io(e.to_string()),
+        })
     }
 
     /// Removes a user parser or an override (the built-in comes back).
@@ -275,13 +295,23 @@ impl Library {
     /// Saves a copy of a parser under a new id (`<id>-copy`, `<id>-copy-2`, ...) and name; returns the new id.
     pub fn duplicate(&mut self, id: &str) -> Result<String, LibraryError> {
         let source = self.get(id).ok_or_else(|| LibraryError::NotFound(id.into()))?;
-        let new_id = (1..)
+        let named = replace_top_key(&source.toml, "name", &format!("{} (copy)", source.parser.name));
+        let last = format!("copy-{}", self.parsers.len());
+        let ids = (1..)
             .map(|n| if n == 1 { format!("{id}-copy") } else { format!("{id}-copy-{n}") })
-            .find(|c| self.get(c).is_none() && c.len() <= 64)
-            .unwrap_or_else(|| format!("copy-{}", self.parsers.len()));
-        let name = format!("{} (copy)", source.parser.name);
-        let text = replace_top_key(&replace_top_key(&source.toml, "id", &new_id), "name", &name);
-        self.save(&text, None, false)
+            .take_while(|c| c.len() <= 64)
+            .chain([last.clone()]);
+        for new_id in ids {
+            if self.get(&new_id).is_some() {
+                continue;
+            }
+            // Only a name that is taken leads to the next one; any other error ends it.
+            match self.save(&replace_top_key(&named, "id", &new_id), None, false) {
+                Err(LibraryError::Conflict(_)) => {}
+                done => return done,
+            }
+        }
+        Err(LibraryError::Conflict(last))
     }
 
     /// Checks a parser file for import: valid, and how it relates to the library.
@@ -329,39 +359,37 @@ fn index_file(dir: &Path) -> VersionedFile<Index> {
 
 /// `(file name, text or why it cannot be read)` of the user's parser files, sorted by name.
 fn user_files(dir: &Path) -> Vec<(String, Result<String, ParserError>)> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut unread = None;
+    let entries = paddock_env::list_folder(dir, |why| {
+        let error = ParserError::new(format!(
+            "the folder can't be listed in full, so parsers of yours may be missing: {why}"
+        ));
+        unread = Some((dir.to_string_lossy().into_owned(), Err(error)));
+    });
     let mut names: Vec<PathBuf> = entries
-        .flatten()
+        .into_iter()
         .map(|e| e.path())
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "toml"))
         .collect();
     names.sort();
-    names
-        .into_iter()
-        .take(MAX_USER_PARSERS)
-        .filter_map(|p| {
-            let name = p.file_name()?.to_string_lossy().into_owned();
-            let too_large = std::fs::metadata(&p).is_ok_and(|m| m.len() > super::MAX_PARSER_BYTES as u64);
-            let text = if too_large {
-                Err(ParserError::new(format!(
-                    "the parser file is larger than {} KiB",
-                    super::MAX_PARSER_BYTES / 1024
-                )))
-            } else {
-                std::fs::read_to_string(&p).map_err(|e| ParserError::new(format!("cannot read the file: {e}")))
-            };
-            Some((name, text))
-        })
-        .collect()
+    let files = names.into_iter().take(MAX_USER_PARSERS).filter_map(|p| {
+        let name = p.file_name()?.to_string_lossy().into_owned();
+        let too_large = std::fs::metadata(&p).is_ok_and(|m| m.len() > super::MAX_PARSER_BYTES as u64);
+        let text = if too_large {
+            Err(ParserError::new(format!(
+                "the parser file is larger than {} KiB",
+                super::MAX_PARSER_BYTES / 1024
+            )))
+        } else {
+            std::fs::read_to_string(&p).map_err(|e| ParserError::new(format!("cannot read the file: {e}")))
+        };
+        Some((name, text))
+    });
+    unread.into_iter().chain(files).collect()
 }
 
 fn file_stem(file: &str) -> &str {
     file.strip_suffix(".toml").unwrap_or(file)
-}
-
-fn write_atomic(dir: &Path, name: &str, text: &str) -> Result<(), LibraryError> {
-    let io = |e: std::io::Error| LibraryError::Io(format!("cannot write {name} in the parser folder: {e}"));
-    paddock_env::write_atomic(&dir.join(name), text.as_bytes(), false).map_err(|e| io(e.into()))
 }
 
 fn remove_file(path: &Path) -> Result<(), LibraryError> {
@@ -427,6 +455,57 @@ mod tests {
         assert_eq!(setup.parsers.len(), builtin::FILES.len());
         assert!(setup.parsers.iter().all(|p| p.enabled && !p.user));
         assert!(Library::builtin_only().get("generic").is_some());
+    }
+
+    /// The list in memory lacks a file that could not be listed or read: what stands on the disk is what is asked.
+    #[test]
+    fn a_parser_that_the_list_lacks_is_not_written_over() {
+        let d = Dir::new("unseen");
+        std::fs::create_dir_all(&d.0).unwrap();
+        std::fs::write(d.0.join("broken.toml"), "no parser").unwrap();
+        let mut lib = Library::load(&d.0);
+        std::fs::write(d.0.join("orders.toml"), "mine").unwrap();
+        for id in ["broken", "orders"] {
+            assert_eq!(
+                lib.save(&parser(id, "1.0.0"), None, false).unwrap_err(),
+                LibraryError::Conflict(id.into())
+            );
+        }
+        assert_eq!(std::fs::read_to_string(d.0.join("orders.toml")).unwrap(), "mine");
+        std::fs::write(d.0.join("generic-copy.toml"), "mine").unwrap();
+        assert_eq!(lib.duplicate("generic").unwrap(), "generic-copy-2");
+        lib.save(&parser("orders", "1.0.0"), None, true).unwrap();
+        assert!(lib.get("orders").is_some());
+        // Another program changed the file while the person edited the text that Debrief had read.
+        std::fs::write(d.0.join("orders.toml"), "changed").unwrap();
+        let again = lib.save(&parser("orders", "1.1.0"), Some("orders"), false);
+        assert_eq!(again.unwrap_err(), LibraryError::Conflict("orders".into()));
+        assert_eq!(std::fs::read_to_string(d.0.join("orders.toml")).unwrap(), "changed");
+        // A new id takes the old file away only when it still holds what was read.
+        lib.save(&parser("bills", "1.0.0"), Some("orders"), false).unwrap();
+        assert_eq!(std::fs::read_to_string(d.0.join("orders.toml")).unwrap(), "changed");
+        lib.save(&parser("sums", "1.0.0"), Some("bills"), false).unwrap();
+        assert!(lib.get("sums").is_some() && !d.0.join("bills.toml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_in_a_folder_that_cannot_be_entered_ends_with_the_error() {
+        use std::os::unix::fs::PermissionsExt;
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!(
+                "what a folder's rights forbid is allowed here (an administrator)",
+                "run the test as a user whose file rights hold"
+            );
+        }
+        let d = Dir::new("no-entry");
+        std::fs::create_dir_all(&d.0).unwrap();
+        let mut lib = Library::load(&d.0);
+        let rights = |mode| std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o000);
+        let copied = lib.duplicate("generic");
+        rights(0o700);
+        assert!(matches!(copied, Err(LibraryError::Io(_))), "{copied:?}");
     }
 
     #[test]
@@ -517,6 +596,22 @@ mod tests {
         assert_eq!(lib.check_import(&builtin).unwrap().relation, Relation::Newer);
         let future = lib.check_import("schema = 7\nid = \"x\"\n").unwrap_err();
         assert!(future.message.contains("update Debrief"));
+    }
+
+    /// A file stands where the folder should be: no system lists it.
+    #[test]
+    fn a_parser_folder_that_cannot_be_listed_is_told() {
+        let scratch = tempfile::tempdir().unwrap();
+        let folder = scratch.path().join("parsers");
+        std::fs::write(&folder, "no folder").unwrap();
+        let [(name, Err(why))] = &user_files(&folder)[..] else {
+            panic!("{:?}", user_files(&folder))
+        };
+        assert!(
+            name.ends_with("parsers") && why.message.contains("parsers of yours may be missing"),
+            "{name}: {why:?}"
+        );
+        assert!(user_files(&scratch.path().join("none")).is_empty());
     }
 
     #[test]

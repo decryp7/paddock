@@ -14,7 +14,7 @@ use jiff::civil::Date;
 use std::path::Path;
 
 pub use self::csv::CsvImporter;
-pub(crate) use self::csv::{count_outside_quotes as csv_count_outside_quotes, delimiter as csv_delimiter};
+pub(crate) use self::csv::{delimiter as csv_delimiter, first_rows as csv_first_rows};
 pub use self::json::JsonImporter;
 pub use self::text::TextImporter;
 pub use self::video::VideoFramesImporter;

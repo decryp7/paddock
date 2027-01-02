@@ -341,7 +341,7 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("copy: Failed ("), "{text}");
         assert_eq!(r.unwrap_err().0, 1);
-        assert_eq!(crate::run::list_runs(&dir.path().join("runs")).len(), 1);
+        assert_eq!(crate::run::list_runs(&dir.path().join("runs")).0.len(), 1);
         // `run` with stop set returns at once.
         exec(&["run", "--config", c]).0.unwrap();
         // The log folder cannot be opened for `once`.

@@ -128,6 +128,8 @@ pub fn check_text(text: &str) -> Result<String> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KnowledgeSet {
     files: Vec<KnowledgeFile>,
+    /// Ids of texts that are kept but are not in `files`: no new file gets one.
+    taken: Vec<String>,
 }
 
 impl KnowledgeSet {
@@ -140,6 +142,12 @@ impl KnowledgeSet {
             }
         }
         set
+    }
+
+    /// The set with `id` kept free of a new file.
+    pub fn with_taken(mut self, id: &str) -> KnowledgeSet {
+        self.taken.push(id.into());
+        self
     }
 
     pub fn files(&self) -> &[KnowledgeFile] {
@@ -161,7 +169,7 @@ impl KnowledgeSet {
     fn fresh_id(&self) -> String {
         (1..)
             .map(|n| format!("k{n}"))
-            .find(|id| self.get(id).is_none())
+            .find(|id| self.get(id).is_none() && !self.taken.contains(id))
             .unwrap_or_else(|| "k0".into())
     }
 

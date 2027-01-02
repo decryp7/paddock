@@ -65,16 +65,16 @@ impl Connector for SystemConnector {
     fn connect(&self, pid: u32, timeout: Duration) -> Result<Box<dyn Stream>, DotnetError> {
         let dir = runtime_ipc_dir();
         let prefix = format!("dotnet-diagnostic-{pid}-");
-        let socket = std::fs::read_dir(&dir)?
-            .flatten()
-            .take(100_000)
+        let mut unread = None;
+        let socket = paddock_env::list_folder(&dir, |why| unread = Some(why))
+            .into_iter()
             .map(|e| e.path())
             .find(|p| {
                 p.file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.starts_with(&prefix) && n.ends_with("-socket"))
             })
-            .ok_or(DotnetError::NotFound { pid })?;
+            .ok_or_else(|| unread.map_or(DotnetError::NotFound { pid }, DotnetError::Io))?;
         let s = std::os::unix::net::UnixStream::connect(&socket).map_err(|e| match e.kind() {
             std::io::ErrorKind::PermissionDenied => DotnetError::Denied,
             std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => DotnetError::NotFound { pid },

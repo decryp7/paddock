@@ -64,6 +64,28 @@ fn json(r: &Run) -> Value {
 }
 
 #[test]
+fn an_import_with_a_time_range_says_which_files_it_did_not_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = write_log(dir.path());
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(&log)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let r = exec(&["import", log.to_str().unwrap(), "--since", "2026-10-14", "--json"]);
+    assert_eq!(r.exit, Exit::Ok, "{}", r.err);
+    let v = json(&r);
+    let notice = v["notices"][0].as_str().unwrap();
+    assert!(
+        notice.starts_with("files that were not opened") && notice.ends_with(": 1"),
+        "{notice}"
+    );
+    assert!(r.err.contains(notice), "{}", r.err);
+}
+
+#[test]
 fn imports_and_queries_into_every_format() {
     let dir = tempfile::tempdir().unwrap();
     let log = write_log(dir.path());

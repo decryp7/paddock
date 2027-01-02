@@ -40,6 +40,8 @@ pub struct RunsListing {
     pub runs: Vec<RunSummary>,
     /// Runs left out beyond the limit.
     pub truncated: usize,
+    /// Why runs may be missing.
+    pub unread: Option<String>,
 }
 
 /// The app's folders the commands default to.
@@ -116,10 +118,7 @@ pub fn save_doc(path: Option<&str>, config: &AgentConfigFile, overwrite: bool, d
         Some(existing) => config.to_toml_over(&existing).or_else(|_| fresh_text(config))?,
         None => fresh_text(config)?,
     };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(err)?;
-    }
-    paddock_env::write_atomic(&path, text.as_bytes(), false).map_err(|e| err(std::io::Error::from(e)))?;
+    debrief_core::overwrite::write_file(&path, text.as_bytes(), debrief_core::overwrite::Over::asked(overwrite))?;
     Ok(Vec::new())
 }
 
@@ -155,13 +154,14 @@ fn load_valid(path: Option<&str>, dirs: &Dirs) -> CmdResult<AgentConfig> {
 
 pub fn runs(path: Option<&str>, dirs: &Dirs) -> CmdResult<RunsListing> {
     let cfg = load_valid(path, dirs)?;
-    let mut runs = list_runs(&cfg.output_dir);
+    let (mut runs, unread) = list_runs(&cfg.output_dir);
     let truncated = runs.len().saturating_sub(MAX_RUNS);
     runs.truncate(MAX_RUNS);
     Ok(RunsListing {
         output_dir: cfg.output_dir.to_string_lossy().into_owned(),
         runs,
         truncated,
+        unread,
     })
 }
 

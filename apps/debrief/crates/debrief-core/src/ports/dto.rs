@@ -239,6 +239,9 @@ pub struct SummaryReply {
     pub levels: BTreeMap<Level, usize>,
     pub sources: Vec<SourceInfo>,
     pub unrecognized: Vec<UnrecognizedFile>,
+    /// Files that were not opened because they were last changed before the time window of their import. Not a failure, but nobody
+    /// looked into them.
+    pub too_old: usize,
     /// Those of the most events first. A store keeps the numbers of so many fields for each of its files, and can't name the others.
     pub fields: Bounded<Vec<FieldInfo>>,
     pub default_group_by: Vec<String>,

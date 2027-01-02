@@ -131,6 +131,8 @@ pub fn summary_reply(s: WorkspaceSummary) -> SummaryReply {
         levels: s.levels,
         sources: s.sources,
         unrecognized: s.unrecognized,
+        // A workspace has no time window for its imports.
+        too_old: 0,
         fields: s.fields,
         default_group_by: s.default_group_by,
         marker_kinds: s.marker_kinds.into_iter().map(|m| m.kind).collect(),
@@ -202,6 +204,8 @@ impl Ingest for WorkspaceStore {
             wrote: r.wrote,
             notices: Vec::new(),
             order_incomplete: false,
+            // Each look of this store tries again what it could not read.
+            retrying: false,
         })
     }
 }

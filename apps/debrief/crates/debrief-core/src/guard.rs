@@ -83,9 +83,19 @@ pub struct NotRead {
     pub crashed: bool,
     /// The limit that stopped its importer.
     pub limit: Option<LimitExceeded>,
+    /// It could not be opened or read, so nobody knows what it holds ([`crate::api::UnrecognizedFile::unlisted`]).
+    pub unlisted: bool,
 }
 
 impl NotRead {
+    /// The system did not let it be opened or read.
+    pub fn not_looked_at(reason: impl Into<String>) -> NotRead {
+        NotRead {
+            unlisted: true,
+            ..NotRead::from(reason.into())
+        }
+    }
+
     /// The result for the file `name` at `path`.
     pub fn of(self, path: impl Into<String>, name: impl Into<String>) -> crate::api::UnrecognizedFile {
         crate::api::UnrecognizedFile {
@@ -94,7 +104,8 @@ impl NotRead {
             reason: self.reason,
             crashed: self.crashed,
             limit: self.limit,
-            unlisted: false,
+            unlisted: self.unlisted,
+            links: 0,
         }
     }
 }
@@ -112,6 +123,7 @@ impl From<&anyhow::Error> for NotRead {
             reason: format!("{e:#}{again}"),
             crashed: Crashed::is_in(e),
             limit,
+            unlisted: false,
         }
     }
 }
@@ -122,6 +134,7 @@ impl From<String> for NotRead {
             reason,
             crashed: false,
             limit: None,
+            unlisted: false,
         }
     }
 }
@@ -592,13 +605,16 @@ impl Guard {
                         .unwrap_or_else(|_| Err(anyhow!("plugin \"{}\" ({what}) ended without a result", self.owner)));
                 }
                 *s = Detached::Abandoned;
-                drop(s);
+                #[cfg(test)]
+                tests::abandoned(&state);
                 let message = format!(
                     "plugin \"{}\" ({what}) did not finish within {}; the call was abandoned",
                     self.owner,
                     fmt_duration(budget)
                 );
+                // Held until the mark stands: a call that ends right now takes it away afterwards, never before.
                 self.health.mark_hung(&self.owner, &message);
+                drop(s);
                 Err(anyhow!(message))
             }
         }

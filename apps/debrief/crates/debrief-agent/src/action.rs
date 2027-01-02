@@ -5,7 +5,7 @@
 //! `logman`'s own timeout); recordings end at their duration or on shutdown.
 
 use crate::config::Action;
-use crate::run::{dir_size, ActionRecord, ActionStatus};
+use crate::run::{size_of, ActionRecord, ActionStatus};
 use debrief_collect::{select_logs, Collector, NoProgress};
 use debrief_core::export::ClefFileSink;
 use debrief_core::plugin::Collector as MonitorCollector;
@@ -154,7 +154,7 @@ fn monitor_with(
         Ok(()) => {
             let status = if stopped { ActionStatus::Stopped } else { ActionStatus::Ok };
             let mut rec = ActionRecord::new("monitor", status, None);
-            rec.bytes = dir_size(&out);
+            (rec.bytes, rec.message) = size_of(&out);
             rec.outputs.push("monitor".into());
             rec
         }
@@ -222,7 +222,7 @@ pub(crate) fn perfmon_with(
     duration: Duration,
     dir: &Path,
     stop: &AtomicBool,
-    outputs: &dyn Fn(&debrief_plugin_tools::perfmon_control::CollectorStatus) -> Vec<PathBuf>,
+    outputs: &dyn Fn(&debrief_plugin_tools::perfmon_control::CollectorStatus) -> debrief_plugin_tools::perfmon_control::OutputFiles,
 ) -> ActionRecord {
     let since = SystemTime::now();
     if let Err(e) = c.start(name) {
@@ -238,9 +238,19 @@ pub(crate) fn perfmon_with(
     };
     let out = dir.join("perfmon");
     let mut rec = ActionRecord::new("perfmon", if stopped { ActionStatus::Stopped } else { ActionStatus::Ok }, None);
-    let fresh: Vec<PathBuf> = outputs(&status)
+    let found = outputs(&status);
+    rec.message = found.unread;
+    let fresh: Vec<PathBuf> = found
+        .files
         .into_iter()
-        .filter(|p| std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t >= since))
+        .filter(|p| match std::fs::metadata(p).and_then(|m| m.modified()) {
+            Ok(t) => t >= since,
+            Err(e) => {
+                let why = || format!("nobody knows whether {} is new, so it was not copied: {e}", p.display());
+                rec.message.get_or_insert_with(why);
+                false
+            }
+        })
         .collect();
     for p in fresh {
         let Some(file) = p.file_name() else { continue };

@@ -135,11 +135,11 @@ pub fn prune_old_logs(log_dir: &Path, max_age_days: u32, now: SystemTime) -> usi
     let max_age = Duration::from_secs(u64::from(max_age_days) * 86_400);
     paddock_env::test_guard::before_sweep(log_dir);
     let active = format!("{LOG_NAME}.log");
-    let Ok(entries) = std::fs::read_dir(log_dir) else {
-        return 0;
-    };
+    let entries = paddock_env::list_folder(log_dir, |why| {
+        log::warn!("The log folder can't be listed in full, so old logs may stay: {why}");
+    });
     let mut removed = 0;
-    for entry in entries.flatten() {
+    for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name == active || !name.starts_with(LOG_NAME) || !name.ends_with(".log") {
             continue;
