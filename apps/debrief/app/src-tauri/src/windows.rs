@@ -15,7 +15,7 @@ use crate::live::LiveSlot;
 use crate::profile::ProfileDoc;
 use crate::{err, CmdResult};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -26,6 +26,15 @@ pub const MAIN: &str = "main";
 pub const LABEL_PREFIX: &str = "w-";
 /// Event telling a window that `take_pending_open` has paths for it.
 pub const OPEN_EVENT: &str = "debrief://open";
+
+/// Files that wait for the person's answer. An answer is only for files that the question named.
+#[derive(Default)]
+struct Asked {
+    /// Those in the open question. Empty: none is open.
+    named: Vec<String>,
+    /// What came since. Windows starts Debrief once for each chosen file, so all of them are one next question.
+    since: Vec<String>,
+}
 
 /// One window's workspace and everything that belongs to it.
 pub struct WindowState {
@@ -39,7 +48,7 @@ pub struct WindowState {
     /// opened from the OS, restored sessions); the UI takes them after `debrief://open`.
     pending: Mutex<Vec<String>>,
     /// Paths waiting for the user's answer to "open here or in a new window?".
-    pending_ask: Mutex<VecDeque<Vec<String>>>,
+    pending_ask: Mutex<Asked>,
     /// The running live tail session, if any.
     pub(crate) live: LiveSlot,
     /// The folders this window watches for new files (ADR 0048).
@@ -136,15 +145,19 @@ impl WindowState {
         if paths.is_empty() {
             return false;
         }
-        let mut waiting = crate::sync::lock(&self.pending_ask);
-        waiting.push_back(paths);
-        waiting.len() == 1
+        let mut asked = crate::sync::lock(&self.pending_ask);
+        let free = asked.named.is_empty();
+        let list = if free { &mut asked.named } else { &mut asked.since };
+        list.extend(paths);
+        free
     }
 
-    /// The open question is answered: its files, and those of the next question, which is asked now.
+    /// The open question is answered: its files, and those of the next question if there is one, which is asked now.
     pub(crate) fn take_pending_ask(&self) -> (Vec<String>, Option<Vec<String>>) {
-        let mut waiting = crate::sync::lock(&self.pending_ask);
-        (waiting.pop_front().unwrap_or_default(), waiting.front().cloned())
+        let mut asked = crate::sync::lock(&self.pending_ask);
+        let next = std::mem::take(&mut asked.since);
+        let answered = std::mem::replace(&mut asked.named, next);
+        (answered, Some(asked.named.clone()).filter(|next| !next.is_empty()))
     }
 
     pub fn title(&self) -> String {
@@ -473,8 +486,9 @@ pub(crate) mod tests {
         assert!(!w.add_pending_ask(Vec::new()));
         assert!(w.add_pending_ask(vec!["/b".into()]));
         assert!(!w.add_pending_ask(vec!["/c".into()]), "one question at a time");
-        assert_eq!(w.take_pending_ask(), (vec!["/b".into()], Some(vec!["/c".into()])));
-        assert_eq!(w.take_pending_ask(), (vec!["/c".into()], None));
+        assert!(!w.add_pending_ask(vec!["/d".into()]));
+        assert_eq!(w.take_pending_ask(), (vec!["/b".into()], Some(vec!["/c".into(), "/d".into()])));
+        assert_eq!(w.take_pending_ask(), (vec!["/c".into(), "/d".into()], None));
         assert_eq!(w.take_pending_ask(), (Vec::new(), None));
         w.set_title("Incident — Debrief");
         assert_eq!(w.title(), "Incident — Debrief");

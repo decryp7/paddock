@@ -142,8 +142,8 @@ pub fn target(app: &App) -> Option<String> {
 pub fn ask_open(app: &App, label: &str, paths: Vec<String>) {
     match CurrentWindow::of(app, label) {
         Ok(win) => {
-            // One question at a time. What comes while it is open gets a question of its own after it: an answer is only for files that
-            // the person has seen in it.
+            // One question at a time. What comes while it is open is asked about in one question after it: an answer is only for files
+            // that the person has seen in it.
             if win.add_pending_ask(paths.clone()) {
                 ask(app, label, &paths);
             }
@@ -556,15 +556,25 @@ mod tests {
         let a = asked.clone();
         window(&app, MAIN).listen(OPEN_ASK_EVENT, move |e| {
             let said: serde_json::Value = serde_json::from_str(e.payload()).unwrap();
-            a.lock().unwrap().push(said["names"][0].as_str().unwrap().to_string());
+            let names = said["names"].as_array().unwrap().iter().map(|name| name.as_str().unwrap());
+            a.lock().unwrap().push(names.collect::<Vec<_>>().join(" "));
         });
         ask_open(&h, MAIN, vec!["/logs/a.log".into()]);
         ask_open(&h, MAIN, vec!["/logs/b.log".into()]);
+        ask_open(&h, MAIN, vec!["/logs/c.log".into()]);
         assert_eq!(*asked.lock().unwrap(), ["a.log"]);
         crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Cancel)).unwrap();
-        assert_eq!(*asked.lock().unwrap(), ["a.log", "b.log"]);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            ["a.log", "b.log c.log"],
+            "one question for all that came since"
+        );
         crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
-        assert_eq!(main_window(&app).take_pending(), ["/logs/b.log"], "the cancelled one is gone");
+        assert_eq!(
+            main_window(&app).take_pending(),
+            ["/logs/b.log", "/logs/c.log"],
+            "the cancelled one is gone"
+        );
     }
 
     #[test]
