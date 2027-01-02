@@ -148,10 +148,10 @@ mod tests {
             }
             fn waits_for(&self, _: Option<&str>) {}
         }
-        let dir = tempfile::tempdir().unwrap();
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let tool = DiagnosticsTool::new(Arc::new(FakeRunner::new(|p, _| Err(CommandError::NotFound(p.into())))));
         let tasks = Arc::new(Tasks::default());
-        let ctx = ToolCtx::new(None, tasks.clone()).with_waiter(Some(Arc::new(Cancelled)));
+        let ctx = ToolCtx::new(Some(data.path().to_path_buf()), tasks.clone()).with_waiter(Some(Arc::new(Cancelled)));
         let plan = json!({ "name": "case", "eventLogs": [], "environment": false }).to_string();
         let error = tool
             .invoke("collect", json!({ "plan": plan, "outDir": dir.path() }), &ctx)

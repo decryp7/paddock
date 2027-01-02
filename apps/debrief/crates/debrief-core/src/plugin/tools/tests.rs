@@ -268,7 +268,6 @@ fn invoke_validates_and_dispatches() {
     assert_eq!(out, json!({ "op": "named", "args": { "name": "abc" }, "dir": "/data" }));
     // No arguments at all is an empty object.
     assert_eq!(host.invoke("echo", "echo", Value::Null, &ctx()).unwrap()["args"], json!({}));
-    assert_eq!(host.invoke("echo", "unbounded", json!({}), &ctx()).unwrap()["op"], "unbounded");
 
     let e = host.invoke("nope", "x", json!({}), &ctx()).unwrap_err();
     assert_eq!(e, ToolError::UnknownTool("nope".into()));
@@ -277,7 +276,7 @@ fn invoke_validates_and_dispatches() {
     assert!(matches!(&e, ToolError::UnknownOp { op, .. } if op == "dance"));
     assert_eq!(
         e.to_string(),
-        "tool \"echo\" has no operation \"dance\" (it has: echo, named, fail, panic, slow, unbounded, start)"
+        "tool \"echo\" has no operation \"dance\" (it has: echo, named, fail, panic, cancelled, start)"
     );
     let e = host.invoke("echo", "named", json!({ "name": 1 }), &ctx()).unwrap_err();
     assert_eq!(e.to_string(), "echo named: args.name must be text, not a number");
@@ -409,7 +408,10 @@ fn host_registered_tools_are_contained_too() {
     assert_eq!(host.list()[0].availability, Availability::Available);
     let e = host.invoke("echo", "panic", json!({}), &ctx()).unwrap_err().to_string();
     assert!(e.contains("crashed: tool bug"), "{e}");
-    assert!(host.invoke("echo", "slow", json!({}), &ctx()).is_ok(), "no guard, no budget");
+    assert!(
+        host.invoke("echo", "echo", json!({}), &ctx()).is_ok(),
+        "no guard, so it is never switched off"
+    );
     host.stop("echo", "job", &ctx()).unwrap();
 }
 
