@@ -1156,31 +1156,6 @@ fn write_session(to: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(paddock_env::write_atomic(to, bytes, false)?)
 }
 
-/// Longest backtrace logged with a panic (bytes, cut at a line boundary).
-pub const MAX_BACKTRACE: usize = 8 * 1024;
-/// Panics logged with a backtrace per run (capturing one is slow; a panic loop must not stall Debrief).
-const MAX_BACKTRACES: u32 = 20;
-static PANICS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// `text` cut to at most `max` bytes at a line boundary, with a note of what was left out.
-pub fn bounded_lines(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_string();
-    }
-    let mut cut = max;
-    while !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    let cut = text[..cut].rfind('\n').unwrap_or(cut);
-    format!("{}\n… ({} more bytes)", &text[..cut], text.len() - cut)
-}
-
-/// The panicking thread's name, or its id when it has none.
-fn thread_name() -> String {
-    let t = std::thread::current();
-    t.name().map(str::to_string).unwrap_or_else(|| format!("{:?}", t.id()))
-}
-
 /// Longest one teardown step (closing a window, quitting) may hold the closing up; it goes on in the
 /// background after that, and Debrief closes anyway.
 pub const TEARDOWN_STEP_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -1335,34 +1310,6 @@ fn end_stalled_exit(
     teardown();
     end(code);
     true
-}
-
-/// Logs a panic on any thread (UI, the async runtime, rayon pools, watcher and event-bus threads,
-/// helper threads): the panic hook is process-wide. Logged at Error with `Severity = "Fatal"`, the
-/// thread, the location, a bounded backtrace and, inside a command, its window and operation id (the
-/// activity logger attaches the breadcrumbs). Panics that a guard contains (plugin code) are logged too:
-/// they are bugs, and the guard reports the containment separately. Then the previous hook runs.
-pub fn install_panic_logging() {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        log_panic(info);
-        previous(info);
-    }));
-}
-
-fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
-    let location = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-    let thread = thread_name();
-    let n = PANICS.fetch_add(1, Ordering::Relaxed);
-    let backtrace = if n < MAX_BACKTRACES {
-        bounded_lines(&std::backtrace::Backtrace::force_capture().to_string(), MAX_BACKTRACE)
-    } else {
-        "(not captured: too many panics in this run)".into()
-    };
-    log::error!(
-        Severity = "Fatal", Thread = thread.as_str(), Location = location.as_str(), Backtrace = backtrace.as_str();
-        "Debrief crashed on thread {thread}: {}", debrief_core::guard::panic_message(info.payload())
-    );
 }
 
 #[derive(Serialize)]
@@ -1710,51 +1657,6 @@ mod tests {
         assert_eq!(session_to_reopen(&state, &lifecycle, false).unwrap(), None);
     }
 
-    /// Installs the panic logging hook once for this test process (it chains the previous hook).
-    fn panic_logging() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(install_panic_logging);
-    }
-
-    fn crashes(marker: &str) -> Vec<crate::activity::Captured> {
-        crate::activity::captured()
-            .into_iter()
-            .filter(|c| c.message.contains(marker))
-            .collect()
-    }
-
-    #[test]
-    fn panics_on_any_thread_are_logged_as_fatal_with_thread_and_backtrace() {
-        let _g = crate::activity::test_capture();
-        panic_logging();
-        // A named std thread (watcher, event-bus subscriber and helper threads are std threads).
-        let t = std::thread::Builder::new()
-            .name("debrief-test-worker".into())
-            .spawn(|| panic!("boom on a worker (hook test)"))
-            .unwrap();
-        assert!(t.join().is_err());
-        let c = crashes("boom on a worker (hook test)");
-        assert_eq!(c.len(), 1);
-        let e = &c[0];
-        assert_eq!(
-            (e.level, e.props["Severity"].as_str(), e.props["Thread"].as_str()),
-            (log::Level::Error, "Fatal", "debrief-test-worker")
-        );
-        assert!(e.props["Location"].contains("lifecycle.rs"), "{:?}", e.props);
-        assert!(!e.props["Backtrace"].is_empty() && e.props["Backtrace"].len() <= MAX_BACKTRACE + 40);
-        // A task on the async runtime (tokio worker threads).
-        let task = crate::runtime::spawn(async { panic!("boom in an async task (hook test)") });
-        assert!(crate::test_support::block(task).is_err());
-        assert_eq!(crashes("boom in an async task (hook test)").len(), 1);
-        // A blocking-pool task (where commands do their work).
-        let blocking = crate::runtime::spawn_blocking(|| panic!("boom in a blocking task (hook test)"));
-        assert!(crate::test_support::block(blocking).is_err());
-        assert_eq!(crashes("boom in a blocking task (hook test)").len(), 1);
-        // A thread without a name is identified by its id.
-        assert!(std::thread::spawn(|| panic!("boom unnamed (hook test)")).join().is_err());
-        assert!(crashes("boom unnamed (hook test)")[0].props["Thread"].starts_with("ThreadId("));
-    }
-
     #[test]
     fn contained_plugin_crashes_quarantines_and_overruns_are_logged() {
         let _g = crate::activity::test_capture();
@@ -1817,16 +1719,6 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir.0);
-    }
-
-    #[test]
-    fn backtraces_are_bounded_at_line_boundaries() {
-        assert_eq!(bounded_lines("short", 100), "short");
-        let text = "frame one\nframe two\nframe three\n";
-        let cut = bounded_lines(text, 15);
-        assert!(cut.starts_with("frame one\n…") || cut.starts_with("frame one\n"), "{cut}");
-        assert!(cut.contains("more bytes"));
-        assert!(bounded_lines("ééééé", 3).contains("more bytes"));
     }
 
     struct Needy(&'static str, Option<&'static str>);

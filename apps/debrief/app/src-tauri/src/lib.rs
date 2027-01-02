@@ -27,7 +27,6 @@ pub mod app_state;
 pub mod background;
 pub mod browser;
 pub mod builtin_sections;
-pub mod clef;
 pub mod config_diff;
 pub mod config_store;
 pub mod demo;

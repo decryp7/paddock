@@ -67,7 +67,6 @@ fn what_cleans_up_or_looks_for_programs_asks_first() {
     const INSTALLED: &str = "test_guard::before_installed(";
     let debrief = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for (file, signature, question, within) in [
-        ("app/src-tauri/src/diagnostics.rs", "pub fn prune_old_logs(", SWEEP, 5),
         ("app/src-tauri/src/storage/plan.rs", "pub fn clear(", SWEEP, 8),
         ("app/src-tauri/src/app_dirs.rs", "pub fn sweep_old_at(", SWEEP, 1),
         ("app/src-tauri/src/lifecycle.rs", "pub fn prune_instances(", SWEEP, 2),

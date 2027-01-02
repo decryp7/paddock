@@ -1,9 +1,7 @@
 //! What the activity log records (the Diagnostics settings) and the facts every log line carries.
 
 use serde::{Deserialize, Serialize};
-use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::OnceLock;
 
 /// How much detail activity entries carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -61,15 +59,6 @@ pub fn config() -> ActivityConfig {
     }
 }
 
-/// A random id for this run of Debrief, on every log line and report (matches a report to its log).
-pub fn session_id() -> &'static str {
-    static ID: OnceLock<String> = OnceLock::new();
-    ID.get_or_init(|| {
-        let random = std::collections::hash_map::RandomState::new().build_hasher().finish();
-        format!("{:016x}", random ^ u64::from(std::process::id()).rotate_left(32))
-    })
-}
-
 /// The commit this binary was built from, or `"development build"`. Only a release build gets one, in the variable `PADDOCK_BUILD_COMMIT` (as
 /// Dyno does): with a commit in every build, each commit would compile the app again and the shared cache could never answer for it.
 pub fn build_commit() -> &'static str {
@@ -105,8 +94,8 @@ mod tests {
     }
 
     #[test]
-    fn config_round_trips_and_ids_are_stable() {
-        let _g = crate::activity::logger::test_lock();
+    fn config_round_trips() {
+        let _g = crate::logging::test_lock();
         set_config(ActivitySettings {
             detail: Detail::Detailed,
             queries_at_debug: false,
@@ -120,8 +109,6 @@ mod tests {
         );
         set_config(ActivitySettings::default());
         assert_eq!(config().detail, Detail::Normal);
-        assert_eq!(session_id(), session_id());
-        assert_eq!(session_id().len(), 16);
         assert!(!build_commit().is_empty());
     }
 }

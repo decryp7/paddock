@@ -187,19 +187,11 @@ pub fn start(
     // From the process start to here: argument parsing and whatever shows Debrief.
     timings.step("before setup");
     let diag = crate::diagnostics::load(context.config.as_deref());
-    // `tracing` with CLEF to daily files; `log` records pass the activity logger (breadcrumbs, error
-    // dedup) on their way to it: see `logging`.
-    crate::logging::init(context.log.as_deref(), &diag.log);
     crate::activity::set_config(diag.activity);
     // Child processes' stderr and start/exit lines (for problem reports): `<logs>/children/<name>.log`.
     if let Some(dir) = &context.log {
         debrief_ipc::child_log::set_dir(crate::activity::report::children_dir(dir));
-        // Old logs are removed in the background (a folder scan the first window does not need).
-        let (dir, days) = (dir.clone(), diag.log.max_age_days);
-        std::thread::spawn(move || crate::diagnostics::prune_old_logs(&dir, days, std::time::SystemTime::now()));
     }
-    crate::lifecycle::install_panic_logging();
-    timings.step("logging");
     let lifecycle = Arc::new(Lifecycle::begin_in(
         context.data.clone(),
         context.safe_mode,
@@ -327,9 +319,11 @@ fn starts_hidden(start_minimized: bool, tray_available: bool) -> bool {
 /// banner offers the restore itself).
 pub(crate) fn session_notices(app: &App, previous_crash: bool, waiting: usize, safe_mode: bool) {
     use crate::notification_centre::centre::{NewNotice, NoticeScope, NoticeSeverity, NoticeSource};
+    // A message of this run is another one than that of the last. Whatever starts Debrief has made its log before.
+    let run = crate::logging::session_id().unwrap_or_default();
     if previous_crash {
         let n = NewNotice::new(
-            format!("session:crash:{}", crate::activity::session_id()),
+            format!("session:crash:{}", run),
             NoticeSource::Session,
             NoticeSeverity::Warning,
             "Debrief did not close properly",
@@ -339,7 +333,7 @@ pub(crate) fn session_notices(app: &App, previous_crash: bool, waiting: usize, s
         crate::notification_centre::post(app, None, n, None);
     } else if waiting > 0 {
         let n = NewNotice::new(
-            format!("session:waiting:{}", crate::activity::session_id()),
+            format!("session:waiting:{}", run),
             NoticeSource::Session,
             NoticeSeverity::Warning,
             "Work from an earlier session was not restored",
@@ -350,7 +344,7 @@ pub(crate) fn session_notices(app: &App, previous_crash: bool, waiting: usize, s
     }
     if safe_mode {
         let n = NewNotice::new(
-            format!("session:safe:{}", crate::activity::session_id()),
+            format!("session:safe:{}", run),
             NoticeSource::Session,
             NoticeSeverity::Info,
             "Debrief runs in safe mode",

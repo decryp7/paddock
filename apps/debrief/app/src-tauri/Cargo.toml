@@ -42,6 +42,7 @@ debrief-collect = { path = "../../crates/debrief-collect" }
 paddock-env = { path = "../../../../crates/paddock-env" }
 # The shared report redactor (secrets, user names, home folders, e-mail and IP addresses) for problem reports.
 paddock-diag = { path = "../../../../crates/paddock-diag" }
+paddock-log = { path = "../../../../crates/paddock-log" }
 paddock-proc = { path = "../../../../crates/paddock-proc" }
 # The shared single-flight guard of the live follow-up refresh (Dyno ADR 0034, decision 3).
 paddock-jobs = { path = "../../../../crates/paddock-jobs" }
@@ -64,9 +65,6 @@ anyhow.workspace = true
 log = { workspace = true, features = ["kv"] }
 jiff.workspace = true
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "registry"] }
-tracing-appender = "0.2.5"
-tracing-log = { version = "0.2", default-features = false, features = ["std"] }
 semver.workspace = true
 url = "2"
 notify-debouncer-mini = "0.8"
@@ -84,6 +82,8 @@ paddock-panels = { path = "../../../../crates/paddock-panels" }
 paddock-kit = { path = "../../../../kit/paddock-kit", features = ["test-support"] }
 paddock-desktop = { path = "../../../../kit/paddock-desktop", features = ["test-support"] }
 paddock-limits = { path = "../../../../crates/paddock-limits" }
+# The real log of a test, whose lines the test reads without a file.
+paddock-log = { path = "../../../../crates/paddock-log", features = ["test-support"] }
 debrief-store-client = { path = "../../crates/debrief-store-client", features = ["test-support"] }
 debrief-image = { path = "../../crates/debrief-image", features = ["test-support"] }
 debrief-ai = { path = "../../crates/debrief-ai", features = ["test-support"] }

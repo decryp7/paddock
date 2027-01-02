@@ -7,29 +7,25 @@
 //! - **What came of it** (here): the functions log domain events (`profile saved`, `export written`, ...) with
 //!   [`domain_event`].
 //!
-//! [`ActivityLogger`] sits in front of the log: it keeps a ring of the latest entries per window
-//! ([`Breadcrumbs`]), attaches the last ones to every error, deduplicates repeated errors, and the CLEF
-//! enrichment (`crate::clef`) tags every line with version, commit, OS and session id. [`steps`] turns
-//! breadcrumbs into human-readable steps to reproduce.
+//! The shared log ([`crate::logging`]) keeps the latest entries of each window ([`Breadcrumb`]) and attaches the last ones to every
+//! error. [`steps`] turns them into steps to reproduce that a person can read.
 //!
 //! Privacy ([`privacy`]): no file contents, log lines, record messages or AI/web text are ever logged.
 //! Query text and paths are reduced to fingerprints in the default [`Detail::Normal`] mode; secrets are
 //! always redacted.
 
-pub mod breadcrumbs;
 pub mod config;
 pub mod ipc;
-pub mod logger;
 pub mod privacy;
 pub mod report;
 pub mod steps;
 
-pub use breadcrumbs::{Breadcrumb, BREADCRUMBS_PER_ERROR};
-pub use config::{build_commit, config, session_id, set_config, ActivitySettings, Detail};
-pub use ipc::OpId;
-pub use logger::{breadcrumbs, ActivityLogger};
+pub use crate::logging::breadcrumbs;
 #[cfg(test)]
-pub(crate) use logger::{captured, install_test_logger, test_capture, Captured};
+pub(crate) use crate::logging::{captured, install_test_logger, test_capture, Captured};
+pub use config::{build_commit, config, set_config, ActivitySettings, Detail};
+pub use ipc::OpId;
+pub use paddock_log::{Breadcrumb, BREADCRUMBS_PER_ERROR};
 pub use steps::steps;
 
 /// `SourceContext` of every activity entry (UI and Rust), the filter of Help ▸ Show activity log.

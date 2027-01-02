@@ -21,8 +21,8 @@ pub mod redaction;
 pub(crate) mod sample;
 pub mod unread;
 
-use super::breadcrumbs::Breadcrumb;
 use super::privacy::is_secret_key;
+use super::Breadcrumb;
 use crate::snapshots::{tail_of, SnapshotStore};
 use crate::{err, CmdResult};
 use debrief_ipc::child_log::ProcessSummary;
@@ -237,20 +237,10 @@ pub fn breadcrumbs_from_log(activity: &[u8], max: usize) -> Vec<Breadcrumb> {
         .lines()
         .filter_map(activity_entry)
         .filter_map(|v| {
-            let time = v.get("@t").and_then(Value::as_str)?.to_string();
-            let props = v
-                .as_object()?
-                .iter()
-                .filter(|(k, _)| !k.starts_with('@'))
-                .map(|(k, v)| {
-                    let s = match v {
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    };
-                    (k.clone(), s)
-                })
-                .collect();
-            Breadcrumb::from_props(time, &props)
+            let time = v.get("@t").and_then(Value::as_str)?.parse().ok()?;
+            // A property never begins with one `@`; what does is the line's own (its time, its message).
+            let props = v.as_object()?.iter().filter(|(k, _)| !k.starts_with('@'));
+            Breadcrumb::from_props(time, &props.map(|(k, v)| (k.clone(), v.clone())).collect())
         })
         .collect();
     let skip = out.len().saturating_sub(max);
@@ -307,7 +297,7 @@ pub fn system_info(inputs: &ReportInputs) -> Value {
     json!({
         "appVersion": env!("CARGO_PKG_VERSION"),
         "commit": super::build_commit(),
-        "sessionId": super::session_id(),
+        "sessionId": crate::logging::session_id(),
         "os": std::env::consts::OS,
         "osVersion": sysinfo::System::long_os_version().ok(),
         "arch": std::env::consts::ARCH,
@@ -739,7 +729,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::snapshots::{Environment, ImageFormat, Limits, SnapshotContext};
     use crate::test_support::{part_notes, Now as _};
-    use std::collections::BTreeMap;
 
     pub(crate) fn temp(_tag: &str) -> PathBuf {
         let d = crate::test_support::scratch_dir("report");
@@ -751,14 +740,9 @@ pub(crate) mod tests {
         Breadcrumb {
             time: "2026-10-17T08:00:00Z".into(),
             operation: op.into(),
-            trigger: "menu".into(),
             operation_id: None,
-            outcome: None,
-            error_code: None,
-            duration_ms: None,
-            view: None,
             window: "main".into(),
-            params: BTreeMap::new(),
+            params: [("Trigger".to_string(), "menu".to_string())].into(),
         }
     }
 
@@ -991,7 +975,7 @@ pub(crate) mod tests {
             .enumerate()
             .map(|(i, (text, _))| {
                 let mut b = crumb(&format!("ui.click{i}"));
-                b.view = Some((*text).into());
+                b.params.insert("View".into(), (*text).into());
                 b.params.insert("Title".into(), (*text).into());
                 b.params.insert("Path".into(), (*text).into());
                 b
@@ -1346,7 +1330,7 @@ pub(crate) mod tests {
             {\"@t\":\"2026-10-14T09:00:02Z\",\"SourceContext\":\"Debrief.Activity\",\"Operation\":\"query.change\",\"Trigger\":\"keyboard\"}\n";
         let b = breadcrumbs_from_log(lines, 10);
         assert_eq!(b.len(), 2);
-        assert_eq!((b[0].operation.as_str(), b[0].duration_ms), ("file.open", Some(5)));
+        assert_eq!((b[0].operation.as_str(), b[0].param("DurationMs")), ("file.open", Some("5")));
         assert_eq!(b[0].params.get("Files").map(String::as_str), Some("3"));
         assert_eq!(breadcrumbs_from_log(lines, 1)[0].operation, "query.change");
     }

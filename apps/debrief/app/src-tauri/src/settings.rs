@@ -989,8 +989,8 @@ pub(crate) mod tests {
             (diag.group, diag.status, diag.read_only),
             (SectionGroup::Diagnostics, SectionStatus::Active, false)
         );
-        assert_eq!(diag.values["logLevel"], "info");
-        assert_eq!(diag.values["logMaxFileMb"], 10);
+        assert_eq!(diag.values["activityDetail"], "normal");
+        assert_eq!(diag.values["snapshotsMaxCount"], 50);
         let plugins = view(&o, "plugins");
         assert_eq!(plugins.values["net.decryptology.windows"], true);
         assert_eq!(plugins.values["net.decryptology.web"], false);
@@ -1064,35 +1064,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn diagnostics_adapter_writes_diagnostics_json_and_flags_restarts() {
+    fn diagnostics_adapter_writes_diagnostics_json() {
         let _serial = serial();
         let t = Temp::new("diag");
         let fx = fixture(Some(&t.0), false, &[]);
-        let r = fx.service.set(DIAGNOSTICS_SECTION, &json!({ "logLevel": "debug" })).unwrap();
-        assert!(r.applied && !r.restart_required);
-        assert_eq!(diagnostics::load(Some(&t.0)).log.level, diagnostics::LogLevel::Debug);
-        assert!(!fx.service.overview().restart_pending);
         let r = fx
+            .service
+            .set(DIAGNOSTICS_SECTION, &json!({ "snapshotsMaxCount": 20, "snapshotsEnabled": false }))
+            .unwrap();
+        assert!(r.applied && !r.restart_required);
+        let d = diagnostics::load(Some(&t.0));
+        assert_eq!((d.snapshots.max_count, d.snapshots.enabled), (20, false));
+        // Not duplicated in settings.json: diagnostics.json is the source of truth.
+        assert!(!t.0.join(FILE).exists());
+        assert_eq!(view(&fx.service.overview(), "diagnostics").values["snapshotsMaxCount"], 20);
+        let e = fx
             .service
             .set(
                 DIAGNOSTICS_SECTION,
-                &json!({ "logLevel": "debug", "logMaxFileMb": 20, "snapshotsEnabled": false }),
+                &json!({ "snapshotsMaxCount": 0, "activityDetail": "everything" }),
             )
             .unwrap();
-        assert!(r.applied && r.restart_required);
-        let d = diagnostics::load(Some(&t.0));
-        assert_eq!((d.log.max_file_mb, d.snapshots.enabled), (20, false));
-        assert!(fx.service.overview().restart_pending);
-        // Not duplicated in settings.json: diagnostics.json is the source of truth.
-        assert!(!t.0.join(FILE).exists());
-        assert_eq!(view(&fx.service.overview(), "diagnostics").values["logMaxFileMb"], 20);
-        let e = fx
-            .service
-            .set(DIAGNOSTICS_SECTION, &json!({ "logKeepFiles": 0, "logLevel": "loud" }))
-            .unwrap();
         let keys: Vec<&str> = e.errors.iter().map(|e| e.key.as_str()).collect();
-        assert_eq!(keys, ["logLevel", "logKeepFiles"]);
-        log::set_max_level(log::LevelFilter::Info);
+        assert_eq!(keys, ["activityDetail", "snapshotsMaxCount"]);
     }
 
     #[test]
@@ -1108,7 +1102,6 @@ pub(crate) mod tests {
                     let back = sanitize(&section, &DiagnosticsSection { dir: None }.load()).0;
                     assert_eq!(back, section.defaults(), "defaults agree");
                     let as_json = json!({
-                        "logMaxFileMb": s.log.max_file_mb, "logKeepFiles": s.log.keep_files, "logMaxAgeDays": s.log.max_age_days,
                         "snapshotsMaxCount": s.snapshots.max_count, "snapshotsMaxTotalMb": s.snapshots.max_total_mb,
                         "snapshotsMaxAgeDays": s.snapshots.max_age_days,
                     });
@@ -1121,7 +1114,6 @@ pub(crate) mod tests {
             .unwrap_err()
             .to_string()
             .contains("configuration folder"));
-        assert_eq!(capitalized(""), "");
     }
 
     #[test]
@@ -1290,7 +1282,7 @@ pub(crate) mod tests {
         let exported: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
         assert_eq!(exported["version"], VERSION);
         assert_eq!(exported["sections"]["workspace"]["liveTailDebounce"], 1200);
-        assert_eq!(exported["sections"]["diagnostics"]["logLevel"], "info");
+        assert_eq!(exported["sections"]["diagnostics"]["activityDetail"], "normal");
         assert_eq!(exported["sections"]["plugins"]["net.decryptology.web"], false);
 
         fx.service.reset(WORKSPACE_SECTION).unwrap();
@@ -1301,7 +1293,7 @@ pub(crate) mod tests {
                 "version": 1,
                 "sections": {
                     "workspace": { "liveTailDebounce": 1300 },
-                    "diagnostics": { "logMaxFileMb": 0 },
+                    "diagnostics": { "snapshotsMaxCount": 0 },
                     "net.decryptology.windows": { "relogTimeout": 240000 },
                     "net.decryptology.web": { "anything": true },
                     "some.future.plugin": { "a": 1 },
@@ -1316,12 +1308,12 @@ pub(crate) mod tests {
         assert_eq!(r.kept, ["net.decryptology.web", "some.future.plugin"]);
         let rejected: Vec<&str> = r.rejected.iter().map(|s| s.section.as_str()).collect();
         assert_eq!(rejected, ["", "diagnostics"]);
-        assert_eq!(r.rejected[1].errors[0].key, "logMaxFileMb");
+        assert_eq!(r.rejected[1].errors[0].key, "snapshotsMaxCount");
         assert!(!r.restart_required);
         assert_eq!(fx.service.live_tail_debounce(), Duration::from_millis(1300));
         assert_eq!(
-            diagnostics::load(Some(&t.0)).log.max_file_mb,
-            10,
+            diagnostics::load(Some(&t.0)).snapshots.max_count,
+            50,
             "a rejected section is left unchanged"
         );
         let file = t.file();

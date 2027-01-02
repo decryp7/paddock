@@ -24,7 +24,7 @@ pub(crate) fn int(min: i64, max: i64, unit: Option<&str>) -> FieldKind {
     }
 }
 
-/// Adapter over `diagnostics.rs`: Debrief's own log files and error snapshots.
+/// Adapter over `diagnostics.rs`: what the activity log records, and error snapshots.
 /// `diagnostics.json` stays the source of truth (it is read at startup,
 /// before this service exists, and by the snapshot store).
 pub struct DiagnosticsSection {
@@ -34,44 +34,8 @@ pub struct DiagnosticsSection {
 impl Configurable for DiagnosticsSection {
     fn settings_section(&self) -> SettingsSection {
         let d = diagnostics::DiagnosticsSettings::default();
-        let levels = ["error", "warn", "info", "debug", "trace"]
-            .iter()
-            .map(|l| EnumOption::new(*l, capitalized(l)))
-            .collect();
         SettingsSection::new(DIAGNOSTICS_SECTION, "Diagnostics", SectionOwner::App)
-            .describe("Debrief's own log files and the screenshots taken when something fails. Nothing is sent anywhere.")
-            .field(
-                SettingField::new(
-                    "logLevel",
-                    "Log level",
-                    FieldKind::Enum { options: levels },
-                    level_name(d.log.level),
-                )
-                .describe("How much Debrief writes to its own log. Debug and Trace help when reporting a problem."),
-            )
-            .field(
-                SettingField::new("logMaxFileMb", "Log file size", int(1, 100, Some("MB")), d.log.max_file_mb)
-                    .describe(
-                        "Debrief starts a new log file every day. Past this size in one day, only errors are written until the next day.",
-                    )
-                    .needs_restart(),
-            )
-            .field(
-                SettingField::new("logKeepFiles", "Old log files kept", int(1, 50, None), d.log.keep_files)
-                    .describe("How many older daily log files are kept besides the current one.")
-                    .needs_restart(),
-            )
-            .field(
-                SettingField::new(
-                    "logMaxAgeDays",
-                    "Delete logs older than",
-                    int(0, 3650, Some("days")),
-                    d.log.max_age_days,
-                )
-                .describe("Old log files are deleted at startup. 0 keeps them regardless of age.")
-                .needs_restart()
-                .as_advanced(),
-            )
+            .describe("What Debrief records of your operations, and the screenshots taken when something fails. Nothing is sent anywhere.")
             .field(
                 SettingField::new(
                     "activityDetail",
@@ -134,7 +98,6 @@ impl Configurable for DiagnosticsSection {
             .ok_or_else(|| anyhow::anyhow!("there is no configuration folder"))?;
         let s = diagnostics_from(values)?;
         diagnostics::save(dir, &s)?;
-        crate::logging::set_level(s.log.level);
         crate::activity::set_config(s.activity);
         Ok(())
     }
@@ -144,10 +107,6 @@ impl ExternalValues for DiagnosticsSection {
     fn load(&self) -> Value {
         let s = diagnostics::load(self.dir.as_deref());
         json!({
-            "logLevel": level_name(s.log.level),
-            "logMaxFileMb": s.log.max_file_mb,
-            "logKeepFiles": s.log.keep_files,
-            "logMaxAgeDays": s.log.max_age_days,
             "snapshotsEnabled": s.snapshots.enabled,
             "snapshotsMaxCount": s.snapshots.max_count,
             "snapshotsMaxTotalMb": s.snapshots.max_total_mb,
@@ -159,16 +118,11 @@ impl ExternalValues for DiagnosticsSection {
 }
 
 pub(crate) fn diagnostics_from(values: &ValidValues) -> anyhow::Result<diagnostics::DiagnosticsSettings> {
-    let level = values.text("logLevel").unwrap_or("info");
     let n = |key: &str| -> anyhow::Result<u32> {
         let v = values.int(key).ok_or_else(|| anyhow::anyhow!("missing setting {key}"))?;
         Ok(u32::try_from(v)?)
     };
     let mut s = diagnostics::DiagnosticsSettings::default();
-    s.log.level = serde_json::from_value(json!(level))?;
-    s.log.max_file_mb = n("logMaxFileMb")?;
-    s.log.keep_files = n("logKeepFiles")?;
-    s.log.max_age_days = n("logMaxAgeDays")?;
     s.snapshots.enabled = values.bool("snapshotsEnabled").unwrap_or(true);
     s.snapshots.max_count = n("snapshotsMaxCount")?;
     s.snapshots.max_total_mb = n("snapshotsMaxTotalMb")?;
@@ -179,18 +133,6 @@ pub(crate) fn diagnostics_from(values: &ValidValues) -> anyhow::Result<diagnosti
     };
     s.activity.queries_at_debug = values.bool("activityQueriesAtDebug").unwrap_or(true);
     Ok(s.clamped())
-}
-
-pub(crate) fn level_name(level: diagnostics::LogLevel) -> String {
-    serde_json::to_value(level)
-        .ok()
-        .and_then(|v| v.as_str().map(String::from))
-        .unwrap_or_else(|| "info".into())
-}
-
-pub(crate) fn capitalized(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// Workspace knobs of the shell: the live tail debounce.

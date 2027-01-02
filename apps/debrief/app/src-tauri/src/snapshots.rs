@@ -627,7 +627,7 @@ pub enum EngineErrorKind {
 /// Tells the window whose workspace contained a failure (and its pop-out panels), so it can take an error
 /// snapshot. Never fails.
 pub fn emit_engine_error(app: &App, window: &str, error: &EngineError) {
-    // Logged here too (with the window's breadcrumbs, attached by the activity logger to errors), so a
+    // Logged here too (with the window's breadcrumbs, attached by the log to errors), so a
     // contained failure is in the log even when no UI is listening.
     let kind = format!("{:?}", error.kind);
     let plugin = error.plugin.as_deref().unwrap_or("");
@@ -1189,14 +1189,13 @@ mod tests {
         Breadcrumb {
             time: "2026-10-17T08:00:00Z".into(),
             operation: op.into(),
-            trigger: "menu".into(),
             operation_id: Some("op-1".into()),
-            outcome: None,
-            error_code: None,
-            duration_ms: None,
-            view: None,
             window: "main".into(),
-            params: [("Title".to_string(), "Export CSV".to_string())].into(),
+            params: [
+                ("Title".to_string(), "Export CSV".to_string()),
+                ("Trigger".to_string(), "menu".to_string()),
+            ]
+            .into(),
         }
     }
 

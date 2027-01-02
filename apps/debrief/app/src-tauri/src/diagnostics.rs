@@ -1,63 +1,16 @@
-//! Limits for Debrief's own diagnostic output: the rolling CLEF log files and the
-//! error screenshots. Persisted as `diagnostics.json` in the config folder;
+//! What Debrief keeps to explain a fault: the error screenshots and what the activity log records. The log's own limits are the section
+//! "Logging" of the settings. Persisted as `diagnostics.json` in the config folder;
 //! a missing or corrupt file, or out-of-range values, fall back to defaults.
 
 use crate::config_store::ConfigStore;
 use crate::{err, AppState, CmdResult};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
 
 const FILE: &str = "diagnostics.json";
 const VERSION: u32 = 1;
-/// Base name of Debrief's log files in the app log folder (daily `debrief.YYYY-MM-DD.log`; `debrief.log` and
-/// `debrief_*.log` from earlier versions).
+/// Base name of Debrief's log files in the app log folder (daily `debrief.YYYY-MM-DD.log`).
 pub const LOG_NAME: &str = "debrief";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum LogLevel {
-    Error,
-    Warn,
-    #[default]
-    Info,
-    Debug,
-    Trace,
-}
-
-impl LogLevel {
-    pub fn filter(self) -> log::LevelFilter {
-        match self {
-            LogLevel::Error => log::LevelFilter::Error,
-            LogLevel::Warn => log::LevelFilter::Warn,
-            LogLevel::Info => log::LevelFilter::Info,
-            LogLevel::Debug => log::LevelFilter::Debug,
-            LogLevel::Trace => log::LevelFilter::Trace,
-        }
-    }
-}
-
-/// Rolling log files: a new file every day (at most `max_file_mb` a day, then only errors), keeping
-/// `keep_files` old ones, and deleting files older than `max_age_days` (0 = no age limit).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct LogLimits {
-    pub level: LogLevel,
-    pub max_file_mb: u32,
-    pub keep_files: u32,
-    pub max_age_days: u32,
-}
-
-impl Default for LogLimits {
-    fn default() -> Self {
-        LogLimits {
-            level: LogLevel::Info,
-            max_file_mb: 10,
-            keep_files: 5,
-            max_age_days: 30,
-        }
-    }
-}
 
 /// Error screenshots: the newest `max_count` are kept, within `max_total_mb`
 /// and `max_age_days` (0 = no age limit).
@@ -85,7 +38,6 @@ impl Default for SnapshotLimits {
 #[serde(default, rename_all = "camelCase")]
 pub struct DiagnosticsSettings {
     pub version: u32,
-    pub log: LogLimits,
     pub snapshots: SnapshotLimits,
     /// What the activity log records (see `crate::activity`).
     pub activity: crate::activity::ActivitySettings,
@@ -95,7 +47,6 @@ impl Default for DiagnosticsSettings {
     fn default() -> Self {
         DiagnosticsSettings {
             version: VERSION,
-            log: LogLimits::default(),
             snapshots: SnapshotLimits::default(),
             activity: crate::activity::ActivitySettings::default(),
         }
@@ -106,9 +57,6 @@ impl DiagnosticsSettings {
     /// Brings every value into its allowed range.
     pub fn clamped(mut self) -> Self {
         self.version = VERSION;
-        self.log.max_file_mb = self.log.max_file_mb.clamp(1, 100);
-        self.log.keep_files = self.log.keep_files.clamp(1, 50);
-        self.log.max_age_days = self.log.max_age_days.min(3650);
         self.snapshots.max_count = self.snapshots.max_count.clamp(1, 500);
         self.snapshots.max_total_mb = self.snapshots.max_total_mb.clamp(10, 2000);
         self.snapshots.max_age_days = self.snapshots.max_age_days.min(3650);
@@ -126,63 +74,17 @@ pub fn save(dir: &Path, s: &DiagnosticsSettings) -> anyhow::Result<()> {
     Ok(ConfigStore::new(Some(dir.to_path_buf())).save(FILE, VERSION, s)?)
 }
 
-/// Deletes Debrief log files older than `max_age_days` (the active file is kept).
-/// Returns how many were removed.
-pub fn prune_old_logs(log_dir: &Path, max_age_days: u32, now: SystemTime) -> usize {
-    if max_age_days == 0 {
-        return 0;
-    }
-    let max_age = Duration::from_secs(u64::from(max_age_days) * 86_400);
-    paddock_env::test_guard::before_sweep(log_dir);
-    let active = format!("{LOG_NAME}.log");
-    let Ok(entries) = std::fs::read_dir(log_dir) else {
-        return 0;
-    };
-    let mut removed = 0;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name == active || !name.starts_with(LOG_NAME) || !name.ends_with(".log") {
-            continue;
-        }
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| now.duration_since(t).ok())
-            .is_some_and(|age| age > max_age);
-        if old && paddock_env::remove_file(entry.path()).is_ok() {
-            removed += 1;
-        }
-    }
-    removed
-}
-
-/// What a settings change means for the running app.
-#[derive(Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SettingsApplied {
-    pub settings: DiagnosticsSettings,
-    /// Log file size/count changes take effect after a restart; the level applies now.
-    pub restart_required: bool,
-}
-
 pub async fn diagnostics_settings(state: &AppState) -> CmdResult<DiagnosticsSettings> {
     Ok(load(state.config_dir.as_deref()))
 }
 
-pub async fn set_diagnostics_settings(state: &AppState, settings: DiagnosticsSettings) -> CmdResult<SettingsApplied> {
+pub async fn set_diagnostics_settings(state: &AppState, settings: DiagnosticsSettings) -> CmdResult<DiagnosticsSettings> {
     let dir = state.config_dir.as_ref().ok_or("no configuration folder")?;
-    let before = load(Some(dir));
     let settings = settings.clamped();
     save(dir, &settings).map_err(err)?;
-    crate::logging::set_level(settings.log.level);
     crate::activity::set_config(settings.activity);
-    log::info!(Detail = format!("{:?}", settings.activity.detail).as_str(), Level = format!("{:?}", settings.log.level), MaxFileMb = settings.log.max_file_mb, KeepFiles = settings.log.keep_files; "Diagnostics settings changed");
-    let restart_required = before.log.max_file_mb != settings.log.max_file_mb || before.log.keep_files != settings.log.keep_files;
-    Ok(SettingsApplied {
-        settings,
-        restart_required,
-    })
+    log::info!(Detail = format!("{:?}", settings.activity.detail).as_str(); "Diagnostics settings saved");
+    Ok(settings)
 }
 
 #[cfg(test)]
@@ -203,9 +105,9 @@ mod tests {
         std::fs::write(d.join(FILE), "{ not json").unwrap();
         assert_eq!(load(Some(&d)), DiagnosticsSettings::default());
         // Partial files keep the other defaults.
-        std::fs::write(d.join(FILE), r#"{"log":{"level":"debug"}}"#).unwrap();
+        std::fs::write(d.join(FILE), r#"{"snapshots":{"maxCount":7}}"#).unwrap();
         let s = load(Some(&d));
-        assert_eq!((s.log.level, s.log.keep_files, s.snapshots.max_count), (LogLevel::Debug, 5, 50));
+        assert_eq!((s.snapshots.max_count, s.snapshots.max_total_mb), (7, 100));
         let mut s = DiagnosticsSettings::default();
         s.snapshots.enabled = false;
         save(&d, &s).unwrap();
@@ -218,47 +120,15 @@ mod tests {
         let d = dir("clamp");
         std::fs::write(
             d.join(FILE),
-            r#"{"version":1,"log":{"maxFileMb":0,"keepFiles":1000,"maxAgeDays":99999},"snapshots":{"maxCount":0,"maxTotalMb":999999}}"#,
+            r#"{"version":1,"snapshots":{"maxCount":0,"maxTotalMb":999999,"maxAgeDays":99999}}"#,
         )
         .unwrap();
         let s = load(Some(&d));
         assert_eq!(s.version, VERSION);
-        assert_eq!((s.log.max_file_mb, s.log.keep_files, s.log.max_age_days), (1, 50, 3650));
-        assert_eq!((s.snapshots.max_count, s.snapshots.max_total_mb), (1, 2000));
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn levels_map_to_filters() {
-        use log::LevelFilter::*;
-        let all = [LogLevel::Error, LogLevel::Warn, LogLevel::Info, LogLevel::Debug, LogLevel::Trace];
-        assert_eq!(all.map(LogLevel::filter), [Error, Warn, Info, Debug, Trace]);
-    }
-
-    #[test]
-    fn prunes_only_old_debrief_logs() {
-        paddock_testkit::only_on_ci!("removes old log files");
-        let d = dir("prune");
-        for f in [
-            "debrief.log",
-            "debrief_2026-01-01.log",
-            "debrief_2026-10-16.log",
-            "other.log",
-            "debrief.txt",
-        ] {
-            std::fs::write(d.join(f), "x").unwrap();
-        }
-        let later = SystemTime::now() + Duration::from_secs(40 * 86_400);
-        assert_eq!(prune_old_logs(&d, 0, later), 0);
-        assert_eq!(prune_old_logs(&d, 30, SystemTime::now()), 0);
-        assert_eq!(prune_old_logs(&d, 30, later), 2);
-        let mut left: Vec<String> = std::fs::read_dir(&d)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
-        assert_eq!(left, ["debrief.log", "debrief.txt", "other.log"]);
-        assert_eq!(prune_old_logs(&d.join("missing"), 30, later), 0);
+        assert_eq!(
+            (s.snapshots.max_count, s.snapshots.max_total_mb, s.snapshots.max_age_days),
+            (1, 2000, 3650)
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }
