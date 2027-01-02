@@ -126,6 +126,9 @@ pub struct UnrecognizedFile {
     /// looks again.
     #[serde(default)]
     pub unlisted: bool,
+    /// Links whose targets were not read: 1 for a link, more for a folder with many of them, else 0. Trying again changes nothing.
+    #[serde(default)]
+    pub links: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

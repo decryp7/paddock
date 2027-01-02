@@ -47,7 +47,7 @@ fn parallel_and_sequential_discovery_list_the_same_files_in_the_same_order() {
     let p = profile();
     let roots = vec![d.0.clone()];
     let none = HashSet::new();
-    let run = |threads| discover(&roots, &p, &none, &none_known(), &ImportProgress::default(), threads).files;
+    let run = |threads| discover(&roots, &roots, &p, &none, &none_known(), &ImportProgress::default(), threads).files;
     let one = run(1);
     assert_eq!(one.len(), 3_000, "the excluded files are not listed");
     assert!(one.windows(2).all(|w| w[0] < w[1]), "sorted, no duplicates");
@@ -83,7 +83,7 @@ fn the_first_progress_is_finding_and_the_found_count_only_grows() {
     let started = Instant::now();
     let mut counts: Vec<(Duration, usize, u64)> = Vec::new();
     let found = std::thread::scope(|s| {
-        let walk = s.spawn(|| discover(&roots, &p, &HashSet::new(), &none_known(), &progress, 8));
+        let walk = s.spawn(|| discover(&roots, &roots, &p, &HashSet::new(), &none_known(), &progress, 8));
         while !walk.is_finished() {
             let snap = progress.snapshot();
             assert_eq!(snap.phase, ImportPhase::Finding);
@@ -116,20 +116,30 @@ fn cancelling_while_finding_stops_the_walk_at_the_next_file() {
     let _run = progress.begin();
     progress.cancel();
     assert_eq!(
-        discover(&roots, &p, &HashSet::new(), &none_known(), &progress, 8),
+        discover(&roots, &roots, &p, &HashSet::new(), &none_known(), &progress, 8),
         Default::default()
     );
     // Cancelled at the third file: no other one comes, however far the walkers are ahead.
     let progress = ImportProgress::default();
     let _run = progress.begin();
     let mut found = 0;
-    discover_stream(&roots, &p, &HashSet::new(), &none_known(), &progress, 2, &|_| 1, &mut |_| {
-        found += 1;
-        if found == 3 {
-            progress.cancel();
-        }
-        true
-    });
+    discover_stream(
+        &roots,
+        &roots,
+        &p,
+        &HashSet::new(),
+        &none_known(),
+        &progress,
+        2,
+        &|_| 1,
+        &mut |_| {
+            found += 1;
+            if found == 3 {
+                progress.cancel();
+            }
+            true
+        },
+    );
     assert_eq!(found, 3);
 }
 

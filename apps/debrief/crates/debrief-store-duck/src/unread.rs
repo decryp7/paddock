@@ -68,6 +68,7 @@ impl Unread {
                 crashed: false,
                 limit: None,
                 unlisted: false,
+                links: 0,
             }));
         }
         Ok(Unread { left, running: Vec::new() })
@@ -109,11 +110,11 @@ impl Inner {
         unread.left.files.iter().filter(|u| !u.unlisted).map(|u| u.path.clone()).collect()
     }
 
-    /// What could not be looked at or read, and is to be tried again by itself. What an import left when it was stopped is not: that was
+    /// What could not be looked at or read, and is to be tried again by itself. A link stays one. What an import left when it was stopped is not: that was
     /// somebody's wish, or it is told at the next start.
     pub(crate) fn to_try_again(&self) -> Vec<UnrecognizedFile> {
         let unread = lock(&self.unread);
-        let again = |u: &&UnrecognizedFile| u.unlisted && u.reason != UNFINISHED;
+        let again = |u: &&UnrecognizedFile| u.unlisted && u.links == 0 && u.reason != UNFINISHED;
         unread.left.files.iter().filter(again).cloned().collect()
     }
 
@@ -156,6 +157,7 @@ impl Inner {
         let unfinished = paths.iter().map(|p| ingest::Unread {
             path: p.clone(),
             reason: UNFINISHED.into(),
+            links: 0,
         });
         {
             let mut unread = lock(&self.unread);
@@ -316,5 +318,39 @@ mod tests {
         assert_eq!(at(&[], 9_999), (0, vec![], false), "it was given up");
         // A change of the file is another reason to look.
         assert_eq!(at(std::slice::from_ref(&b), 10_000), (1, vec![], false));
+    }
+
+    /// A link that appears is told of once, it is not tried again, and "not in the logs" is not known because of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_a_followed_folder_is_told_and_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let (logs, away) = (top.join("logs"), top.join("away.clef"));
+        std::fs::create_dir(&logs).unwrap();
+        let line = "{\"@t\":\"2026-10-14T10:00:00Z\",\"@m\":\"event\",\"@l\":\"Information\"}\n";
+        std::fs::write(&away, line).unwrap();
+        std::fs::write(logs.join("day.clef"), line).unwrap();
+        std::os::unix::fs::symlink(logs.join("day.clef"), logs.join("current.clef")).unwrap();
+        let store = DuckStore::create(&top.join("store"), Profile::default_profile(), PluginRegistry::new()).unwrap();
+        debrief_core::ports::Ingest::open(&store, std::slice::from_ref(&logs))
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotInLogs(_)), "the usual case");
+        let link = logs.join("b.clef");
+        std::os::unix::fs::symlink(&away, &link).unwrap();
+        for changed in [std::slice::from_ref(&link), std::slice::from_ref(&logs)] {
+            let out = store.tail_refresh(changed, std::time::Duration::ZERO).unwrap();
+            assert_eq!((out.added.len(), out.notices, out.retrying), (0, vec![], false));
+            let [(path, why)] = &names(&store)[..] else {
+                panic!("{:?}", names(&store))
+            };
+            assert!(
+                path.ends_with("b.clef") && why.starts_with("Link, target not read."),
+                "{path}: {why}"
+            );
+        }
+        assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotKnown(_)));
     }
 }

@@ -103,6 +103,13 @@ fn canonical(p: &Path) -> PathBuf {
     })
 }
 
+/// `p` by its own name when it is a link.
+fn link_itself(p: &Path) -> Option<PathBuf> {
+    let link = p.symlink_metadata().ok()?.is_symlink();
+    let folder = p.parent().filter(|_| link)?.canonicalize().ok()?;
+    Some(folder.join(p.file_name()?))
+}
+
 /// The file of a source path (an archive member's path names the archive first).
 fn file_of(path: &str) -> &str {
     path.split(debrief_core::archive::ENTRY_SEPARATOR).next().unwrap_or(path)
@@ -554,7 +561,12 @@ impl DuckStore {
     pub(crate) fn tail_refresh(&self, changed: &[PathBuf], now: Duration) -> StoreResult<TailAppend> {
         let inner = &self.inner;
         let before: Vec<String> = inner.to_try_again().into_iter().map(|u| u.path).collect();
-        let mut hint: Vec<PathBuf> = changed.iter().map(|p| canonical(p)).collect();
+        // Of a link both: its target may be a log that is followed, and the link itself is told of like one found by opening the folder.
+        let mut hint: Vec<PathBuf> = changed
+            .iter()
+            .flat_map(|p| [Some(canonical(p)), link_itself(p)])
+            .flatten()
+            .collect();
         {
             let retries = lock(&inner.retries);
             hint.extend(before.iter().filter(|p| !retries.held_back(p, now)).map(PathBuf::from));
@@ -796,6 +808,7 @@ impl Inner {
                         crashed: false,
                         limit: None,
                         unlisted: false,
+                        links: 0,
                     });
                     continue;
                 }

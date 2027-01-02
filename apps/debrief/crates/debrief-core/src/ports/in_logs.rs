@@ -181,6 +181,7 @@ mod tests {
             crashed: false,
             limit: None,
             unlisted: false,
+            links: 0,
         };
         let why = left_out(&[], &[file], 0).unwrap();
         assert!(why.contains("left out: 0, files that were not read: 1"), "{why}");

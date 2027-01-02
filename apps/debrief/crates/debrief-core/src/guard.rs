@@ -105,6 +105,7 @@ impl NotRead {
             crashed: self.crashed,
             limit: self.limit,
             unlisted: self.unlisted,
+            links: 0,
         }
     }
 }

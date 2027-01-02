@@ -113,6 +113,7 @@ fn not_imported(path: &Path, name: &str) -> Vec<Outcome> {
         crashed: false,
         limit: None,
         unlisted: false,
+        links: 0,
     })]
 }
 
@@ -243,6 +244,7 @@ pub fn import_stream(
             let tx = tx;
             discover_stream(
                 spec.paths,
+                spec.roots,
                 spec.profile,
                 spec.removed,
                 spec.known,

@@ -17,6 +17,7 @@ mod encoding;
 mod fingerprint;
 mod json;
 mod legacy;
+pub(crate) mod links;
 mod parallel;
 mod pipeline;
 mod plan;
@@ -93,7 +94,7 @@ pub fn find_files(
     threads: usize,
 ) -> ToRead {
     use rayon::prelude::*;
-    let found = discover(paths, profile, removed, known, progress, threads);
+    let found = discover(paths, roots, profile, removed, known, progress, threads);
     let files = found.files.into_par_iter().map(|f| {
         let name = crate::workspace::display_name(&f, roots);
         (f, name)
@@ -128,6 +129,7 @@ pub fn import_files(env: &ImportEnv, files: &[(PathBuf, String)], removed: &Hash
                 crashed: false,
                 limit: None,
                 unlisted: false,
+                links: 0,
             }));
         } else {
             progress.reading(path);
@@ -154,6 +156,7 @@ mod tests {
             crashed: false,
             limit: None,
             unlisted,
+            links: 0,
         };
         let mut all = vec![file("/logs/a", true), file("/logs/b.bin", false), file("/other", true)];
         let paths = |all: &[UnrecognizedFile]| all.iter().map(|u| u.path.clone()).collect::<Vec<_>>();
@@ -209,13 +212,15 @@ mod tests {
         let none = HashSet::new();
         let found = discover(
             std::slice::from_ref(&dir),
+            std::slice::from_ref(&dir),
             &p,
             &none,
             &HashSet::new(),
             &ImportProgress::default(),
             2,
         );
-        assert_eq!(found.unread, []);
+        let told: Vec<_> = found.unread.iter().map(|u| (u.path.clone(), u.links)).collect();
+        assert_eq!(told, [(dir.join("dangling.log"), 1)]);
         let out = found.files;
         assert_eq!(
             out.iter().filter(|f| f.ends_with("a.log") || f.ends_with("only.txt")).count(),

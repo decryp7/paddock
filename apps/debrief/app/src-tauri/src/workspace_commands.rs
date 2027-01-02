@@ -1752,6 +1752,7 @@ mod tests {
                 crashed: false,
                 limit: None,
                 unlisted: false,
+                links: 0,
             },
             debrief_core::api::UnrecognizedFile {
                 path: "/secret/b.log".into(),
@@ -1760,6 +1761,7 @@ mod tests {
                 crashed: true,
                 limit: None,
                 unlisted: false,
+                links: 0,
             },
         ];
         log_unrecognized(&files);
@@ -1785,6 +1787,7 @@ mod tests {
                 crashed: false,
                 limit: None,
                 unlisted: false,
+                links: 0,
             })
             .collect();
         log_unrecognized(&many);
