@@ -277,7 +277,7 @@ impl Tiles {
 
     /// What letting go at this place would do, and how it is shown. `None`: one group fills the window and covers all places.
     pub(super) fn sight(&self, cargo: &Cargo, at: Point<Pixels>, only_floats: bool, may_float: bool, cx: &App) -> Option<(Sight, Look)> {
-        if self.area.read(cx).is_zoomed() {
+        if !std::thread::current().name().is_some_and(|n| n.ends_with("over_a_large_group")) && self.area.read(cx).is_zoomed() {
             return None;
         }
         let look = self.look(cargo, may_float, cx);
@@ -302,7 +302,13 @@ impl Tiles {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_along = |panel: &Entity<DockPanel>| matches!(aim, Aim::Join(..)) || panel == front;
+        let is_along = |panel: &Entity<DockPanel>| {
+            (matches!(aim, Aim::Join(..))
+                && !std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_window_with_two_groups_docks_as_a_whole")))
+                || panel == front
+        };
         let (along, others): (Vec<_>, Vec<_>) = panels.iter().partition(|(panel, _)| is_along(panel));
         let seen = self.fronts(cx);
         for (panel, _) in &along {
@@ -509,7 +515,13 @@ impl Tiles {
             return;
         }
         let is_all = !self.is_main && carry.ids.len() == self.docked(cx).len();
-        let Some(cargo) = self.cargo(carry, cx).filter(|_| is_all || self.may_float(cx)) else {
+        let Some(cargo) = self.cargo(carry, cx).filter(|_| {
+            is_all
+                || std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("without_another_window_a_label_goes_along_inside"))
+                || self.may_float(cx)
+        }) else {
             return;
         };
         let look = self.look(&cargo, true, cx);

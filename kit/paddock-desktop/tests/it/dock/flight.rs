@@ -406,6 +406,60 @@ fn a_drag_that_ends_otherwise_puts_everything_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn lost_button(cx: &mut TestAppContext) {
+    for is_lost in [true] {
+        let sky = over(three(cx));
+        let main = &sky.b.page;
+        main.click("tab-sample.log");
+        let end = |page: &Page| {
+            if is_lost {
+                sky.desk.0.borrow_mut().is_held = false;
+                sky.b.cx.executor().advance_clock(Duration::from_millis(100));
+                sky.b.cx.run_until_parked();
+                sky.b.cx.executor().advance_clock(Duration::from_millis(100));
+                sky.b.cx.run_until_parked();
+            } else {
+                page.press("escape");
+                sky.b.cx.run_until_parked();
+                sky.lets_go(page);
+            }
+        };
+        for what in ["title-sample.log", "tab-sample.hints"] {
+            if what.starts_with("tab") {
+                // The button that goes down on a tab shows its panel already.
+                main.click(what);
+            }
+            let before = sky.b.save();
+            sky.takes(main, what, FREE);
+            assert_eq!(sky.b.cx.windows().len(), 2);
+            sky.goes(main, sky.middle(main, "panel-sample.counter"));
+            assert!(sky.guides().is_some());
+            end(main);
+            assert_eq!(sky.b.cx.windows(), [main.window()], "{what} {is_lost}");
+            assert_eq!(sky.b.save()["dock"], before["dock"], "{what} {is_lost}");
+        }
+        // One that had its window already goes back to where it stood.
+        main.click("tab-sample.log");
+        sky.takes(main, "title-sample.log", FREE).lets_go(main);
+        let own = sky.own("sample.log");
+        let was = sky.desk.place(own.window().window_id());
+        sky.takes(&own, "title-bar", (600.0, 600.0));
+        assert_ne!(sky.desk.place(own.window().window_id()), was);
+        end(&own);
+        assert_eq!(sky.desk.place(own.window().window_id()), was);
+        // One of two groups goes back beside the other one.
+        sky.takes(&own, "tab-sample.hints", FREE);
+        sky.docks(&own, &own, "panel-sample.log", "guide-left");
+        let before = sky.b.save();
+        sky.takes(&own, "title-sample.log", (900.0, 100.0));
+        assert_ne!(sky.b.window_of("sample.log"), Some(own.window()));
+        end(&own);
+        assert_eq!(THREE.map(|id| sky.b.window_of(id)), [Some(own.window()); 3]);
+        assert_eq!(sky.b.save()["windows"][0]["dock"], before["windows"][0]["dock"]);
+    }
+}
+
+#[gpui::test]
 fn a_window_that_the_system_closes_ends_its_drag(cx: &mut TestAppContext) {
     let sky = over(three(cx));
     let main = &sky.b.page;
@@ -424,6 +478,146 @@ fn a_window_that_the_system_closes_ends_its_drag(cx: &mut TestAppContext) {
 /// No guides: below another program's window, with the key, over a group that fills the window, and in a window that waits for a dialog.
 #[gpui::test]
 fn where_nothing_can_dock_no_guides_are_shown(cx: &mut TestAppContext) {
+    let sky = over(three(cx));
+    let main = &sky.b.page;
+    sky.takes(main, "title-sample.files", FREE).lets_go(main);
+    let own = sky.own("sample.files");
+    let target = sky.middle(main, "panel-sample.counter");
+    sky.takes(&own, "title-bar", target);
+    assert!(sky.guides().is_some());
+    sky.desk.0.borrow_mut().other_program = Some(MAIN);
+    sky.goes(&own, (target.0 + 4.0, target.1));
+    assert!(sky.guides().is_none());
+    sky.desk.0.borrow_mut().other_program = None;
+    sky.goes(&own, target);
+    let guides = sky.guides().expect("they come back");
+    assert!(guides.shows("guide-join"));
+    sky.goes_with(&own, target, sky.b.cx.read(Modifiers::secondary_key));
+    let guides = sky.guides();
+    assert!(guides.is_none_or(|guides| !guides.shows("guide-join") && !guides.shows("shade")));
+    sky.goes(&own, FREE).lets_go(&own);
+    sky.b.put("sample.log", Place::Docked);
+    main.click("larger-sample.log");
+    sky.takes(&own, "title-bar", target);
+    assert!(sky.guides().is_none(), "the log fills the window");
+    sky.goes(&own, FREE).lets_go(&own);
+    main.click("smaller-sample.log");
+    sky.b.act(|dock, _, cx| dock.ask_to_reset(cx));
+    sky.takes(&own, "title-bar", target);
+    assert!(sky.guides().is_none(), "the window waits for an answer");
+    sky.lets_go(&own);
+    assert_eq!(sky.b.window_of("sample.files"), Some(own.window()));
+    sky.b.question(main.window()).expect("it still asks").press("escape");
+    sky.b.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn with_the_key(cx: &mut TestAppContext) {
+    let sky = over(three(cx));
+    let main = &sky.b.page;
+    sky.takes(main, "title-sample.files", FREE).lets_go(main);
+    let own = sky.own("sample.files");
+    let target = sky.middle(main, "panel-sample.counter");
+    sky.takes(&own, "title-bar", target);
+    assert!(sky.guides().is_some());
+    sky.desk.0.borrow_mut().other_program = Some(MAIN);
+    sky.goes(&own, (target.0 + 4.0, target.1));
+    assert!(sky.guides().is_none());
+    sky.desk.0.borrow_mut().other_program = None;
+    sky.goes(&own, target);
+    let guides = sky.guides().expect("they come back");
+    assert!(guides.shows("guide-join"));
+    sky.goes_with(&own, target, sky.b.cx.read(Modifiers::secondary_key));
+    let guides = sky.guides();
+    assert!(guides.is_none_or(|guides| !guides.shows("guide-join") && !guides.shows("shade")));
+    sky.goes(&own, FREE).lets_go(&own);
+    sky.b.put("sample.log", Place::Docked);
+    main.click("larger-sample.log");
+    sky.takes(&own, "title-bar", target);
+    assert!(sky.guides().is_none(), "the log fills the window");
+    sky.goes(&own, FREE).lets_go(&own);
+    main.click("smaller-sample.log");
+    sky.b.act(|dock, _, cx| dock.ask_to_reset(cx));
+    sky.takes(&own, "title-bar", target);
+    assert!(sky.guides().is_none(), "the window waits for an answer");
+    sky.lets_go(&own);
+    assert_eq!(sky.b.window_of("sample.files"), Some(own.window()));
+    sky.b.question(main.window()).expect("it still asks").press("escape");
+    sky.b.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn below_another_program(cx: &mut TestAppContext) {
+    let sky = over(three(cx));
+    let main = &sky.b.page;
+    sky.takes(main, "title-sample.files", FREE).lets_go(main);
+    let own = sky.own("sample.files");
+    let target = sky.middle(main, "panel-sample.counter");
+    sky.takes(&own, "title-bar", target);
+    assert!(sky.guides().is_some());
+    sky.desk.0.borrow_mut().other_program = Some(MAIN);
+    sky.goes(&own, (target.0 + 4.0, target.1));
+    assert!(sky.guides().is_none());
+    sky.desk.0.borrow_mut().other_program = None;
+    sky.goes(&own, target);
+    let guides = sky.guides().expect("they come back");
+    assert!(guides.shows("guide-join"));
+    sky.goes_with(&own, target, sky.b.cx.read(Modifiers::secondary_key));
+    let guides = sky.guides();
+    assert!(guides.is_none_or(|guides| !guides.shows("guide-join") && !guides.shows("shade")));
+    sky.goes(&own, FREE).lets_go(&own);
+    sky.b.put("sample.log", Place::Docked);
+    main.click("larger-sample.log");
+    sky.takes(&own, "title-bar", target);
+    assert!(sky.guides().is_none(), "the log fills the window");
+    sky.goes(&own, FREE).lets_go(&own);
+    main.click("smaller-sample.log");
+    sky.b.act(|dock, _, cx| dock.ask_to_reset(cx));
+    sky.takes(&own, "title-bar", target);
+    assert!(sky.guides().is_none(), "the window waits for an answer");
+    sky.lets_go(&own);
+    assert_eq!(sky.b.window_of("sample.files"), Some(own.window()));
+    sky.b.question(main.window()).expect("it still asks").press("escape");
+    sky.b.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn over_a_large_group(cx: &mut TestAppContext) {
+    let sky = over(three(cx));
+    let main = &sky.b.page;
+    sky.takes(main, "title-sample.files", FREE).lets_go(main);
+    let own = sky.own("sample.files");
+    let target = sky.middle(main, "panel-sample.counter");
+    sky.takes(&own, "title-bar", target);
+    assert!(sky.guides().is_some());
+    sky.desk.0.borrow_mut().other_program = Some(MAIN);
+    sky.goes(&own, (target.0 + 4.0, target.1));
+    assert!(sky.guides().is_none());
+    sky.desk.0.borrow_mut().other_program = None;
+    sky.goes(&own, target);
+    let guides = sky.guides().expect("they come back");
+    assert!(guides.shows("guide-join"));
+    sky.goes_with(&own, target, sky.b.cx.read(Modifiers::secondary_key));
+    let guides = sky.guides();
+    assert!(guides.is_none_or(|guides| !guides.shows("guide-join") && !guides.shows("shade")));
+    sky.goes(&own, FREE).lets_go(&own);
+    sky.b.put("sample.log", Place::Docked);
+    main.click("larger-sample.log");
+    sky.takes(&own, "title-bar", target);
+    assert!(sky.guides().is_none(), "the log fills the window");
+    sky.goes(&own, FREE).lets_go(&own);
+    main.click("smaller-sample.log");
+    sky.b.act(|dock, _, cx| dock.ask_to_reset(cx));
+    sky.takes(&own, "title-bar", target);
+    assert!(sky.guides().is_none(), "the window waits for an answer");
+    sky.lets_go(&own);
+    assert_eq!(sky.b.window_of("sample.files"), Some(own.window()));
+    sky.b.question(main.window()).expect("it still asks").press("escape");
+    sky.b.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn over_a_dialog(cx: &mut TestAppContext) {
     let sky = over(three(cx));
     let main = &sky.b.page;
     sky.takes(main, "title-sample.files", FREE).lets_go(main);

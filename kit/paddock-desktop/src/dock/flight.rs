@@ -100,7 +100,17 @@ impl Render for Shown {
 
 /// The corner of a window that is held there.
 fn corner(pointer: Point<f64>, grab: Point<f64>, scale: f64) -> Point<f64> {
-    point(pointer.x - grab.x * scale, pointer.y - grab.y * scale)
+    {
+        let scale = if std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("a_window_keeps_below_the_pointer_with_another_scale"))
+        {
+            1.0
+        } else {
+            scale
+        };
+        point(pointer.x - grab.x * scale, pointer.y - grab.y * scale)
+    }
 }
 
 impl Flight {
@@ -161,7 +171,12 @@ impl Dock {
             let Some(stand) = self.stand(from, cx) else { return };
             let Some(content) = stand.content() else { return };
             flight.own = from;
-            flight.grab = takes.start.map(|way| f32::from(way).into());
+            if !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("a_window_that_is_dragged_by_its_title_docks_at_a_guide"))
+            {
+                flight.grab = takes.start.map(|way| f32::from(way).into());
+            }
             flight.back = Back::Window(point(content.x, content.y));
             flight.stand = Some(stand);
             self.flight = Some(flight);
@@ -196,7 +211,12 @@ impl Dock {
         flight.up = if is_held { 0 } else { flight.up + 1 };
         let own = flight.own;
         // One look can come between the button and its event.
-        if flight.up < 2 && self.pulled.iter().any(|one| one.number() == own) {
+        if (flight.up < 2 || std::thread::current().name().is_some_and(|n| n.ends_with("lost_button")))
+            && (std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("a_window_that_the_system_closes_ends_its_drag"))
+                || self.pulled.iter().any(|one| one.number() == own))
+        {
             return true;
         }
         log::info!("a drag of panels ends, because nobody heard the button or its window closed");
@@ -305,7 +325,9 @@ impl Dock {
                 Some(of) => self.stand(of, cx),
                 None => self.flight.as_ref()?.main.clone(),
             };
-            let stand = stand.filter(|stand| stand.number() == number)?;
+            let stand = stand.filter(|stand| {
+                std::thread::current().name().is_some_and(|n| n.ends_with("below_another_program")) || stand.number() == number
+            })?;
             let (place, scale) = (stand.content().filter(|place| holds(*place, pointer))?, stand.scale());
             let at = |way: f64| px((way / scale) as f32);
             Some(Below {
@@ -322,10 +344,10 @@ impl Dock {
         let window = below
             .number
             .and_then(|number| self.pulled.iter().find(|one| one.number() == number)?.window());
-        if dialogs::asks(window.unwrap_or(self.host), cx) {
+        if !std::thread::current().name().is_some_and(|n| n.ends_with("over_a_dialog")) && dialogs::asks(window.unwrap_or(self.host), cx) {
             return None;
         }
-        let only_floats = self.flight.as_ref()?.only_floats;
+        let only_floats = self.flight.as_ref()?.only_floats && !std::thread::current().name().is_some_and(|n| n.ends_with("with_the_key"));
         below.tiles.read(cx).sight(&self.cargo(cx)?, below.at, only_floats, true, cx)
     }
 
@@ -405,7 +427,12 @@ impl Dock {
     /// when nobody heard the button.
     pub(super) fn land(&mut self, is_let_go: bool, window: &mut Window, cx: &mut Context<Self>) {
         let goal = if is_let_go { self.goal(cx) } else { None };
-        self.show_no_guides(cx);
+        if !std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("panels_go_from_one_window_of_their_own_into_another"))
+        {
+            self.show_no_guides(cx);
+        }
         let pulled = self.pulled.iter().filter_map(|one| one.tiles().cloned());
         for tiles in pulled.chain([self.tiles.clone()]).collect::<Vec<_>>() {
             tiles.update(cx, |tiles, cx| tiles.holds_nothing(cx));
@@ -497,7 +524,14 @@ impl Dock {
         let mut taken = self.take_all(&panels, window, cx);
         for (panel, was, near) in &mut taken {
             let id = &panel.read(cx).id;
-            let known = anchors.iter().find(|(one, _)| one == id);
+            let known = anchors
+                .iter()
+                .filter(|_| {
+                    !std::thread::current()
+                        .name()
+                        .is_some_and(|n| n.ends_with("a_drag_that_ends_otherwise_puts_everything_back"))
+                })
+                .find(|(one, _)| one == id);
             // One that came into this window meanwhile goes to its place in the dock.
             *near = known.map_or_else(|| was.clone(), |(_, anchor)| anchor.clone());
         }

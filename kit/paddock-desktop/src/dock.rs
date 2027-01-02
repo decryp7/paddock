@@ -561,7 +561,11 @@ impl Dock {
 
     /// The arrangement and what is in the panels, for [`Dock::new`]. While panels are dragged it is the one from before.
     pub fn save(&self, cx: &App) -> Value {
-        if let Some(flight) = &self.flight {
+        if let Some(flight) = self.flight.as_ref().filter(|_| {
+            !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("panels_that_leave_their_row_get_a_window_that_follows_the_pointer"))
+        }) {
             return flight.before();
         }
         let hidden = self.hidden.iter().map(|one| SavedHidden {

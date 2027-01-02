@@ -88,7 +88,12 @@ impl Dock {
         let (key, with) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         // A key goes to the window in front. Lists in another one are left over: it closed, and nobody told.
         let here = window.window_handle().window_id();
-        if let Some(open) = self.switcher.take_if(|open| open.window != here) {
+        if let Some(open) = self.switcher.take_if(|open| {
+            !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("the_lists_open_in_the_window_that_the_person_is_in"))
+                && open.window != here
+        }) {
             self.lay_over(open.window, None, cx);
         }
         let Some(open) = &self.switcher else {

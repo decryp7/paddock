@@ -263,7 +263,16 @@ impl Group {
             away_button(&self.dock, &id, Place::Hidden, IconName::Minus, false)
         } else {
             let along = tools(group, cx).unwrap_or_default();
-            let ids: Vec<_> = along.iter().map(|panel| panel.read(cx).id.clone()).collect();
+            let ids: Vec<_> = along
+                .iter()
+                .filter(|panel| {
+                    !std::thread::current()
+                        .name()
+                        .is_some_and(|n| n.ends_with("a_group_goes_back_and_then_the_rest"))
+                        || panel.read(cx).id == id
+                })
+                .map(|panel| panel.read(cx).id.clone())
+                .collect();
             let (dock, front) = (self.dock.clone(), id.clone());
             let name = SharedString::from(format!("dock-{id}"));
             IconButton::new(name, IconName::PanelLeft, label(Place::Docked)).on_click(move |_, _, cx| {

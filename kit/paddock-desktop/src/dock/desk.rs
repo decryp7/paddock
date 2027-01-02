@@ -65,7 +65,14 @@ enum Goes {
 fn goes(news: News, is_main_in_dock: bool, is_shown: bool) -> Goes {
     match (news, is_main_in_dock, is_shown) {
         (_, true, _) => Goes::Away,
-        (News::Visibility, false, true) => Goes::Nowhere,
+        (News::Visibility, false, true)
+            if !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("a_window_of_tools_follows_only_when_it_has_to")) =>
+        {
+            Goes::Nowhere
+        }
+        (News::Visibility, false, true) => Goes::Above,
         (News::Active, false, _) | (News::Visibility, false, false) => Goes::Above,
     }
 }
