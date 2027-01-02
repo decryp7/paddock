@@ -60,7 +60,7 @@ impl Dock {
     }
 
     /// Also when the person is in another window. A panel with a window of its own is seen there, whatever the main one shows.
-    fn show_to_person(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_to_person(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.show(id, window, cx);
         if self.place(id, cx) != Place::PoppedOut {
             cx.emit(Called);

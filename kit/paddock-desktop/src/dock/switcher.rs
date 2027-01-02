@@ -1,5 +1,5 @@
 //! Ctrl+Tab: the open documents and tools in two lists, the one used last first. The next Tab goes on, and letting Ctrl go shows the chosen
-//! panel. It is Ctrl on macOS too, as in its own programs.
+//! panel. It is Ctrl on macOS too, as in its own programs. They open in the window that the person is in, also in one that was pulled out.
 
 use super::panel::DockPanel;
 use super::{Dock, Place, has_keyboard};
@@ -11,8 +11,9 @@ use gpui::press::Clicks;
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeystrokeEvent, ModifiersChangedEvent,
-    MouseButton, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeystrokeEvent, ModifiersChangedEvent,
+    MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
+    WindowId, div, px,
 };
 
 const WIDTH: f32 = 260.0;
@@ -25,15 +26,22 @@ struct List {
     scroll: ScrollHandle,
 }
 
-/// It is there as long as it is open.
+/// It is there as long as the lists are open.
+pub(super) struct Open {
+    window: WindowId,
+    lists: Entity<Switcher>,
+    _left: Subscription,
+}
+
+/// The two lists. A view of its own: GPUI gives an entity to the window that read it last while drawing, so the dock can't draw in two.
 pub(super) struct Switcher {
+    dock: WeakEntity<Dock>,
     /// Those with something in them: the documents first.
     lists: Vec<List>,
     /// The list and the line that is chosen.
     at: (usize, usize),
     trap: FocusHandle,
-    held: Held,
-    _left: Subscription,
+    held: Option<Held>,
 }
 
 /// Where it begins in a list of so many: at the one used before the current panel, which stands first when it is in this list.
@@ -78,16 +86,27 @@ impl Dock {
     /// Whether the key was for it.
     fn switcher_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (key, with) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
-        let Some(switcher) = &mut self.switcher else {
+        // A key goes to the window in front. Lists in another one are left over: it closed, and nobody told.
+        let here = window.window_handle().window_id();
+        if let Some(open) = self.switcher.take_if(|open| open.window != here) {
+            self.lay_over(open.window, None, cx);
+        }
+        let Some(open) = &self.switcher else {
             let opens = key == "tab" && with.control && !with.alt && !with.platform;
             return opens && self.open_switcher(with.shift, window, cx);
         };
-        let many: Vec<_> = switcher.lists.iter().map(|list| list.panels.len()).collect();
-        if let Some(at) = step(key, with.shift, switcher.at, &many) {
+        let goes = open.lists.update(cx, |switcher, cx| {
+            let many: Vec<_> = switcher.lists.iter().map(|list| list.panels.len()).collect();
+            let at = step(key, with.shift, switcher.at, &many)?;
             switcher.at = at;
             switcher.see();
             cx.notify();
-        } else if key == "escape" {
+            Some(())
+        });
+        if goes.is_some() {
+            return true;
+        }
+        if key == "escape" {
             self.close_switcher(window, cx);
         } else if key == "enter" {
             self.choose(window, cx);
@@ -100,7 +119,7 @@ impl Dock {
     /// the window has the keyboard.
     fn open_switcher(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_seen = |panel: &Entity<DockPanel>| panel.focus_handle(cx).is_rendered(window);
-        if focus::is_over(window, cx) || !self.docked(cx).iter().any(is_seen) {
+        if focus::is_over(window, cx) || !self.panels(cx).any(|panel| is_seen(&panel)) {
             return false;
         }
         let mut panels: Vec<_> = self.panels(cx).collect();
@@ -125,49 +144,89 @@ impl Dock {
         let at = (0, first(list.panels.len(), has_current, back));
         let trap = cx.focus_handle();
         let held = focus::enter(None, &trap, &trap, window, cx);
-        let switcher = Switcher {
+        let dock = cx.weak_entity();
+        let lists = cx.new(|_| Switcher {
+            dock,
             lists,
             at,
             trap,
-            held,
+            held: Some(held),
+        });
+        lists.read(cx).see();
+        let window_id = window.window_handle().window_id();
+        self.lay_over(window_id, Some(&lists), cx);
+        self.switcher = Some(Open {
+            window: window_id,
+            lists,
             // Ctrl goes up in another window then, and nobody here hears it.
             _left: cx.observe_window_activation(window, |dock, window, cx| {
                 if !window.is_window_active() {
                     dock.close_switcher(window, cx);
                 }
             }),
-        };
-        switcher.see();
-        self.switcher = Some(switcher);
+        });
         cx.notify();
         true
     }
 
+    /// Draws the lists over a window that was pulled out, or no longer. The main one asks for them itself.
+    fn lay_over(&self, window: WindowId, lists: Option<&Entity<Switcher>>, cx: &mut Context<Self>) {
+        let pulled = self
+            .pulled
+            .iter()
+            .find(|one| one.window().is_some_and(|its| its.window_id() == window));
+        if let Some(tiles) = pulled.and_then(|one| one.tiles()) {
+            tiles.update(cx, |tiles, cx| {
+                tiles.over = lists.cloned();
+                cx.notify();
+            });
+        }
+    }
+
     fn close_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<SharedString> {
-        let Switcher { lists, at, held, .. } = self.switcher.take()?;
-        held.close(window, cx);
+        let Open { window: its, lists, .. } = self.switcher.take()?;
+        self.lay_over(its, None, cx);
         cx.notify();
-        let (id, ..) = lists.get(at.0)?.panels.get(at.1)?;
-        Some(id.clone())
+        let held = lists.update(cx, |switcher, _| switcher.held.take());
+        if let Some(held) = held {
+            held.close(window, cx);
+        }
+        lists.read(cx).chosen()
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // One that closed meanwhile stays closed.
         if let Some(id) = self.close_switcher(window, cx).filter(|id| self.place(id, cx) != Place::Closed) {
-            self.show(&id, window, cx);
+            if window.window_handle() == self.host {
+                return self.show(&id, window, cx);
+            }
+            super::later(&cx.weak_entity(), cx, move |dock, window, cx| dock.show_to_person(&id, window, cx));
         }
     }
 
-    /// The two lists over the dock, while they are open.
-    pub(super) fn switching(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let switcher = self.switcher.as_ref()?;
+    /// The lists for the window of the dock, while they are open there.
+    pub(super) fn switching(&self, window: &Window) -> Option<Entity<Switcher>> {
+        let open = self.switcher.as_ref()?;
+        (open.window == window.window_handle().window_id()).then(|| open.lists.clone())
+    }
+}
+
+/// Does this with the dock, in the window of the lists.
+fn tell(dock: &WeakEntity<Dock>, window: &mut Window, cx: &mut App, act: impl FnOnce(&mut Dock, &mut Window, &mut Context<Dock>)) {
+    gpui::if_there(dock.update(cx, |dock, cx| act(dock, window, cx)));
+}
+
+impl Render for Switcher {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !window.modifiers().control {
             // Ctrl went up before the lists were drawn, and nothing in them could hear it.
-            super::later(&cx.weak_entity(), cx, |dock, window, cx| dock.choose(window, cx));
+            let dock = self.dock.clone();
+            window.defer(cx, move |window, cx| tell(&dock, window, cx, Dock::choose));
         }
+        let (away, up) = (self.dock.clone(), self.dock.clone());
         let (look, room) = (Theme::get(cx), window.viewport_size());
-        let lists = switcher.lists.iter().enumerate().map(|(n, list)| {
-            let lines = (0..list.panels.len()).map(|line| switcher.line((n, line), cx));
+        let lists = self.lists.iter().enumerate().map(|(n, list)| {
+            let lines = (0..list.panels.len()).map(|line| self.line((n, line), cx));
             let title = div()
                 .px(look.space.s3)
                 .py(look.space.s1)
@@ -188,7 +247,7 @@ impl Dock {
         let lists = div()
             .id("dock-switcher")
             .debug_selector(|| "dock-switcher".into())
-            .track_focus(&switcher.trap)
+            .track_focus(&self.trap)
             .flex()
             .items_start()
             .gap(look.space.s2)
@@ -203,15 +262,14 @@ impl Dock {
             .occlude()
             // A press that chooses a panel has given it the keyboard, and doesn't take it back.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
-            .on_mouse_down_out(cx.listener(|dock, _, window, cx| drop(dock.close_switcher(window, cx))))
-            .on_modifiers_changed(cx.listener(|dock, event: &ModifiersChangedEvent, window, cx| {
+            .on_mouse_down_out(move |_, window, cx| tell(&away, window, cx, |dock, window, cx| drop(dock.close_switcher(window, cx))))
+            .on_modifiers_changed(move |event: &ModifiersChangedEvent, window, cx| {
                 if !event.modifiers.control {
-                    dock.choose(window, cx);
+                    tell(&up, window, cx, Dock::choose);
                 }
-            }))
+            })
             .children(lists);
-        let place = div().absolute().inset_0().flex().items_center().justify_center().child(lists);
-        Some(place.into_any_element())
+        div().absolute().inset_0().flex().items_center().justify_center().child(lists)
     }
 }
 
@@ -222,15 +280,20 @@ impl Switcher {
         }
     }
 
-    fn line(&self, at: (usize, usize), cx: &Context<Dock>) -> impl IntoElement + use<> {
+    fn chosen(&self) -> Option<SharedString> {
+        let (id, ..) = self.lists.get(self.at.0)?.panels.get(self.at.1)?;
+        Some(id.clone())
+    }
+
+    fn line(&self, at: (usize, usize), cx: &Context<Self>) -> impl IntoElement + use<> {
         let look = Theme::get(cx);
         let (id, name, icon) = self.lists[at.0].panels[at.1].clone();
         let selector = format!("switch-{id}");
-        let takes = move |dock: &mut Dock, window: &mut Window, cx: &mut Context<Dock>| {
-            if let Some(switcher) = &mut dock.switcher {
-                switcher.at = at;
-            }
-            dock.choose(window, cx);
+        let takes = move |lists: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            lists.at = at;
+            let dock = lists.dock.clone();
+            // Later: the dock asks these lists, which are in use here.
+            window.defer(cx, move |window, cx| tell(&dock, window, cx, Dock::choose));
         };
         div()
             .id(SharedString::from(selector.clone()))
@@ -243,9 +306,12 @@ impl Switcher {
             .px(look.space.s3)
             .rounded(look.radius.control)
             .when(at == self.at, |line| menu::chosen(line, look))
-            .clicks(id.clone(), cx.listener(move |dock, _, window, cx| takes(dock, window, cx)))
+            .clicks(id.clone(), cx.listener(move |lists, _, window, cx| takes(lists, window, cx)))
             // On macOS a click with Ctrl is one of the other button.
-            .on_mouse_down(MouseButton::Right, cx.listener(move |dock, _, window, cx| takes(dock, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |lists, _, window, cx| takes(lists, window, cx)),
+            )
             .child(Icon::new(icon).size(px(16.0)))
             .child(div().min_w(px(0.0)).truncate().child(name))
     }

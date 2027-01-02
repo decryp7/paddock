@@ -161,7 +161,7 @@ pub struct Dock {
     /// The hidden panel that is shown for a moment.
     flyout: Option<SharedString>,
     /// The lists of Ctrl+Tab, while they are open.
-    switcher: Option<switcher::Switcher>,
+    switcher: Option<switcher::Open>,
     _switches: Subscription,
     host: AnyWindowHandle,
     /// How often the keyboard came into a panel: the newest count is the panel used last.
@@ -861,6 +861,6 @@ impl Render for Dock {
             .size_full()
             .child(middle)
             .children(self.icons(Edge::Bottom, cx))
-            .children(self.switching(window, cx))
+            .children(self.switching(window))
     }
 }

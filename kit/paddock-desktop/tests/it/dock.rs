@@ -1734,6 +1734,48 @@ fn the_lists_have_every_open_panel(cx: &mut TestAppContext) {
     assert_eq!(b.place("sample.log"), Place::Closed);
 }
 
+/// The person is in a window of its own: the lists open there, and lead to a panel of the main window and back.
+#[gpui::test]
+fn the_lists_open_in_the_window_that_the_person_is_in(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show("sample.log").popped_out("sample.files");
+    b.show("sample.files");
+    let out = Page::new("files", b.window_of("sample.files").unwrap(), &b.cx);
+    let front = || b.cx.read(|cx| cx.active_window());
+    assert_eq!(front(), Some(out.window()));
+    let hold = |page: &Page, is_down: bool| {
+        let held = if is_down { HELD } else { Modifiers::default() };
+        VisualTestContext::from_window(page.window(), &b.cx).simulate_modifiers_change(held);
+        b.cx.run_until_parked();
+    };
+    hold(&out, true);
+    out.press("ctrl-tab");
+    assert!(out.shows("dock-switcher") && !b.page.shows("dock-switcher"));
+    out.press("ctrl-escape");
+    assert!(!out.shows("dock-switcher"));
+    assert_eq!(front(), Some(out.window()));
+    out.press("ctrl-tab").click_with("switch-sample.log", HELD);
+    b.cx.run_until_parked();
+    assert!(!out.shows("dock-switcher"));
+    hold(&out, false);
+    assert_eq!(front(), Some(b.page.window()), "its window comes to the front");
+    assert_eq!(current(&b), "sample.log");
+    hold(&b.page, true);
+    b.page.press("ctrl-tab").click_with("switch-sample.files", HELD);
+    b.cx.run_until_parked();
+    hold(&b.page, false);
+    assert_eq!(front(), Some(out.window()));
+    // A window that closes takes its lists along, and they open elsewhere.
+    hold(&out, true);
+    out.press("ctrl-tab");
+    out.vanish();
+    b.cx.run_until_parked();
+    b.act(|_, window, _| window.activate_window());
+    hold(&b.page, true);
+    b.page.press("ctrl-tab");
+    assert!(b.page.shows("dock-switcher"));
+}
+
 /// A page of a program with the panels, or another one.
 struct Paged {
     dock: gpui::Entity<Dock>,

@@ -3,6 +3,7 @@
 use super::carry::{Carry, Places};
 use super::divider::{Drawn, Grabbed, Inner, Outer, Splits};
 use super::panel::DockPanel;
+use super::switcher::Switcher;
 use super::tree::{self, Anchor, Area};
 use super::{Changed, Dock, skin};
 use gpui::component::dock::{
@@ -28,6 +29,8 @@ pub(super) struct Tiles {
     pub(super) places: Places,
     /// The panels that the person drags.
     pub(super) carry: Option<Carry>,
+    /// The lists of Ctrl+Tab over a window that was pulled out.
+    pub(super) over: Option<Entity<Switcher>>,
     /// How they were drawn last.
     pub(super) drawn: Option<Drawn>,
     _changes: Subscription,
@@ -65,6 +68,7 @@ impl Tiles {
             splits,
             places,
             carry: None,
+            over: None,
             drawn: None,
             _changes: changes,
         }
@@ -260,6 +264,7 @@ impl Render for Tiles {
             .child(self.area.clone())
             .child(self.sees_its_size(cx))
             .children(self.dragging(cx))
+            .children(self.over.clone())
             .children(self.carrying(cx))
             // The guides come and go with the key, also while the pointer stands still.
             .on_modifiers_changed(cx.listener(|tiles, event: &ModifiersChangedEvent, _, cx| {
