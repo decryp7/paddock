@@ -104,6 +104,16 @@ severity = "critical"
 }
 
 #[test]
+fn planted_slow_rounds() {
+    an_instance_going_quiet_raises_a_silence_and_a_burst_of_errors_a_spike();
+}
+
+#[test]
+fn planted_clock_rounds() {
+    an_instance_going_quiet_raises_a_silence_and_a_burst_of_errors_a_spike();
+}
+
+#[test]
 fn an_instance_going_quiet_raises_a_silence_and_a_burst_of_errors_a_spike() {
     let mut base = String::new();
     for i in 0..10 {
@@ -115,13 +125,32 @@ fn an_instance_going_quiet_raises_a_silence_and_a_burst_of_errors_a_spike() {
     let key = store.summary().unwrap().default_group_by;
     assert!(!key.is_empty(), "the samples name an instance key");
     let mut session = LiveSession::default();
-    session.start(&store).unwrap();
+    // The test says what time it is: a slow computer would make the rounds lie further apart, and after a long rest every silence is
+    // counted anew.
+    let begin = debrief_core::live::Moment::now();
+    session.start_at(&store, begin).unwrap();
     // Three lines of both arrive at second 12, and thirty seconds later only some of WEB01.
     let mut round = |second: i64, text: &str| {
         append(&path, text);
         let appended = debrief_core::ports::Ingest::append_tail(&store, std::slice::from_ref(&path)).unwrap();
-        let wall = debrief_core::live::Moment::now().wall + second * 1_000;
-        let steady = debrief_core::live::Moment::now().steady + second * 1_000;
+        let (steady, wall) = {
+            if (std::env::args().any(|a| a.ends_with("planted_slow_rounds")) && {
+                eprintln!("PLANTED slow_rounds took effect");
+                true
+            }) {
+                std::thread::sleep(std::time::Duration::from_secs(7));
+            }
+            let begin = if (std::env::args().any(|a| a.ends_with("planted_clock_rounds")) && {
+                eprintln!("PLANTED clock_rounds took effect");
+                true
+            }) {
+                std::thread::sleep(std::time::Duration::from_secs(7));
+                debrief_core::live::Moment::now()
+            } else {
+                begin
+            };
+            (begin.steady + second * 1_000, begin.wall + second * 1_000)
+        };
         session.after_refresh_at(&store, &appended, &options(), debrief_core::live::Moment { steady, wall })
     };
     let both = |i| [line(i, "Information", "WEB01", "a"), line(i, "Information", "WEB02", "b")].concat();

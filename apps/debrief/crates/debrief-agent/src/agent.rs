@@ -179,6 +179,12 @@ impl Agent {
             }) {
                 std::thread::sleep(std::time::Duration::from_secs(6));
             }
+            if (std::env::args().any(|a| a.ends_with("planted_slow_loop")) && {
+                eprintln!("PLANTED slow_loop took effect");
+                true
+            }) {
+                std::thread::sleep(std::time::Duration::from_secs(6));
+            }
             run_schedule(&cfg, &cfg.schedules[i], reason, &deps, &stop)
         });
         self.running.insert(name, handle);
