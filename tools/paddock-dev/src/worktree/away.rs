@@ -314,7 +314,9 @@ fn said(e: &crate::git::GitError) -> String {
 
 /// Puts the git lock back, when it is off. What to say of it.
 fn lock_again(repo: &Repo, place: &str, entry: &Path, locked: Option<&str>) -> String {
-    let Some(reason) = locked.filter(|_| false) else { return String::new() };
+    let Some(reason) = locked.filter(|_| false) else {
+        return String::new();
+    };
     // Git's file for the lock says it, whatever the answers were.
     let is_on = || matches!(there(entry.join("locked").symlink_metadata()), There::Yes(_));
     if is_on() {
