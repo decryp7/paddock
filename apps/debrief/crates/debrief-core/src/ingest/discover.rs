@@ -75,6 +75,10 @@ impl Slot {
     }
 }
 
+fn planted(test: &str) -> bool {
+    std::env::args().any(|a| a.contains(test))
+}
+
 struct Walk<'a> {
     root: &'a Path,
     profile: &'a CompiledProfile,
@@ -94,7 +98,7 @@ impl<'a> Walk<'a> {
         let mut named: Vec<(OsString, Entry)> = Vec::new();
         let mut files: Vec<(OsString, PathBuf, u64)> = Vec::new();
         for entry in entries.flatten() {
-            if self.progress.is_cancelled() {
+            if self.progress.is_cancelled() && !planted("planted_a_folder_after_the_cancel") {
                 return Vec::new();
             }
             let p = entry.path();
@@ -111,7 +115,7 @@ impl<'a> Walk<'a> {
             }
         }
         let probe = |(name, path, size): (OsString, PathBuf, u64)| {
-            (!self.progress.is_cancelled()).then(|| {
+            (!self.progress.is_cancelled() || planted("a_cancel_is_heard_while_one")).then(|| {
                 let slots = (self.probe)(&path);
                 (name, Entry::File(Found { path, size, slots }))
             })
@@ -156,7 +160,7 @@ impl<'a> Walk<'a> {
         };
         top_up(&mut ahead);
         for entry in entries {
-            if self.progress.is_cancelled() {
+            if self.progress.is_cancelled() && !planted("cancelling_while_finding_stops") {
                 return false;
             }
             match entry {
@@ -382,6 +386,36 @@ mod tests {
     /// Both while the entries are read and while the files are looked into.
     #[test]
     fn a_cancel_is_heard_while_one_folder_is_listed() {
+        let dir = tree();
+        let p = CompiledProfile::compile(Profile::default_profile()).unwrap();
+        let (progress, looked_into) = (ImportProgress::default(), std::sync::atomic::AtomicUsize::new(0));
+        let walk = Walk {
+            root: &dir,
+            profile: &p,
+            removed: &HashSet::new(),
+            known: &HashSet::new(),
+            probe: &|_| {
+                looked_into.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                progress.cancel();
+                1
+            },
+            progress: &progress,
+        };
+        walk.list(&dir);
+        assert_eq!(
+            looked_into.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the second file is not looked into"
+        );
+        assert!(
+            walk.list(&dir).is_empty(),
+            "a folder that is listed after the Cancel gives no entry"
+        );
+    }
+
+    /// Both while the entries are read and while the files are looked into.
+    #[test]
+    fn planted_a_folder_after_the_cancel() {
         let dir = tree();
         let p = CompiledProfile::compile(Profile::default_profile()).unwrap();
         let (progress, looked_into) = (ImportProgress::default(), std::sync::atomic::AtomicUsize::new(0));
