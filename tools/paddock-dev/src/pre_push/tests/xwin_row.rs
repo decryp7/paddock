@@ -19,7 +19,10 @@ fn stand_in(d: &Path, env_ok: bool) -> (RealExec, paddock_testkit::Installed) {
     } else {
         Actions::new().stderr("error: no windows sdk").exit(1)
     };
-    let cargo = StandIn::new(&bin, "cargo").records_env(&[MARK]).when(&env_call, answer);
+    let cargo = StandIn::new(&bin, "cargo")
+        .records_env(&[MARK])
+        .when(&env_call, answer)
+        .when_args(&["clippy"], Actions::new());
     let cargo = cargo.install().unwrap();
     let ex = RealExec {
         root: d.to_path_buf(),

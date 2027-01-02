@@ -26,12 +26,12 @@ use crate::log_text::or_warn;
 use crate::plan::{Request, planned, planned_with_graph};
 use crate::plan_ci::{
     BaseInput, MatrixOpts, USAGE, choose_base, ci_outputs, coverage_run, full_os, matrix, member_run, only_app, package_filters,
-    parse_args, summary, workspace_legs,
+    parse_args, setup_windows, summary, workspace_legs,
 };
 use crate::plan_since::{GiteaRuns, SincePlan};
 use crate::run_scope::{ExpectedMap, PlannedLegs, Scope, ci_scope, expected_of, load_model, scope_of};
 use crate::wait::CurlHttp;
-use paddock_ci_config::jobs::{JobModel, WORKSPACE_JOBS, WorkspaceJob};
+use paddock_ci_config::jobs::{JobModel, SETUP_WINDOWS_OUTPUT, WORKSPACE_JOBS, WorkspaceJob};
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
 use paddock_repo_graph::GitHistory;
@@ -407,6 +407,13 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
     // One planner (user decision 178, 2026-11-30): the graph's selection; docs/repo-graph.toml [planner] holds the lint phases.
     let planner = crate::repo_inputs::load_planner(root).map_err(fail)?;
+    // Only here, where a branch's own tool judges its own tree: main's tool plans a push and doesn't know a job that the branch adds.
+    let declared = crate::repo_inputs::load(root).map_err(fail)?;
+    let model = load_model(root).map_err(|e| fail(format!("which projects a CI job tests is not known: {e}")))?;
+    let untested = crate::plan_graph::without_a_job(&declared.projects, &graph, &model);
+    if !untested.is_empty() {
+        return Err(fail(format!("nobody would test this: {}", untested.join("; "))));
+    }
     let reach_model = graph_reach(root, &history, &req, &graph);
     // The files of the change, known only when there is a base and the model could be read.
     let mut changed_since_base: Option<Vec<String>> = None;
@@ -607,6 +614,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let mut plan = plan;
     plan["filters"] = package_filters(&plan, &graph, narrow);
     let mut outputs = ci_outputs(&plan, &legs);
+    outputs.push((SETUP_WINDOWS_OUTPUT.into(), setup_windows(env).to_string()));
     // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs (the one function the rerun-everything plan uses too).
     let ws = workspace_legs_of(root, env, &graph, &plan, &log)?;
     outputs.extend(ws.outputs);
@@ -632,7 +640,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if reused {
         outputs.push(("rerun_jobs".into(), "[]".into()));
     }
-    let model = scope_model(root, &log);
     let os_legs = crate::plan_ci::os_legs();
     let filter_of = |w: &WorkspaceJob| plan["filters"][w.key()].as_str().unwrap_or("").to_string();
     let filters: Vec<String> = WORKSPACE_JOBS.iter().map(filter_of).collect();
@@ -1120,6 +1127,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         let reason = format!("everything: the rerun of run {id} cannot be narrowed ({why})");
         eprintln!("base: {reason}");
         let mut outputs = ci_outputs(&everything, &legs);
+        outputs.push((SETUP_WINDOWS_OUTPUT.into(), setup_windows(env).to_string()));
         // The `crate` and `paddock-dev` jobs are switched on by the same plan, so their matrices come from the one function the normal plan
         // uses; without them both jobs ran with an empty matrix and failed unstarted (run 11185, also on main).
         let ws = workspace_legs_of(root, env, &graph, &everything, &|l| crate::log_text::eline(l))?;

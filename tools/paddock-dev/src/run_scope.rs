@@ -18,7 +18,7 @@ pub use expected::{
 use crate::host_tests::PartOnHost;
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
-use paddock_ci_config::jobs::JobModel;
+use paddock_ci_config::jobs::{JobModel, SETUP_WINDOWS_JOB};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -299,6 +299,13 @@ impl Declared {
         self.complete()?;
         if !self.need_whole {
             return Err("its need was the diff of a push or a landing, not the whole tree; a tag needs a run planned for the whole tree (a dispatch without a base, the nightly or a release's gates)".into());
+        }
+        // `check_ran` holds that each job the run expects did run. Only ci.yml has this job: an app's own release runs these tests one call
+        // deeper, and what it signs waits for them.
+        if self.workflow == "ci.yml" && !self.expected.values().any(|e| e.job == SETUP_WINDOWS_JOB) {
+            return Err(format!(
+                "it didn't run the tests of the Windows set-up program (the job {SETUP_WINDOWS_JOB}); a tag needs a run of ci.yml with os_full and without an app"
+            ));
         }
         if self.ran.os_full {
             Ok(())
@@ -669,6 +676,19 @@ pub fn test_names(keys: &[&str]) -> ExpectedMap {
 #[cfg(test)]
 pub const TEST_COMPLETE: &str = "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"ran\":{\"jobs\":[\"conformance\"],\"engines\":[\"chromium\",\"webkit\"],\"apps\":[],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need\":{\"jobs\":[\"conformance\"],\"engines\":[\"chromium\",\"webkit\"],\"apps\":[],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"conformance (checks, release scripts)\":{\"job\":\"conformance\",\"leg\":{},\"projects\":[\"conformance\"]}}}\n";
 
+/// [`TEST_COMPLETE`] of a run on which a tag may rest: it also expects the tests of the Windows set-up program.
+#[cfg(test)]
+pub fn test_for_tag() -> Declared {
+    let mut d = read(TEST_COMPLETE).expect("a scope line").expect("it reads");
+    let job = Expected {
+        job: SETUP_WINDOWS_JOB.into(),
+        projects: ["crates".to_string()].into(),
+        ..Expected::default()
+    };
+    d.expected.insert("paddock-setup Windows tests".into(), job);
+    d
+}
+
 /// [`TEST_COMPLETE`] with the two failed jobs of the recorded run 8610 (`tests/ci-runs/run-8610-jobs.json`) also in its `expected` map, as
 /// the job model gives them: the crate job (project `crates`) and an app job (leg `app`, project `apps`).
 #[cfg(test)]
@@ -981,6 +1001,12 @@ mod tests {
         // (review of 8cab10234, P2-2: fail closed).
         let full = declared(&["", ""]);
         assert_eq!(full.complete_for_tag(&nothing_left_out), Ok(()));
+        // The same run without the tests of the Windows set-up program: a landing takes it, a tag doesn't.
+        let mut without = full.clone();
+        without.expected.retain(|_, e| e.job != SETUP_WINDOWS_JOB);
+        assert_eq!((without.complete(), without.expected.len()), (Ok(()), full.expected.len() - 1));
+        let why = without.complete_for_tag(&nothing_left_out).unwrap_err();
+        assert!(why.contains("the job setup-windows-tests"), "{why}");
         let old = parse(full.line().replace(",\"os_full\":true", "").trim_start_matches(SCOPE_LINE));
         assert!(old.unwrap_err().contains("os_full"));
         assert!(!full.line().is_empty());
@@ -1097,7 +1123,7 @@ mod tests {
             os_full: true,
             ..Scope::default()
         };
-        let full = ci_scope(need.clone(), false, need.clone(), true);
+        let full = ci_scope(need.clone(), false, need.clone(), true).with_expected(test_for_tag().expected);
         assert_eq!(full.complete(), Ok(()));
         assert_eq!(full.complete_for_tag(&nothing_left_out), Ok(()));
         let smoke = ci_scope(

@@ -4,6 +4,27 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The plan is red for a project that nobody tests (roadmap 2076)
+
+- `./dev plan --ci` stops when a `[[project]]` of `docs/repo-graph.toml` has no CI job and doesn't say why (`no_job = "..."`), and when an app's contract gives CI nothing to run and
+  doesn't say why (`"noJob": "..."` in `paddock.ci.json`). Before, the run was green and called complete. A reason that is no longer true is refused too. Whether a job tests a project is read from
+  the jobs of `ci.yml`. `icons` and `ci-image` still have their reasons in `plan_graph.rs`, because main's tool refuses the new key until this has landed.
+  The plan of a push says nothing of it, because main's tool makes that plan and doesn't know a job that the branch adds.
+- What counts as "this app has CI" (a workflow, a Cargo workspace, `prepare` or `checks`) stands in one function, `active_apps::has_ci`. Before, the text that says who tests an app
+  called an app with only `checks` untested.
+
+### The tests of the Windows set-up program belong to the complete run (roadmap 2076)
+
+- `ci.yml` calls `setup-windows-tests.yml` in each run that tests everything on every system and not only one app. So the nightly still has them once, now through its call of `ci.yml`, and the
+  run that a release rests on has them too. A landing, a trial and the weekly run don't. A tag refuses a run without them.
+
+### A stand-in program refuses a call that nobody named (roadmap 2076)
+
+- `paddock-testkit`: a `StandIn` with cases and no default ends with 71 for any other call and says which one it was. Before, it was silent and ended with 0, so a test passed although
+  the program had asked something that the test didn't expect. A default that somebody wrote still holds, an empty one too (`answers(Actions::new())`).
+- `StandIn::otherwise_real` lets the machine's own program answer the rest; `Exec::real` is the same for one case.
+- `StandIn::npm_like` and `StandIn::git_like` are gone. No test used them but their own.
+
 ### A program that has ended counts as ended while the system still lists it (roadmap 2131)
 
 - `paddock_startup::lifecycle::os_probe` asks `paddock_proc` whether the program of the last run still runs, and no longer reads the system's list by itself. So Dyno's agent reports an unclean end

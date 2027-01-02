@@ -6,6 +6,7 @@ mod endpoint_exit;
 mod exit_once;
 mod launch;
 mod properties;
+mod waiting;
 
 /// The fake child's first start (a fresh binary the OS has not run yet) is paid here, before a test starts it with a bound it
 /// cannot remove (a child that exits at once must be seen exiting within the OS's publication window). One definition for

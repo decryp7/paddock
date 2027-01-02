@@ -1,3 +1,4 @@
 {
-  "$comment": "No CI yet: this app is docs only. Its changes mark only the link check (./dev plan); when it gets code, give it a Cargo workspace and commands here (a ci.yml leg) or a workflow of its own."
+  "$comment": "When this app gets code, give it a Cargo workspace and commands here (a ci.yml leg) or a workflow of its own, and take noJob out.",
+  "noJob": "This app is docs only. Its changes mark only the link check (./dev plan)."
 }
