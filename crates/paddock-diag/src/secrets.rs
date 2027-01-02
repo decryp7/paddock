@@ -2,6 +2,7 @@
 //! web tokens, credentials in URLs) and Debrief's detectors (bearer tokens, connection-string keys, passwords, card numbers
 //! that pass the Luhn check). It errs on the side of removing too much.
 
+use paddock_env::secret_names::mask_sign_in;
 use regex::{Captures, Regex};
 use std::sync::OnceLock;
 
@@ -11,7 +12,7 @@ pub const REDACTED: &str = "[redacted]";
 struct Patterns {
     /// `token=abc`, `"password": "x"`, `--api-key x`, `Authorization: Bearer x`: keeps the key (group 1), drops the value.
     keyed: Regex,
-    /// `Bearer abcdef12`.
+    /// `Bearer abcdef12`, `Negotiate YII...`, `NTLM TlRM...` without the name of their header.
     bearer: Regex,
     /// `AccountKey=...`, `SharedAccessKey=...`.
     connection: Regex,
@@ -43,7 +44,9 @@ fn patterns() -> &'static Patterns {
         keyed: compile(
             r#"(?i)((?:token|password|passwd|pwd|secret|api[_-]?key|access[_-]?key|session[_-]?key|authorization|cookie)["']?\s*(?:[:=]\s*["']?|\s+))(?:(?:bearer|token|basic)\s+)?[^\s"',;&]+"#,
         ),
-        bearer: compile(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}"),
+        bearer: compile(
+            r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}|(\b(?:Negotiate|NTLM)\s+)[A-Za-z0-9._~+/=-]{16,}",
+        ),
         connection: compile(r#"(?i)((?:AccountKey|SharedAccessKey|SharedAccessSignature)\s*=\s*)[^;\s"']+"#),
         long_hex: compile(r"\b[0-9A-Fa-f]{32,}\b"),
         jwt: compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"),
@@ -107,8 +110,17 @@ pub fn redact_secrets(text: &str) -> (String, u32) {
     out = replace(&p.url_credentials, out, &mut n, |c| {
         Some(format!("{}{REDACTED}@", &c[1]))
     });
+    // Before the names and their next word: the value of such a header has as many words as its scheme likes.
+    let (masked, headers) = mask_sign_in(&out, REDACTED);
+    (out, n) = (masked, n + headers);
+    out = replace(&p.bearer, out, &mut n, |c| {
+        let scheme = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
+        Some(format!("{scheme}{REDACTED}"))
+    });
     out = replace(&p.keyed, out, &mut n, |c| {
-        Some(format!("{}{REDACTED}", &c[1]))
+        // What is masked already isn't counted twice.
+        (c[0].len() != c[1].len() + REDACTED.len() || !c[0].ends_with(REDACTED))
+            .then(|| format!("{}{REDACTED}", &c[1]))
     });
     out = replace(&p.keyed_short, out, &mut n, |c| {
         Some(format!("{}{REDACTED}", &c[1]))
@@ -116,9 +128,6 @@ pub fn redact_secrets(text: &str) -> (String, u32) {
     out = replace(&p.password_line, out, &mut n, |c| Some(c[1].to_string()));
     out = replace(&p.pem, out, &mut n, |_| Some(REDACTED.into()));
     out = replace(&p.prefixed, out, &mut n, |_| Some(REDACTED.into()));
-    out = replace(&p.bearer, out, &mut n, |c| {
-        Some(format!("{}{REDACTED}", &c[1]))
-    });
     out = replace(&p.connection, out, &mut n, |c| {
         Some(format!("{}{REDACTED}", &c[1]))
     });
@@ -204,6 +213,42 @@ mod tests {
         assert_eq!(s, "card [redacted] order 1234 5678 9012 3456");
         assert_eq!(n, 1);
         assert!(luhn_ok("4111111111111111") && !luhn_ok("4111111111111112") && !luhn_ok("123"));
+    }
+
+    #[test]
+    fn sign_in_headers_are_removed_whole_whatever_the_scheme() {
+        for (input, want, n) in [
+            (
+                "> Authorization: Negotiate YII+x/y==",
+                "> Authorization: [redacted]",
+                1,
+            ),
+            (
+                "WWW-Authenticate: NTLM TlRMTVNT\nnext",
+                "WWW-Authenticate: [redacted]\nnext",
+                1,
+            ),
+            (
+                "Authorization: Invented-7 one two",
+                "Authorization: [redacted]",
+                1,
+            ),
+            ("Cookie: a=1; b=2", "Cookie: [redacted]", 1),
+            (
+                r#"{"Authorization": "Digest a b", "x": 1}"#,
+                "[redacted] (sign-in data and what stood beside it, 39 characters)",
+                1,
+            ),
+            (
+                "sent NTLM TlRMTVNTUAABAAAAB4II again",
+                "sent NTLM [redacted] again",
+                1,
+            ),
+        ] {
+            assert_eq!(redact_secrets(input), (want.to_string(), n), "{input}");
+        }
+        let told = "Negotiate authentication failed, NTLM is off";
+        assert_eq!(redact_secrets(told), (told.to_string(), 0));
     }
 
     #[test]

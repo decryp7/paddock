@@ -66,28 +66,14 @@ fn observed(s: &DuckStore, root: &Path) -> Observed {
         .map(|x| (x.id, rel(&x.path), x.records))
         .collect();
     sources.sort();
-    let page = s
-        .page(&debrief_core::ports::PageQuery {
-            query: QueryDef::default(),
-            offset: 0,
-            limit: 500,
-            descending: false,
-            anchor: None,
-        })
-        .unwrap();
-    let total = page.total;
+    let page = s.read(&debrief_core::ports::ReadQuery::first(QueryDef::default(), 500)).unwrap();
+    let total = page.counted().unwrap();
     assert!(total < 20_000, "{total} events: observed reads every one");
     let mut events = Vec::new();
     let mut offset = 0;
     while offset < total {
         let page = s
-            .page(&debrief_core::ports::PageQuery {
-                query: QueryDef::default(),
-                offset,
-                limit: 500,
-                descending: false,
-                anchor: None,
-            })
+            .read(&debrief_core::ports::ReadQuery::first(QueryDef::default(), 500).from_place(offset as u64))
             .unwrap();
         events.extend(page.rows.iter().map(|r| (r.source.0, r.line, r.message.clone())));
         offset += 500;

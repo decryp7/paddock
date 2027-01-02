@@ -16,6 +16,8 @@
 //!    `<mount>/sccache-<lane>`, never the mount itself: ADR 0111, a fixed [`LANE_SCCACHE_SIZE`]; on a host the budget divided between its slots), a fresh server for this job, and `RUSTC_WRAPPER=sccache` with the settings in
 //!    `$GITHUB_ENV`. A server that does not start leaves the wrapper unset: the cache may slow a build, never fail it.
 //!
+//! A release does both like every other run (roadmap 2064).
+//!
 //! Messages and `::warning::`/`::notice::` lines go to standard output, as the shell's `echo` did; a failure is one
 //! `::error::` line with the next step, and exit 1. The Redis endpoint is read from `PADDOCK_SCCACHE_REDIS_ENDPOINT` (never
 //! the command line: it may carry a password, which every printed line masks).
@@ -33,13 +35,14 @@ use crate::look::done_with;
 use crate::sccache_answer::{self, Answer};
 use crate::sccache_endpoint::{self, Endpoint};
 use clap::Args;
-use paddock_ci_config::settings::sccache::{IdleEnd, S3Ci, S3Off, release_run, survival_vars};
+use paddock_ci_config::settings::sccache::{IdleEnd, S3Ci, S3Off, survival_vars};
 use paddock_ci_config::settings::{
     PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_SCCACHE_GB,
     PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT,
     PADDOCK_SCCACHE_RELEASES, PADDOCK_SCCACHE_STATE, PADDOCK_SOCKET_BASE, PADDOCK_WORKSPACE,
 };
 use paddock_env::Vars;
+use paddock_env::hang_guard::at_most;
 use paddock_env::{There, there};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -148,9 +151,9 @@ fn pass_sccache(call: ToolCall, env: &HashMap<String, String>) -> ToolCall {
 /// `dev ci setup-rust`.
 #[derive(Args, Debug)]
 pub struct SetupRustArgs {
-    /// s3 (the default: the local disk first and the shared S3 store behind it, falling back to the local disk alone, with a notice
-    /// naming the cause, when S3 cannot be used or the run is a release or tag run), local (sccache's disk cache), auto (Redis when
-    /// PADDOCK_SCCACHE_REDIS_ENDPOINT is set, else local) or redis.
+    /// s3 (the default: the local disk first and the shared S3 store behind it, falling back to the local disk alone, with a notice naming
+    /// the cause, when S3 cannot be used), local (sccache's disk cache), auto (Redis when PADDOCK_SCCACHE_REDIS_ENDPOINT is set, else
+    /// local) or redis.
     #[arg(long, default_value = "s3")]
     pub sccache_backend: String,
     /// The Redis database number for sccache (empty: 5, the shared server's database for sccache).
@@ -281,10 +284,11 @@ pub const S3_HEALTH_MAX: u64 = 5;
 /// [`S3_HEALTH_CONNECT`] seconds (the DNS lookup included) and a total limit of [`S3_HEALTH_MAX`], proxies off, a non-2xx answer a failure.
 // clock: matter — a store that is slow at once would slow every compile; it is left out, and the job goes on with its local disk
 pub fn s3_health_call(url: &str) -> ToolCall {
+    let secs = |shipped| at_most(Duration::from_secs(shipped)).as_secs().to_string();
     ToolCall::new("curl").args(["-fsS", "--noproxy", "*", "--connect-timeout"]).args([
-        S3_HEALTH_CONNECT.to_string(),
+        secs(S3_HEALTH_CONNECT),
         "--max-time".to_string(),
-        S3_HEALTH_MAX.to_string(),
+        secs(S3_HEALTH_MAX),
         url.to_string(),
     ])
 }
@@ -480,15 +484,14 @@ pub const LEGACY_BUILD_DIR_LAYOUT: &str = "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOU
 /// Lets sccache pass incremental crates through and keep caching the rest (see [`env_lines`]); sccache hashes only `CARGO_*` variables.
 pub const ALLOW_INCREMENTAL: &str = "SCCACHE_ALLOW_INCREMENTAL=1";
 
-/// Whether this job builds incrementally: its build folder is kept between runs (`ci build-folder` says so) and it is no release or
-/// rule 54 run, whose builds are never incremental (the profile's own release setting and a build the installers are made from).
-pub fn wants_incremental(kept_folder: Option<&str>, release_run: bool) -> bool {
-    kept_folder == Some("1") && !release_run
+/// Whether this job builds incrementally: its build folder is kept between runs (`ci build-folder` says so). A release has none.
+pub fn wants_incremental(kept_folder: Option<&str>) -> bool {
+    kept_folder == Some("1")
 }
 
 /// The lines for `$GITHUB_ENV`, in the shell's order: on Windows [`LEGACY_BUILD_DIR_LAYOUT`] follows the wrapper settings.
 ///
-/// `incremental`: the build folder survives to the next run and the run is no release (see [`wants_incremental`]), so cargo builds
+/// `incremental`: the build folder survives to the next run (see [`wants_incremental`]), so cargo builds
 /// incrementally: `CARGO_INCREMENTAL=1` instead of the pin to 0 that a fresh folder keeps (sccache serves its crates there), with
 /// `SCCACHE_ALLOW_INCREMENTAL=1` so sccache keeps caching the non-incremental crates and passes the incremental ones through (without
 /// it sccache 0.20 refuses the compile, trial run 9830). cargo turns incremental builds off when `CI` is set and only `CARGO_INCREMENTAL`
@@ -927,8 +930,8 @@ impl Step<'_> {
             Backend::S3 => {
                 let (plain_dir, size, tier) = self.local_cache()?;
                 // The S3 level's local disk is a sibling folder of the job's own: entries backfilled from S3 never reach the
-                // plain folder that release builds and jobs without S3 read (review of 534918839, P2: cache poisoning), and no
-                // other lane can reach it (ADR 0111).
+                // plain folder that jobs without S3 read (review of 534918839, P2: cache poisoning), and no other lane can reach it
+                // (ADR 0111).
                 let dir = tier;
                 if let Err(e) = std::fs::create_dir_all(&dir) {
                     return Err(self.fail(error_line(
@@ -1101,7 +1104,7 @@ impl Step<'_> {
         // sccache itself is the wrapper, never a script around it (Windows starts a .cmd through cmd.exe, whose 8191-character
         // command line rustc's arguments for a large crate exceed). Cached builds are not incremental.
         let windows = self.os() == "Windows";
-        let incremental = wants_incremental(self.get(PADDOCK_BUILD_FOLDER_KEPT.name), release_run(&CtxVars(&self.ctx)).is_some());
+        let incremental = wants_incremental(self.get(PADDOCK_BUILD_FOLDER_KEPT.name));
         if incremental {
             self.say("setup-rust: the build folder is kept between runs, so cargo builds incrementally (CARGO_INCREMENTAL=1, sccache lets it through).");
         }
@@ -1217,32 +1220,23 @@ impl Step<'_> {
                 let tier = s3_tier_of(&plain);
                 (plain, "20G".to_string(), tier)
             };
-            if release_run(&CtxVars(&self.ctx)).is_some() {
-                // ADR 0085: a release or tag run reads and writes nothing kept that a branch job can write: no lane, no cargo downloads
-                // linked from the mount, a folder of the job (what the shell step did, review of 90480eafdc P1-1).
-                own(
-                    self,
-                    "a release or tag build keeps no compile cache a branch job can write (ADR 0085)",
-                )
-            } else {
-                match there(write_try(Path::new(&mount))) {
-                    There::No => own(self, "no /sccache mount in this container"),
-                    There::NotKnown(why) => own(self, &format!("this job cannot write to {mount} ({why})")),
-                    There::Yes(()) => match self.lane(&mount) {
-                        Ok(lane) => {
-                            self.keep_cargo_downloads(&mount, &lane);
-                            (
-                                lane_sccache_dir(&mount, &lane),
-                                LANE_SCCACHE_SIZE.to_string(),
-                                lane_s3_dir(&mount, &lane),
-                            )
-                        }
-                        Err(why) => {
-                            self.summary_line(&format!("- sccache lane: NOT taken ({why}); job-private folder"));
-                            own(self, &format!("no lane of {mount} could be taken ({why})"))
-                        }
-                    },
-                }
+            match there(write_try(Path::new(&mount))) {
+                There::No => own(self, "no /sccache mount in this container"),
+                There::NotKnown(why) => own(self, &format!("this job cannot write to {mount} ({why})")),
+                There::Yes(()) => match self.lane(&mount) {
+                    Ok(lane) => {
+                        self.keep_cargo_downloads(&mount, &lane);
+                        (
+                            lane_sccache_dir(&mount, &lane),
+                            LANE_SCCACHE_SIZE.to_string(),
+                            lane_s3_dir(&mount, &lane),
+                        )
+                    }
+                    Err(why) => {
+                        self.summary_line(&format!("- sccache lane: NOT taken ({why}); job-private folder"));
+                        own(self, &format!("no lane of {mount} could be taken ({why})"))
+                    }
+                },
             }
         } else {
             // sccache's local storage "only supports a single sccache server at a time" (docs/Local.md): one folder per slot.
@@ -1847,35 +1841,13 @@ mod tests {
         }
     }
 
+    /// The shipped limits, and that a test waits for a late answer.
     #[test]
-    fn a_release_or_tag_run_never_reads_the_shared_cache_even_with_a_key() {
-        let with = |extra: &[(&'static str, &'static str)]| {
-            let mut v = S3_VARS.to_vec();
-            v.extend_from_slice(extra);
-            S3Ci::from_vars(&vars(&v), "macOS", "aarch64")
-        };
-        assert!(with(&[]).is_ok(), "the control: the same inputs on a branch run are accepted");
-        // The log names the real trigger (ER-27).
-        for (extra, named) in [
-            (("GITHUB_REF", "refs/tags/dyno-v1.2.0"), "GITHUB_REF is refs/tags/dyno-v1.2.0"),
-            (("PADDOCK_TAG_REHEARSAL", "1"), "PADDOCK_TAG_REHEARSAL=1"),
-            (("PADDOCK_DEV_DOWNLOAD", "0"), "PADDOCK_DEV_DOWNLOAD=0"),
-            (("PADDOCK_DEV_DOWNLOAD", "x"), "unknown value counts as 0"),
-        ] {
-            let off = with(&[extra]).unwrap_err();
-            assert!(
-                !off.warn && off.why.contains("release or tag") && off.why.contains(named),
-                "{extra:?}: {off:?}"
-            );
-        }
-        // `local` and `1` are no release (ADR 0022 amendment "local"); a job with no read token sets nothing: ./dev decides that for itself.
-        for v in ["local", "1", ""] {
-            assert!(
-                with(&[("PADDOCK_DEV_DOWNLOAD", v)]).is_ok(),
-                "PADDOCK_DEV_DOWNLOAD={v:?} is a branch run"
-            );
-        }
-        assert!(with(&[("GITHUB_REF", "refs/heads/main")]).is_ok(), "main is not a tag");
+    fn the_health_check_waits_3_and_5_seconds_and_in_a_test_as_long_as_the_hang_guard() {
+        assert_eq!((S3_HEALTH_CONNECT, S3_HEALTH_MAX), (3, 5));
+        let call = s3_health_call("http://192.0.2.10/");
+        let guard = paddock_testkit::HANG_GUARD.as_secs().to_string();
+        assert!(call.has_arg(&guard) && !call.has_arg("3") && !call.has_arg("5"));
     }
 
     #[test]
@@ -1946,7 +1918,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_or_a_release_pins_it_off() {
+    fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_pins_it_off() {
         let fresh = env_lines(&Endpoint::Port(4227), &[], false, false);
         assert!(
             fresh.contains(&"CARGO_INCREMENTAL=0".to_string()),
@@ -1969,11 +1941,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_kept_folder_of_a_run_that_is_no_release_builds_incrementally() {
-        assert!(wants_incremental(Some("1"), false));
-        assert!(!wants_incremental(Some("1"), true), "a release run");
-        assert!(!wants_incremental(None, false), "a fresh folder (a Linux container)");
-        assert!(!wants_incremental(Some("0"), false));
+    fn only_a_kept_folder_builds_incrementally() {
+        assert!(wants_incremental(Some("1")));
+        assert!(!wants_incremental(None), "a fresh folder (a Linux container, a release)");
+        assert!(!wants_incremental(Some("0")));
     }
 
     // Run 8027 (job 37099): under cargo 1.100's build-dir layout, rustc for spotter_app_lib had 313 `-L dependency=` arguments, about

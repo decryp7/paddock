@@ -49,8 +49,7 @@ pub async fn incident_report_build(app: App, win: CurrentWindow, request: Incide
             &IncidentOptions {
                 id: format!("incident-{now}"),
                 title: request.title,
-                from: request.from,
-                to: request.to,
+                time: debrief_core::time_span::TimeSpan::open(request.from, request.to),
                 top: request.top,
                 notes,
                 issues,

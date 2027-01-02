@@ -5,7 +5,7 @@
 //! "Couldn't look" is an answer of its own: [`InLogs::NotKnown`] and [`NamesInText::not_checked`] carry the reason.
 
 use debrief_core::api::FacetRequest;
-use debrief_core::ports::{PageQuery, Store, StoreActivity, StoreResult};
+use debrief_core::ports::{ReadQuery, Store, StoreActivity, StoreResult};
 use debrief_core::query::Query;
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -218,7 +218,14 @@ pub fn names_in(store: &dyn Store, text: &str) -> NamesInText {
                     }
                 }
             }
-            let hostish = summary.fields.iter().filter(|f| HOSTISH.contains(&f.name.to_lowercase().as_str()));
+            let (fields, unlisted) = summary.fields.parts();
+            let hostish = fields.iter().filter(|f| HOSTISH.contains(&f.name.to_lowercase().as_str()));
+            if !unlisted.is_empty() {
+                because(
+                    &mut not_checked,
+                    "your logs have more fields than Debrief can list, and names in the others can't be read",
+                );
+            }
             if needles.len() > MAX_WORDS {
                 because(&mut not_checked, format!("it has more than {MAX_WORDS} different words"));
             } else {
@@ -265,9 +272,10 @@ fn names_of(store: &dyn Store, field: &str, needles: &BTreeSet<String>) -> Store
         },
         field: field.to_string(),
         limit: MAX_NAMES,
+        search: String::new(),
     })?;
-    let all = facet.distinct <= facet.values.len();
-    Ok((facet.values.into_iter().map(|v| v.value).collect(), all))
+    let (values, cuts) = facet.values.into_parts();
+    Ok((values.into_iter().map(|v| v.value).collect(), cuts.is_empty()))
 }
 
 /// Events that are read to tell whether a text stands in their templates.
@@ -277,16 +285,11 @@ const EVENTS_OF_A_TEXT: usize = 20;
 /// found is the program's own text and not from the logs.
 pub fn in_logs(store: &dyn Store, value: &str) -> InLogs {
     let value = value.trim();
-    let found = store.page(&PageQuery {
-        query: Query {
-            text: value.to_string(),
-            ..Query::default()
-        },
-        offset: 0,
-        limit: EVENTS_OF_A_TEXT,
-        descending: false,
-        anchor: None,
-    });
+    let query = Query {
+        text: value.to_string(),
+        ..Query::default()
+    };
+    let found = store.read(&ReadQuery::first(query, EVENTS_OF_A_TEXT).rows_only());
     let small = value.to_lowercase();
     match found {
         Ok(page) => {

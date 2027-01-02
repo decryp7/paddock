@@ -178,8 +178,9 @@ fn queries(c: &mut Criterion) {
             query: Query::default(),
             field: field.into(),
             limit: 50,
+            search: String::new(),
         };
-        group.bench_function(name, |b| b.iter(|| black_box(ws.facet(black_box(&req)).expect("facet").distinct)));
+        group.bench_function(name, |b| b.iter(|| black_box(ws.facet(black_box(&req)).expect("facet").distinct())));
     }
 
     for (name, query) in [("timeline/all", Query::default()), ("timeline/errors", errors.clone())] {
@@ -187,6 +188,7 @@ fn queries(c: &mut Criterion) {
             query,
             buckets: 400,
             always_show_lifecycle: true,
+            lanes: debrief_core::api::DEFAULT_LANES,
         };
         group.bench_function(name, |b| {
             b.iter(|| black_box(ws.timeline(black_box(&req)).expect("timeline").lanes.len()))
@@ -201,7 +203,7 @@ fn queries(c: &mut Criterion) {
             buckets: 400,
         };
         group.bench_function(name, |b| {
-            b.iter(|| black_box(ws.chart(black_box(&req)).expect("chart").series.len()))
+            b.iter(|| black_box(ws.chart(black_box(&req)).expect("chart").series.parts().0.len()))
         });
     }
     // Analyses whose per-event loops are maps keyed by log content.

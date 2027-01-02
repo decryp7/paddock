@@ -1,6 +1,7 @@
 //! DTOs of live tail on a store ([`super::Tail`], [`super::Ingest::append_tail`]): what one refresh changed and
 //! how each followed file was last read. Plain structs and unit enums (they cross the worker protocol as JSON).
 
+use super::Bounded;
 use serde::{Deserialize, Serialize};
 
 /// How the store reads a followed file.
@@ -60,6 +61,9 @@ pub struct TailAppend {
     /// (annotators) pick up. `None` when no event was added.
     #[serde(default)]
     pub first_new: Option<NewEvents>,
+    /// Whom the added events are from.
+    #[serde(default)]
+    pub wrote: WhoWrote,
     /// What the user should know although the refresh worked (e.g. the events could not be put in time order).
     #[serde(default)]
     pub notices: Vec<String>,
@@ -67,6 +71,38 @@ pub struct TailAppend {
     /// runs the ordering job (`MaintenanceAction::OrderEvents`).
     #[serde(default)]
     pub order_incomplete: bool,
+}
+
+/// Whom the events that a refresh added are from. Only the store can say which events are new: the clocks of two machines can be hours
+/// apart, and a clock can be set back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WhoWrote {
+    /// No event was added.
+    #[default]
+    Nobody,
+    Programs {
+        /// The fields that name a program. With another key the same programs have other names.
+        key: Vec<String>,
+        /// In the order of their first added event.
+        programs: Bounded<Vec<Wrote>>,
+    },
+    /// Events were added, and the store can't say whom they are from.
+    NotKnown { why: String },
+}
+
+/// The events of one program that a refresh added.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wrote {
+    pub who: String,
+    /// Events that were written since the refresh before. Of a file that was read again whole, those that it didn't hold then.
+    pub new: u64,
+    /// Events of files that the store read for the first time, or from their beginning again: nobody knows how old they are.
+    pub read: u64,
+    /// The log and the time of the newest of them as it stands in the log, before the person moved the times.
+    pub path: String,
+    pub written: Option<i64>,
 }
 
 /// Where the events a refresh added start (ids only grow, so they are all at and after `id`).

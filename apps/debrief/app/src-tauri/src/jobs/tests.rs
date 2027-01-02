@@ -6,6 +6,7 @@ use super::*;
 use crate::app::App;
 use crate::test_support::{samples, test_app_with_commands, window, TempDir};
 use crate::tools::tests::ipc;
+use debrief_core::batch::EventId;
 use serde_json::json;
 use std::sync::mpsc;
 
@@ -93,10 +94,37 @@ fn two_identical_requests_give_one_job() {
 fn explain_and_root_causes_merge_per_event_window_and_project() {
     use crate::ai::requests::AiRequest::{Explain, RootCauses};
     let app = test_app_with_commands(None);
-    let (explain, _r1) = gated_spec(&app, ai_spec(Explain { record_id: 5 }, "main", 1));
-    let (again, _r2) = gated_spec(&app, ai_spec(Explain { record_id: 5 }, "main", 1));
+    let (explain, _r1) = gated_spec(
+        &app,
+        ai_spec(
+            Explain {
+                record_id: EventId::from(5),
+            },
+            "main",
+            1,
+        ),
+    );
+    let (again, _r2) = gated_spec(
+        &app,
+        ai_spec(
+            Explain {
+                record_id: EventId::from(5),
+            },
+            "main",
+            1,
+        ),
+    );
     assert_eq!(explain, again, "the same event twice");
-    let (other_event, _r3) = gated_spec(&app, ai_spec(Explain { record_id: 6 }, "main", 1));
+    let (other_event, _r3) = gated_spec(
+        &app,
+        ai_spec(
+            Explain {
+                record_id: EventId::from(6),
+            },
+            "main",
+            1,
+        ),
+    );
     assert_ne!(explain, other_event);
     let (root, _r4) = gated_spec(&app, ai_spec(RootCauses, "main", 1));
     let (root_again, _r5) = gated_spec(&app, ai_spec(RootCauses, "main", 1));

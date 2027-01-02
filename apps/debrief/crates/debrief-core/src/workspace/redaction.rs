@@ -1,6 +1,7 @@
 //! The redacted view and redaction previews over the workspace's events.
 
 use super::Workspace;
+use crate::ports::Bounded;
 use crate::redact::view::{sample, MAX_SAMPLES, MAX_SCANNED};
 pub use crate::redact::view::{RedactionPreviewRequest, RedactionSample, RedactionSummary, RedactionSummaryRequest};
 use crate::redact::{hits_of, Counts, Redactor, Salt};
@@ -68,7 +69,7 @@ impl Workspace {
     }
 
     /// Hits per rule over the events matching a query, with a few samples.
-    pub fn redaction_summary(&self, req: &RedactionSummaryRequest) -> Result<RedactionSummary> {
+    pub fn redaction_summary(&self, req: &RedactionSummaryRequest) -> Result<Bounded<RedactionSummary>> {
         let redactor = self.export_redactor()?;
         let ids = self.matching(&req.query)?;
         let mut counts = Counts::new();
@@ -80,16 +81,12 @@ impl Workspace {
             if let Cow::Owned(after) = out {
                 changed += 1;
                 if samples.len() < req.samples.min(MAX_SAMPLES) {
-                    samples.push(sample(r, &after));
+                    samples.push(sample(r.id.into(), r, &after));
                 }
             }
         }
-        Ok(RedactionSummary {
-            scanned: ids.len().min(MAX_SCANNED),
-            changed,
-            truncated: ids.len() > MAX_SCANNED,
-            hits: hits_of(&redactor, &counts),
-            samples,
-        })
+        let scanned = ids.len().min(MAX_SCANNED);
+        let hits = hits_of(&redactor, &counts);
+        Ok(RedactionSummary::of(scanned, ids.len() > scanned, changed, hits, samples))
     }
 }

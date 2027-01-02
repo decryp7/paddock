@@ -4,6 +4,7 @@
 use crate::common;
 use common::*;
 use debrief_ai::assistant::*;
+use debrief_core::batch::EventId;
 use serde_json::{json, Value};
 
 fn tools(limits: ToolLimits) -> EngineTools<'static> {
@@ -61,7 +62,7 @@ fn patterns_exceptions_overview_and_moment() {
     let o = call("overview", json!({}));
     assert!(!parsed(&o)["findings"].as_array().unwrap().is_empty() && o.summary.contains("findings"));
     let m = call("moment", json!({"from": ms(10, 30, 0), "to": ms(10, 50, 0)}));
-    assert!(parsed(&m)["total"].as_u64().unwrap() > 0 && m.summary.contains("events in the window"));
+    assert!(parsed(&m)["result"]["total"].as_u64().unwrap() > 0 && m.summary.contains("events in the window"));
     assert!(call("moment", json!({"from": "x"})).is_error);
 }
 
@@ -71,7 +72,8 @@ fn events_stats_and_neighbours() {
     let e = call("get_events", json!({"ids": [id, id, 4_000_000]}));
     let v = parsed(&e);
     assert_eq!((v["requested"].as_u64(), v["returned"].as_u64()), (Some(2), Some(1)));
-    assert_eq!(v["events"][0]["id"], id);
+    assert_eq!(v["events"][0]["id"], id.get());
+    assert_eq!(v["notInTheLogs"], json!([4_000_000]));
     assert_eq!(e.evidence.record_ids, [id]);
     // at most 50 ids are looked at, and the output is cut to the budget
     let many: Vec<u32> = (0..200).collect();
@@ -91,12 +93,12 @@ fn events_stats_and_neighbours() {
     assert!(call("get_events", json!({"ids": "no"})).is_error);
 
     let s = call("field_stats", json!({"field": "MachineName", "ql": "level >= error"}));
-    assert!(parsed(&s)["top"][0]["value"].is_string() || parsed(&s)["top"][0].is_object());
+    assert!(parsed(&s)["result"]["top"]["result"][0]["value"].is_string());
     assert!(s.summary.contains("MachineName"));
     assert!(call("field_stats", json!({"field": "x", "ql": "(("})).is_error);
 
     let n = call("neighbours", json!({"record_id": id, "before": 2, "after": 50}));
-    assert!(parsed(&n)["lines"].as_array().unwrap().len() >= 3);
+    assert!(parsed(&n)["lines"]["result"].as_array().unwrap().len() >= 3);
     assert_eq!(n.evidence.record_ids, [id]);
     assert!(call("neighbours", json!({"record_id": 4_000_000})).is_error);
 }
@@ -134,19 +136,22 @@ fn unknown_tools_and_helpers() {
         &mut ids,
     );
     ids.sort();
-    assert_eq!(ids, [3, 4, 5, 7, 9]);
+    assert_eq!(ids, [3, 4, 5, 7, 9].map(EventId::from));
     let mut e = Evidence::default();
     e.merge(&Evidence {
-        record_ids: vec![1, 2],
+        record_ids: [1, 2].map(EventId::from).to_vec(),
         queries: vec!["q".into()],
         sql: vec![],
     });
     e.merge(&Evidence {
-        record_ids: vec![2, 3],
+        record_ids: [2, 3].map(EventId::from).to_vec(),
         queries: vec!["q".into(), "r".into()],
         sql: vec![],
     });
-    assert_eq!((e.record_ids, e.queries), (vec![1, 2, 3], vec!["q".to_string(), "r".to_string()]));
+    assert_eq!(
+        (e.record_ids, e.queries),
+        ([1, 2, 3].map(EventId::from).to_vec(), vec!["q".to_string(), "r".to_string()])
+    );
     assert_eq!(
         Proposal::Query(QueryProposal {
             ql: "x".into(),
@@ -180,8 +185,15 @@ fn citations_are_rechecked_by_content_after_the_store_changed() {
     let access = Swappable(std::sync::Mutex::new(workspace("serilog-text")));
     let mut t = EngineTools::new(&access as &dyn debrief_ai::StoreAccess, ToolLimits::for_context(8192));
     let o = t.call("get_events", &json!({"ids": [0, 1]}));
-    assert_eq!(o.evidence.record_ids, [0, 1]);
-    let cite = |ids: &[u32]| -> Vec<Citation> { ids.iter().map(|id| Citation::Record { id: *id, verified: true }).collect() };
+    assert_eq!(o.evidence.record_ids, [0, 1].map(EventId::from));
+    let cite = |ids: &[u64]| -> Vec<Citation> {
+        ids.iter()
+            .map(|id| Citation::Record {
+                id: EventId::new(*id).unwrap(),
+                verified: true,
+            })
+            .collect()
+    };
     // Nothing changed: still verified.
     let mut c = cite(&[0, 1]);
     assert_eq!(t.recheck_citations(&mut c), 0);

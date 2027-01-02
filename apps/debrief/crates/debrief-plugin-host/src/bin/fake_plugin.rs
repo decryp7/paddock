@@ -1,7 +1,7 @@
 //! A fake plugin for the host's supervision tests (never bundled): its importer misbehaves on demand.
 //!
-//! The text importer `fake` reads the file's first line: `crash` exits at once, `hang` computes a moment and never answers, `spin` computes and
-//! never answers, `late` answers after half a second, `panic` panics, `many <n>` returns n records, anything else one record per line. The tool `fake.tool` has `settings`
+//! The text importer `fake` fills 200 MB when it is asked about a file that starts with `#big`. It reads a file's first line: `crash` exits at once, `hang` computes a moment and never answers, `spin` computes and
+//! never answers, `big <mb>` fills that much memory and waits, `late` answers after half a second, `panic` panics, `many <n>` returns n records, anything else one record per line. The tool `fake.tool` has `settings`
 //! (the last applied value of `level`), `echo` (its arguments) and `pid` (its process id). The annotator
 //! `fake.notes` marks the time range of the records it selects through the host's view. `--manifests` prints the manifest
 //! and exits, unless the binary's name ends in a mode: `-hang` writes its pid to `<name>.pid` and never exits, `-huge`
@@ -15,7 +15,7 @@ use debrief_plugin_api::model::Record;
 use debrief_plugin_api::problems::{ProblemKind, Problems};
 use debrief_plugin_api::settings::{Configurable, FieldKind, SectionOwner, SettingField, SettingsSection, ValidValues};
 use debrief_plugin_api::tools::{OpSpec, PathAccess, PathKind, Schema, Tool, ToolCtx, ToolInfo, ToolTask};
-use debrief_plugin_api::{Contributions, DocumentImporter, Plugin, RangeRead};
+use debrief_plugin_api::{Contributions, DocumentImporter, Plugin, ProfileImporter, RangeRead};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -34,7 +34,9 @@ impl TextImporter for Fake {
     }
 
     fn sniff(&self, _: &ImportCtx, head: &str) -> u8 {
-        if head.starts_with("#fake") {
+        if head.starts_with("#big") {
+            fill(200)
+        } else if head.starts_with("#fake") {
             100
         } else {
             0
@@ -55,6 +57,13 @@ impl TextImporter for Fake {
             }
             "panic" => panic!("the fake importer panicked"),
             "fail" => bail!("a typed failure"),
+            l if l.starts_with("big ") => {
+                let mb: usize = l[4..].trim().parse().unwrap_or(0);
+                // Written, so that it is used and not only reserved.
+                let held = std::hint::black_box(vec![1u8; mb << 20]);
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+                bail!("held {} bytes", held.len())
+            }
             l if l.starts_with("many ") => {
                 let n: usize = l[5..].parse().unwrap_or(0);
                 Ok(Imported {
@@ -93,6 +102,65 @@ impl TextImporter for Fake {
                 })
             }
         }
+    }
+}
+
+/// Reads the first bytes of a file: `crash` exits at once, anything else is answered with no document.
+struct FakeDoc;
+
+impl DocumentImporter for FakeDoc {
+    fn id(&self) -> &str {
+        "fake.doc"
+    }
+
+    fn produces(&self) -> &str {
+        "dump"
+    }
+
+    fn sniff(&self, _: &str, _: &[u8]) -> u8 {
+        0
+    }
+
+    fn import_encoded(&self, _: &str, file: &dyn RangeRead, _: &Value) -> Vec<u8> {
+        answer_or_end(&file.read_at(0, 64).unwrap_or_default())
+    }
+}
+
+/// The same for a profile.
+struct FakeProf;
+
+impl ProfileImporter for FakeProf {
+    fn id(&self) -> &str {
+        "fake.prof"
+    }
+
+    fn heap(&self) -> bool {
+        false
+    }
+
+    fn sniff(&self, _: &str, _: &[u8]) -> u8 {
+        0
+    }
+
+    fn import_encoded(&self, _: &str, bytes: &[u8], _: &Value) -> Vec<u8> {
+        answer_or_end(bytes)
+    }
+}
+
+fn answer_or_end(file: &[u8]) -> Vec<u8> {
+    match file {
+        b"crash" => std::process::exit(9),
+        b"big" => fill(200),
+        _ => Vec::new(),
+    }
+}
+
+/// Writes to `mb` megabytes, so that they are used and not only reserved, and waits until the host stops the process.
+fn fill(mb: usize) -> ! {
+    let held = std::hint::black_box(vec![1u8; mb << 20]);
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+        std::hint::black_box(&held);
     }
 }
 
@@ -296,7 +364,9 @@ impl Plugin for FakePlugin {
 
     fn register(&self, c: &mut Contributions) -> Result<()> {
         c.add_importer(Fake)
+            .add_document_importer(FakeDoc)
             .add_document_importer(FakeDumps)
+            .add_profile_importer(FakeProf)
             .add_tool(Arc::new(FakeTool))
             .add_annotator(Notes)
             .set_settings(Arc::new(FakeSettings));

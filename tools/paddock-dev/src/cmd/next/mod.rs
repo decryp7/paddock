@@ -147,6 +147,7 @@ fn look(here: &Here, server: (&str, &str), silence: Silence, helpers: Fact<usize
             repo: server.1.into(),
             token,
             http: RefCell::new(Box::new(CurlUntil::after(TIME))),
+            reach: RefCell::new(Box::new(crate::health::CurlReach)),
         },
         without: without.clone(),
         secrets: Secrets::of(std::env::vars_os().chain(own)),

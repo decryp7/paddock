@@ -1,11 +1,18 @@
 //! [`TimeSpan`], a range of time. Its end is the first time **after** it, so two ranges side by side share no event and lose none.
 //!
 //! Logs and stores say when the last event was; that event belongs to the range. Such a pair enters through
-//! [`TimeSpan::including`] or [`TimeSpan::holding`], and only [`crate::query::Query::during`] turns a range back.
+//! [`TimeSpan::including`], [`TimeSpan::holding`] or [`TimeSpan::open`]; [`TimeSpan::last`] gives the last time back, where a person
+//! or another program has to see it.
 //!
-//! Older forms still have two numbers, `from` and `to`, with `to` included. They go with commit 6b (roadmap 2047).
+//! Two numbers stay in these places, the second one always the last time and included:
+//! - what other programs read or write: the plugins' interface (turned in `plugin/annotate/store_view.rs` and in the plugin host),
+//!   the command line, the import window as the window sends it, and the times that an AI model names;
+//! - the first and last time of a log, of which each can be missing: `SummaryReply`, `HomeSummary` (both with `span()`), `SourceInfo`,
+//!   `SideStats` and the catalogue of names;
+//! - the first and last event of something: a lane, an instance, a run.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use crate::ports::page::required;
+use serde::{Deserialize, Serialize};
 
 /// A range of time in milliseconds since 1970 (UTC): at least one millisecond long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -62,6 +69,63 @@ impl TimeSpan {
         }
     }
 
+    /// The range between two times of which each may be left open; both belong to it, whichever comes first. `None`: both are open.
+    pub fn open(from: Option<i64>, last: Option<i64>) -> Option<TimeSpan> {
+        match (from, last) {
+            (Some(from), Some(last)) => Some(TimeSpan::holding(from, last)),
+            (Some(from), None) => Some(TimeSpan::since(from)),
+            (None, Some(last)) => Some(TimeSpan::up_to(last)),
+            (None, None) => None,
+        }
+    }
+
+    /// The range with `ts` in it too.
+    #[must_use]
+    pub fn with(self, ts: i64) -> TimeSpan {
+        TimeSpan::holding(self.from.min(ts), self.last().max(ts))
+    }
+
+    /// The range from the first to the last of these times. `None`: there is none.
+    pub fn of_times(times: impl IntoIterator<Item = i64>) -> Option<TimeSpan> {
+        let mut times = times.into_iter();
+        let first = times.next()?;
+        Some(times.fold(TimeSpan::holding(first, first), TimeSpan::with))
+    }
+
+    /// From `from` on, without an end.
+    pub fn since(from: i64) -> TimeSpan {
+        TimeSpan { from, until: None }
+    }
+
+    /// Everything up to `last`, which belongs to it.
+    pub fn up_to(last: i64) -> TimeSpan {
+        TimeSpan::holding(i64::MIN, last)
+    }
+
+    /// The range of the same length that ends where this one begins. `None`: an `i64` can't hold it, or this one has no end.
+    pub fn before(self) -> Option<TimeSpan> {
+        let long = self.until?.checked_sub(self.from)?;
+        Some(TimeSpan {
+            from: self.from.checked_sub(long)?,
+            until: Some(self.from),
+        })
+    }
+
+    /// The last time when a person has to see it: `None` for a moment (one millisecond) and for a range without an end.
+    pub fn end_shown(self) -> Option<i64> {
+        self.until.map(|_| self.last()).filter(|last| *last > self.from)
+    }
+
+    /// Whether it has a beginning and an end.
+    pub fn closed(self) -> bool {
+        self.begin().is_some() && self.until.is_some()
+    }
+
+    /// Whether a time lies in both.
+    pub fn overlaps(self, other: TimeSpan) -> bool {
+        self.from <= other.last() && other.from <= self.last()
+    }
+
     /// The range of a log that knows its first and its last time, both or neither. `None`: no event has a time.
     pub(crate) fn of_log(first: Option<i64>, last: Option<i64>) -> Result<Option<TimeSpan>, NotASpan> {
         match (first, last) {
@@ -71,9 +135,23 @@ impl TimeSpan {
         }
     }
 
+    /// The piece number `n` of all time cut into pieces of `long` milliseconds (at least one), where piece 0 begins with 1970. At
+    /// the edge of what an `i64` holds it is as much of the piece as there is.
+    pub(crate) fn piece(n: i64, long: i64) -> TimeSpan {
+        TimeSpan {
+            from: n.saturating_mul(long),
+            until: n.checked_add(1).and_then(|next| next.checked_mul(long)),
+        }
+    }
+
     /// The first time of the range.
     pub fn from(self) -> i64 {
         self.from
+    }
+
+    /// The first time of the range. `None`: it has no beginning ([`TimeSpan::up_to`]).
+    pub fn begin(self) -> Option<i64> {
+        (self.from != i64::MIN).then_some(self.from)
     }
 
     /// The first time after the range. `None`: there is none, and the range goes on to the end of all times.
@@ -86,14 +164,9 @@ impl TimeSpan {
     }
 
     /// The last time that belongs to the range.
-    pub(crate) fn last(self) -> i64 {
+    pub fn last(self) -> i64 {
         self.until.map_or(i64::MAX, |until| until.saturating_sub(1))
     }
-}
-
-/// Reads a field that must be there, also when it is `null`. `ports::page` brings the shared one (roadmap 2047); this copy goes then.
-fn required<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
-    Option::deserialize(d)
 }
 
 /// What is read, before it is checked.
@@ -141,12 +214,38 @@ mod tests {
     }
 
     #[test]
+    fn the_time_before_is_as_long_and_shares_nothing() {
+        let span = TimeSpan::holding(10, 14);
+        let before = span.before().unwrap();
+        assert_eq!(before, TimeSpan::holding(5, 9));
+        assert!(!before.overlaps(span) && !span.overlaps(before));
+        assert!(span.overlaps(TimeSpan::holding(14, 20)) && !span.overlaps(TimeSpan::holding(15, 20)));
+        assert_eq!((TimeSpan::since(3).before(), TimeSpan::up_to(3).before()), (None, None));
+    }
+
+    #[test]
+    fn a_range_of_times_goes_from_the_first_to_the_last() {
+        assert_eq!(TimeSpan::of_times([7, 3, 5]), Some(TimeSpan::holding(3, 7)));
+        assert_eq!(TimeSpan::of_times([]), None);
+    }
+
+    #[test]
     fn the_largest_and_the_smallest_time_are_inside_too() {
         let all = TimeSpan::including(i64::MIN, i64::MAX).unwrap();
         assert_eq!((all.until(), all.last()), (None, i64::MAX));
         assert!(all.contains(i64::MIN) && all.contains(0) && all.contains(i64::MAX));
         let but_one = TimeSpan::new(0, i64::MAX).unwrap();
         assert!(but_one.contains(i64::MAX - 1) && !but_one.contains(i64::MAX));
+    }
+
+    #[test]
+    fn pieces_side_by_side_share_no_time_and_the_outermost_hold_the_outermost_times() {
+        for n in [-2_i64, -1, 0, 1] {
+            assert_eq!(TimeSpan::piece(n, 1_000).until(), Some(TimeSpan::piece(n + 1, 1_000).from()));
+        }
+        for ts in [i64::MIN, i64::MAX] {
+            assert!(TimeSpan::piece(ts.div_euclid(1_000), 1_000).contains(ts), "{ts}");
+        }
     }
 
     #[test]

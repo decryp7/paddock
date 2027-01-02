@@ -3,7 +3,7 @@
 //! under the `ci` profile with no retry, and the artifact has the name the report looks for. Read through the YAML parser, not text
 //! matching (ER-42).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::ci_runs::run_test::{ARTIFACT, INPUTS, WORKFLOW};
+use paddock_dev::ci_runs::run_test::{ARTIFACT, INPUTS, TEST_JOB, WORKFLOW};
 use std::sync::LazyLock;
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -86,6 +86,11 @@ fn problems(text: &str) -> Vec<String> {
     for (_, job) in jobs {
         let mut all = Vec::new();
         strings(&job, &mut all);
+        if !job["name"].as_str().is_some_and(|n| n.starts_with(TEST_JOB)) {
+            p.push(format!(
+                "the name of the test job does not begin with {TEST_JOB:?}, by which the report asks for it"
+            ));
+        }
         let env = &job["env"];
         for (input, var) in [("workspace", "WORKSPACE"), ("filter", "FILTER"), ("stress", "STRESS")] {
             if env[var].as_str() != Some(&format!("${{{{ inputs.{input} }}}}")) {
@@ -167,6 +172,10 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
             real.replacen(&format!("name: {ARTIFACT}"), "name: results", 1),
             "uploads the artifact",
         ),
+        (
+            real.replacen("name: run-test (${{", "name: tests (${{", 1),
+            "the name of the test job does not begin",
+        ),
         (real.replacen("\npermissions:\n  contents: read\n", "\n", 1), "permissions are"),
         (
             real.replacen("\npermissions:\n  contents: read\n", "\npermissions:\n  contents: write\n", 1),
@@ -217,12 +226,7 @@ const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
         "Rust (${{ inputs.app }}; fmt, clippy, tests on the mock runtime, deny)",
         "\"$CARGO_DIR\"",
     ),
-    (
-        ".gitea/workflows/run-test.yml",
-        Some("run-test"),
-        "Tests (stress)",
-        "\"$WORKSPACE\"",
-    ),
+    (".gitea/workflows/run-test.yml", Some("run-test"), "Tests", "\"$WORKSPACE\""),
 ];
 
 /// Roadmap 1784: Debrief's tests find in run-test what its own CI gives them. Without the step they linked the image's DuckDB, another
@@ -269,7 +273,7 @@ fn debriefs_tests_get_its_own_duckdb_display_and_browser_opt_in() {
 /// names it to the tests, and the step after it hands the same file to the one reader, whenever the tests ran.
 fn not_measured_problems(text: &str) -> Vec<String> {
     let of = |step: &str| step_script(text, Some("run-test"), step).unwrap_or_default();
-    let (tests, collect) = (of("Tests (stress)"), of("Collect the results"));
+    let (tests, collect) = (of("Tests"), of("Collect the results"));
     let file = format!("\"$RUNNER_TEMP/run-test-results/{}\"", paddock_env::not_measured::FILE_NAME);
     let mut p = Vec::new();
     let named = tests.find(&format!("export {}={file}", paddock_env::not_measured::VAR));
@@ -313,7 +317,8 @@ fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
         tests.contains("--kind test --obey-file-rights ${must[@]+\"${must[@]}\"} -- "),
         "{tests}"
     );
-    for text in [&ci, &workflow()] {
+    let (_, job) = ci.split_once("\n  paddock-dev:\n").unwrap();
+    for text in [job, &workflow()] {
         let components = text.lines().find(|l| l.trim_start().starts_with("components:")).unwrap();
         assert!(
             components.contains("runner.os == 'Windows' && ") && components.contains("llvm-tools' || '"),
@@ -335,7 +340,7 @@ fn the_tests_of_a_lost_right_can_look_in_every_place() {
         coverage.contains("./dev ci run crates coverage --kind test --obey-file-rights"),
         "{coverage}"
     );
-    let stress = step_script(&workflow(), Some("run-test"), "Tests (stress)").unwrap();
+    let stress = step_script(&workflow(), Some("run-test"), "Tests").unwrap();
     assert!(
         stress.contains("tools/paddock-dev:*|crates:*) rights=(--obey-file-rights);;"),
         "{stress}"
@@ -460,7 +465,7 @@ fn read_real(file: &str) -> String {
 /// What is wrong with the list that `ci run-test --new` reads ([`paddock_dev::nextest_list`]): it is made before the tests run, of the same
 /// workspace, flags, profile and filter, into the file that the tool looks for, and a list that fails ends the step.
 fn list_problems(text: &str) -> Vec<&'static str> {
-    let tests = step_script(text, Some("run-test"), "Tests (stress)").unwrap();
+    let tests = step_script(text, Some("run-test"), "Tests").unwrap();
     let lines: Vec<&str> = tests.lines().collect();
     let at = |what: &str| lines.iter().position(|l| l.contains(what) && !l.trim_start().starts_with('#'));
     let (Some(list), Some(run)) = (at("cargo nextest list"), at("cargo nextest run")) else {
@@ -503,7 +508,7 @@ fn list_problems(text: &str) -> Vec<&'static str> {
     }
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
     let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
-    let step = steps.iter().find(|s| s["name"].as_str() == Some("Tests (stress)")).unwrap();
+    let step = steps.iter().find(|s| s["name"].as_str() == Some("Tests")).unwrap();
     if step["env"]["MAY_RUN"].as_str() != Some("${{ inputs.may_run }}") {
         out.push("MAY_RUN is not the input");
     }
@@ -754,7 +759,7 @@ fn the_results_step_reads_the_workspaces_nextest_folder_and_the_test_step_remove
         !collect.contains("PADDOCK_BUILD_FOLDER/nextest") && !collect.contains("target/nextest/ci/junit.xml"),
         "{collect}"
     );
-    let tests = step_script(&workflow(), Some("run-test"), "Tests (stress)").unwrap();
+    let tests = step_script(&workflow(), Some("run-test"), "Tests").unwrap();
     let (rm, run) = (tests.find("rm -f target/nextest/ci/junit.xml"), tests.find("cargo nextest run"));
     assert!(rm.is_some() && run.is_some() && rm < run, "{tests}");
 }
@@ -785,9 +790,9 @@ fn collect_problems(text: &str) -> Vec<String> {
     // The flag expands from `TESTS_RAN`, which reads the outcome of the step with `id: tests`: lose either and `--expect-report` never expands.
     if !steps
         .iter()
-        .any(|s| s["id"].as_str() == Some("tests") && s["name"].as_str() == Some("Tests (stress)"))
+        .any(|s| s["id"].as_str() == Some("tests") && s["name"].as_str() == Some("Tests"))
     {
-        out.push("`Tests (stress)` has no `id: tests`".into());
+        out.push("`Tests` has no `id: tests`".into());
     }
     if step["env"]["TESTS_RAN"].as_str() != Some("${{ steps.tests.outcome != 'skipped' && 'yes' || '' }}") {
         out.push("the step's `TESTS_RAN` is not the outcome of `steps.tests`".into());
@@ -878,18 +883,16 @@ fn rehearsal_problems(text: &str) -> Vec<String> {
     let input = &doc["on"]["workflow_dispatch"]["inputs"]["rehearsal"];
     want(input["default"].as_bool() == Some(false), "the input is off by default");
     want(
-        job["env"]["PADDOCK_DEV_DOWNLOAD"].as_str()
-            == Some("${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true) && '0' || '' }}"),
-        "./dev is built from source",
-    );
-    want(
         job["env"]["PADDOCK_TAG_REHEARSAL"].as_str() == Some("${{ inputs.rehearsal == true && '1' || '' }}"),
         "the job says that it is a rehearsal",
     );
     let steps = job["steps"].as_vec().cloned().unwrap_or_default();
     for s in &steps {
         if let Some(t) = s["env"]["PADDOCK_DEV_TOKEN"].as_str() {
-            want(t.contains("inputs.rehearsal != true &&"), "no step holds the download credential");
+            want(
+                t == "${{ secrets.BUILD_INPUTS_TOKEN }}",
+                "every step that makes ./dev may ask main's store, as a release's does",
+            );
         }
         if s["uses"].as_str().is_some_and(|u| u.ends_with("/kept-clone")) {
             want(
@@ -920,15 +923,18 @@ fn rehearsal_problems(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_rehearsal_takes_the_release_path_with_no_credential_and_nothing_to_publish() {
+fn a_rehearsal_takes_the_release_path_and_has_no_credential_to_publish() {
     let real = workflow();
     assert_eq!(rehearsal_problems(&real), Vec::<String>::new());
     // Positive controls: each part taken out is named.
     let cases = [
         ("        default: false\n", "        default: true\n", "off by default"),
-        (" || inputs.rehearsal == true) && '0'", ") && '0'", "from source"),
         ("inputs.rehearsal == true && '1' || ''", "''", "says that it is"),
-        ("inputs.rehearsal != true && secrets", "secrets", "download credential"),
+        (
+            "PADDOCK_DEV_TOKEN: ${{ secrets.",
+            "PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.",
+            "ask main's store",
+        ),
         ("          fresh: ", "          stale: ", "made anew"),
         (
             "success() && inputs.rehearsal == true }}\n        env:",
@@ -994,7 +1000,7 @@ fn an_app_is_prepared_before_its_tests_as_in_its_own_leg() {
     let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
     let at = |name: &str| steps.iter().position(|s| s["name"].as_str() == Some(name));
     let prepare = at("Prepare the app").expect("no step prepares the app");
-    assert!(at("Check the inputs").unwrap() < prepare && prepare < at("Tests (stress)").unwrap());
+    assert!(at("Check the inputs").unwrap() < prepare && prepare < at("Tests").unwrap());
     // After a step that failed it doesn't run, and when it fails the tests don't.
     assert_eq!(
         steps[prepare]["if"].as_str(),
@@ -1049,33 +1055,32 @@ fn the_step_prepares_what_the_contract_declares_and_says_when_it_cannot_know() {
 #[test]
 fn the_proof_step_refuses_a_job_that_ran_as_a_branch_does() {
     let step = "The release path was taken";
-    let source = "/h/bin-source/ab/paddock-dev";
-    let linux = [("RUNNER_OS", "Linux"), ("RUNNER_TEMP", "/t"), ("SCCACHE_DIR", "/t/sccache")];
+    let source = "/h/bin-release/ab/paddock-dev";
+    let linux = [("RUNNER_OS", "Linux"), ("PADDOCK_BUILD_FOLDER", "/t/build-run-test")];
     let with = |more: &[(&'static str, &'static str)]| [&linux[..], more].concat();
     let (ok, said) = run_step(step, source, &linux);
-    assert!(ok && said.contains("release path taken on Linux"), "{said}");
-    let windows = [
-        ("RUNNER_OS", "Windows"),
-        ("SCCACHE_DIR", "D:\\ci\\sccache-s1"),
-        ("PADDOCK_DEV", "D:\\ci\\bin-source\\ab\\paddock-dev.exe"),
-    ];
-    assert!(run_step(step, "unused", &windows).0, "a host's kept folder is its slot's");
-    let (ok, said) = run_step(step, "unused", &[&windows[..], &[("PADDOCK_CI_SLOT", "s1")]].concat());
-    assert!(ok && said.contains("sccache-s1, kept by slot s1 for every job"), "{said}");
+    assert!(
+        ok && said.contains("release path taken on Linux") && said.contains("cache is on"),
+        "{said}"
+    );
+    let (ok, said) = run_step(step, source, &with(&[("PADDOCK_SCCACHE_STATE", "off:start-failed-twice")]));
+    assert!(ok && said.contains("cache is off:start-failed-twice"), "{said}");
+    let host = |tool| with(&[("RUNNER_OS", "Windows"), ("PADDOCK_DEV", tool)]);
+    let own = host("D:\\ci\\tools\\release-7-run-test.aB1\\bin-release\\ab\\paddock-dev.exe");
+    assert!(run_step(step, "unused", &own).0);
+    let shared = host("D:\\ci\\tools\\paddock-dev\\bin-release\\ab\\paddock-dev.exe");
     for (tool, env, want) in [
-        ("/h/bin/ab/paddock-dev", with(&[]), "not one built from source"),
+        ("/h/bin/ab/paddock-dev", with(&[]), "not one of a release alone"),
         (
             source,
             with(&[("PADDOCK_DEV", "/h/bin/ab/paddock-dev")]),
-            "not one built from source",
+            "not one of a release alone",
         ),
-        (source, with(&[("PADDOCK_S3_GUARD_PORT", "4711")]), "shared S3 store"),
-        (source, with(&[("SCCACHE_DIR", "/sccache/sccache-s1")]), "not a folder of this job"),
-        (source, with(&[("SCCACHE_DIR", "")]), "cannot be told"),
+        ("unused", shared, "that other jobs write to"),
         (
             source,
-            with(&[("PADDOCK_CI_LANE_ROOT", "/sccache/lanes")]),
-            "a lane of the shared mount",
+            with(&[("PADDOCK_BUILD_FOLDER", "/ci/target-run-test-s1")]),
+            "not build-run-test",
         ),
     ] {
         let (ok, said) = run_step(step, tool, &env);
@@ -1215,7 +1220,7 @@ fn the_input_check_refuses_a_rehearsal_that_is_none_and_one_on_a_tag() {
         ("GITHUB_REF", "refs/heads/x"),
     ];
     let with = |more: &[(&'static str, &'static str)]| [&base[..], more].concat();
-    let on = [("REHEARSAL", "true"), ("PADDOCK_TAG_REHEARSAL", "1"), ("PADDOCK_DEV_DOWNLOAD", "0")];
+    let on = [("REHEARSAL", "true"), ("PADDOCK_TAG_REHEARSAL", "1")];
     let check = |env: &[(&str, &str)]| run_step("Check the inputs", "unused", env);
     assert!(check(&base).0);
     assert!(check(&with(&[("REHEARSAL", "false")])).0);
@@ -1223,7 +1228,6 @@ fn the_input_check_refuses_a_rehearsal_that_is_none_and_one_on_a_tag() {
     assert!(ok && said.contains("REHEARSAL"), "{said}");
     for (more, want) in [
         (vec![on[0]], "not a release's"),
-        (vec![on[0], on[1]], "not a release's"),
         ([&on[..], &[("GITHUB_REF", "refs/tags/v1.0.0")]].concat(), "real tag"),
     ] {
         let (ok, said) = check(&with(&more));

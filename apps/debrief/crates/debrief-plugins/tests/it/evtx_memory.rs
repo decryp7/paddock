@@ -115,8 +115,15 @@ struct Heard {
     stopped: Mutex<Option<u64>>,
 }
 
+/// An import that did not read its file: what the plugin and the file say, and the file's own result.
+#[derive(Debug)]
+struct Failed {
+    text: String,
+    file: Option<debrief_core::api::UnrecognizedFile>,
+}
+
 /// Imports `path` with the Windows plugin in a process of its own, capped at `cap_mb`.
-fn import(path: &Path, cap_mb: u64) -> (Result<(), String>, u64, Option<u64>, usize, Duration) {
+fn import(path: &Path, cap_mb: u64) -> (Result<(), Failed>, u64, Option<u64>, usize, Duration) {
     let heard = Arc::new(Heard::default());
     let h = heard.clone();
     let builtins = Builtins::load(common::binary());
@@ -146,14 +153,17 @@ fn import(path: &Path, cap_mb: u64) -> (Result<(), String>, u64, Option<u64>, us
     let records = ws.summary().sources.first().map_or(0, |s| s.records);
     let outcome = match (opened, plugin.status, plugin.failures) {
         (Ok(_), PluginStatus::Active, 0) if records > 0 => Ok(()),
-        (o, _, _) => Err(format!(
-            "open: {:?}; plugin: {:?}, {} failures, last error: {:?}; unrecognised: {:?}",
-            o.err().map(|e| e.to_string()),
-            plugin.status,
-            plugin.failures,
-            plugin.last_error,
-            ws.summary().unrecognized
-        )),
+        (o, _, _) => Err(Failed {
+            text: format!(
+                "open: {:?}; plugin: {:?}, {} failures, last error: {:?}; unrecognised: {:?}",
+                o.err().map(|e| e.to_string()),
+                plugin.status,
+                plugin.failures,
+                plugin.last_error,
+                ws.summary().unrecognized
+            ),
+            file: ws.summary().unrecognized.pop(),
+        }),
     };
     drop(ws);
     builtins.shutdown();
@@ -180,16 +190,24 @@ fn a_256_mb_event_log_imports_within_the_default_plugin_cap() {
 }
 
 #[test]
-#[ignore = "fails today: a stop at the memory cap reaches the import as \"crashed: ... closed the connection\""]
 fn a_plugin_stopped_at_its_cap_says_so_instead_of_crashed() {
     // 16 MB of events need about 210 MB in the plugin today; a 128 MB cap stops it.
     let dir = temp("cap-text");
     let path = generate(&dir.0, 16);
     let (outcome, _peak, stopped, _records, _took) = import(&path, 128);
     assert!(stopped.is_some(), "the watcher stopped the plugin at its cap");
-    let error = outcome.expect_err("the import failed");
-    assert!(error.contains("memory cap of 128 MB"), "the import's error names the cap: {error}");
-    assert!(!error.contains("crashed"), "a stop at the cap is not a crash: {error}");
+    let Failed { text, file } = outcome.expect_err("the import failed");
+    let file = file.expect("the file's own result");
+    let stop = file.limit.unwrap_or_else(|| panic!("the limit that stopped it: {text}"));
+    assert_eq!(stop.limit, paddock_limits::Quantity::Bytes(128 * MB));
+    assert_eq!(
+        stop.setting_path(&debrief_core::limits::REGISTRY).map(|p| p.as_str()),
+        Some("performance.pluginMemoryMb")
+    );
+    assert!(
+        !file.crashed && !file.reason.contains("crash"),
+        "a stop at the cap is not a crash: {text}"
+    );
 }
 
 /// Resident memory of `pid` in bytes, from `ps` (measurement only).
@@ -251,7 +269,7 @@ fn measure() {
             took.as_secs_f64(),
             match outcome {
                 Ok(()) => "ok".to_string(),
-                Err(e) => e,
+                Err(e) => e.text,
             }
         );
         let _ = std::fs::remove_file(&path);

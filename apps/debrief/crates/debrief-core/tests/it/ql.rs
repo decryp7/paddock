@@ -1,5 +1,6 @@
 //! Behaviour of the query language through its public API.
 
+use debrief_core::batch::EventId;
 use debrief_core::model::{Level, Record};
 use debrief_core::ql::{self, CompletionKind, QlError, QlResult};
 use serde_json::{json, Value};
@@ -55,9 +56,14 @@ fn run_on(q: &str, d: &[(Record, &str)]) -> Result<QlResult, QlError> {
     ql::run(&p, &mut d.iter().map(|(r, s)| (r, *s)))
 }
 
-fn ids(q: &str) -> Vec<u32> {
+/// The ids as plain numbers, to compare with the positions in the data.
+fn numbers(ids: Vec<EventId>) -> Vec<u64> {
+    ids.into_iter().map(EventId::get).collect()
+}
+
+fn ids(q: &str) -> Vec<u64> {
     match run_on(q, &data()).unwrap_or_else(|e| panic!("{q}: {e}")) {
-        QlResult::Events { ids, .. } => ids,
+        QlResult::Events { ids, .. } => numbers(ids),
         t => panic!("expected events, got {t:?}"),
     }
 }
@@ -97,12 +103,12 @@ fn full_text_search() {
     assert_eq!(ids("'cache'"), vec![3]);
     assert_eq!(ids("TimeoutException"), vec![2]);
     assert_eq!(ids("Cache"), vec![3]);
-    assert_eq!(ids("nothing-like-this"), Vec::<u32>::new());
+    assert_eq!(ids("nothing-like-this"), Vec::<u64>::new());
     // keywords used as text when quoted
-    assert_eq!(ids("\"and\""), Vec::<u32>::new());
+    assert_eq!(ids("\"and\""), Vec::<u64>::new());
     // a bare keyword-ish word that is not followed by an operator is text
-    assert_eq!(ids("exists"), Vec::<u32>::new());
-    assert_eq!(ids("in"), Vec::<u32>::new());
+    assert_eq!(ids("exists"), Vec::<u64>::new());
+    assert_eq!(ids("in"), Vec::<u64>::new());
 }
 
 #[test]
@@ -196,7 +202,7 @@ fn contains_regex_in_exists_missing() {
     assert_eq!(ids("missing(@exception)"), vec![0, 1, 3, 4]);
     assert_eq!(ids("EXISTS(`odd name`)"), vec![2]);
     assert_eq!(ids("exists(message) and not missing(user)"), vec![0, 1, 2, 3]);
-    assert_eq!(ids("exists(template)"), Vec::<u32>::new());
+    assert_eq!(ids("exists(template)"), Vec::<u64>::new());
 }
 
 #[test]
@@ -205,7 +211,7 @@ fn quoting_and_escaping() {
     d[0].0.message = "say \"hi\" it's".into();
     d[1].0.message = "path C:\\temp\\x".into();
     let q = |q: &str| match run_on(q, &d).unwrap() {
-        QlResult::Events { ids, .. } => ids,
+        QlResult::Events { ids, .. } => numbers(ids),
         _ => panic!(),
     };
     assert_eq!(q(r#"message contains "say \"hi\"""#), vec![0]);
@@ -425,25 +431,25 @@ fn sort_head_fields_on_events() {
     assert_eq!(ids("| sort user"), vec![0, 2, 1, 3, 4]);
     assert_eq!(ids("| sort `odd name` desc"), vec![2, 0, 1, 3, 4]);
     assert_eq!(ids("| limit 2"), vec![0, 1]);
-    assert_eq!(ids("| head 0"), Vec::<u32>::new());
+    assert_eq!(ids("| head 0"), Vec::<u64>::new());
     assert_eq!(ids("| head 100"), vec![0, 1, 2, 3, 4]);
     // a mixed column: numbers sort before text
     let mut d = data();
     d[0].0.fields.insert("ms".into(), json!("fast"));
     match run_on("| sort ms", &d).unwrap() {
-        QlResult::Events { ids, .. } => assert_eq!(ids, vec![3, 4, 1, 2, 0]),
+        QlResult::Events { ids, .. } => assert_eq!(numbers(ids), vec![3, 4, 1, 2, 0]),
         _ => panic!(),
     }
     d[3].0.fields.insert("ms".into(), json!("slow"));
     for (q, want) in [("| sort ms", vec![4, 1, 2, 0, 3]), ("| sort ms desc", vec![3, 0, 2, 1, 4])] {
         match run_on(q, &d).unwrap() {
-            QlResult::Events { ids, .. } => assert_eq!(ids, want, "{q}"),
+            QlResult::Events { ids, .. } => assert_eq!(numbers(ids), want, "{q}"),
             _ => panic!(),
         }
     }
     match run_on("| fields user, ms, `odd name` | head 1", &data()).unwrap() {
         QlResult::Events { ids, fields } => {
-            assert_eq!(ids, vec![0]);
+            assert_eq!(numbers(ids), vec![0]);
             assert_eq!(fields, Some(vec!["user".into(), "ms".into(), "odd name".into()]));
         }
         _ => panic!(),

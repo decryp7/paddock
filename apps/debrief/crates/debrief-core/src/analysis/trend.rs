@@ -5,7 +5,9 @@
 
 use super::anomaly::{Anomaly, AnomalyKind};
 use super::util::{fmt_duration, fmt_num};
+use crate::batch::EventId;
 use crate::row::RowRef;
+use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -65,7 +67,7 @@ pub struct GrowthSeries {
     /// A PerfMon counter (values in bytes or counts) rather than a growth field (megabytes or counts).
     pub counter: bool,
     /// (timestamp ms, value as logged, record id), sorted by timestamp.
-    pub points: Vec<(i64, f64, u32)>,
+    pub points: Vec<(i64, f64, EventId)>,
 }
 
 impl GrowthSeries {
@@ -113,11 +115,7 @@ pub(crate) fn growth_series<'a, R: RowRef + 'a>(
         .collect()
 }
 
-fn record_id(rec: &dyn RowRef) -> u32 {
-    u32::try_from(rec.id()).unwrap_or(u32::MAX)
-}
-
-fn push(series: &mut BTreeMap<(String, String), GrowthSeries>, place: String, name: &str, counter: bool, point: (i64, f64, u32)) {
+fn push(series: &mut BTreeMap<(String, String), GrowthSeries>, place: String, name: &str, counter: bool, point: (i64, f64, EventId)) {
     series
         .entry((place, name.to_string()))
         .or_insert_with_key(|(place, name)| GrowthSeries {
@@ -133,7 +131,7 @@ fn push(series: &mut BTreeMap<(String, String), GrowthSeries>, place: String, na
 fn collect_fields(series: &mut BTreeMap<(String, String), GrowthSeries>, key: &str, ts: i64, rec: &dyn RowRef, cfg: &TrendConfig) {
     for field in &cfg.fields {
         let Some(v) = rec.number_of(field) else { continue };
-        push(series, key.to_string(), field, false, (ts, v, record_id(rec)));
+        push(series, key.to_string(), field, false, (ts, v, rec.id()));
     }
 }
 
@@ -158,7 +156,7 @@ fn collect_counter(series: &mut BTreeMap<(String, String), GrowthSeries>, ts: i6
     let machine = text("MachineName").unwrap_or_default();
     let instance = text("ProcessName").or_else(|| text("Instance")).unwrap_or_default();
     let place = counter_place(&machine, &instance, rec.number_of("InstanceIndex"));
-    push(series, place, counter, true, (ts, value, record_id(rec)));
+    push(series, place, counter, true, (ts, value, rec.id()));
 }
 
 struct Fit {
@@ -167,7 +165,7 @@ struct Fit {
     r2: f64,
 }
 
-fn fit(points: &[(i64, f64, u32)]) -> Option<Fit> {
+fn fit(points: &[(i64, f64, EventId)]) -> Option<Fit> {
     let t0 = points[0].0;
     let n = points.len() as f64;
     let xs: Vec<f64> = points.iter().map(|p| (p.0 - t0) as f64 / 60_000.0).collect();
@@ -220,7 +218,7 @@ pub fn judge_series(mut s: GrowthSeries, cfg: &TrendConfig) -> Option<Anomaly> {
         Unit::Count => fmt_num(v),
     };
     let step = (pts.len() / MAX_SAMPLES).max(1);
-    let mut ids: Vec<u32> = pts.iter().step_by(step).map(|p| p.2).take(MAX_SAMPLES).collect();
+    let mut ids: Vec<EventId> = pts.iter().step_by(step).map(|p| p.2).take(MAX_SAMPLES).collect();
     let last = pts[pts.len() - 1].2;
     if !ids.contains(&last) {
         ids.pop();
@@ -229,8 +227,7 @@ pub fn judge_series(mut s: GrowthSeries, cfg: &TrendConfig) -> Option<Anomaly> {
     Some(Anomaly {
         kind: AnomalyKind::MemoryGrowth,
         instance: Some(place.to_string()),
-        from,
-        to,
+        span: TimeSpan::holding(from, to),
         score: if f.intercept > 0.0 { growth / f.intercept } else { growth / floor },
         message: format!(
             "{name} on {place} grew {} over {} (~{}/min, R² {:.2})",
@@ -283,7 +280,11 @@ mod tests {
         let a = &found[0];
         assert_eq!((a.kind, a.instance.as_deref()), (AnomalyKind::MemoryGrowth, Some("WEB01")));
         assert!(a.message.contains("WorkingSetMb on WEB01 grew"), "{}", a.message);
-        assert!(a.sample_ids.contains(&19), "the last point is always a sample: {:?}", a.sample_ids);
+        assert!(
+            a.sample_ids.contains(&EventId::from(19)),
+            "the last point is always a sample: {:?}",
+            a.sample_ids
+        );
         assert!(a.sample_ids.len() <= MAX_SAMPLES);
         // Too short a span, or too few points, is no trend.
         let brief: Vec<_> = (0..8).map(|m| sample(m as u32, m, 300.0 + 100.0 * m as f64)).collect();
@@ -297,9 +298,14 @@ mod tests {
 
     #[test]
     fn fit_needs_variance() {
-        assert!(fit(&[(0, 1.0, 0), (60_000, 1.0, 1)]).is_none());
-        assert!(fit(&[(0, 1.0, 0), (0, 2.0, 1)]).is_none());
-        let f = fit(&[(0, 1.0, 0), (60_000, 3.0, 1), (120_000, 5.0, 2)]).unwrap();
+        assert!(fit(&[(0, 1.0, EventId::from(0)), (60_000, 1.0, EventId::from(1))]).is_none());
+        assert!(fit(&[(0, 1.0, EventId::from(0)), (0, 2.0, EventId::from(1))]).is_none());
+        let f = fit(&[
+            (0, 1.0, EventId::from(0)),
+            (60_000, 3.0, EventId::from(1)),
+            (120_000, 5.0, EventId::from(2)),
+        ])
+        .unwrap();
         assert!((f.slope_per_min - 2.0).abs() < 1e-9 && (f.r2 - 1.0).abs() < 1e-9 && (f.intercept - 1.0).abs() < 1e-9);
     }
 }

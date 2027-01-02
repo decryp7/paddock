@@ -11,7 +11,7 @@ use crate::common;
 
 use crate::synth_minidump;
 
-use debrief_core::api::{SourceInfo, TimelineRequest};
+use debrief_core::api::{SourceInfo, TimelineRequest, DEFAULT_LANES};
 use debrief_core::config::{snapshot, CompareOptions, ConfigParsers, Limits};
 use debrief_core::model::{Level, Record};
 use debrief_core::plugin::annotate::AnnotationsRequest;
@@ -129,6 +129,7 @@ fn the_web02_crash_is_in_both_event_logs() {
             query: Query::default(),
             buckets: 200,
             always_show_lifecycle: true,
+            lanes: DEFAULT_LANES,
         })
         .unwrap();
     let kinds: Vec<&str> = tl.lanes.iter().flat_map(|l| l.markers.iter().map(|m| m.kind.as_str())).collect();
@@ -152,13 +153,13 @@ fn batch01_reboot_and_web02_service_become_spans() {
         .iter()
         .find(|a| a.annotator == "windows.reboots" && a.on.as_ref().is_some_and(|o| o.value == "BATCH01.contoso.local"))
         .unwrap_or_else(|| panic!("no BATCH01 downtime in {all:#?}"));
-    assert_eq!(reboot.from, POWER_LOSS - 380, "from the last event before the power loss");
-    assert_eq!(reboot.to, BOOT, "to Kernel-General 12");
+    assert_eq!(reboot.span.from(), POWER_LOSS - 380, "from the last event before the power loss");
+    assert_eq!(reboot.span.last(), BOOT, "to Kernel-General 12");
 
     let orders = all
         .iter()
         .filter(|a| a.label.starts_with("OrderService running"))
-        .map(|a| (a.from, a.to, a.label.as_str()))
+        .map(|a| (a.span.from(), a.span.last(), a.label.as_str()))
         .collect::<Vec<_>>();
     assert_eq!(orders.len(), 2, "{orders:?}");
     assert_eq!(orders[0].0, START + 750);

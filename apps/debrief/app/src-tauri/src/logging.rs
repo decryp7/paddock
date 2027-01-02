@@ -506,7 +506,7 @@ mod tests {
         assert!(call("run_query", query("message ~ \"(query-secret-91b2\"")).is_ok());
         assert!(call(
             "query_page",
-            serde_json::json!({ "request": { "query": { "text": "query-secret-91b2" }, "offset": 0, "limit": 10, "descending": false } })
+            serde_json::json!({ "request": { "query": { "text": "query-secret-91b2" }, "anchor": "start", "before": 0, "after": 9, "descending": false } })
         )
         .is_ok());
         // An export writes a line with its operation id: the proof that the file was looked at.

@@ -4,7 +4,7 @@ use crate::control::Control;
 use crate::error::{ArchiveError, Result, io};
 use crate::limits;
 use crate::name;
-use crate::options::{Links, Modes, Options};
+use crate::options::{Limits, Links, Modes, Options};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -84,37 +84,46 @@ pub(crate) struct Writer<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct Cap {
     pub bytes: u64,
-    pub by_ratio: bool,
+    /// What the error says about `limit`.
+    pub exceeded: fn(u64) -> ArchiveError,
     pub limit: u64,
 }
 
 impl Cap {
-    pub(crate) fn new(opts: &Options, archive_len: u64) -> Cap {
-        let l = &opts.limits;
+    pub(crate) fn new(l: &Limits, archive_len: u64) -> Cap {
         let ratio = archive_len
             .saturating_mul(l.max_ratio)
             .max(l.ratio_floor_bytes);
         if ratio < l.max_total_bytes {
             Cap {
                 bytes: ratio,
-                by_ratio: true,
+                exceeded: limits::ratio,
                 limit: l.max_ratio,
             }
         } else {
             Cap {
                 bytes: l.max_total_bytes,
-                by_ratio: false,
+                exceeded: limits::total_bytes,
                 limit: l.max_total_bytes,
             }
         }
     }
 
-    pub(crate) fn error(&self) -> ArchiveError {
-        if self.by_ratio {
-            limits::ratio(self.limit)
-        } else {
-            limits::total_bytes(self.limit)
+    /// For an archive that is one file: its own limit counts when it is the smaller one.
+    #[cfg(feature = "xz")]
+    pub(crate) fn or_file(self, l: &Limits) -> Cap {
+        if l.max_file_bytes >= self.bytes {
+            return self;
         }
+        Cap {
+            bytes: l.max_file_bytes,
+            exceeded: limits::file_bytes,
+            limit: l.max_file_bytes,
+        }
+    }
+
+    pub(crate) fn error(&self) -> ArchiveError {
+        (self.exceeded)(self.limit)
     }
 }
 
@@ -400,7 +409,7 @@ fn set_mode(_: &Path, _: bool) -> Result<Option<std::io::Error>> {
 mod tests {
     use super::*;
     use crate::control::NoControl;
-    use crate::options::{Layout, Limits, Links};
+    use crate::options::Layout;
 
     #[test]
     fn what_goes_wrong_for_every_file_is_one_line_with_the_count() {
@@ -436,7 +445,7 @@ mod tests {
             },
             ..Options::default()
         };
-        let mut w = Writer::new(d.path(), &opts, &NoControl, Cap::new(&opts, 1 << 30));
+        let mut w = Writer::new(d.path(), &opts, &NoControl, Cap::new(&opts.limits, 1 << 30));
         let e = w
             .entry("liar", Kind::File, false, 0, &mut Endless)
             .unwrap_err();
@@ -458,7 +467,7 @@ mod tests {
             layout: Layout::Flat { max_depth: 1 },
             ..Options::default()
         };
-        let mut w = Writer::new(d.path(), &opts, &NoControl, Cap::new(&opts, 1 << 30));
+        let mut w = Writer::new(d.path(), &opts, &NoControl, Cap::new(&opts.limits, 1 << 30));
         w.entry(
             "l",
             Kind::Hardlink("a/b/deep".into()),

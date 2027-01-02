@@ -15,7 +15,7 @@
 
 #[cfg(test)]
 use crate::backend::LoginItemFacts;
-use crate::backend::{Capabilities, DisabledMark, Inspection, Job, Registration};
+use crate::backend::{Capabilities, DisabledMark, Inspection, Job, Mechanism, Registration};
 use crate::port::AppServiceStatus;
 use crate::record::{Phase, Recorded, State};
 use std::cmp::Ordering;
@@ -491,12 +491,26 @@ pub fn installed(i: &Inspection) -> bool {
 /// Whether the OS starts the job now and restarts it (launchd `KeepAlive`, systemd `Restart`), so the app must wait for it
 /// instead of running its own: the item is registered and allowed, the user did not switch it off and the OS still holds the
 /// job. Anything less supervises nothing, and waiting for it would wait for a service that never comes.
-pub fn supervises(i: &Inspection) -> bool {
+///
+/// # Errors
+/// The OS didn't say what is registered, or whether it holds the job of an item that is allowed; the text says why.
+pub fn supervises(i: &Inspection, by: Mechanism) -> Result<bool, String> {
+    if let Registration::Unavailable(why) = &i.registration {
+        return Err(why.clone());
+    }
     let allowed = match &i.login_item {
         Some(f) => f.status == AppServiceStatus::Enabled && !f.switched_off(),
         None => i.registration == Registration::Registered,
     };
-    allowed && !matches!(i.job, Job::Absent | Job::Unknown | Job::Refused)
+    // A start-up entry runs its program once at the login. Windows holds no job for it and never starts it again.
+    if !allowed || by == Mechanism::WindowsRun {
+        return Ok(false);
+    }
+    match i.job {
+        Job::Unknown => Err("The system did not say whether the service runs.".into()),
+        Job::Absent | Job::Refused => Ok(false),
+        Job::Running | Job::NotRunning | Job::Failed(_) => Ok(true),
+    }
 }
 
 #[cfg(test)]
@@ -925,29 +939,77 @@ mod tests {
         use AppServiceStatus as S;
         use DisabledMark as D;
         let loaded = Job::NotRunning;
-        assert!(supervises(&item(S::Enabled, D::NotListed, loaded)));
-        assert!(supervises(&item(S::Enabled, D::Enabled, loaded)));
-        assert!(supervises(&item(S::Enabled, D::Unreadable, Job::Running)));
+        let supervises = |i: &Inspection| supervises(i, Mechanism::LaunchdBundled);
+        assert_eq!(
+            supervises(&item(S::Enabled, D::NotListed, loaded)),
+            Ok(true)
+        );
+        assert_eq!(supervises(&item(S::Enabled, D::Enabled, loaded)), Ok(true));
+        assert_eq!(
+            supervises(&item(S::Enabled, D::Unreadable, Job::Running)),
+            Ok(true)
+        );
         // Enabled for SMAppService but off in Login Items (launchd's override database): nothing runs the agent.
-        assert!(!supervises(&item(S::Enabled, D::Disabled, loaded)));
+        assert_eq!(
+            supervises(&item(S::Enabled, D::Disabled, loaded)),
+            Ok(false)
+        );
         // Waiting for approval, not registered, not found: launchd runs nothing.
-        assert!(!supervises(&item(
-            S::RequiresApproval,
-            D::NotListed,
-            loaded
-        )));
-        assert!(!supervises(&item(S::NotRegistered, D::NotListed, loaded)));
-        assert!(!supervises(&item(S::NotFound, D::NotListed, loaded)));
-        // Enabled, but launchd dropped the job (or `launchctl print` could not be read): it starts nothing.
-        assert!(!supervises(&item(S::Enabled, D::NotListed, Job::Absent)));
-        assert!(!supervises(&item(S::Enabled, D::NotListed, Job::Unknown)));
+        assert_eq!(
+            supervises(&item(S::RequiresApproval, D::NotListed, loaded)),
+            Ok(false)
+        );
+        assert_eq!(
+            supervises(&item(S::NotRegistered, D::NotListed, loaded)),
+            Ok(false)
+        );
+        assert_eq!(
+            supervises(&item(S::NotFound, D::NotListed, loaded)),
+            Ok(false)
+        );
+        // Enabled, but launchd dropped the job, or refuses it: it starts nothing.
+        assert_eq!(
+            supervises(&item(S::Enabled, D::NotListed, Job::Absent)),
+            Ok(false)
+        );
+        assert_eq!(
+            supervises(&item(S::Enabled, D::NotListed, Job::Refused)),
+            Ok(false)
+        );
+        // `launchctl print` could not be read: not known, never "no". A switch that is off stays a certain "no".
+        assert!(supervises(&item(S::Enabled, D::NotListed, Job::Unknown)).is_err());
+        assert_eq!(
+            supervises(&item(S::Enabled, D::Disabled, Job::Unknown)),
+            Ok(false)
+        );
         // Without macOS facts the registration decides.
         let plain = Inspection {
             registration: Registration::Registered,
             job: Job::Running,
             ..Inspection::absent()
         };
-        assert!(supervises(&plain));
+        assert_eq!(supervises(&plain), Ok(true));
+    }
+
+    #[test]
+    fn what_the_system_does_not_say_is_not_known_and_a_start_up_entry_is_never_supervised() {
+        let with = |registration, job| Inspection {
+            registration,
+            job,
+            ..Inspection::absent()
+        };
+        let unread = || Registration::Unavailable("busy".into());
+        for by in [Mechanism::SystemdUser, Mechanism::WindowsRun] {
+            for job in [Job::Unknown, Job::Running] {
+                assert_eq!(supervises(&with(unread(), job), by), Err("busy".into()));
+            }
+            for off in [Registration::Absent, Registration::SwitchedOff] {
+                assert_eq!(supervises(&with(off, Job::Unknown), by), Ok(false));
+            }
+        }
+        let silent = with(Registration::Registered, Job::Unknown);
+        assert!(supervises(&silent, Mechanism::SystemdUser).is_err());
+        assert_eq!(supervises(&silent, Mechanism::WindowsRun), Ok(false));
     }
 
     #[test]

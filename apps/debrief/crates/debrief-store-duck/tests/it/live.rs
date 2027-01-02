@@ -116,10 +116,17 @@ fn an_instance_going_quiet_raises_a_silence_and_a_burst_of_errors_a_spike() {
     assert!(!key.is_empty(), "the samples name an instance key");
     let mut session = LiveSession::default();
     session.start(&store).unwrap();
-    append(&path, &line(10, "Information", "WEB01", "a"));
-    assert!(refresh(&store, &mut session, &path).alerts.is_empty());
-    append(&path, &(11..40).map(|i| line(i, "Information", "WEB01", "a")).collect::<String>());
-    let r = refresh(&store, &mut session, &path);
+    // Three lines of both arrive at second 12, and thirty seconds later only some of WEB01.
+    let mut round = |second: i64, text: &str| {
+        append(&path, text);
+        let appended = debrief_core::ports::Ingest::append_tail(&store, std::slice::from_ref(&path)).unwrap();
+        let wall = debrief_core::live::Moment::now().wall + second * 1_000;
+        let steady = debrief_core::live::Moment::now().steady + second * 1_000;
+        session.after_refresh_at(&store, &appended, &options(), debrief_core::live::Moment { steady, wall })
+    };
+    let both = |i| [line(i, "Information", "WEB01", "a"), line(i, "Information", "WEB02", "b")].concat();
+    assert!(round(12, &(10..13).map(both).collect::<String>()).alerts.is_empty());
+    let r = round(36, &(13..37).map(|i| line(i, "Information", "WEB01", "a")).collect::<String>());
     let silence: Vec<_> = r.alerts.iter().filter(|a| a.kind == "silence").collect();
     assert_eq!(silence.len(), 1, "{:?}", r.alerts);
     assert!(silence[0].instance.as_deref().is_some_and(|i| i.contains("WEB02")), "{silence:?}");
@@ -141,6 +148,26 @@ fn an_instance_going_quiet_raises_a_silence_and_a_burst_of_errors_a_spike() {
         spike.evidence_query.levels,
         [debrief_core::model::Level::Error, debrief_core::model::Level::Fatal]
     );
+}
+
+#[test]
+fn a_store_that_knows_its_files_keeps_them() {
+    use debrief_core::ports::OpenedFiles;
+    let (logs, _dir, store, _path) = store_with_profile("", "app.clef", &line(0, "Information", "m1", "a"));
+    let own = OpenedFiles {
+        roots: vec![std::fs::canonicalize(&logs.0).unwrap()],
+        removed: vec![],
+    };
+    assert_eq!(store.opened_files(), own);
+    let others = OpenedFiles {
+        roots: vec![],
+        removed: vec![logs.0.join("app.clef")],
+    };
+    store.give_back_files(others.clone());
+    assert_eq!(store.opened_files(), own);
+    debrief_core::ports::Ingest::clear(&store).unwrap();
+    store.give_back_files(others.clone());
+    assert_eq!(store.opened_files(), others);
 }
 
 #[test]
@@ -200,5 +227,30 @@ fn a_deleted_file_keeps_its_events_unless_the_option_drops_it() {
             },
         );
         assert_eq!(store.summary().unwrap().total, expected, "{deleted_files:?}");
+    }
+}
+
+/// A file that is read again in full is a new source, and all its events get new numbers (finding 2356).
+#[test]
+fn an_end_is_told_once_when_its_file_is_read_again_in_full() {
+    let at = |second: u32, level: &str, text: &str| line(second, level, "WEB01", text);
+    let before: String = (0..9).map(|s| at(s, "Information", "tick")).collect();
+    let (_logs, _dir, store, path) = store_with_profile("[instance]\nkey = [\"MachineName\"]\n", "app.clef", &before);
+    let source = || store.summary().unwrap().sources[0].id;
+    let mut session = LiveSession::default();
+    session.start(&store).unwrap();
+    let fatal = at(20, "Fatal", "No space left");
+    append(&path, &fatal);
+    let told = |report: debrief_core::workspace::TailReport| report.alerts.iter().filter(|a| a.kind == "possibleCrash").count();
+    assert_eq!(told(refresh(&store, &mut session, &path)), 1);
+    // Each round the file is shorter than before, so it can't be read on from where the last reading stopped.
+    for round in 1..=3 {
+        let ticks = (0..8 - 2 * round).map(|s| at(s, "Information", "tick"));
+        let text: String = ticks.chain([fatal.clone(), at(20 + round, "Information", "tick")]).collect();
+        let was = source();
+        std::fs::write(&path, text).unwrap();
+        let report = refresh(&store, &mut session, &path);
+        assert_ne!(source(), was, "the file was read again in full");
+        assert_eq!(told(report), 0, "round {round}");
     }
 }

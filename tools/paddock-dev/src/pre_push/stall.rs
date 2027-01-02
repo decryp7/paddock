@@ -186,7 +186,7 @@ impl StepWatch for StallWatch {
             // the first look: the CPU the step had then is what the report compares with
             self.cpu_then = o.cpu;
         }
-        // A wait (for another cargo's lock, for a `run` slot) is not silence: the quiet the report names and the gap the history
+        // A wait (for another cargo's lock, for a free machine) is not silence: the quiet the report names and the gap the history
         // learns leave it out, so `last_change` moves on by the time the wait took.
         if o.waiting_on.is_some()
             && let (Some(look), Some(change)) = (self.last_look, self.last_change)

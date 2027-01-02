@@ -15,8 +15,8 @@ use debrief_core::ql::QueryControl;
 use debrief_core::{PluginRegistry, Profile};
 use debrief_ipc::CancelProbe;
 use debrief_store_client::protocol::{
-    self, ExportProject, Handle, IdsAt, Limits, MemoryMode, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp,
-    StoreRequest, StoreTuning, ThirdPartyPlugin, WorkerStatus,
+    self, ExportProject, Handle, Limits, MemoryMode, OpenProject, OpenStore, OpenedProject, Paths, Session, Source, StoreOp, StoreRequest,
+    StoreTuning, ThirdPartyPlugin, WorkerStatus,
 };
 use debrief_store_duck::{DuckStore, StoreOptions};
 use serde::de::DeserializeOwned;
@@ -39,6 +39,14 @@ fn body<T: DeserializeOwned>(v: serde_json::Value) -> StoreResult<T> {
 
 fn reply<T: Serialize>(v: &T) -> StoreResult<serde_json::Value> {
     serde_json::to_value(v).map_err(|e| StoreError::Engine(format!("cannot encode the reply: {e}")))
+}
+
+/// The reply of an operation that can change which files the store holds.
+fn changed<T: Serialize>(s: &DuckStore, v: T) -> StoreResult<serde_json::Value> {
+    reply(&protocol::Changed {
+        reply: v,
+        files: s.opened_files(),
+    })
 }
 
 pub use crate::plugins::install_plugins;
@@ -90,6 +98,7 @@ impl Worker {
 
     /// A worker whose stores use the options of `mode` unless a request names limits.
     pub fn with_mode(plugins: Arc<dyn PluginSource>, mode: MemoryMode) -> Worker {
+        debrief_core::limits::register();
         Worker {
             stores: Mutex::default(),
             sessions: Mutex::default(),
@@ -195,10 +204,11 @@ impl Worker {
         let dir = std::fs::canonicalize(&req.dir).map_err(|e| StoreError::Io(format!("{}: {e}", req.dir.display())))?;
         // A folder is open once per worker: a second open gets the same store, a create is refused (`DuckStore::create_with`).
         if !req.create {
-            if let Some((h, _)) = lock(&self.stores).iter().find(|(_, (d, _))| *d == dir) {
+            if let Some((h, (_, open))) = lock(&self.stores).iter().find(|(_, (d, _))| *d == dir) {
                 return Ok(Handle {
                     store: *h,
                     wire: protocol::WIRE_VERSION,
+                    files: open.opened_files(),
                 });
             }
         }
@@ -212,11 +222,14 @@ impl Worker {
         if let Some(setup) = &req.parsers {
             debrief_core::ports::Profiles::set_parsers(&store, setup)?;
         }
+        store.give_back_files(req.files);
+        let files = store.opened_files();
         let h = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&self.stores).insert(h, (dir, store));
         Ok(Handle {
             store: h,
             wire: protocol::WIRE_VERSION,
+            files,
         })
     }
 
@@ -235,8 +248,14 @@ impl Worker {
         // One that was open there is `store` itself: this closes nothing.
         stores.retain(|_, (d, _)| *d != dir);
         let h = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let files = store.opened_files();
         stores.insert(h, (dir.clone(), store));
-        Ok(OpenedProject { store: h, dir, manifest })
+        Ok(OpenedProject {
+            store: h,
+            dir,
+            manifest,
+            files,
+        })
     }
 
     fn session(&self, s: ImportSession) -> Session {

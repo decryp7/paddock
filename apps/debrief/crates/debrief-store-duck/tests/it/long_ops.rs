@@ -130,7 +130,7 @@ fn a_cancelled_export_leaves_the_older_file_as_it_is() {
         overwrite: true,
     };
     let stopped = QueryControl::new().scope(|| store.export(&request));
-    assert!(stopped.is_err(), "{stopped:?}");
+    assert_eq!(stopped.map(|_| ()), Err(debrief_core::ports::StoreError::Cancelled));
     assert_eq!(std::fs::read(&out).unwrap(), b"older");
     assert_eq!(std::fs::read_dir(&out_dir.0).unwrap().count(), 1);
 }

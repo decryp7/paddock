@@ -3,9 +3,13 @@
 
 use super::draft::Classifier;
 use super::{summarize, to_annotation, Pairer, Per, RunSort, RunStatus, RunStyle, RunsReply, RunsRequest, SpanRule, MAX_RUNS_PAGE};
+use crate::batch::EventId;
+use crate::limits::RUNS;
 use crate::model::Record;
 use crate::plugin::annotate::AnnotationDto;
 use crate::profile::CompiledProfile;
+use crate::time_span::TimeSpan;
+use paddock_limits::{Bounded, FieldPath};
 
 /// Enabled rules of a profile with their classifiers.
 pub fn enabled_rules(profile: &CompiledProfile) -> Vec<(&SpanRule, Classifier)> {
@@ -22,8 +26,8 @@ pub fn pairers(rules: &[(&SpanRule, Classifier)]) -> Vec<Pairer> {
     rules.iter().map(|(r, _)| Pairer::new(r.restart_on_start)).collect()
 }
 
-/// Feeds one timed event (`source`: its source name, `lane`: its instance key) to every rule's pairer.
-pub fn feed_one(r: &Record, source: &str, lane: &str, rules: &[(&SpanRule, Classifier)], pairers: &mut [Pairer]) {
+/// Feeds one timed event (`id`: its number in the store, `source`: its source name, `lane`: its instance key) to every rule's pairer.
+pub fn feed_one(id: EventId, r: &Record, source: &str, lane: &str, rules: &[(&SpanRule, Classifier)], pairers: &mut [Pairer]) {
     let Some(ts) = r.ts else { return };
     for ((rule, classify), pairer) in rules.iter().zip(pairers.iter_mut()) {
         let value = match &rule.per {
@@ -31,7 +35,7 @@ pub fn feed_one(r: &Record, source: &str, lane: &str, rules: &[(&SpanRule, Class
             Per::Field(f) => r.field_text(f, source).map(|v| v.into_owned()),
         };
         let edge = classify.edge(r);
-        pairer.feed(lane, value.as_deref(), edge, r.id, ts, || r.message.clone());
+        pairer.feed(lane, value.as_deref(), edge, id, ts, || r.message.clone());
     }
 }
 
@@ -47,8 +51,8 @@ pub fn annotations(rules: &[(&SpanRule, Classifier)], pairers: &[Pairer], group_
         .collect()
 }
 
-pub(crate) fn overlaps(a: &AnnotationDto, from: Option<i64>, to: Option<i64>) -> bool {
-    from.is_none_or(|f| a.to >= f) && to.is_none_or(|t| a.from <= t)
+pub(crate) fn overlaps(a: &AnnotationDto, time: Option<TimeSpan>) -> bool {
+    time.is_none_or(|time| a.span.overlaps(time))
 }
 
 /// The Runs table: a sorted page of runs and every span kind's summary over the selection.
@@ -59,10 +63,9 @@ pub fn runs_reply(
     anns: &[Vec<AnnotationDto>],
     req: &RunsRequest,
 ) -> RunsReply {
-    let instances: std::collections::HashSet<&String> = req.instances.iter().take(super::dto::MAX_REQUEST_INSTANCES).collect();
-    let selected = |a: &AnnotationDto| {
-        overlaps(a, req.from, req.to) && (instances.is_empty() || a.instance.as_ref().is_some_and(|i| instances.contains(i)))
-    };
+    let instances: std::collections::HashSet<&String> = req.instances.iter().collect();
+    let selected =
+        |a: &AnnotationDto| overlaps(a, req.time) && (instances.is_empty() || a.instance.as_ref().is_some_and(|i| instances.contains(i)));
     let mut summaries = Vec::new();
     let mut rows: Vec<&AnnotationDto> = Vec::new();
     for (((rule, _), pairer), list) in rules.iter().zip(pairers).zip(anns) {
@@ -83,12 +86,17 @@ pub fn runs_reply(
     sort_runs(&mut rows, req.sort, req.descending);
     let total = rows.len();
     let limit = req.limit.unwrap_or(200).clamp(1, MAX_RUNS_PAGE);
+    let page: Vec<AnnotationDto> = rows.into_iter().skip(req.offset).take(limit).cloned().collect();
+    let shown = page.len();
+    let asked = |rule: &SpanRule| req.kind.as_ref().is_none_or(|k| *k == rule.kind);
+    let not_kept = rules.iter().zip(pairers).filter(|((rule, _), _)| asked(rule));
+    let page = Bounded::page(page, req.offset.min(total) as u64, total as u64, &RUNS, FieldPath::lit("runs"));
     RunsReply {
-        rules: profile.profile.span.clone(),
-        summaries,
-        runs: rows.into_iter().skip(req.offset).take(limit).cloned().collect(),
-        total,
-        offset: req.offset.min(total),
+        rules: Bounded::complete(profile.profile.span.clone()),
+        summaries: Bounded::complete(summaries),
+        runs: not_kept
+            .flat_map(|(_, pairer)| pairer.not_kept("runs", shown))
+            .fold(page, |list, cut| list.and(Some(cut))),
     }
 }
 
@@ -109,13 +117,15 @@ fn sort_runs(rows: &mut [&AnnotationDto], sort: RunSort, descending: bool) {
     let stop = |a: &AnnotationDto| a.run.as_ref().and_then(|r| r.stop.as_ref().map(|s| s.ts)).unwrap_or(i64::MAX);
     rows.sort_by(|a, b| {
         let primary = match sort {
-            RunSort::Start => a.from.cmp(&b.from),
+            RunSort::Start => a.span.from().cmp(&b.span.from()),
             RunSort::Stop => stop(a).cmp(&stop(b)),
             RunSort::Duration => duration(a).cmp(&duration(b)),
             RunSort::Status => status_rank(a).cmp(&status_rank(b)),
             RunSort::Lane => a.instance.cmp(&b.instance),
         };
         let primary = if descending { primary.reverse() } else { primary };
-        primary.then_with(|| a.from.cmp(&b.from)).then_with(|| a.kind.cmp(&b.kind))
+        primary
+            .then_with(|| a.span.from().cmp(&b.span.from()))
+            .then_with(|| a.kind.cmp(&b.kind))
     });
 }

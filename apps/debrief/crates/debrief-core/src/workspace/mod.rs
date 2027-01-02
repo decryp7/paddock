@@ -10,6 +10,7 @@ mod dashboard;
 mod export;
 mod facet;
 mod insights;
+mod lanes;
 mod page;
 mod ports;
 pub use ports::{event_view, summary_reply, WorkspaceStore};
@@ -26,17 +27,19 @@ mod timeline;
 
 pub use crate::api::*;
 pub use tail::{
-    duration_ms, family, group_of, identity_of, initial_mode, is_network_path, kind_name, mode_of, AlertMutes, AlertRuleCfg, AlertTarget,
-    BatchFn, Clock, Coalescer, DeletedFiles, FallbackFn, FileIdentity, FileWatcher, LiveAlert, LiveCfg, LiveRules, LiveTail, OpenOptions,
-    RotatedSource, StopToken, TailFileChange, TailFileState, TailFileStatus, TailOptions, TailReport, TailStatus, TailTotals, TimeWindow,
-    WatchMode, WatchPreference, WatchSettings, WatchSignal, WatchSink, WatchedRoot, WatcherFactory, MAX_DETECT_EVERY_MS, MAX_MUTES,
-    MAX_MUTE_MS,
+    duration_ms, family, group_of, identity_of, initial_mode, is_network_path, kind_name, mode_of, AlertMutes, AlertRule, AlertRuleCfg,
+    AlertTarget, BatchFn, Clock, Coalescer, DeletedFiles, FallbackFn, FileIdentity, FileWatcher, LiveAlert, LiveCfg, LiveRules, LiveTail,
+    NotJudged, OpenOptions, RotatedSource, StopToken, TailFileChange, TailFileState, TailFileStatus, TailOptions, TailReport, TailStatus,
+    TailTotals, WatchMode, WatchPreference, WatchSettings, WatchSignal, WatchSink, WatchedRoot, WatcherFactory, MAX_DETECT_EVERY_MS,
+    MAX_MUTES, MAX_MUTE_MS, UNWATCHED,
 };
 
 use crate::chart::ChartDef;
+use crate::guard::NotRead;
 use crate::importers::{decode, ImportCtx, Importers};
 use crate::model::{Level, Record};
 use crate::plugin::PluginRegistry;
+use crate::ports::Bounded;
 use crate::profile::{CompiledProfile, Profile};
 use crate::query::{CompiledQuery, Query};
 use crate::time::utc_date_of;
@@ -76,6 +79,8 @@ struct ProgressDetail {
     finished_ms: Option<u64>,
     /// The plugins from which nothing has come for a while, the longest wait first.
     waits: Vec<(u64, PluginWait)>,
+    /// The files of which a plugin could not say whether it reads them, because a limit stopped it.
+    not_said: Vec<(PathBuf, crate::guard::OverLimit)>,
     next_wait: u64,
 }
 
@@ -336,6 +341,24 @@ impl ImportProgress {
         self.detail().stage = stage.map(str::to_string);
     }
 
+    /// A limit stopped a plugin before it could say whether it reads `file`.
+    pub fn not_said(&self, file: &Path, stop: crate::guard::OverLimit) {
+        self.detail().not_said.push((file.to_path_buf(), stop));
+    }
+
+    /// Why nobody reads `file`: a limit that stopped a plugin before it could say whether it does, else `reason`. The first such plugin
+    /// is named, and it is told once.
+    pub(crate) fn why_unread(&self, file: &Path, reason: String) -> NotRead {
+        let first = self.detail().not_said.iter().find(|(f, _)| f == file).map(|(_, stop)| stop.clone());
+        self.is_read(file);
+        first.map_or_else(|| reason.into(), |stop| NotRead::from(&anyhow::Error::new(stop)))
+    }
+
+    /// Somebody reads `file`: what a limit kept another plugin from saying about it doesn't matter.
+    pub(crate) fn is_read(&self, file: &Path) {
+        self.detail().not_said.retain(|(f, _)| f != file);
+    }
+
     /// Shows that nothing has come from `plugin` for a while, and that it has `file`, until the answer is dropped.
     pub fn waits_for(&self, plugin: &str, file: &str) -> WaitShown<'_> {
         let mut d = self.detail();
@@ -434,6 +457,8 @@ pub struct Workspace {
     tail: tail::TailBook,
     /// Clock-skew offsets by source path, applied to timestamps on import.
     offsets: crate::skew::ClockOffsets,
+    /// How many events one analysis looks at ([`insights::MAX_ANALYSED`]; a test makes it smaller).
+    analysed_at_most: usize,
     /// The "Redacted view": pages, facets and source context pass through it.
     view_redaction: Option<Arc<crate::redact::Redactor>>,
     /// Runs between lifecycle markers, computed on first use and fed live-tail appends.
@@ -490,6 +515,7 @@ impl Workspace {
             profile_revision: 0,
             tail: tail::TailBook::default(),
             offsets: crate::skew::ClockOffsets::default(),
+            analysed_at_most: insights::MAX_ANALYSED,
             view_redaction: None,
             spans: Mutex::new(spans::SpanBook::default()),
         })
@@ -801,7 +827,7 @@ impl Workspace {
             .flat_map_iter(|(path, name, size)| {
                 // Cancelled: the remaining files are listed as not imported (the next open reads them).
                 let out = if progress.is_cancelled() {
-                    vec![(path.to_string_lossy().into_owned(), name, Err(NOT_IMPORTED.to_string()))]
+                    vec![(path.to_string_lossy().into_owned(), name, Err(NOT_IMPORTED.into()))]
                 } else {
                     progress.reading(&path);
                     import_file(importers, &parsers, &path, &name, removed, Some(&progress))
@@ -820,16 +846,11 @@ impl Workspace {
                     let ids = self.add_loaded(path_s, name, loaded, &mut records);
                     added.extend(ids);
                 }
-                Err(reason) => {
-                    if reason != NOT_IMPORTED {
+                Err(why) => {
+                    if why.reason != NOT_IMPORTED {
                         self.tail.remember_unrecognized(source_file(&path_s));
                     }
-                    self.unrecognized.push(UnrecognizedFile {
-                        crashed: reason.contains(" crashed: "),
-                        path: path_s,
-                        name,
-                        reason,
-                    })
+                    self.unrecognized.push(why.of(path_s, name));
                 }
             }
         }
@@ -938,6 +959,11 @@ impl Workspace {
             parser: None,
         });
         id
+    }
+
+    /// The version of the records: it changes with every change of them. Appended ones only change their number.
+    pub(crate) fn data_version(&self) -> crate::ports::page::DataVersion {
+        crate::ports::page::DataVersion::new((self.generation << 32) + self.records.len() as u64)
     }
 
     /// Re-sorts, re-numbers and re-derives everything after the record set changed.
@@ -1053,10 +1079,12 @@ impl Workspace {
             .collect();
         control.check()?;
         let ids = Arc::new(ids);
-        self.cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .put(key, resolved, q.window.is_some(), ids.clone());
+        self.cache.lock().unwrap_or_else(|p| p.into_inner()).put(
+            key,
+            resolved,
+            matches!(q.time, crate::query::Times::Live { .. }),
+            ids.clone(),
+        );
         Ok(ids)
     }
 
@@ -1078,7 +1106,7 @@ impl Workspace {
             from,
             to,
             levels,
-            fields: self.fields.clone(),
+            fields: Bounded::complete(self.fields.clone()),
             default_group_by: self.default_group_by.clone(),
             marker_kinds: self
                 .profile
@@ -1166,7 +1194,7 @@ impl crate::instance::FieldPresence for Workspace {
 }
 
 /// The file read, or why it could not be read.
-type ImportResult = std::result::Result<Loaded, String>;
+type ImportResult = std::result::Result<Loaded, NotRead>;
 
 fn time_range(records: &[Record]) -> (Option<i64>, Option<i64>) {
     let (mut from, mut to) = (None::<i64>, None::<i64>);
@@ -1193,7 +1221,7 @@ fn import_file(
     let path_s = path.to_string_lossy().into_owned();
     let bytes = match read_with_retry(path) {
         Ok(b) => b,
-        Err(e) => return vec![(path_s, name.to_string(), Err(e))],
+        Err(e) => return vec![(path_s, name.to_string(), Err(e.into()))],
     };
     let file_name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let compressed = crate::archive::is_zip(&bytes);
@@ -1202,7 +1230,7 @@ fn import_file(
     let whole = packed.then(|| tail::TailSeed::whole(path, &bytes));
     let entries = match crate::archive::expand(&file_name, bytes) {
         Ok(e) => e,
-        Err(e) => return vec![(path_s, name.to_string(), Err(format!("{e:#}")))],
+        Err(e) => return vec![(path_s, name.to_string(), Err(NotRead::from(&e)))],
     };
     let file_date = std::fs::metadata(path)
         .and_then(|m| m.modified())
@@ -1236,12 +1264,17 @@ fn import_file(
                 let result = import_bytes(importers, parsers, &file, &entry.bytes, plain);
                 // A plugin that was stopped did not read the file, whatever came of it.
                 Ok(if progress.is_some_and(ImportProgress::is_cancelled) {
-                    Err(NOT_IMPORTED.to_string())
+                    Err(NOT_IMPORTED.into())
                 } else {
                     result
                 })
             })
-            .unwrap_or_else(|e| Err(format!("{e:#} (please report this file)")))
+            .unwrap_or_else(|e| {
+                Err(NotRead {
+                    crashed: true,
+                    ..format!("{e:#} (please report this file)").into()
+                })
+            })
             .map(|mut loaded| {
                 if compressed {
                     loaded.file_kind = FileKind::ArchiveMember;
@@ -1286,10 +1319,14 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
         text: score_text.as_deref(),
         progress: file.progress,
     };
+    let unread = |reason: String| match file.progress {
+        Some(progress) => progress.why_unread(path, reason),
+        None => reason.into(),
+    };
     let choice = match parsers.choose(&candidate, importers) {
         Ok(c) => c,
-        Err(_) if score_text.is_none() => return Err("binary file".into()),
-        Err(reason) => return Err(reason),
+        Err(_) if score_text.is_none() => return Err(unread("binary file".into())),
+        Err(reason) => return Err(unread(reason)),
     };
     let profile: &CompiledProfile = choice.profile;
     let ctx = ImportCtx {
@@ -1308,15 +1345,17 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
             identity = importer.identity_fields();
             (
                 importer.id().to_string(),
-                importer.import(&ctx, bytes).map_err(|e| format!("{e:#}"))?,
+                importer.import(&ctx, bytes).map_err(|e| NotRead::from(&e))?,
             )
         }
         None => {
-            let content = decode(bytes).ok_or("binary file")?;
+            let content = decode(bytes).ok_or_else(|| unread("binary file".into()))?;
             let head: String = content.chars().take(64 * 1024).collect();
-            let importer = importers.select(&ctx, &head).ok_or("no importer recognises this format")?;
+            let importer = importers
+                .select(&ctx, &head)
+                .ok_or_else(|| unread("no importer recognises this format".into()))?;
             identity = importer.identity_fields();
-            let imported = importer.import(&ctx, &content).map_err(|e| format!("{e:#}"))?;
+            let imported = importer.import(&ctx, &content).map_err(|e| NotRead::from(&e))?;
             // Probe: an importer that cannot append is tailed by re-reading the file.
             if plain && importer.import_tail(&ctx, &head, "").is_some_and(|r| r.is_ok()) {
                 append = Some(tail::AppendInfo {
@@ -1329,8 +1368,11 @@ fn import_bytes(importers: &Importers, parsers: &crate::parser::ParserSet, file:
             (importer.id().to_string(), imported)
         }
     };
+    if let Some(progress) = file.progress {
+        progress.is_read(path);
+    }
     if imported.records.is_empty() {
-        return Err(format!("{id} importer found no events"));
+        return Err(format!("{id} importer found no events").into());
     }
     let seed = append.map(|info| {
         let stats_from = |line: u32| {

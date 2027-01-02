@@ -85,6 +85,7 @@ impl World {
                 repo: "o/r".into(),
                 token: Ok("0123456789abcdef".into()),
                 http: RefCell::new(Box::new(server)),
+                reach: RefCell::new(Box::new(crate::health::tests::Scripted::new())),
             },
             without: Without::default(),
             secrets: Secrets::of([("HARBOUR_PASSWORD", SECRET)]),
@@ -540,4 +541,30 @@ fn a_source_that_cannot_be_read_is_no_answer() {
         let why = ask(&place);
         assert!(why.is_some_and(|why| why.contains(reason)), "{name}: {why:?}");
     }
+}
+
+/// The server answers "cache fails": no run is asked for, and no token is needed. A page that can't be read is "not known".
+#[test]
+fn an_ill_server_is_a_fact_and_one_that_cant_be_asked_is_not_known() {
+    use crate::health::Healthz;
+    let w = world();
+    let asked = |health: Healthz, token: Result<String, String>, without: &str| {
+        let mut place = w.place(&YES, Fake::default());
+        place.server.reach = RefCell::new(Box::new(crate::health::tests::Scripted::new().parts(vec![health])));
+        place.server.token = token;
+        place.without = Without::parse(without);
+        place.server()
+    };
+    let token = || Ok("0123456789abcdef".to_string());
+    let ill = || Healthz::Fails(vec!["cache"]);
+    assert_eq!(asked(ill(), token(), ""), Fact::Is(CiServer::Ill(vec!["cache"])));
+    assert_eq!(asked(ill(), Err("not set".into()), ""), Fact::Is(CiServer::Ill(vec!["cache"])));
+    assert_eq!(asked(Healthz::Pass, token(), ""), Fact::Is(CiServer::Well), "no run is unfinished");
+    for lost in [
+        asked(Healthz::Pass, Err("not set".into()), ""),
+        asked(Healthz::Unknown("HTTP 404".into()), token(), ""),
+    ] {
+        assert_eq!(lost, Fact::NotKnown("how the CI server is can't be read"));
+    }
+    assert_eq!(asked(ill(), token(), "server"), Fact::HasNone);
 }

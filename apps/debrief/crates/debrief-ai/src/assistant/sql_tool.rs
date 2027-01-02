@@ -6,14 +6,14 @@
 //! are not in it, and this tool names no others. The `notes` view stays empty: notes are the user's and never go to the model.
 
 use super::tools::{Evidence, ToolOutcome};
-use debrief_core::ports::{ai_views_text, SqlRequest, SqlResult, Store, StoreError, SQL_MAX_ROWS};
+use debrief_core::ports::{ai_views_text, SqlRequest, SqlResult, Store, StoreError, Total, SQL_MAX_ROWS};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// The tool's name (also what the chat shows on its chip).
 pub const RUN_SQL: &str = "run_sql";
 
-/// Rows a result shows the model at most (the console keeps up to [`SQL_MAX_ROWS`]; `totalRows` says how many).
+/// Rows a result shows the model at most (`totalRows` says how many there are, `truncated` that it can be more).
 pub const MAX_ROWS_SHOWN: usize = 50;
 
 #[derive(Deserialize)]
@@ -36,6 +36,18 @@ pub fn description() -> String {
     )
 }
 
+/// How many rows the query has, and whether it can have more than that.
+fn counted(r: &SqlResult) -> (u64, bool) {
+    match r.found() {
+        Total::Exact { n } => (n, false),
+        Total::AtLeast { n } => (n, true),
+        Total::Unknown => (
+            r.rows.without_cuts("the second half says that there can be more").len() as u64,
+            true,
+        ),
+    }
+}
+
 /// What the model sees of a console result: columns, the first rows, the event ids when `id` is selected, and the counts.
 pub(super) fn result_json(r: &SqlResult, limit: usize) -> Value {
     let limit = limit.clamp(1, MAX_ROWS_SHOWN);
@@ -44,17 +56,18 @@ pub(super) fn result_json(r: &SqlResult, limit: usize) -> Value {
     } else {
         None
     };
-    let rows: Vec<&Vec<Value>> = r.rows.iter().take(limit).collect();
+    let (total, more) = counted(r);
+    let read = r.rows.without_cuts("`truncated` says it");
+    let rows: Vec<&Vec<Value>> = read.iter().take(limit).collect();
     let mut out = json!({
         "kind": "table",
         "columns": r.columns.iter().map(|c| json!({"name": c.name, "type": c.ty})).collect::<Vec<_>>(),
         "rows": rows,
-        "totalRows": r.total,
-        "truncated": r.truncated,
+        "totalRows": total,
+        "truncated": more,
     });
     if let Some(i) = id_col {
-        let ids: Vec<u64> = r
-            .rows
+        let ids: Vec<u64> = read
             .iter()
             .take(limit)
             .filter_map(|row| row.get(i).and_then(Value::as_u64))
@@ -93,7 +106,9 @@ pub(super) fn run(s: &dyn Store, a: SqlArg, finish: impl FnOnce(Value, String) -
             o
         }
         Ok(r) => {
-            let mut o = finish(result_json(&r, a.limit.unwrap_or(20)), format!("SQL: {} rows", r.total));
+            let (total, more) = counted(&r);
+            let at_least = if more { "at least " } else { "" };
+            let mut o = finish(result_json(&r, a.limit.unwrap_or(20)), format!("SQL: {at_least}{total} rows"));
             o.evidence.sql = vec![sql];
             o
         }

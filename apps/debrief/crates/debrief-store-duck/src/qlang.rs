@@ -3,16 +3,17 @@
 //! events streamed in time order (`stats` streams, nothing is kept per event). A cancel through the
 //! [`QueryControl`] interrupts the running DuckDB statement.
 
-use crate::analysis::{EventStream, MAX_ANALYSED};
+use crate::analysis::EventStream;
 use crate::sql::{Columns, FROM};
 use crate::Inner;
 use debrief_core::api::{CompletionRequest, QueryRequest};
-use debrief_core::ports::{StoreError, StoreResult};
+use debrief_core::ports::{Bounded, StoreError, StoreResult};
 use debrief_core::ql::{self, Completion, QlError, QlResult, QueryControl, RunError};
 
 impl Inner {
-    fn field_names(&self) -> StoreResult<Vec<String>> {
-        Ok(self.summary()?.fields.into_iter().map(|f| f.name).collect())
+    fn field_names(&self) -> StoreResult<Bounded<Vec<String>>> {
+        let fields = self.summary()?.fields;
+        Ok(fields.map(|fields| fields.into_iter().map(|f| f.name).collect()))
     }
 
     pub(crate) fn run_query_with(&self, req: &QueryRequest, control: &QueryControl) -> StoreResult<QlResult> {
@@ -38,10 +39,7 @@ impl Inner {
             if let Some(ql::Stage::Stats { aggs, by }) = program.stages.get(lead) {
                 if let Some(sql) = stats_sql(aggs, by, &ctx.fields, &sf.all_sql()) {
                     let (columns, rows) = self.stats_rows(&conn, &sql, aggs, by)?;
-                    return ql::run_table(columns, rows, &program.stages[lead + 1..], control).map_err(|e| match e {
-                        RunError::Cancelled => StoreError::Cancelled,
-                        RunError::Invalid(q) => StoreError::Query(q),
-                    });
+                    return Ok(ql::run_table(columns, rows, &program.stages[lead + 1..], control)?);
                 }
             }
         }
@@ -55,28 +53,15 @@ impl Inner {
         let message =
             program.field_refs.iter().any(|(_, f)| f.name == "@message") || filters.filter_map(|f| f.expr.as_ref()).any(full_text);
         let select = self.select_list(&sf, &cq, &Columns::only(message, names));
-        let mut stream = EventStream::ordered(
-            &conn,
-            &select,
-            &sf.all_sql(),
-            self.schema.clone(),
-            &ctx,
-            &cq,
-            sf.exact,
-            MAX_ANALYSED,
-        )?
-        .controlled(control);
+        let limit = self.analysed_at_most();
+        let mut stream =
+            EventStream::ordered(&conn, &select, &sf.all_sql(), self.schema.clone(), &ctx, &cq, sf.exact, limit)?.controlled(control);
         let result = ql::run_rows(&program, &mut stream, control);
         let coverage = stream.finish()?;
-        let result = result.map_err(|e| match e {
-            RunError::Cancelled => StoreError::Cancelled,
-            RunError::Invalid(q) => StoreError::Query(q),
-        })?;
-        if !coverage.complete() {
-            return Err(StoreError::Invalid(format!(
-                "the query matches {} events, more than the {MAX_ANALYSED} the query language evaluates; narrow it (time range, levels, a filter) first",
-                coverage.matched
-            )));
+        let result = result?;
+        if !coverage.is_complete() {
+            let (matching, limit) = (coverage.total, limit as u64);
+            return Err(RunError::TooMany { matching, limit }.into());
         }
         Ok(result)
     }
@@ -153,8 +138,8 @@ impl Inner {
         })
     }
 
-    pub(crate) fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Vec<Completion>> {
-        Ok(ql::completions(&req.text, req.cursor, &self.field_names()?))
+    pub(crate) fn complete_query(&self, req: &CompletionRequest) -> StoreResult<Bounded<Vec<Completion>>> {
+        Ok(self.field_names()?.map(|names| ql::completions(&req.text, req.cursor, &names)))
     }
 }
 

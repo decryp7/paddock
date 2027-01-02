@@ -25,6 +25,7 @@ use crate::model::Record;
 use crate::plugin::{Collector, RecordTransform, TransformCtx, Verdict, WorkspaceHook};
 use crate::profile::{CompiledProfile, Profile};
 use anyhow::{anyhow, Result};
+use paddock_limits::LimitExceeded;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -62,6 +63,71 @@ impl Crashed {
     /// Whether an error (or one it was caused by) is a crash.
     pub fn is_in(e: &anyhow::Error) -> bool {
         e.chain().any(|c| c.is::<Crashed>())
+    }
+}
+
+/// A limit stopped the work of a plugin. Not a crash: the setting asked for it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{what}: {}", crate::limits::message(.limit))]
+pub struct OverLimit {
+    /// What was stopped: `plugin "x" (import)`.
+    pub what: String,
+    pub limit: LimitExceeded,
+}
+
+/// Why a file was not imported: the reason for the user, and what callers decide by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotRead {
+    pub reason: String,
+    /// Its importer crashed.
+    pub crashed: bool,
+    /// The limit that stopped its importer.
+    pub limit: Option<LimitExceeded>,
+}
+
+impl NotRead {
+    /// The result for the file `name` at `path`.
+    pub fn of(self, path: impl Into<String>, name: impl Into<String>) -> crate::api::UnrecognizedFile {
+        crate::api::UnrecognizedFile {
+            path: path.into(),
+            name: name.into(),
+            reason: self.reason,
+            crashed: self.crashed,
+            limit: self.limit,
+        }
+    }
+}
+
+impl From<&anyhow::Error> for NotRead {
+    fn from(e: &anyhow::Error) -> NotRead {
+        let limit = e.chain().find_map(|c| c.downcast_ref::<OverLimit>()).map(|o| o.limit);
+        // One process reads the files of an import, so the memory may be another file's.
+        let again = if limit.is_some() {
+            " First import this file again by itself: another file may have used the memory."
+        } else {
+            ""
+        };
+        NotRead {
+            reason: format!("{e:#}{again}"),
+            crashed: Crashed::is_in(e),
+            limit,
+        }
+    }
+}
+
+impl From<String> for NotRead {
+    fn from(reason: String) -> NotRead {
+        NotRead {
+            reason,
+            crashed: false,
+            limit: None,
+        }
+    }
+}
+
+impl From<&str> for NotRead {
+    fn from(reason: &str) -> NotRead {
+        NotRead::from(reason.to_string())
     }
 }
 

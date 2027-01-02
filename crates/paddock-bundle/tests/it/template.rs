@@ -114,9 +114,29 @@ fn an_app_with_a_helper_names_it_and_does_not_end_it() {
     }
 }
 
-/// The helper is updated when the new files lie there, and removed while the app's files are still there and nobody holds them.
+/// The installer asks the service to stop, so nobody else ends it.
 #[test]
-fn the_helper_has_its_place_in_the_installer() {
+fn an_app_with_a_service_names_it_and_does_not_end_it() {
+    let app = app();
+    let service = "[windows.service]\nprogram = \"try-agent\"\nname = \"TryService\"\n";
+    app.put("bundle.toml", format!("{MANIFEST}{PART}{service}"));
+    let work = app.out().with_file_name("work");
+    prepare(&app.source(), &app.programs(), &work, None).unwrap();
+    let text = std::fs::read_to_string(work.join("app.nsh")).unwrap();
+    for line in [
+        r#"!define PADDOCK_STOP_IMAGES "try.exe""#,
+        r#"!define SERVICE_PROGRAM "try-agent.exe""#,
+        r#"!define SERVICE_NAME "TryService""#,
+    ] {
+        assert!(text.lines().any(|there| there == line), "{line}: {text}");
+    }
+    assert!(!text.contains("!define HELPER"), "{text}");
+}
+
+/// The helper is updated when the new files lie there. The service stops before the first file is written and runs again after the last one.
+/// Both are removed while the app's files are still there and nobody holds them.
+#[test]
+fn the_helper_and_the_service_have_their_place_in_the_installer() {
     let lines = lines(include_str!("../../nsis/installer.nsi"));
     let order = |section: &str, steps: &[&str]| {
         let at = |step: &&str| {
@@ -140,8 +160,10 @@ fn the_helper_has_its_place_in_the_installer() {
             "!insertmacro PADDOCK_CHECK_DIR",
             "!insertmacro PADDOCK_NOT_OLDER \"${VERSION}\"",
             "!insertmacro PADDOCK_STOP_ALL",
+            "!insertmacro SERVICE_STOPPED",
             "!insertmacro APP_FILES",
             "!insertmacro HELPER_REFRESHED",
+            "!insertmacro SERVICE_RUNS",
             "!insertmacro PADDOCK_FINISH_INSTALL",
         ],
     );
@@ -150,7 +172,8 @@ fn the_helper_has_its_place_in_the_installer() {
         &[
             "!insertmacro PADDOCK_DIR_ACCEPTED",
             "!insertmacro PADDOCK_STOP_ALL",
-            "!insertmacro HELPER_GONE",
+            "!insertmacro SERVICE_GONE \"service\" \"${SERVICE_PROGRAM}\" \"${SERVICE_NAME}\"",
+            "!insertmacro SERVICE_GONE \"helper\" \"${HELPER}\" \"${HELPER_SERVICE}\"",
             "!insertmacro APP_FILES_GONE",
         ],
     );
@@ -163,6 +186,7 @@ fn only_a_test_gets_a_harness() {
     let harness = Harness {
         key: "Software\\Paddock test $1 \"x\"".into(),
         setup_version: "9.8.7".into(),
+        without: None,
     };
     let work = app.out().with_file_name("work");
     prepare(&app.source(), &app.programs(), &work, Some(&harness)).unwrap();
@@ -215,7 +239,7 @@ const MAY: [(&str, &str); 13] = [
         "Exec '\"${PADDOCK_SETUP}\" hold-installing'",
     ),
     ("PADDOCK_INSTALLING", "CopyFiles "),
-    ("HELPER_CALL", "nsExec::ExecToLog /TIMEOUT=120000 "),
+    ("PROGRAM_CALL", "nsExec::ExecToLog /TIMEOUT=120000 "),
     ("TAKE", "!insertmacro UNTIL_DONE `Delete "),
     ("PUT", "!insertmacro UNTIL_DONE `File "),
     // `check-version` stands behind it.
@@ -295,7 +319,7 @@ fn silent(text: &str) -> Vec<String> {
             } else {
                 !plain.ends_with("\"\"")
             }
-        } else if plain.starts_with("!insertmacro helper_call ") {
+        } else if plain.starts_with("!insertmacro program_call ") {
             // Whether a service stopped says nothing that the delete behind it doesn't.
             plain.contains("\"stop ") || read("$0") || at_once(at, "StrCpy $1 $0", "$1")
         } else if plain.starts_with("!insertmacro _paddock_call ") {
@@ -357,8 +381,8 @@ fn a_silent_line_is_found() {
         "!insertmacro UNTIL_DONE \"Delete x\" x y",
         "CopyFiles a b",
         "File \"/oname=$INSTDIR\\x\" x",
-        "!insertmacro HELPER_CALL \"$INSTDIR\\x\" uninstall",
-        "!insertmacro HELPER_CALL \"$INSTDIR\\x\" uninstall\nStrCpy $1 $0\nDetailPrint $1",
+        "!insertmacro PROGRAM_CALL \"$INSTDIR\\x\" uninstall",
+        "!insertmacro PROGRAM_CALL \"$INSTDIR\\x\" uninstall\nStrCpy $1 $0\nDetailPrint $1",
     ] {
         let text = format!("Section Uninstall\n{bad}\nSectionEnd\n!macro OTHER\n${{If}} $0 != 0\n");
         assert_eq!(silent(&text).len(), 1, "{bad}");

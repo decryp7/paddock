@@ -108,10 +108,9 @@ pub fn prepare(g: &ToolClone, branch: &str, onto: Option<&str>, check: &Check) -
 
 /// [`prepare`] with every option of [`Trial`]. `relands`: for a member that re-lands work the target reverted, the target's revert
 /// commits whose work the member re-applies; the trial's merge message then carries a `Reverted: <path>: ...` line for every file
-/// such a revert changed, which is how the merge check accepts the re-add. `activate` are apps the trial's tree has switched on in `docs/ci-active-apps.toml`
-/// ([`crate::ci_runs::rule54::active_tree`]; user decision 306): the member reaches them through a shared crate or their own build
-/// inputs, and one `ci.yml` trial with their legs on is what shows them before the landing. The merge keeps its two parents (so the trial reader
-/// finds it as any trial) and names the apps in a `Paddock-Trial-Activate` trailer.
+/// such a revert changed, which is how the merge check accepts the re-add. `activate` are apps the trial's tree has switched on in `docs/ci-active-apps.toml`, beside the active ones
+/// ([`crate::ci_runs::rule54::active_tree`]; for an app whose turn comes, no longer for each app that the branch reaches:
+/// roadmap 2060). The merge keeps its two parents (so the trial reader finds it as any trial) and names the apps in a `Paddock-Trial-Activate` trailer.
 ///
 /// The message, the answers `answers` reads from the merge as made and the check are the one entry's
 /// ([`crate::merge_check::tool_merge::merge`]; decisions 322 and 337), so the check judges the trial's merge as it would judge the
@@ -174,7 +173,7 @@ pub fn prepare_with(g: &ToolClone, t: &Trial) -> Result<Outcome, String> {
     let tree = if activate.is_empty() {
         merged.tree
     } else {
-        crate::ci_runs::rule54::active_tree(g, &merged.tree, activate)?
+        crate::ci_runs::rule54::active_tree(g, &merged.tree, crate::ci_runs::rule54::Switch::Also(activate))?
     };
     // The trial's merge carries the same trailers as a landing's, written by the one helper: the member, its commit,
     // and for each re-landed revert a `Paddock-Reland` and the `Reverted:` lines that make the merge check accept the re-add.
@@ -941,7 +940,7 @@ mod tests {
         );
     }
 
-    /// User decision 306: a member that reaches an inactive app runs ONE trial with the app switched on. The trial's tree differs from the
+    /// A trial with `--activate` runs with an inactive app switched on. The trial's tree differs from the
     /// plain merge only in `docs/ci-active-apps.toml`; the merge keeps its two parents, so the trial reader finds it as any trial, and
     /// the apps are named in a trailer. A plain trial of the same head leaves the file as it was.
     #[test]
@@ -1018,6 +1017,34 @@ mod tests {
         .err()
         .unwrap_or_default();
         assert!(e.contains("ci-active-apps") || e.contains("git cat-file"), "{e}");
+    }
+
+    /// A trial's `--activate` adds to the apps that are active already (roadmap 2049): without this the trial switched them off, and the real
+    /// merge check refused it.
+    #[test]
+    fn a_trial_leaves_the_active_apps_on() {
+        let w = world();
+        std::fs::create_dir_all(w.work.join("docs")).unwrap();
+        let active = crate::active_apps::TEST_FIXTURE.replace("active = []", "active = [\"spotter\"]");
+        assert!(active.contains("spotter\"]"), "{active}");
+        commit(&w, "main", "docs/ci-active-apps.toml", &active, "main");
+        commit(&w, "feat/a", "a.txt", "a", "main");
+        let g = open(&w);
+        for more in [&["dyno", "pitcrew"][..], &["spotter", "dyno"], &["spotter"]] {
+            let more: Vec<String> = more.iter().map(ToString::to_string).collect();
+            let trial = Trial {
+                onto: Some("origin/main"),
+                activate: &more,
+                ..Trial::new("feat/a", &real_check)
+            };
+            let head = match prepare_with(&g, &trial).unwrap() {
+                Outcome::Ready { head, .. } => head,
+                other => panic!("{other:?}"),
+            };
+            let body = git_in(&w.origin, &["show", &format!("{head}:docs/ci-active-apps.toml")]);
+            let want = more.iter().cloned().chain(["spotter".to_string()]).collect();
+            assert_eq!(crate::active_apps::ActiveApps::parse(&body).unwrap().active, want, "{more:?}");
+        }
     }
 
     /// The real merge check, as `ci dispatch --trial` runs it on the trial commit (rule 114, decision 309).

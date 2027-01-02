@@ -11,6 +11,7 @@ use super::facts::{schema, ScreenFacts, ScreenKind, EXTRACT_PROMPT};
 use crate::assistant::{parse_citations, Assistant, Evidence, Narrative};
 use crate::error::{AiError, Result};
 use crate::llm::{ChatMessage, ChatRequest, ImageInput, LlmProvider, Usage};
+use debrief_core::batch::EventId;
 use debrief_core::related::{RelatedRequest, RelatedResult, TimeEvidence};
 use serde::Serialize;
 
@@ -99,8 +100,8 @@ fn no_vision<P: LlmProvider>(p: &P) -> Result<()> {
     }
 }
 
-fn record_ids(result: &RelatedResult) -> Vec<u32> {
-    result.links.iter().filter_map(|l| u32::try_from(l.event.id).ok()).collect()
+fn record_ids(result: &RelatedResult) -> Vec<EventId> {
+    result.links.iter().filter_map(|l| EventId::new(l.event.id).ok()).collect()
 }
 
 fn quote(s: &str) -> String {
@@ -390,11 +391,8 @@ mod tests {
         assert_eq!(req.time.shown[0].text, "2026-10-14 10:41:14");
         assert_eq!(req.time.file_name.as_deref(), Some("shot.png"));
         assert!(req.prefer_errors);
-        assert_eq!(out.explanation.evidence.record_ids, [7]);
-        assert!(matches!(
-            out.explanation.citations[0],
-            crate::assistant::Citation::Record { id: 7, verified: true }
-        ));
+        assert_eq!(out.explanation.evidence.record_ids, [EventId::from(7)]);
+        assert!(matches!(out.explanation.citations[0], crate::assistant::Citation::Record { id, verified: true } if id.get() == 7));
         // The explanation step is text only, and the event text is quoted on one line.
         let reqs = a.provider().requests();
         assert!(reqs[1].messages[0].images.is_empty());

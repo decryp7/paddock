@@ -1,7 +1,7 @@
 //! The signs that somebody works.
 
 use devkit_next::{
-    Eyes, Fact, Facts, Landing, Nightly, RedRun, Run, Session, Silence, TurnEnd, helpers,
+    CiServer, Eyes, Fact, Facts, Landing, Nightly, RedRun, Run, Session, Silence, TurnEnd, helpers,
 };
 use devkit_roadmap::{Entry, Roadmap, Settings, State};
 
@@ -15,6 +15,9 @@ impl Eyes for Signs {
         Fact::HasNone
     }
     fn nightly(&self) -> Fact<Nightly> {
+        Fact::HasNone
+    }
+    fn server(&self) -> Fact<CiServer> {
         Fact::HasNone
     }
     fn holds(&self, _: &str, _: &str) -> Fact<bool> {

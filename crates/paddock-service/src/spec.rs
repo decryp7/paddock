@@ -106,6 +106,7 @@ pub struct ServiceSpec {
     windows_start: WindowsStart,
     kill_mode: Option<KillMode>,
     stop_timeout_secs: u32,
+    launchd_user: Option<String>,
 }
 
 impl ServiceSpec {
@@ -135,6 +136,7 @@ impl ServiceSpec {
                 windows_start: WindowsStart::Delayed,
                 kill_mode: None,
                 stop_timeout_secs: 60,
+                launchd_user: None,
             },
         }
     }
@@ -220,6 +222,10 @@ impl ServiceSpec {
     /// `ExitTimeOut` of a daemon; a launchd user agent and a Windows service ignore it; default 60).
     pub fn stop_timeout_secs(&self) -> u32 {
         self.stop_timeout_secs
+    }
+    /// The account a launchd daemon runs as (`UserName`); `None`: root.
+    pub fn launchd_user(&self) -> Option<&str> {
+        self.launchd_user.as_deref()
     }
     /// What systemd ends when it stops the unit; `None`: systemd's own default, no `KillMode=` line.
     pub fn kill_mode(&self) -> Option<KillMode> {
@@ -338,6 +344,12 @@ impl SpecBuilder {
         self.spec.stop_timeout_secs = secs;
         self
     }
+    /// The account a launchd daemon runs as, by its short name (`UserName`; default: not written, so root). Only for
+    /// [`Kind::SystemService`]; systemd and Windows ignore it. The daemon runs without that person's login session.
+    pub fn launchd_user(mut self, account: &str) -> Self {
+        self.spec.launchd_user = Some(account.to_string());
+        self
+    }
     /// What systemd ends when it stops the unit (`KillMode=`; default: not written, systemd's own default applies).
     pub fn kill_mode(mut self, mode: KillMode) -> Self {
         self.spec.kill_mode = Some(mode);
@@ -424,6 +436,15 @@ impl SpecBuilder {
                 return Err(SpecError::new("hardening", "is only for a system service"));
             }
             h.check()?;
+        }
+        if let Some(account) = &s.launchd_user {
+            if s.kind != Kind::SystemService {
+                return Err(SpecError::new(
+                    "launchd user",
+                    "is only for a system service",
+                ));
+            }
+            simple_name("launchd user", account)?;
         }
         if let Some(u) = &s.docs_url {
             let ok = u.starts_with("https://")
@@ -600,6 +621,25 @@ mod tests {
         );
         assert!(bad(base().docs_url("http://x")).contains("docs"));
         assert!(bad(base().docs_url("https://x y")).contains("docs"));
+    }
+
+    #[test]
+    fn the_account_of_a_daemon_is_for_system_services_and_checked() {
+        let daemon = |account: &str| {
+            base()
+                .kind(Kind::SystemService)
+                .launchd_user(account)
+                .build()
+        };
+        assert_eq!(daemon("ana").unwrap().launchd_user(), Some("ana"));
+        for bad in ["", "-ana", "ana b", "ana\n", "ana</string>"] {
+            assert_eq!(daemon(bad).unwrap_err().field, "launchd user", "{bad:?}");
+        }
+        assert_eq!(
+            base().launchd_user("ana").build().unwrap_err().field,
+            "launchd user"
+        );
+        assert_eq!(base().build().unwrap().launchd_user(), None);
     }
 
     #[test]

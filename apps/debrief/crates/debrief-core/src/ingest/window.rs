@@ -2,42 +2,38 @@
 //! folder costs one hour of memory and disk. Applied to every event before the profile's pipeline and the store's
 //! writer; files that cannot hold an event of the window are not opened at all.
 
+use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 
 /// How much earlier than `since` a file may have been last modified and still hold events from the window: log
 /// timestamps are often local time, and a clock can be a day off.
 pub const MTIME_SLACK_MS: i64 = 26 * 3_600_000;
 
-/// The range to import (epoch ms, both ends inclusive; `None` is open).
+/// The range to import. `None`: everything.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImportWindow {
-    pub from: Option<i64>,
-    pub to: Option<i64>,
+    pub span: Option<TimeSpan>,
 }
 
 impl ImportWindow {
-    /// A window with at least one end; `to` before `from` is refused with a message saying what to fix.
+    /// A window from two times, both in it and each of them open when it is `None`. None at all when both are; `to` before `from` is refused with a message saying what to fix.
     pub fn new(from: Option<i64>, to: Option<i64>) -> Result<Option<ImportWindow>, String> {
         match (from, to) {
-            (None, None) => Ok(None),
             (Some(f), Some(t)) if t < f => Err("the end of the import window is before its start".into()),
-            _ => Ok(Some(ImportWindow { from, to })),
+            _ => Ok(TimeSpan::open(from, to).map(|span| ImportWindow { span: Some(span) })),
         }
     }
 
     /// Whether an event at `ts` is imported. An event without a time cannot be placed in a window and is left out.
     pub fn contains(&self, ts: Option<i64>) -> bool {
-        match ts {
-            Some(t) => self.from.is_none_or(|f| t >= f) && self.to.is_none_or(|u| t <= u),
-            None => false,
-        }
+        self.span.is_none_or(|span| ts.is_some_and(|ts| span.contains(ts)))
     }
 
     /// Whether a file last modified at `mtime_ms` cannot hold an event of the window (it stopped growing before
     /// the window began, allowing for [`MTIME_SLACK_MS`]).
     pub fn rules_out_file(&self, mtime_ms: i64) -> bool {
-        self.from.is_some_and(|f| mtime_ms < f.saturating_sub(MTIME_SLACK_MS))
+        self.span.is_some_and(|span| mtime_ms < span.from().saturating_sub(MTIME_SLACK_MS))
     }
 }
 
@@ -69,6 +65,6 @@ mod tests {
         assert!(!w.rules_out_file(10 * 86_400_000 - MTIME_SLACK_MS));
         assert!(!w.rules_out_file(i64::MAX));
         assert!(!ImportWindow::new(None, Some(1)).unwrap().unwrap().rules_out_file(i64::MIN));
-        assert!(!w.rules_out_file(i64::MIN) || w.from.is_some());
+        assert!(!w.rules_out_file(i64::MIN) || w.span.is_some());
     }
 }

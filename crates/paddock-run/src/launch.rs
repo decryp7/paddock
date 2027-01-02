@@ -211,8 +211,6 @@ pub struct Ended {
     pub took: Duration,
     /// The longest time without a sign of life; `None` when nobody asked or it could not be read.
     pub quiet: Option<Duration>,
-    /// The most memory it and its programs used at once, in bytes, as far as the looks saw; `None` without a record.
-    pub peak: Option<u64>,
     /// The end of its record was given up because its disk did not answer: whoever waits for the same disk has had its time.
     pub silent: bool,
 }
@@ -454,7 +452,6 @@ fn run_waiting(
     let mut silent = matches!(watched, Some(Err(RecvTimeoutError::Timeout)));
     // conformance: dropped-error — `silent` keeps a look that came too late, and `finish` says why the record is not whole
     let watched = watched.and_then(Result::ok);
-    let peak = watched.as_ref().and_then(|w| w.peak);
     let behind = child.left_behind();
     #[cfg(test)]
     let behind = BEHIND.take().unwrap_or(behind);
@@ -568,7 +565,6 @@ fn run_waiting(
         by,
         took,
         quiet,
-        peak,
         silent,
     })
 }
@@ -1308,7 +1304,6 @@ impl EndTimes {
 struct Last {
     known: Vec<ProcessId>,
     totals: Option<TreeTotals>,
-    peak: Option<u64>,
 }
 
 /// The end of a step.
@@ -1542,7 +1537,6 @@ impl Watcher {
                     // The launcher that asked may have given up.
                     paddock_env::nobody_waits(say.send(Last {
                         known: tree.known(),
-                        peak: tree.peak(),
                         totals: self.looker.totals(),
                     }));
                     // No look any more: the launcher now ends what the step left, and a look would see its doing. When the launcher is gone,

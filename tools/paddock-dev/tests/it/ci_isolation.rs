@@ -553,13 +553,14 @@ fn a_job_empties_its_own_slot_when_the_idle_ones_were_not_enough() {
 }
 
 /// The folder of the single test runs begins empty with the first job of a day: in the job's own slot before it builds, in an idle one at its
-/// end, never in the slot of another job, and once a day. The new folder has a new tag, so it counts from today.
+/// end, never in the slot of another job, and once a day. The new folder has a new tag, so it counts from today. It is the table of this
+/// repository that says so, and it takes no other build folder.
 #[test]
 fn the_daily_folder_goes_once_a_day_and_never_under_another_job() {
     use paddock_env::cachedir::FILE_NAME;
-    const TABLE: &str = "target target-{name}-{slot} slot\n# daily: target-run-test-{slot} delete=on\n";
+    let table = std::fs::read_to_string(crate::workflow_steps::root().join("conformance/ci/kept-folders.txt")).unwrap();
     let d = tempfile::tempdir().unwrap();
-    let h = Host::new(d.path(), TABLE).set("PADDOCK_CI_KEEP_SLOTS", "3");
+    let h = Host::new(d.path(), &table).set("PADDOCK_CI_KEEP_SLOTS", "3");
     // Made by the tool itself, then its tag is set back: `days` ago.
     let make = |name: &str, slot: &str, days: u64| {
         let path = h.run(&["path", "target", name], &[("PADDOCK_CI_SLOT", slot)], false);

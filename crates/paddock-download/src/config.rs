@@ -1,5 +1,6 @@
 //! The tunables of a [`Downloader`](crate::Downloader). Apps expose the ones users care about (connections, size limit) as Settings.
 
+use paddock_env::hang_guard::at_most;
 use std::time::Duration;
 
 /// Most connections one download may use, whatever the setting says.
@@ -7,6 +8,15 @@ pub const MAX_CONNECTIONS: usize = 16;
 
 /// The size limit of a file unless a request sets its own (64 GiB).
 pub const DEFAULT_MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+
+/// [`Config::max_wait`] unless a program sets its own.
+const MAX_WAIT: Duration = Duration::from_secs(60);
+/// [`Config::stall_timeout`] unless a program sets its own.
+const STALL: Duration = Duration::from_secs(120);
+const _: () = assert!(
+    STALL.as_secs() > MAX_WAIT.as_secs(),
+    "a deliberate wait never counts as a stall"
+);
 
 /// How downloads are run. `Config::default()` suits large files from CDNs; tests shorten the waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,9 +67,9 @@ impl Default for Config {
             max_bytes: DEFAULT_MAX_BYTES,
             attempts: 5,
             backoff: Duration::from_millis(500),
-            max_wait: Duration::from_secs(60),
+            max_wait: MAX_WAIT,
             max_throttles: 24,
-            stall_timeout: Duration::from_secs(120),
+            stall_timeout: at_most(STALL),
             range_timeout: Duration::from_secs(600),
             save_every: Duration::from_secs(1),
             disk_reserve: 64 * 1024 * 1024,

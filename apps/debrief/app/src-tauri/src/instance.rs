@@ -183,6 +183,28 @@ pub fn release(app: &App) {
     }
 }
 
+/// Takes the place back that [`release`] gave up, when no new process came: a second start hands over to this one again.
+fn regain(app: &App) {
+    if app.state::<SingleInstance>().0 {
+        if let Err(e) = app.desk().take_place_back() {
+            log::warn!("Another Debrief has the place of the running one now, so a second start goes there: {e}");
+        }
+    }
+}
+
+/// Starts a new process in the place of this one. This one first gives up its place: the new one must become the running instance,
+/// not hand over to this one. It quits only when the new one has started; a start that failed, or an administrator prompt that was
+/// declined, leaves the user with this one, in its place.
+pub fn replace<E>(app: &App, start: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+    release(app);
+    if let Err(e) = start() {
+        regain(app);
+        return Err(e);
+    }
+    crate::window_manager::quit(app);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,6 +306,25 @@ mod tests {
             let app = crate::test_support::test_app_with(None, |parts| parts.context.single_instance = held);
             release(&app);
             assert_eq!(app.screen().gave_up_place(), given_up);
+        }
+    }
+
+    /// A start that failed and an administrator prompt that was declined leave this process in its place.
+    #[test]
+    fn a_restart_quits_only_when_the_new_process_has_started() {
+        for (held, starts, taken_back) in [(true, true, 0), (true, false, 1), (false, true, 0), (false, false, 0)] {
+            let app = crate::test_support::test_app_with(None, |parts| parts.context.single_instance = held);
+            let end = replace(&app, || {
+                assert_eq!(app.screen().gave_up_place(), usize::from(held), "before the new one starts");
+                starts.then_some(()).ok_or("declined")
+            });
+            assert_eq!(end.is_ok(), starts);
+            let screen = app.screen();
+            assert_eq!(
+                (screen.took_place_back(), screen.ended()),
+                (taken_back, starts),
+                "held: {held}, starts: {starts}"
+            );
         }
     }
 }

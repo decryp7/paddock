@@ -4,7 +4,7 @@
 use super::rank::LANE_FIELDS;
 use super::RelatedEvent;
 use crate::api::{PageRequest, SourceInfo};
-use crate::ports::{EventView, Filter, PageQuery, Query, StoreError, StoreResult};
+use crate::ports::{EventView, Filter, Query, ReadQuery, StoreError, StoreResult};
 use crate::store::LogStore;
 use serde_json::{Map, Value};
 
@@ -42,7 +42,7 @@ fn lane_fields(fields: &Map<String, Value>) -> Map<String, Value> {
 impl From<EventView> for RelatedEvent {
     fn from(e: EventView) -> Self {
         RelatedEvent {
-            id: e.id.0,
+            id: e.id.get(),
             ts: e.ts,
             level: e.level,
             message: cut(&e.message, MAX_MESSAGE),
@@ -64,11 +64,7 @@ impl RelatedSource for QuerySource<'_> {
     }
 
     fn events(&self, filter: &Filter, limit: usize) -> StoreResult<Vec<RelatedEvent>> {
-        let reply = self.0.page(&PageQuery {
-            query: filter.clone(),
-            limit: limit.max(1),
-            ..PageQuery::default()
-        })?;
+        let reply = self.0.read(&ReadQuery::first(filter.clone(), limit).rows_only())?;
         Ok(reply.rows.into_iter().take(limit).map(RelatedEvent::from).collect())
     }
 }

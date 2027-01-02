@@ -14,8 +14,6 @@ use std::path::{Path, PathBuf};
 
 /// The history's file name in the state folder.
 pub const FILE: &str = "history.tsv";
-/// The file name of [`History::of_memory`].
-pub const MEMORY_FILE: &str = "memory.tsv";
 /// Its name in an earlier state folder.
 pub const EARLIER_FILE: &str = "heavy-history.tsv";
 /// Most lines kept in all; the oldest go first.
@@ -94,15 +92,6 @@ impl History {
         }
     }
 
-    /// What the last good runs of each step needed of the memory, in bytes: the same file format, the bytes in the place of the
-    /// milliseconds. Only a recorded run knows it.
-    pub fn of_memory(root: &Path) -> History {
-        History {
-            path: root.join(MEMORY_FILE),
-            earlier: Vec::new(),
-        }
-    }
-
     /// The file.
     pub fn path(&self) -> &Path {
         &self.path
@@ -170,15 +159,6 @@ impl History {
     ///
     /// When the file or an earlier one is there and cannot be read.
     pub fn expected_secs(&self, key: &str) -> std::io::Result<Option<f64>> {
-        Ok(self.highest(key)?.map(|ms| ms as f64 / 1000.0))
-    }
-
-    /// The highest value of the last [`SAMPLES`] runs of `key`.
-    ///
-    /// # Errors
-    ///
-    /// When the file or an earlier one is there and cannot be read.
-    pub fn highest(&self, key: &str) -> std::io::Result<Option<u64>> {
         let key = clean_key(key);
         if key.is_empty() {
             return Ok(None);
@@ -190,7 +170,7 @@ impl History {
             .map(|r| r.1)
             .collect();
         let last = &rows[rows.len().saturating_sub(SAMPLES)..];
-        Ok(last.iter().max().copied())
+        Ok(last.iter().max().map(|ms| *ms as f64 / 1000.0))
     }
 
     /// Adds a finished run and trims the file (oldest first). Err: the file could not be written, or is there and could not be read, and is as it
@@ -200,17 +180,12 @@ impl History {
         if !secs.is_finite() || secs < 0.0 {
             return Ok(());
         }
-        self.add(key.as_str(), (secs * 1000.0).round() as u64, epoch)
-    }
-
-    /// [`History::record`] of any value.
-    pub fn add(&self, key: &str, value: u64, epoch: u64) -> std::io::Result<()> {
-        let key = clean_key(key);
+        let key = clean_key(key.as_str());
         if key.is_empty() {
             return Ok(());
         }
         let (mut lines, unread) = self.with_earlier(Self::read_file(&self.path)?);
-        lines.push((epoch, value, key));
+        lines.push((epoch, (secs * 1000.0).round() as u64, key));
         let kept = trimmed(lines);
         let body: String = kept
             .iter()

@@ -5,8 +5,9 @@
 //! timed on the wall clock, which is injectable for tests.
 
 use super::alerts::kind_name;
-use super::types::AlertTarget;
+use super::types::{AlertTarget, UNWATCHED};
 use super::Workspace;
+use crate::analysis::AnomalyKind;
 use anyhow::{anyhow, Result};
 use std::sync::Arc;
 
@@ -95,8 +96,11 @@ impl AlertMutes {
         self.entries.iter().any(|(t, until)| {
             *until > now
                 && match t {
+                    // Who wants to hear of no crash wants to hear of no possible one either, as in the profile's `alerts`.
+                    AlertTarget::Kind(AnomalyKind::Crash) if kind == kind_name(AnomalyKind::PossibleCrash) => true,
                     AlertTarget::Kind(k) => kind != "rule" && kind_name(*k) == kind,
                     AlertTarget::Rule(name) => kind == "rule" && who == Some(name.as_str()),
+                    AlertTarget::Unwatched => kind == UNWATCHED,
                 }
         })
     }
@@ -117,7 +121,6 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::AnomalyKind;
     use std::sync::atomic::{AtomicI64, Ordering};
 
     fn fake_clock() -> (Arc<AtomicI64>, AlertMutes) {
@@ -149,7 +152,7 @@ mod tests {
         assert!(!m.covers("errorSpike", None));
         // Unmute lifts it early.
         m.mute(AlertTarget::Kind(AnomalyKind::Crash), 1_100_000).unwrap();
-        assert!(m.covers("crash", None));
+        assert!(m.covers("crash", None) && m.covers("possibleCrash", None));
         assert!(m.unmute(&AlertTarget::Kind(AnomalyKind::Crash)));
         assert!(!m.unmute(&AlertTarget::Kind(AnomalyKind::Crash)));
         assert!(!m.covers("crash", None));
@@ -180,6 +183,8 @@ mod tests {
         assert_eq!(k, AlertTarget::Kind(AnomalyKind::ErrorSpike));
         let r: AlertTarget = serde_json::from_str(r#"{"rule":"payments"}"#).unwrap();
         assert_eq!(r, AlertTarget::Rule("payments".into()));
+        let u: AlertTarget = serde_json::from_str(r#""unwatched""#).unwrap();
+        assert_eq!(u, AlertTarget::Unwatched);
         for bad in [
             r#"{}"#,
             r#"{"kind":"errorSpike","rule":"x"}"#,

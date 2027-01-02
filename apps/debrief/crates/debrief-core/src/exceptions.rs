@@ -6,7 +6,10 @@
 //!
 //! Frames are always ordered top of stack first. For chained exceptions `inner` is the cause.
 
+use crate::batch::EventId;
+use crate::limits::{highest, EXCEPTION_INSTANCES};
 use crate::row::RowRef;
+use paddock_limits::{Bounded, FieldPath, Total};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -60,10 +63,22 @@ pub struct ExceptionGroup {
     pub top_frame: Option<String>,
     pub count: usize,
     /// Occurrences per instance key (for example a source file or host), most frequent first.
-    pub instances: Vec<(String, usize)>,
+    pub instances: Bounded<Vec<(String, usize)>>,
     pub first_ts: Option<i64>,
     pub last_ts: Option<i64>,
-    pub sample_ids: Vec<u32>,
+    pub sample_ids: Vec<EventId>,
+}
+
+impl ExceptionGroup {
+    /// How many instances it occurred in, with those that are not listed.
+    pub fn instance_count(&self) -> u64 {
+        let (listed, cuts) = self.instances.parts();
+        let of_all = cuts.iter().find_map(|c| match c.total() {
+            Total::Exact { n } => Some(n),
+            _ => None,
+        });
+        of_all.unwrap_or(listed.len() as u64)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -451,7 +466,8 @@ fn significant_frames(info: &ExceptionInfo, n: usize) -> Vec<(String, &Frame)> {
     chosen.into_iter().take(n).collect()
 }
 
-fn fnv1a(parts: &[&str]) -> u64 {
+/// A number that stays the same for the same parts (FNV-1a, 64 bit).
+pub(crate) fn fnv1a(parts: &[&str]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for p in parts {
         for b in p.bytes().chain(std::iter::once(0)) {
@@ -590,7 +606,7 @@ impl Grouper {
                     message,
                     top_frame,
                     count: 0,
-                    instances: Vec::new(),
+                    instances: Bounded::complete(Vec::new()),
                     first_ts: None,
                     last_ts: None,
                     sample_ids: Vec::new(),
@@ -607,7 +623,7 @@ impl Grouper {
             a.group.last_ts = Some(a.group.last_ts.map_or(ts, |t| t.max(ts)));
         }
         if a.group.sample_ids.len() < MAX_SAMPLES {
-            a.group.sample_ids.push(u32::try_from(r.id()).unwrap_or(u32::MAX));
+            a.group.sample_ids.push(r.id());
         }
     }
 
@@ -619,7 +635,7 @@ impl Grouper {
             .map(|mut a| {
                 let mut inst: Vec<(String, usize)> = a.instances.into_iter().collect();
                 inst.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
-                a.group.instances = inst;
+                a.group.instances = Bounded::ranked(inst, &EXCEPTION_INSTANCES, FieldPath::lit("instances"), highest("count"));
                 a.group
             })
             .collect();

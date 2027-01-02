@@ -113,7 +113,7 @@ start, and cargo tracks the last use of its caches in SQLite (`cargo clean gc`, 
 published, shared as a run artifact) and `setup-rust`'s image fast path, both deferred (ADR 0022, status below). Done: `dev-tool.yml`
 publishes the binary per input hash and runner kind from `main`, and the `dev` wrapper downloads it in CI (locally with
 `PADDOCK_DEV_DOWNLOAD=1`), checks its checksum and embedded hash (transport checks, not a trust boundary), and builds on any miss
-or doubt; a run with `PADDOCK_DEV_DOWNLOAD=0` (release and tag jobs) never uses a downloaded copy.
+or doubt; a run with `PADDOCK_DEV_DOWNLOAD=0` (the jobs that publish or make a tag) never uses a downloaded copy, and a release asks main's store only.
 
 ## The planner in CI
 

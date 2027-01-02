@@ -12,15 +12,17 @@
 use crate::process::{Importing, Lent, PluginProcess};
 use anyhow::{anyhow, Result};
 use debrief_core::config::{ConfigError, ConfigParser, ConfigTree, Limits, PARSERS_POINT};
-use debrief_core::guard::Health;
+use debrief_core::guard::{Health, OverLimit};
 use debrief_core::importers::{BinaryImporter, ImportCtx, Imported, Importer};
 use debrief_core::ingest::ImportCancelled;
 use debrief_core::model::Record;
 use debrief_core::plugin::annotate::{Annotation, AnnotationView, Annotator, RecordCursor};
 use debrief_core::plugin::tools::{Tool, ToolCtx, ToolFailure, ToolInfo};
 use debrief_core::plugin::{Manifest as CoreManifest, RecordTransform, TransformCtx, Verdict};
+use debrief_core::query::Times;
 use debrief_core::query::{FieldFilter, Query};
 use debrief_core::settings::{Configurable, SettingsSection, ValidValues};
+use debrief_core::time_span::TimeSpan;
 use debrief_core::{Plugin, PluginRegistry};
 use debrief_ipc::peer::code;
 use debrief_ipc::{IpcError, Json};
@@ -73,6 +75,11 @@ impl Ctx {
             IpcError::Remote(r) if r.code != code::PANIC => anyhow!("plugin \"{id}\" ({what}): {}", r.message),
             IpcError::Denied(m) => anyhow::Error::new(ToolFailure::denied(m)),
             IpcError::Cancelled => anyhow::Error::new(ImportCancelled),
+            // Debrief stopped it, as its setting asks: the plugin is not at fault and stays switched on.
+            IpcError::OverMemory(u) => anyhow::Error::new(OverLimit {
+                what: format!("plugin \"{id}\" ({what})"),
+                limit: self.process.over_memory(&u),
+            }),
             e => {
                 let crash = match &e {
                     IpcError::Died(m) => Some(debrief_core::guard::Crashed::new(format!("plugin \"{id}\" ({what})"), m.clone())),
@@ -112,6 +119,23 @@ impl Ctx {
         // The process may have started for this call: what its launcher reported joins the plugin's status.
         self.note_sandbox();
         reply
+    }
+
+    /// What a file is, as the plugin says; 0 when it can't say. The process is shared: one that was stopped for the memory of
+    /// another file said nothing about this one, so a fresh process is asked once more. If a limit stops that one too, the import
+    /// that `ctx` belongs to is told.
+    fn sniff(&self, ctx: Option<&ImportCtx>, req: impl Fn() -> PluginRequest) -> u8 {
+        let ask = || self.call("sniff", req(), ctx.and_then(importing));
+        let said = match ask() {
+            Err(e) if e.is::<OverLimit>() => ask(),
+            said => said,
+        };
+        said.unwrap_or_else(|e| {
+            if let (Some(stop), Some((file, progress))) = (e.downcast_ref::<OverLimit>(), ctx.and_then(|c| Some((c.path, c.progress?)))) {
+                progress.not_said(file, stop.clone());
+            }
+            0
+        })
     }
 
     /// The plugin's sandbox status lines, as notes of its health (shown in the plugin's warnings).
@@ -191,12 +215,11 @@ impl Importer for RemoteImporter {
     }
 
     fn sniff(&self, ctx: &ImportCtx, head: &str) -> u8 {
-        let req = PluginRequest::Sniff {
+        self.ctx.sniff(Some(ctx), || PluginRequest::Sniff {
             importer: self.cap.id.clone(),
             file: self.ctx.file_info(ctx),
             head: head.as_bytes().to_vec(),
-        };
-        self.ctx.call("sniff", req, importing(ctx)).unwrap_or(0)
+        })
     }
 
     fn import(&self, ctx: &ImportCtx, content: &str) -> Result<Imported> {
@@ -267,12 +290,11 @@ impl BinaryImporter for RemoteBinaryImporter {
     }
 
     fn sniff(&self, ctx: &ImportCtx, head: &[u8]) -> u8 {
-        let req = PluginRequest::Sniff {
+        self.ctx.sniff(Some(ctx), || PluginRequest::Sniff {
             importer: self.cap.id.clone(),
             file: self.ctx.file_info(ctx),
             head: head.to_vec(),
-        };
-        self.ctx.call("sniff", req, importing(ctx)).unwrap_or(0)
+        })
     }
 
     fn import(&self, ctx: &ImportCtx, bytes: &[u8]) -> Result<Imported> {
@@ -310,12 +332,11 @@ impl ConfigParser for RemoteConfigParser {
     }
 
     fn sniff(&self, file_name: &str, head: &str) -> u8 {
-        let req = PluginRequest::SniffConfig {
+        self.ctx.sniff(None, || PluginRequest::SniffConfig {
             parser: self.cap.id.clone(),
             file_name: file_name.into(),
             head: head.into(),
-        };
-        self.ctx.call("sniff", req, None).unwrap_or(0)
+        })
     }
 
     fn parse(&self, content: &str, limits: &Limits) -> Result<ConfigTree, ConfigError> {
@@ -348,8 +369,7 @@ struct RemoteAnnotator {
 fn evidence_query(e: api_annotate::Evidence) -> Query {
     Query {
         text: e.text,
-        from: e.from,
-        to: e.to,
+        time: TimeSpan::open(e.from, e.to).map_or(Times::All, Times::During),
         filters: e
             .filters
             .into_iter()
@@ -395,8 +415,8 @@ impl Annotator for RemoteAnnotator {
             .into_iter()
             .map(|a| Annotation {
                 kind: a.kind,
-                from: a.from,
-                to: a.to,
+                // Plugins name the first and the last time, both in it.
+                span: TimeSpan::holding(a.from, a.to),
                 instance: a.instance,
                 on: a.on,
                 label: a.label,

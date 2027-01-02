@@ -1431,16 +1431,7 @@ pub(crate) fn relaunch(app: &App, safe_mode: bool, session: Option<&Path>) -> an
         log::info!(SafeMode = safe_mode, Reopen = args.len() > usize::from(safe_mode); "Restarting");
         Ok(())
     };
-    replace_process(|| crate::instance::release(app), start, || crate::window_manager::quit(app))
-}
-
-/// The order of a restart. This process first gives up its place: the new one must become the running instance, not hand over to
-/// this one. It quits only when the new one has started, so that a failed start leaves the user with this one.
-fn replace_process(release: impl FnOnce(), start: impl FnOnce() -> anyhow::Result<()>, quit: impl FnOnce()) -> anyhow::Result<()> {
-    release();
-    start()?;
-    quit();
-    Ok(())
+    crate::instance::replace(app, start)
 }
 
 /// Autosaves the calling window's session (open files, profile, UI state) for crash recovery. `false` when nothing was saved, because
@@ -1650,19 +1641,6 @@ mod tests {
     fn an_exit_stops_the_work_before_it_saves_and_ends_with_the_marker() {
         use ExitStep::*;
         assert_eq!(EXIT_STEPS, [Plugins, Browser, Jobs, Notifications, Marker]);
-    }
-
-    #[test]
-    fn a_restart_quits_only_when_the_new_process_has_started() {
-        for (starts, expected) in [(true, vec!["release", "start", "quit"]), (false, vec!["release", "start"])] {
-            let taken = std::cell::RefCell::new(Vec::new());
-            let start = || {
-                taken.borrow_mut().push("start");
-                starts.then_some(()).ok_or_else(|| anyhow::anyhow!("no such program"))
-            };
-            let end = replace_process(|| taken.borrow_mut().push("release"), start, || taken.borrow_mut().push("quit"));
-            assert_eq!((end.is_ok(), taken.into_inner()), (starts, expected));
-        }
     }
 
     #[test]

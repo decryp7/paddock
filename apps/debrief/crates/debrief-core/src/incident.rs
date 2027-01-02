@@ -6,11 +6,14 @@
 
 use crate::analysis::{Anomaly, AnomalyKind};
 use crate::api::{QueryRequest, Severity};
+use crate::batch::EventId;
 use crate::known_issues::IssueMatch;
-use crate::ports::{Store, StoreResult};
+use crate::ports::{Bounded, Store, StoreResult};
 use crate::ql::QlResult;
 use crate::query::Query;
+use crate::query::Times;
 use crate::report::{AnnotationItem, Block, BlockItem, Report, Section, StoredBlock, MAX_EVENT_IDS, MAX_TABLE_ROWS, REPORT_VERSION};
+use crate::time_span::TimeSpan;
 use serde::{Deserialize, Serialize};
 
 /// Entries per ranking, at most.
@@ -28,10 +31,8 @@ pub struct IncidentOptions {
     /// The new report's id (the caller makes it; it must not be empty).
     pub id: String,
     pub title: String,
-    /// Only events from this time (epoch ms).
-    pub from: Option<i64>,
-    /// Only events up to this time (epoch ms).
-    pub to: Option<i64>,
+    /// Only events of this range; `None`: all events.
+    pub time: Option<TimeSpan>,
     /// Entries per ranking (1 to 10; 5 when absent).
     pub top: Option<usize>,
     /// The project's notes as Markdown (the shell reads them; the engine only places them).
@@ -84,8 +85,8 @@ impl Builder {
     }
 }
 
-fn events(caption: &str, ids: impl IntoIterator<Item = u32>) -> Option<Block> {
-    let mut ids: Vec<u32> = ids.into_iter().collect();
+fn events(caption: &str, ids: impl IntoIterator<Item = EventId>) -> Option<Block> {
+    let mut ids: Vec<EventId> = ids.into_iter().collect();
     ids.sort_unstable();
     ids.dedup();
     ids.truncate(MAX_EVENT_IDS);
@@ -109,17 +110,44 @@ fn request(opts: &IncidentOptions, ql: &str) -> QueryRequest {
     QueryRequest {
         query: Query {
             ql: ql.to_string(),
-            from: opts.from,
-            to: opts.to,
+            time: opts.time.map_or(Times::All, Times::During),
             ..Query::default()
         },
     }
 }
 
-/// A `stats` ranking as a table block (empty when the query fails or finds nothing: the report just omits it).
-fn ranking(store: &dyn Store, opts: &IncidentOptions, caption: &str, ql: &str) -> Option<Block> {
-    match store.run_query(&request(opts, ql)) {
-        Ok(QlResult::Table { columns, rows }) => {
+/// The parts of the report that could not be read, each with the reason: a part that isn't there would read as "there is none".
+#[derive(Default)]
+struct Unread(Vec<Block>);
+
+impl Unread {
+    /// The items of a list; what the store left out of it is named too.
+    fn list<T>(&mut self, what: &str, answer: StoreResult<Bounded<Vec<T>>>) -> Vec<T> {
+        let (items, cuts) = self.or_empty(what, answer.map(Bounded::into_parts));
+        self.0.extend(cuts.iter().map(|cut| Block::Finding {
+            severity: "info".into(),
+            title: format!("Only partly looked at: {what}"),
+            detail: cut.describe(),
+        }));
+        items
+    }
+
+    fn or_empty<T: Default>(&mut self, what: &str, answer: StoreResult<T>) -> T {
+        answer.unwrap_or_else(|why| {
+            self.0.push(Block::Finding {
+                severity: "warning".into(),
+                title: format!("Could not be read: {what}"),
+                detail: why.to_string(),
+            });
+            T::default()
+        })
+    }
+}
+
+/// A `stats` ranking as a table block (none when the query finds nothing).
+fn ranking(store: &dyn Store, opts: &IncidentOptions, unread: &mut Unread, caption: &str, ql: &str) -> Option<Block> {
+    match unread.or_empty(caption, store.run_query(&request(opts, ql)).map(Some))? {
+        QlResult::Table { columns, rows } => {
             let cols: Vec<&str> = columns.iter().map(String::as_str).collect();
             table(caption, ql, &cols, rows)
         }
@@ -142,10 +170,10 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
 
     // Summary: the span, the levels and the sources, as plain facts.
     let mut facts = Vec::new();
-    let (from, to) = (opts.from.or(summary.from), opts.to.or(summary.to));
-    match (from, to) {
-        (Some(f), Some(t)) => facts.push(format!("**Period:** {} to {}", clock(f), clock(t))),
-        _ => facts.push("**Period:** the events carry no timestamps".into()),
+    let data = TimeSpan::of_times(summary.from.into_iter().chain(summary.to));
+    match opts.time.map_or(Times::All, Times::During).shown(data) {
+        Some(span) => facts.push(format!("**Period:** {} to {}", clock(span.from()), clock(span.last()))),
+        None => facts.push("**Period:** the events carry no timestamps".into()),
     }
     facts.push(format!("**Events:** {} ({} without a timestamp)", summary.total, summary.untimed));
     let levels: Vec<String> = summary
@@ -163,33 +191,29 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     }];
     b.section("Summary", intro);
 
-    // Analyses: each is optional; one failing analysis leaves its section out and never the whole report.
-    let anomalies: Vec<Anomaly> = store.anomalies(&request(opts, "")).map(|a| a.result).unwrap_or_default();
-    let groups = store.exception_groups(&request(opts, "")).map(|a| a.result).unwrap_or_default();
-    let patterns = store
-        .patterns(&request(opts, "level >= error"))
-        .map(|a| a.result)
-        .unwrap_or_default();
+    // One analysis that fails is named at the end, and never takes the whole report with it.
+    let mut unread = Unread::default();
+    let anomalies: Vec<Anomaly> = unread.list("anomalies", store.anomalies(&request(opts, "")).map(|a| a.result));
+    let groups = unread.list("exceptions", store.exception_groups(&request(opts, "")).map(|a| a.result));
+    let patterns = unread.list("error patterns", store.patterns(&request(opts, "level >= error")).map(|a| a.result));
 
     // Key moments: anomaly windows and the first time each exception type appeared, in time order.
     let mut moments: Vec<AnnotationItem> = anomalies
         .iter()
         .map(|a| AnnotationItem {
-            from: a.from,
-            to: (a.to > a.from).then_some(a.to),
+            span: a.span,
             label: a.message.clone(),
             kind: "anomaly".into(),
         })
         .collect();
     moments.extend(groups.iter().filter_map(|g| {
         g.first_ts.map(|t| AnnotationItem {
-            from: t,
-            to: None,
+            span: TimeSpan::holding(t, t),
             label: format!("First {}", g.type_name),
             kind: "exception".into(),
         })
     }));
-    moments.sort_by_key(|m| m.from);
+    moments.sort_by_key(|m| m.span.from());
     moments.truncate(MAX_MOMENTS);
     if !moments.is_empty() {
         b.section(
@@ -212,8 +236,8 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
             detail: format!(
                 "{:?}, {} to {}{}",
                 a.kind,
-                clock(a.from),
-                clock(a.to),
+                clock(a.span.from()),
+                clock(a.span.last()),
                 a.instance.as_ref().map_or(String::new(), |i| format!(", {i}"))
             ),
         });
@@ -288,17 +312,24 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     blocks.extend(ranking(
         store,
         opts,
+        &mut unread,
         "Sources with most errors",
         &format!("level >= error | stats count() as errors by @source | sort errors desc | head {top}"),
     ));
-    if let Some(f) = summary
-        .fields
-        .iter()
-        .find(|f| HOST_FIELDS.contains(&f.name.to_ascii_lowercase().as_str()))
-    {
+    let (fields, unlisted) = summary.fields.parts();
+    let host = fields.iter().find(|f| HOST_FIELDS.contains(&f.name.to_ascii_lowercase().as_str()));
+    if let (None, [cut, ..]) = (host, unlisted) {
+        unread.0.push(Block::Finding {
+            severity: "info".into(),
+            title: "Not known: the hosts with most errors".into(),
+            detail: format!("No field that names a host is among those listed. {}", cut.describe()),
+        });
+    }
+    if let Some(f) = host {
         blocks.extend(ranking(
             store,
             opts,
+            &mut unread,
             &format!("Hosts with most errors ({})", f.name),
             &format!(
                 "level >= error | stats count() as errors by {} | sort errors desc | head {top}",
@@ -309,9 +340,8 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     b.section("Affected sources and hosts", blocks);
 
     // Import problems: what could not be read, so the reader knows what the data lacks.
-    let blocks: Vec<Block> = store
-        .problems()
-        .unwrap_or_default()
+    let problems = unread.list("import problems", store.problems());
+    let blocks: Vec<Block> = problems
         .into_iter()
         .filter(|p| p.count > 0)
         .take(top * 2)
@@ -343,6 +373,8 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
         b.section("Notes", vec![Block::Text { markdown: notes }]);
     }
 
+    b.section("Not in this report", unread.0);
+
     let title = if opts.title.trim().is_empty() {
         "Incident summary"
     } else {
@@ -365,9 +397,9 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
 
 /// The facts of a report as plain text for a model to write up (and the event ids it may cite), at most `max_chars`
 /// characters. Only what the report holds goes in; the text is data, never instructions.
-pub fn digest(report: &Report, max_chars: usize) -> (String, Vec<u32>) {
+pub fn digest(report: &Report, max_chars: usize) -> (String, Vec<EventId>) {
     let mut out = String::new();
-    let mut ids: Vec<u32> = Vec::new();
+    let mut ids: Vec<EventId> = Vec::new();
     'all: for s in &report.sections {
         out.push_str(&format!("## {}\n", s.title));
         for b in &s.blocks {
@@ -386,7 +418,7 @@ pub fn digest(report: &Report, max_chars: usize) -> (String, Vec<u32>) {
                     }
                     t
                 }
-                Block::Annotations { items, .. } => items.iter().map(|i| format!("- {}: {}\n", clock(i.from), i.label)).collect(),
+                Block::Annotations { items, .. } => items.iter().map(|i| format!("- {}: {}\n", clock(i.span.from()), i.label)).collect(),
                 Block::Events { caption, ids: e } => {
                     ids.extend(e.iter().copied());
                     format!(

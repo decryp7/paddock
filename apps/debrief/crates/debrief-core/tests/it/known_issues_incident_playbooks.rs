@@ -1,6 +1,7 @@
 //! Known issues, the incident summary and playbooks against the generated samples (ADR 0039).
 
 use crate::common;
+use debrief_core::time_span::TimeSpan;
 
 use common::delegate::Delegating;
 use debrief_core::incident::{build_incident_report, IncidentOptions};
@@ -177,8 +178,7 @@ fn the_incident_summary_needs_an_id_respects_the_top_limit_and_the_period() {
         store(),
         &IncidentOptions {
             id: "i".into(),
-            from: Some(1),
-            to: Some(2),
+            time: Some(TimeSpan::holding(1, 2)),
             ..Default::default()
         },
     )
@@ -348,6 +348,30 @@ fn problem(name: &str, kind: debrief_core::ingest::ProblemKind, count: u64, deta
         detail: detail.map(Into::into),
         fix: None,
     }
+}
+
+/// 2385
+#[test]
+fn what_could_not_be_read_is_named_and_not_left_out() {
+    let wrapped = Delegating::with_problems(store(), Err(debrief_core::ports::StoreError::Busy("reading in".into())));
+    let opts = IncidentOptions {
+        id: "i".into(),
+        ..Default::default()
+    };
+    let r = build_incident_report(&wrapped, &opts).unwrap();
+    assert!(r.sections.iter().all(|s| s.title != "Import problems"));
+    let last = r.sections.last().unwrap();
+    assert_eq!(last.title, "Not in this report");
+    let [StoredBlock::Known(item)] = &last.blocks[..] else {
+        panic!("{:?}", last.blocks)
+    };
+    let Block::Finding { title, detail, .. } = &item.block else {
+        panic!("{item:?}")
+    };
+    assert_eq!(
+        (title.as_str(), detail.as_str()),
+        ("Could not be read: import problems", "busy: reading in")
+    );
 }
 
 #[test]

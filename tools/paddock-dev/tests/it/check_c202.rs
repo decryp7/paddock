@@ -882,6 +882,98 @@ fn live() -> RunResult {
     })
 }
 
+const PORTS: &str = "apps/debrief/crates/debrief-core/src/ports/query.rs";
+const QUESTIONS: &str = "pub trait Query {\n    fn summary(&self) -> StoreResult<SummaryReply>;\n    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply>;\n    fn dir(&self) -> PathBuf;\n}\n";
+
+/// The lines that C202 names in one file of Debrief with this body, beside ports with the questions `summary` and `read`. The file stands
+/// in the app's folder, but not where the app has its code today: code that moves is still read.
+fn in_debrief(body: &str) -> Vec<usize> {
+    let file = "apps/debrief/app/src/notes.rs";
+    let text = format!("fn f(store: &dyn Store) {{\n{body}\n}}\n");
+    let found = found(&[(PORTS, QUESTIONS), (file, &text)]);
+    found.into_iter().inspect(|f| assert_eq!(f.0, file, "{f:?}")).map(|f| f.1).collect()
+}
+
+#[test]
+fn debrief_never_throws_away_why_its_store_did_not_answer() {
+    for body in [
+        "store.summary().ok();",
+        "self.engine.store.read(&q).unwrap_or_default();",
+        "win.store()?.summary().unwrap_or(none);",
+        "found_store.as_ref().summary().map_or(0, |s| s.count);",
+        "store.with(|s| s.summary()).map(|s| s.fields).ok();",
+        "store.with(|s| { let q = q(); s.read(&q) }).map_err(AiError::from).unwrap_or_default();",
+        "let Ok(s) = store.summary() else { return };",
+        "if let Ok(s) = store.summary() {}",
+        "match store.summary() { Ok(s) => s, Err(_) => none() };",
+        "match store.summary() { Ok(s) => s, _ => none() };",
+        "let found = store.summary().is_ok_and(|s| s.count > 0);",
+        "let there = store.read(&q).is_ok();",
+        "let s = store.summary().unwrap_or_else(|_| none());",
+        "let s = store.summary().unwrap_or_else(|_why| none());",
+        "let _ = store.summary();",
+        // The rows without what is missing among them.
+        "let n = fields.parts().0.len();",
+        "let (rows, _) = found.into_parts();",
+        "let (rows, _cuts) = found.parts();",
+    ] {
+        assert_eq!(in_debrief(body), [2], "{body}");
+    }
+    for body in [
+        // The error goes on, or somebody reads it.
+        "let s = store.summary()?;",
+        "let s = store.summary().unwrap_or_else(|why| said(why));",
+        "match store.summary() { Ok(s) => s, Err(why) => said(why) };",
+        // The option inside an answer is no error.
+        "let to = store.summary()?.to.unwrap_or(0);",
+        "let to = store.summary()?.to.unwrap_or_default();",
+        // No question to the store: another thing that is read, a method that answers without a result, and any other error of Debrief.
+        "file.read(&mut bytes).ok();",
+        "let d = store.dir().metadata().ok();",
+        "text.parse().unwrap_or_default();",
+        "let (rows, cuts) = found.parts();",
+        "let (_, cuts) = found.parts();",
+        "let rows = found.without_cuts(\"only counted\");",
+        "std::fs::read_to_string(p).ok();",
+        "// conformance: dropped-error — only a suggestion, and the next question says why\nstore.summary().ok();",
+    ] {
+        assert_eq!(in_debrief(body), [0_usize; 0], "{body}");
+    }
+}
+
+#[test]
+fn debrief_without_the_questions_of_its_store_is_not_measured() {
+    let other = "pub trait Query {\n    fn summary(&self) -> Answer;\n}\n";
+    let file = ("apps/debrief/crates/debrief-ai/src/lib.rs", "fn f() {}\n");
+    for files in [vec![file], vec![file, (PORTS, other)]] {
+        let found = report(&files, Stage::Landing).findings;
+        assert!(found.iter().any(|f| f.outcome == Some(Outcome::NotMeasured)), "{found:?}");
+    }
+    // Ports that can't be read are said to be so, and never taken for a store without questions.
+    let found = report(&[file, (PORTS, "pub trait Query {")], Stage::Landing).findings;
+    assert!(found.iter().any(|f| f.file == PORTS), "{found:?}");
+}
+
+#[test]
+fn debrief_without_its_app_or_its_crates_is_not_measured() {
+    let of = |files: &[(&str, &str)]| -> Vec<String> {
+        let found = report(files, Stage::Landing).findings.into_iter();
+        found.filter(|f| f.outcome == Some(Outcome::NotMeasured)).map(|f| f.file).collect()
+    };
+    let (ports, app) = ((PORTS, QUESTIONS), ("apps/debrief/app/src/main.rs", "fn main() {}\n"));
+    assert_eq!(of(&[ports]), ["apps/debrief/app/"]);
+    assert_eq!(of(&[ports, app]), [""; 0]);
+    let elsewhere = ("apps/debrief/window/src/main.rs", "fn main() {}\n");
+    assert_eq!(of(&[ports, elsewhere]), ["apps/debrief/app/"]);
+}
+
+#[test]
+fn live_c202_debrief_drops_no_answer_of_its_store() {
+    let found = live();
+    let of_debrief: Vec<_> = found.findings.iter().filter(|f| f.file.starts_with("apps/debrief/")).collect();
+    assert!(of_debrief.is_empty(), "{of_debrief:#?}");
+}
+
 /// The positive control on the real modules: with one dropped error in it, each that is held is red, and without its mark each one is counted.
 #[test]
 fn live_c202_every_held_module_of_the_tool_is_red_with_one_dropped_error() {

@@ -206,8 +206,7 @@ impl Cache {
     fn is_listened_on(&self) -> Result<bool, String> {
         use std::io::ErrorKind::{ConnectionRefused, ConnectionReset};
         let at = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
-        // clock: expires — a port of this machine that nobody listens on
-        match std::net::TcpStream::connect_timeout(&at, std::time::Duration::from_secs(5)) {
+        match std::net::TcpStream::connect_timeout(&at, paddock_testkit::HANG_GUARD) {
             Ok(_) => Ok(true),
             // Reset: the listener went while it took the connection.
             Err(e) if matches!(e.kind(), ConnectionRefused | ConnectionReset) => Ok(false),

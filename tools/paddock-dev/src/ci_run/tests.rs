@@ -87,7 +87,6 @@ impl Records for Stuck {
                 after: Duration::from_secs(1800),
             }),
             quiet: None,
-            peak: None,
             silent: false,
             took: std::time::Duration::ZERO,
         })

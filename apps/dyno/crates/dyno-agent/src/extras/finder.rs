@@ -318,7 +318,7 @@ pub fn run(
     if let Some(why) = linger.refused {
         return Err(JobError::Failed(why));
     }
-    let root = resolve_within(&linger.live, &query.folder, dyno_core::limits::at_most(STAT_LIMIT)).map_err(JobError::Failed)?;
+    let root = resolve_within(&linger.live, &query.folder, paddock_env::hang_guard::at_most(STAT_LIMIT)).map_err(JobError::Failed)?;
     let scan_id = scan_id.to_string();
     abandonable(ctx, linger, move |ctx| {
         let walked = walk(ctx, &root, query.min_bytes, limits, workers)?;

@@ -2,11 +2,10 @@
 
 use super::{Lane, MarkerCluster, Timeline, TimelineRequest, Workspace, MAX_LANE_SOURCES};
 use crate::model::Record;
+use crate::time_span::TimeSpan;
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::HashMap;
-
-const MAX_LANES: usize = 500;
 
 impl Workspace {
     pub fn timeline(&self, req: &TimelineRequest) -> Result<Timeline> {
@@ -32,15 +31,9 @@ impl Workspace {
             .collect();
 
         let query = self.resolve_window(&req.query);
-        let (from, to) = match (query.from, query.to) {
-            (Some(f), Some(t)) => (f, t),
-            (f, t) => {
-                let min = candidates.iter().filter_map(|(r, _)| r.ts).min();
-                let max = candidates.iter().filter_map(|(r, _)| r.ts).max();
-                (f.or(min).unwrap_or(0), t.or(max).unwrap_or(0))
-            }
-        };
-        let span = (to - from).max(1);
+        let shown = query.time.shown(TimeSpan::of_times(candidates.iter().filter_map(|(r, _)| r.ts)));
+        let (from, last) = shown.map_or((0, 0), |s| (s.from(), s.last()));
+        let span = (last - from).max(1);
         let bucket_ms = span as f64 / buckets as f64;
         let bucket_of = |ts: i64| (((ts - from) as f64 / bucket_ms) as usize).min(buckets - 1);
 
@@ -91,7 +84,7 @@ impl Workspace {
                         kind: self.marker_kinds[kind].clone(),
                         bucket: b,
                         ts,
-                        id: r.id,
+                        id: r.id.into(),
                         count: 1,
                         message: r.message.chars().take(240).collect(),
                     });
@@ -103,12 +96,11 @@ impl Workspace {
             lane.sources.sort_unstable();
         }
         lanes.sort_by(|a, b| a.first.cmp(&b.first).then_with(|| a.key.cmp(&b.key)));
-        let truncated_lanes = lanes.len().saturating_sub(MAX_LANES);
-        lanes.truncate(MAX_LANES);
+        let truncated_lanes = lanes.len().saturating_sub(req.lane_limit());
+        lanes.truncate(req.lane_limit());
 
         Ok(Timeline {
-            from,
-            to,
+            span: shown,
             bucket_ms,
             histogram,
             lanes,

@@ -5,13 +5,17 @@
 //! derived state, live windows and live alerts. Refreshes are driven
 //! directly (no OS watcher timing) so every test is deterministic.
 
-use debrief_core::api::{FacetRequest, MomentRequest, PageRequest, QueryRequest, RequestsRequest, TimelineRequest, TraceRequest};
+use debrief_core::api::{
+    FacetRequest, MomentRequest, PageRequest, QueryRequest, RequestsRequest, TimelineRequest, TraceRequest, DEFAULT_LANES,
+};
 use debrief_core::importers::{BinaryImporter, ImportCtx, Imported, Importer, Importers};
 use debrief_core::model::{Level, Record};
 use debrief_core::query::Query;
+use debrief_core::query::Times;
+use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::{
-    identity_of, Coalescer, DeletedFiles, FileWatcher, LiveTail, OpenOptions, TailFileState, TailOptions, TimeWindow, WatchMode,
-    WatchPreference, WatchSettings, WatchSignal, WatchSink, WatcherFactory,
+    identity_of, Coalescer, DeletedFiles, FileWatcher, LiveTail, OpenOptions, TailFileState, TailOptions, WatchMode, WatchPreference,
+    WatchSettings, WatchSignal, WatchSink, WatcherFactory,
 };
 use debrief_core::{LogStore, Profile, Workspace};
 use std::io::Write;
@@ -652,7 +656,7 @@ when = [{ field = "@message", op = "contains", value = "noise" }]
     assert_eq!(s.dropped, 1);
     assert_eq!(summary.pipeline[0].input, 3);
     assert_eq!(summary.pipeline[0].output, 2);
-    assert!(summary.fields.iter().any(|f| f.name == "cpu" && f.derived && f.numeric));
+    assert!(summary.fields.parts().0.iter().any(|f| f.name == "cpu" && f.derived && f.numeric));
 }
 
 // ---------------------------------------------------------------------------
@@ -700,6 +704,7 @@ fn every_view(ws: &Workspace) -> Vec<(&'static str, serde_json::Value)> {
                     query: q.clone(),
                     buckets: 50,
                     always_show_lifecycle: true,
+                    lanes: DEFAULT_LANES,
                 })
                 .unwrap(),
             ),
@@ -711,6 +716,7 @@ fn every_view(ws: &Workspace) -> Vec<(&'static str, serde_json::Value)> {
                     query: q.clone(),
                     field: "MachineName".into(),
                     limit: 10,
+                    search: String::new(),
                 })
                 .unwrap(),
             ),
@@ -782,7 +788,7 @@ fn every_view(ws: &Workspace) -> Vec<(&'static str, serde_json::Value)> {
                     trace_id: String::new(),
                 })
                 .unwrap()
-                .0,
+                .traces,
             ),
         ),
         (
@@ -790,8 +796,7 @@ fn every_view(ws: &Workspace) -> Vec<(&'static str, serde_json::Value)> {
             json(
                 ws.moment(&MomentRequest {
                     query: q.clone(),
-                    from: 0,
-                    to: i64::MAX / 2,
+                    span: TimeSpan::holding(0, i64::MAX / 2),
                 })
                 .unwrap(),
             ),
@@ -825,6 +830,7 @@ fn incremental_derived_state_equals_a_full_recompute() {
             query: Query::default(),
             buckets: 50,
             always_show_lifecycle: true,
+            lanes: DEFAULT_LANES,
         })
         .unwrap(),
     );
@@ -873,7 +879,7 @@ fn live_windows_slide_with_new_records() {
     let p = d.write("app.log", &lines(0..30, "A"));
     let mut ws = ws_on(&d.0);
     let q = Query {
-        window: Some(TimeWindow::Live { last_ms: 10_000 }),
+        time: Times::Live { last_ms: 10_000 },
         ..Query::default()
     };
     let count = |ws: &Workspace| ws.matching(&q).unwrap().len();
@@ -887,17 +893,21 @@ fn live_windows_slide_with_new_records() {
             query: q.clone(),
             buckets: 10,
             always_show_lifecycle: false,
+            lanes: DEFAULT_LANES,
         })
         .unwrap();
-    assert_eq!(json(&tl)["from"], json(ws.records()[29].ts));
+    assert_eq!(json(&tl)["span"]["from"], json(ws.records()[29].ts));
     let m = ws
         .moment(&MomentRequest {
             query: q.clone(),
-            from: 0,
-            to: 0,
+            span: tl.span.unwrap(),
         })
         .unwrap();
-    assert_eq!(m.total, 11);
+    assert_eq!(
+        (m.total, m.span),
+        (11, tl.span.unwrap()),
+        "the moment that was asked for, not the live window"
+    );
     assert!(ws.anomalies(&QueryRequest { query: q.clone() }).is_ok());
     let wall = Profile::from_toml("[live]\nclock = \"wall\"").unwrap();
     ws.set_profile(wall).unwrap();

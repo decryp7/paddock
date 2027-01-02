@@ -239,14 +239,16 @@ pub enum RunError {
     Invalid(QlError),
     /// Stopped through its [`QueryControl`]; not an error the user has to fix.
     Cancelled,
+    /// More events match than the language evaluates. It never answers from a part of them.
+    TooMany { matching: u64, limit: u64 },
 }
 
 impl RunError {
-    /// For callers without a cancel path: `Cancelled` becomes a plain error without a span.
+    /// For callers without a cancel path: the other reasons become a plain error without a span.
     pub fn into_ql_error(self) -> QlError {
         match self {
             RunError::Invalid(e) => e,
-            RunError::Cancelled => QlError::new(Cancelled.to_string(), 0, 0),
+            e => QlError::new(e.to_string(), 0, 0),
         }
     }
 }
@@ -268,6 +270,10 @@ impl fmt::Display for RunError {
         match self {
             RunError::Invalid(e) => e.fmt(f),
             RunError::Cancelled => Cancelled.fmt(f),
+            RunError::TooMany { matching, limit } => write!(
+                f,
+                "the query matches {matching} events, more than the {limit} the query language evaluates; narrow it (time range, levels, a filter) first"
+            ),
         }
     }
 }

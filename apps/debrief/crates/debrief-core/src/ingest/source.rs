@@ -12,6 +12,7 @@ use super::sink::{BatchSink, ImportCancelled, NewSource, SourceReport};
 use super::{json, legacy, text};
 use crate::api::{FileKind, UnrecognizedFile};
 use crate::batch::{EventSchema, SourceId};
+use crate::guard::NotRead;
 use crate::importers::{decode, ImportCtx, Importers};
 use crate::parser::set::{Candidate, SCORE_CHARS};
 use crate::parser::ParserSet;
@@ -48,13 +49,8 @@ pub enum Outcome {
     Notice(String),
 }
 
-fn unrecognized(path: &str, name: &str, reason: impl Into<String>) -> Outcome {
-    Outcome::Unrecognized(UnrecognizedFile {
-        path: path.to_string(),
-        name: name.to_string(),
-        reason: reason.into(),
-        crashed: false,
-    })
+fn unrecognized(path: &str, name: &str, why: impl Into<NotRead>) -> Outcome {
+    Outcome::Unrecognized(why.into().of(path, name))
 }
 
 /// Up to `limit` bytes from the reader's position; the flag is true when that was everything.
@@ -229,14 +225,15 @@ fn import_source<R: Read + Seek>(
             .is_cancelled()
             .then(|| unrecognized(&src.path, &src.name, NOT_IMPORTED))
     };
+    let unread = |reason: String| unrecognized(&src.path, &src.name, env.progress.why_unread(path, reason));
     let choice = env.parsers.choose(&candidate, env.importers);
     if let Some(outcome) = stopped() {
         return outcome;
     }
     let choice = match choice {
         Ok(c) => c,
-        Err(_) if text.is_none() => return unrecognized(&src.path, &src.name, "binary file"),
-        Err(reason) => return unrecognized(&src.path, &src.name, reason),
+        Err(_) if text.is_none() => return unread("binary file".into()),
+        Err(reason) => return unread(reason),
     };
     drop(text);
     let ctx = ImportCtx {
@@ -251,8 +248,10 @@ fn import_source<R: Read + Seek>(
     }
     let plan = match plan {
         Ok(p) => p,
-        Err(reason) => return unrecognized(&src.path, &src.name, reason),
+        Err(reason) => return unread(reason),
     };
+    // Another importer reads it.
+    env.progress.is_read(path);
     drop(head);
     let id = match sink.begin_source(&src) {
         Ok(id) => id,
@@ -270,20 +269,16 @@ fn import_source<R: Read + Seek>(
         };
         Ok(read())
     });
-    let mut crashed = false;
     let result = match caught {
         Ok(Ok(r)) => Ok(r),
-        Ok(Err(e)) if e.is::<ImportCancelled>() => Err(NOT_IMPORTED.to_string()),
-        Ok(Err(e)) => {
-            crashed = crate::guard::Crashed::is_in(&e);
-            Err(format!("{e:#}"))
-        }
-        Err(panic) => {
-            crashed = true;
-            Err(format!("{panic:#} (please report this file)"))
-        }
+        Ok(Err(e)) if e.is::<ImportCancelled>() => Err(NotRead::from(NOT_IMPORTED)),
+        Ok(Err(e)) => Err(NotRead::from(&e)),
+        Err(panic) => Err(NotRead {
+            crashed: true,
+            ..format!("{panic:#} (please report this file)").into()
+        }),
     };
-    let reason = match result {
+    let why: NotRead = match result {
         Ok((batched, skipped)) if batched.parsed > 0 => {
             let dropped = batched
                 .step_stats
@@ -313,22 +308,17 @@ fn import_source<R: Read + Seek>(
             };
             match sink.finish_source(&report) {
                 Ok(()) => return Outcome::Imported(report),
-                Err(e) => format!("{e:#}"),
+                Err(e) => NotRead::from(&e),
             }
         }
-        Ok(_) => format!("{} importer found no events", plan.importer),
-        Err(reason) => reason,
+        Ok(_) => format!("{} importer found no events", plan.importer).into(),
+        Err(why) => why,
     };
     // The reason is what the user sees; a failure to remove the partial source is logged.
     if let Err(e) = sink.abort_source(id) {
         log::warn!(source = src.path.as_str(); "could not remove a partly imported source: {e:#}");
     }
-    Outcome::Unrecognized(UnrecognizedFile {
-        path: src.path.clone(),
-        name: src.name.clone(),
-        reason,
-        crashed,
-    })
+    unrecognized(&src.path, &src.name, why)
 }
 
 /// Streams the events of one planned source into the sink; returns them and the importer's skipped count.
@@ -412,7 +402,7 @@ mod tests {
         }
         fn write(&mut self, batch: PendingBatch) -> Result<()> {
             let n = batch.len() as u64;
-            self.batches.push(batch.assign_ids(EventId(self.next_id))?);
+            self.batches.push(batch.assign_ids(EventId::new(self.next_id)?)?);
             self.next_id += n;
             Ok(())
         }

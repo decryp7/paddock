@@ -9,16 +9,14 @@
 
 use crate::{engine, read_lock, write_lock, DuckStore, Importing, Inner};
 use debrief_core::api::{ExtractPreview, ExtractPreviewRequest, FileKind, ParsePreview, ParsePreviewRequest};
+use debrief_core::limits::{FieldPath, EXTRACTED_EVENTS};
 use debrief_core::parser::ParserSet;
-use debrief_core::ports::{ImportReport, ImportSession, Profiles, StoreError, StoreResult};
+use debrief_core::ports::{Bounded, ImportReport, ImportSession, Profiles, StoreError, StoreResult};
 use debrief_core::profile::Profile;
 use debrief_core::profile_change::{classify, ChangeClass};
 use debrief_core::workspace::{preview_parse, preview_profile, ExtractPreviewer};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-
-/// Events an extractor preview looks at.
-const MAX_PREVIEWED: usize = 200_000;
 
 impl Inner {
     /// The sources whose files are missing or changed since they were imported.
@@ -175,11 +173,11 @@ impl Profiles for DuckStore {
         Ok(preview_parse(self.inner.registry(), &self.inner.parser_set(), req))
     }
 
-    fn parsers(&self) -> StoreResult<Vec<debrief_core::ports::ParserUse>> {
+    fn parsers(&self) -> StoreResult<Bounded<Vec<debrief_core::ports::ParserUse>>> {
         self.inner.parser_uses()
     }
 
-    fn set_parsers(&self, setup: &debrief_core::parser::ParserSetup) -> StoreResult<Vec<debrief_core::batch::SourceId>> {
+    fn set_parsers(&self, setup: &debrief_core::parser::ParserSetup) -> StoreResult<Bounded<Vec<debrief_core::batch::SourceId>>> {
         self.replace_parsers(setup)
     }
 
@@ -195,7 +193,7 @@ impl Profiles for DuckStore {
         self.assign(source, parser)
     }
 
-    fn preview_spans(&self, req: &debrief_core::spans::SpanPreviewRequest) -> StoreResult<debrief_core::spans::SpanPreview> {
+    fn preview_spans(&self, req: &debrief_core::spans::SpanPreviewRequest) -> StoreResult<Bounded<debrief_core::spans::SpanPreview>> {
         self.inner.preview_spans(req)
     }
 
@@ -209,23 +207,21 @@ impl Profiles for DuckStore {
     fn evaluate_span_rule(
         &self,
         req: &debrief_core::spans::infer::SpanRuleCheck,
-    ) -> StoreResult<debrief_core::ports::Analyzed<debrief_core::spans::infer::SpanEvaluation>> {
+    ) -> StoreResult<debrief_core::ports::Bounded<debrief_core::spans::infer::SpanEvaluation>> {
         self.inner.evaluate_span_rule(req)
     }
 
-    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<ExtractPreview> {
+    fn preview_extractor(&self, req: &ExtractPreviewRequest) -> StoreResult<Bounded<ExtractPreview>> {
         let (compiled, i) = match preview_profile(self.inner.registry(), &req.toml, &req.extractor) {
             Ok(p) => p,
-            Err(e) => {
-                return Ok(ExtractPreview {
-                    error: Some(format!("{e:#}")),
-                    ..ExtractPreview::default()
-                })
-            }
+            Err(e) => return Ok(Bounded::complete(ExtractPreview::failed(format!("{e:#}")))),
         };
         let mut previewer = ExtractPreviewer::new(&compiled.extractors[i], req.limit);
-        self.inner
-            .stream_rows(&req.query, MAX_PREVIEWED, &mut |r| previewer.add(&r.rec, &r.source))?;
-        Ok(previewer.finish())
+        let limit = EXTRACTED_EVENTS.limit() as usize;
+        let looked_at = self
+            .inner
+            .stream_rows(&req.query, limit, &mut |r| previewer.add(r.id, &r.rec, &r.source))?;
+        let unread = looked_at.cut(&EXTRACTED_EVENTS, FieldPath::lit("events"));
+        Ok(Bounded::with(previewer.finish(), unread))
     }
 }

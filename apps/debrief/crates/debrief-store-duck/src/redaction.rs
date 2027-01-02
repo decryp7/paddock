@@ -8,7 +8,7 @@
 
 use crate::{engine, DuckStore};
 use debrief_core::api::FileKind;
-use debrief_core::ports::{Ingest, Profiles, Projects, Redaction, StoreError, StoreResult};
+use debrief_core::ports::{Bounded, Ingest, Profiles, Projects, Redaction, StoreError, StoreResult};
 use debrief_core::ql::{QueryProgress, QueryStage};
 use debrief_core::redact::copy::{
     copy_path, excluded_reason_of, without_redact_section, ExcludedSource, RedactedExport, RedactedExportRequest, UI_FILE,
@@ -37,7 +37,7 @@ fn kind_of(text: &str) -> FileKind {
 }
 
 impl Redaction for DuckStore {
-    fn redaction_summary(&self, req: &RedactionSummaryRequest) -> StoreResult<RedactionSummary> {
+    fn redaction_summary(&self, req: &RedactionSummaryRequest) -> StoreResult<Bounded<RedactionSummary>> {
         let cfg = self.inner.profile().profile.redact.clone();
         debrief_core::redact::view::summary(self, &cfg, req)
     }

@@ -2,6 +2,7 @@
 //! `set_source_offset` and `suggest_offsets` commands).
 
 use super::{DEFAULT_ID_FIELDS, DEFAULT_MAX_DELTA_MS, DEFAULT_TOLERANCE_MS};
+use paddock_limits::Bounded;
 use serde::{Deserialize, Serialize};
 
 /// How a source's new offset is given.
@@ -104,13 +105,13 @@ pub struct OffsetSuggestion {
 }
 
 /// Suggestions, and the reference they were computed against.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SuggestResult {
     pub reference: Option<u32>,
     /// Field that provided the ids.
     pub fields: Vec<String>,
-    pub suggestions: Vec<OffsetSuggestion>,
+    pub suggestions: Bounded<Vec<OffsetSuggestion>>,
     /// Sources that shared too few ids with the reference to suggest anything.
-    pub insufficient: Vec<u32>,
+    pub insufficient: Bounded<Vec<u32>>,
 }

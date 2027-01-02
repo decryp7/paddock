@@ -2,6 +2,7 @@
 //! `Fail` frame), and [`IpcError`] for every failed call: a typed error passes through as [`IpcError::Remote`]
 //! (the call failed, the process is fine); a broken connection is a crash; a missed deadline is a hang.
 
+use crate::memory_watch::MemoryUse;
 use serde::{Deserialize, Serialize};
 
 /// A typed error a child returns for a call (not a failure of the child itself).
@@ -37,6 +38,8 @@ pub enum IpcError {
     Spawn(String),
     /// The process exited or closed the connection (a crash).
     Died(String),
+    /// Debrief stopped the process, because it used more memory than its cap. Not a crash: it runs again at the next use.
+    OverMemory(MemoryUse),
     /// No answer within the deadline, or it ignored a cancel (a hang).
     Timeout,
     /// The process sent something that is not valid protocol (or refused the token).
@@ -51,9 +54,15 @@ pub enum IpcError {
 }
 
 impl IpcError {
-    /// Whether the process itself failed (crash, hang, garbage), so it must be restarted.
+    /// Whether the process is no longer of use (crash, hang, garbage, stopped at its memory cap), so it must be restarted.
     pub fn is_process_failure(&self) -> bool {
         !matches!(self, IpcError::Remote(_) | IpcError::Denied(_) | IpcError::Cancelled)
+    }
+
+    /// Whether the failure counts against the process: after some of them it is no longer started. A stop at the memory cap is
+    /// what the user's setting asked for, so it doesn't.
+    pub fn counts_as_failure(&self) -> bool {
+        self.is_process_failure() && !matches!(self, IpcError::OverMemory(_))
     }
 }
 
@@ -62,6 +71,11 @@ impl std::fmt::Display for IpcError {
         match self {
             IpcError::Spawn(m) => write!(f, "{m}"),
             IpcError::Died(m) => write!(f, "it crashed ({m})"),
+            IpcError::OverMemory(u) => write!(
+                f,
+                "it used more than its memory cap of {} and was stopped",
+                crate::process::megabytes(u.limit)
+            ),
             IpcError::Timeout => write!(f, "it stopped responding"),
             IpcError::Protocol(m) => write!(f, "it sent an invalid response ({m})"),
             IpcError::Remote(r) => write!(f, "{}", r.message),
@@ -99,5 +113,13 @@ mod tests {
         assert_eq!(IpcError::Remote(RemoteError::new(1, "r")).to_string(), "r");
         assert!(IpcError::Timeout.is_process_failure());
         assert!(!IpcError::Remote(RemoteError::new(1, "r")).is_process_failure());
+        let over = IpcError::OverMemory(MemoryUse {
+            used: 300 << 20,
+            peak: 300 << 20,
+            limit: 256 << 20,
+        });
+        assert_eq!(over.to_string(), "it used more than its memory cap of 256 MB and was stopped");
+        assert!(over.is_process_failure() && !over.counts_as_failure(), "restarted, but not counted");
+        assert!(IpcError::Died("x".into()).counts_as_failure() && !IpcError::Cancelled.counts_as_failure());
     }
 }

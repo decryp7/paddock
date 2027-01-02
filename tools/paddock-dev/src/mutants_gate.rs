@@ -92,19 +92,19 @@ pub const MAX_MUTANTS: usize = 12;
 /// [`RUN_LIMIT`] and says what it did not measure.
 pub const MAX_PER_SHARD: usize = 14;
 
-/// The most mutants one planned shard tests when the plan has its way (user decision 143, 2026-11-28): a shard is one job that holds one Linux
-/// slot, so it is kept short enough that a train dispatched meanwhile waits for it only briefly. Ten mutants are about 35 minutes at the
+/// The most mutants one planned shard tests when the plan has its way (user decision 143, 2026-11-28): a shard is one job that holds one place
+/// of the Linux runner, so it is kept short enough that a landing dispatched meanwhile waits for it only briefly. Ten mutants are about 35 minutes at the
 /// expected per-mutant cost of [`MAX_PER_SHARD`]'s note (six took 72.8 minutes before: each ran the whole suite, run 9400).
 pub const SHARD_TARGET: usize = 10;
 
-/// The most shards a run starts. Shards run one at a time (mutants.yml), so this bounds the run; a diff with more mutants than
+/// The most shards a run starts. As many run at once as the runner takes (mutants.yml), and this bounds the run; a diff with more mutants than
 /// `MAX_SHARDS * MAX_PER_SHARD` (168) is split in more slices and the ones the run does not start are NOT MEASURED in the plan and the
 /// record, never silently.
 pub const MAX_SHARDS: usize = 12;
 
 /// The most mutants one landing tests (user decision, 2026-11-28, in chat): chosen evenly over the changed functions
 /// ([`select_round_robin`]), the rest NOT MEASURED in the plan and the record with the base. At the expected 2.3 minutes a mutant on
-/// Linux (docs/benchmarks.md, "Mutation testing: the per-mutant cost") 60 are six shards of 10, about 1.75 hours two at a time.
+/// Linux (docs/benchmarks.md, "Mutation testing: the per-mutant cost") 60 are six shards of 10, about 35 minutes each.
 pub const MAX_PER_LANDING: usize = 60;
 
 /// One mutant of a listing: its name (cargo-mutants' `name`, with line and column) and the function it is in.

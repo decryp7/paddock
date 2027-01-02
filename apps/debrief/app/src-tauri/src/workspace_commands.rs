@@ -13,13 +13,13 @@ use crate::windows::CurrentWindow;
 use crate::{err, CmdError, CmdResult};
 use debrief_core::api::{
     ChartData, ChartRequest, ContextRequest, ExportRequest, ExtractPreview, ExtractPreviewRequest, Facet, FacetRequest, Finding,
-    SourceContext, Timeline, TimelineRequest, WorkspaceSummary,
+    SourceContext, WorkspaceSummary,
 };
 use debrief_core::batch::SourceId;
 use debrief_core::events::SubscriberMetrics;
 use debrief_core::package::ProjectManifest;
 use debrief_core::plugin::annotate::{AnnotationDto, AnnotationsRequest};
-use debrief_core::ports::{Analyzed, ImportReport, PageQuery, PageReply};
+use debrief_core::ports::{BarsReply, BarsRequest, Bounded, ImportReport, LanesReply, LanesRequest, PageQuery, PageReply};
 use debrief_core::Profile;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -44,7 +44,7 @@ pub(crate) fn summary_now(state: &CurrentWindow) -> CmdResult<WorkspaceSummary> 
             levels: debrief_core::model::Level::ALL.iter().map(|l| (*l, 0)).collect(),
             sources: vec![],
             unrecognized: vec![],
-            fields: vec![],
+            fields: Bounded::complete(vec![]),
             default_group_by: vec![],
             marker_kinds: win.host.compiled().markers.iter().map(|m| m.kind.clone()).collect(),
             profile_name: win.host.compiled().profile.name.clone(),
@@ -120,8 +120,24 @@ fn report_not_imported(app: &App, label: &str, files: &[debrief_core::api::Unrec
     use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeLink, NoticeScope, NoticeSeverity, NoticeSource};
     let new: Vec<_> = files
         .iter()
-        .filter(|u| !u.crashed && u.reason != debrief_core::workspace::NOT_IMPORTED)
+        .filter(|u| !u.crashed && u.limit.is_none() && u.reason != debrief_core::workspace::NOT_IMPORTED)
         .collect();
+    // A limit stopped these: their format is known, and the reason says what raises it.
+    for u in files.iter().filter(|u| u.limit.is_some()).take(MAX_LIMIT_NOTICES) {
+        let notice = NewNotice::new(
+            format!("import:over-limit:{}", u.path),
+            NoticeSource::Import,
+            NoticeSeverity::Warning,
+            format!("{} was not imported", u.name),
+            NoticeScope::Project,
+        )
+        .body(u.reason.clone())
+        .link(NoticeLink {
+            path: Some(u.path.clone()),
+            ..NoticeLink::default()
+        });
+        crate::notification_centre::post(app, Some(label), notice, None);
+    }
     let Some(first) = new.first() else { return };
     let title = match new.len() {
         1 => format!("{} was not imported", first.name),
@@ -320,6 +336,9 @@ fn import_in_job(
     Ok(summary)
 }
 
+/// Messages per import about files that a limit stopped (all of them are in the import's result).
+const MAX_LIMIT_NOTICES: usize = 5;
+
 /// Files logged per import as not imported (the rest are counted).
 const MAX_LOGGED_FILES: usize = 20;
 
@@ -397,8 +416,14 @@ pub async fn query_page(state: CurrentWindow, request: PageQuery) -> CmdResult<P
     .await
 }
 
-pub async fn query_timeline(state: CurrentWindow, request: TimelineRequest) -> CmdResult<Timeline> {
-    with_store(&state, move |s| s.timeline(&request)).await
+/// One page of the list of lanes of the timeline.
+pub async fn query_lanes(state: CurrentWindow, request: LanesRequest) -> CmdResult<LanesReply> {
+    with_store(&state, move |s| s.timeline_lanes(&request)).await
+}
+
+/// The bars of some lanes.
+pub async fn query_bars(state: CurrentWindow, request: BarsRequest) -> CmdResult<BarsReply> {
+    with_store(&state, move |s| s.timeline_bars(&request)).await
 }
 
 pub async fn query_facet(state: CurrentWindow, request: FacetRequest) -> CmdResult<Facet> {
@@ -417,7 +442,7 @@ pub async fn query_chart(state: CurrentWindow, request: ChartRequest) -> CmdResu
     with_store(&state, move |s| s.chart(&request)).await
 }
 
-pub async fn preview_extractor(state: CurrentWindow, request: ExtractPreviewRequest) -> CmdResult<ExtractPreview> {
+pub async fn preview_extractor(state: CurrentWindow, request: ExtractPreviewRequest) -> CmdResult<Bounded<ExtractPreview>> {
     with_store(&state, move |s| s.preview_extractor(&request)).await
 }
 
@@ -427,7 +452,7 @@ pub async fn import_progress(state: CurrentWindow) -> debrief_core::workspace::P
 }
 
 /// The automatic health check: findings, most severe first, with how much of the data it covered.
-pub async fn overview(app: App, state: CurrentWindow, request: debrief_core::api::QueryRequest) -> CmdResult<Analyzed<Vec<Finding>>> {
+pub async fn overview(app: App, state: CurrentWindow, request: debrief_core::api::QueryRequest) -> CmdResult<Bounded<Vec<Finding>>> {
     let ql = request.query.ql.clone();
     crate::insights::analysis(&app, &state, "Check the data", "overview", &ql, move |s| s.overview(&request)).await
 }
@@ -463,15 +488,15 @@ pub async fn query_runs(state: CurrentWindow, request: debrief_core::spans::Runs
 pub async fn preview_spans(
     state: CurrentWindow,
     request: debrief_core::spans::SpanPreviewRequest,
-) -> CmdResult<debrief_core::spans::SpanPreview> {
+) -> CmdResult<Bounded<debrief_core::spans::SpanPreview>> {
     with_store(&state, move |s| s.preview_spans(&request)).await
 }
 
 /// Import problems of the window's sources (ADR 0014 §5): unreadable timestamps, lines too long, files no
 /// importer reads... counted per source and kind, with sample lines and a checked fix where there is one.
-pub async fn import_problems(state: CurrentWindow) -> CmdResult<Vec<debrief_core::ports::DiagnosticRow>> {
+pub async fn import_problems(state: CurrentWindow) -> CmdResult<Bounded<Vec<debrief_core::ports::DiagnosticRow>>> {
     if state.engine.opened().is_none() {
-        return Ok(Vec::new());
+        return Ok(Bounded::complete(Vec::new()));
     }
     with_store(&state, |s| s.problems()).await
 }
@@ -905,6 +930,7 @@ mod tests {
     use crate::test_support::Now as _;
     use crate::test_support::{block, main_window, samples, test_app, window, TempDir};
     use crate::windows::{queue_open, Windows};
+    use debrief_core::ports::timeline::{BarsOf, LaneOrder};
     use debrief_core::query::Query;
     use debrief_core::DEFAULT_PROFILE_TOML;
     use serde_json::json;
@@ -926,13 +952,7 @@ mod tests {
     }
 
     fn page(limit: usize, query: Query) -> PageQuery {
-        PageQuery {
-            query,
-            offset: 0,
-            limit,
-            descending: false,
-            anchor: None,
-        }
+        debrief_core::ports::ReadQuery::first(query, limit).page
     }
 
     #[test]
@@ -1100,17 +1120,18 @@ mod tests {
         };
         assert!(block(query_page(st(), page(5, bad))).is_err());
 
-        let tl: TimelineRequest = serde_json::from_value(json!({"buckets": 50})).unwrap();
-        assert!(!block(query_timeline(st(), tl)).unwrap().json()["lanes"]
-            .as_array()
-            .unwrap()
-            .is_empty());
+        let asked = LanesRequest::first(Query::default(), LaneOrder::Events, 50).unwrap();
+        let lanes = block(query_lanes(st(), asked)).unwrap();
+        assert!(!lanes.lanes.parts().0.is_empty());
+        let asked = lanes.bars(Query::default(), BarsOf::Together, 50).unwrap();
+        assert!(!block(query_bars(st(), asked)).unwrap().rows[0].bars.is_empty());
         let facet: FacetRequest = serde_json::from_value(json!({"field": "MachineName"})).unwrap();
-        assert_eq!(block(query_facet(st(), facet)).unwrap().json()["distinct"], 2);
+        let values = block(query_facet(st(), facet)).unwrap().values;
+        assert_eq!((values.is_complete(), values.parts().0.len()), (true, 2));
         let chart: ChartRequest = serde_json::from_value(json!({"chartId": "events-by-level"})).unwrap();
-        assert!(block(query_chart(st(), chart)).unwrap().json()["series"].is_array());
+        assert!(block(query_chart(st(), chart)).unwrap().json()["series"]["result"].is_array());
         let preview: ExtractPreviewRequest = serde_json::from_value(json!({"toml": DEFAULT_PROFILE_TOML, "extractor": "x"})).unwrap();
-        assert!(block(preview_extractor(st(), preview)).unwrap().json()["error"].is_string());
+        assert!(block(preview_extractor(st(), preview)).unwrap().json()["result"]["error"].is_string());
 
         let id = summary["sources"][0]["id"].as_u64().unwrap() as u32;
         let summary = block(remove_source(st(), id)).unwrap().json();
@@ -1143,20 +1164,21 @@ mod tests {
         let req: debrief_core::spans::RunsRequest = serde_json::from_value(json!({"sort": "duration", "descending": true})).unwrap();
         let reply = serde_json::to_value(block(query_runs(main_window(&app), req)).unwrap()).unwrap();
         // The wire shape the UI reads.
-        assert_eq!(reply["total"], 2);
-        assert_eq!(reply["summaries"][0]["kind"], "run");
-        assert_eq!(reply["summaries"][0]["closed"], 1);
-        assert_eq!(reply["summaries"][0]["open"], 1);
-        let first = &reply["runs"][0];
+        let (runs, summaries) = (&reply["runs"]["result"], &reply["summaries"]["result"]);
+        assert_eq!(runs.as_array().unwrap().len(), 2);
+        assert_eq!(summaries[0]["kind"], "run");
+        assert_eq!(summaries[0]["closed"], 1);
+        assert_eq!(summaries[0]["open"], 1);
+        let first = &runs[0];
         assert_eq!(first["run"]["status"], "closed");
         assert_eq!(first["run"]["durationMs"], 9 * 60_000);
         assert_eq!(first["run"]["start"]["message"], "Application started");
         assert_eq!(first["instance"], "1");
-        assert_eq!(reply["runs"][1]["run"]["status"], "open");
+        assert_eq!(runs[1]["run"]["status"], "open");
         // Another window has its own (empty) workspace.
         window(&app, "w-2");
         let other = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
-        assert_eq!(block(query_runs(other, Default::default())).unwrap().total, 0);
+        assert_eq!(block(query_runs(other, Default::default())).unwrap().runs.parts().0.len(), 0);
     }
     #[test]
     fn problems_fixes_and_the_index_of_the_calling_window() {
@@ -1168,7 +1190,7 @@ mod tests {
         .unwrap();
         let app = test_app(None);
         // Nothing opened: nothing to report, without starting the store.
-        assert!(block(import_problems(main_window(&app))).unwrap().is_empty());
+        assert!(block(import_problems(main_window(&app))).unwrap().parts().0.is_empty());
         assert!(block(index_status(main_window(&app))).unwrap().ready);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
         crate::test_support::finished(
@@ -1181,7 +1203,7 @@ mod tests {
         )
         .unwrap();
         let problems = block(import_problems(main_window(&app))).unwrap();
-        assert!(!problems.is_empty(), "the unreadable timestamps are a problem");
+        assert!(!problems.parts().0.is_empty(), "the unreadable timestamps are a problem");
         let fix: debrief_core::ports::QuickFix =
             serde_json::from_value(json!({"parserOverride": "[format]\ntimestamp_formats = ['%d.%m.%Y %H:%M:%S']\n"})).unwrap();
         let e = block(evaluate_fix(main_window(&app), fix)).unwrap();
@@ -1356,7 +1378,7 @@ mod tests {
         assert!(save(&app, "main", &file, "x", Value::Null, Some(vec![json!({})]), Some(true)).is_err());
 
         let ctx: ContextRequest = serde_json::from_value(json!({"recordId": 5, "before": 1, "after": 1})).unwrap();
-        assert!(!block(source_context(st(), ctx)).unwrap().lines.is_empty());
+        assert!(!block(source_context(st(), ctx)).unwrap().lines.parts().0.is_empty());
 
         // The log files go away; the project opens in another window all the same.
         std::fs::remove_dir_all(&logs).unwrap();
@@ -1694,12 +1716,14 @@ mod tests {
                 name: "a.bin".into(),
                 reason: "not a recognised format".into(),
                 crashed: false,
+                limit: None,
             },
             debrief_core::api::UnrecognizedFile {
                 path: "/secret/b.log".into(),
                 name: "b.log".into(),
                 reason: "importer x failed: index out of bounds".into(),
                 crashed: true,
+                limit: None,
             },
         ];
         log_unrecognized(&files);
@@ -1723,6 +1747,7 @@ mod tests {
                 name: i.to_string(),
                 reason: "r".into(),
                 crashed: false,
+                limit: None,
             })
             .collect();
         log_unrecognized(&many);

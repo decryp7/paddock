@@ -8,6 +8,7 @@ use super::{Assistant, LoopEvent};
 use crate::access::StoreRef;
 use crate::error::{AiError, Result};
 use crate::llm::{ChatMessage, LlmProvider, ToolCall, Usage};
+use debrief_core::batch::EventId;
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -59,9 +60,7 @@ impl<P: LlmProvider> Assistant<P> {
         start.extend(exchange);
         let r = self.run_tool_loop(ANALYST_SYSTEM, start, &mut tools, &mut |_: LoopEvent<'_>| {})?;
         evidence.merge(&r.evidence);
-        let mut citations = parse_citations(&r.text, &evidence.record_ids, &|q| {
-            store.with(|s| s.check_query(q)).is_ok_and(|e| e.is_none())
-        });
+        let mut citations = parse_citations(&r.text, &evidence.record_ids, &|q| super::citations::accepts_query(store, q));
         tools.recheck_citations(&mut citations);
         Ok(Narrative {
             text: r.text,
@@ -72,7 +71,7 @@ impl<P: LlmProvider> Assistant<P> {
     }
 
     /// What an event means, its likely cause and what to do next.
-    pub fn explain_event<'s>(&self, store: impl Into<StoreRef<'s>>, record_id: u32) -> Result<Narrative> {
+    pub fn explain_event<'s>(&self, store: impl Into<StoreRef<'s>>, record_id: EventId) -> Result<Narrative> {
         self.narrate(
             store.into(),
             format!(

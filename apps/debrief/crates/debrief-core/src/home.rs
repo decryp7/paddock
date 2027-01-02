@@ -3,10 +3,12 @@
 //! reuses an existing store query (summary, timeline, anomalies, exception groups); this composes them (pure apart
 //! from the store calls), so any store adapter gives the same summary. A query: no side effects.
 
-use crate::analysis::Anomaly;
-use crate::api::{QueryRequest, Timeline, TimelineRequest};
+use crate::analysis::{Anomaly, AnomalyKind};
+use crate::api::QueryRequest;
+use crate::limits::{FieldPath, HOME_MARKS};
 use crate::model::Level;
-use crate::ports::{Analysis, Analyzed, Coverage, Query as QueryPort, StoreResult};
+use crate::ports::timeline::{BarsOf, BarsReply, BarsRequest, BarsState, LaneOrder, LanesOf, LanesRequest};
+use crate::ports::{Analysis, Bounded, Cut, Query as QueryPort, StoreError, StoreResult, Total};
 use crate::query::Query;
 use crate::time_span::{NotASpan, TimeSpan};
 use serde::{Deserialize, Serialize};
@@ -65,10 +67,29 @@ pub struct HomeMarker {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HomeAnomaly {
-    pub kind: crate::analysis::AnomalyKind,
-    pub from: i64,
-    pub to: i64,
+    pub kind: AnomalyKind,
+    pub span: TimeSpan,
     pub message: String,
+}
+
+/// The events over time, by level.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeHistory {
+    /// Look here first: the numbers are right only when this is [`BarsState::Exact`].
+    pub state: BarsState,
+    /// When the first bucket begins (Unix ms).
+    pub from: i64,
+    /// Width of one bucket in ms.
+    pub bucket_ms: u64,
+    /// `[bucket][level index]` = events, levels in ascending severity. Buckets without events stand here too.
+    pub histogram: Vec<[u32; 6]>,
+    /// Error and Fatal events per bucket.
+    pub error_trend: Vec<u32>,
+    /// Warning events per bucket.
+    pub warning_trend: Vec<u32>,
+    /// Markers per kind and bucket, by time (at most [`MAX_HOME_MARKS`]), and whether there are more.
+    pub markers: Bounded<Vec<HomeMarker>>,
 }
 
 /// The Home dashboard's numbers.
@@ -83,18 +104,12 @@ pub struct HomeSummary {
     /// The time span of the timed events (Unix ms); `None` without timestamps.
     pub from: Option<i64>,
     pub to: Option<i64>,
-    /// Width of one history bucket in ms (0 without timestamps).
-    pub bucket_ms: f64,
-    /// `[bucket][level index]` = events, levels in ascending severity (empty without timestamps).
-    pub histogram: Vec<[u32; 6]>,
-    /// Error and Fatal events per bucket.
-    pub error_trend: Vec<u32>,
-    /// Warning events per bucket.
-    pub warning_trend: Vec<u32>,
-    /// Markers per kind and bucket, by time (at most [`MAX_HOME_MARKS`]).
-    pub markers: Vec<HomeMarker>,
-    /// Every anomaly found.
+    /// The events over time. `None`: no event has a time.
+    pub history: Option<HomeHistory>,
+    /// Every anomaly found. Ask [`HomeSummary::found_anomalies`] whether there can be more.
     pub anomaly_count: usize,
+    /// How many of them there are of each kind; a kind that is not here was not found. Ask [`HomeSummary::found_of`].
+    pub anomaly_kinds: BTreeMap<AnomalyKind, usize>,
     /// The anomalies to mark, by start time (at most [`MAX_HOME_MARKS`]).
     pub anomalies: Vec<HomeAnomaly>,
     pub exception_groups: usize,
@@ -103,8 +118,10 @@ pub struct HomeSummary {
     /// Whether the analyses ran (the request's `analyses`): when false the anomaly and exception numbers are zero
     /// because they were not asked for, not because none were found.
     pub analysed: bool,
-    /// How much of the data the analyses (anomalies, exceptions) covered.
-    pub coverage: Coverage,
+    /// What the search for anomalies left out. Empty: nothing, or it did not run.
+    pub anomalies_left_out: Vec<Cut>,
+    /// What the groups of exceptions lack. Empty: nothing, or they were not asked for.
+    pub exceptions_left_out: Vec<Cut>,
 }
 
 impl HomeSummary {
@@ -115,13 +132,30 @@ impl HomeSummary {
     pub fn span(&self) -> Result<Option<TimeSpan>, NotASpan> {
         TimeSpan::of_log(self.from, self.to)
     }
-}
 
-/// The result of an analysis that was not asked for: empty, covering nothing.
-fn not_run<T>() -> Analyzed<Vec<T>> {
-    Analyzed {
-        result: Vec::new(),
-        coverage: Coverage::default(),
+    /// How many anomalies there are.
+    pub fn found_anomalies(&self) -> Total {
+        self.found(self.anomaly_count, &self.anomalies_left_out)
+    }
+
+    /// How many anomalies of this kind there are.
+    pub fn found_of(&self, kind: AnomalyKind) -> Total {
+        let n = self.anomaly_kinds.get(&kind).copied().unwrap_or(0);
+        self.found(n, &self.anomalies_left_out)
+    }
+
+    /// How many groups of exceptions there are.
+    pub fn found_exception_groups(&self) -> Total {
+        self.found(self.exception_groups, &self.exceptions_left_out)
+    }
+
+    fn found(&self, n: usize, left_out: &[Cut]) -> Total {
+        let n = n as u64;
+        match (self.analysed, left_out.is_empty()) {
+            (false, _) => Total::Unknown,
+            (true, true) => Total::Exact { n },
+            (true, false) => Total::AtLeast { n },
+        }
     }
 }
 
@@ -134,28 +168,18 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
     let summary = store.summary()?;
     let level = |l: Level| summary.levels.get(&l).copied().unwrap_or(0);
     let analysis = QueryRequest { query: req.query.clone() };
-    let (anomalies, groups) = if req.analyses {
-        (store.anomalies(&analysis)?, store.exception_groups(&analysis)?)
-    } else {
-        (not_run(), not_run())
+    let ((anomalies, anomalies_left_out), (groups, exceptions_left_out)) = match req.analyses {
+        true => (
+            store.anomalies(&analysis)?.result.into_parts(),
+            store.exception_groups(&analysis)?.result.into_parts(),
+        ),
+        false => Default::default(),
     };
-    let timed = summary.from.is_some() && summary.to.is_some();
-    let timeline = if timed {
-        Some(store.timeline(&TimelineRequest {
-            query: req.query.clone(),
-            buckets: req.buckets.clamp(MIN_HOME_BUCKETS, MAX_HOME_BUCKETS),
-            always_show_lifecycle: true,
-        })?)
-    } else {
-        None
-    };
-    let (bucket_ms, histogram, markers) = match timeline {
-        Some(t) => {
-            let markers = markers_of(&t);
-            (t.bucket_ms, t.histogram, markers)
-        }
-        None => (0.0, Vec::new(), Vec::new()),
-    };
+    let mut anomaly_kinds = BTreeMap::new();
+    for a in &anomalies {
+        *anomaly_kinds.entry(a.kind).or_insert(0) += 1;
+    }
+    let history = history(store, req)?;
     Ok(HomeSummary {
         sources: summary.sources.len(),
         events: summary.total,
@@ -163,7 +187,60 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
         warnings: level(Level::Warning),
         from: summary.from,
         to: summary.to,
-        bucket_ms,
+        history,
+        anomaly_count: anomalies.len(),
+        anomaly_kinds,
+        anomalies: marks_of(&anomalies),
+        exception_groups: groups.len(),
+        exception_events: groups.iter().map(|g| g.count).sum(),
+        analysed: req.analyses,
+        anomalies_left_out,
+        exceptions_left_out,
+    })
+}
+
+/// The events over time. `None`: no event has a time.
+fn history<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> StoreResult<Option<HomeHistory>> {
+    // No lane itself is needed, only the time of all of them.
+    let lanes = store.timeline_lanes(&LanesRequest {
+        of: LanesOf::These(Vec::new()),
+        ..LanesRequest::first(req.query.clone(), LaneOrder::Name, 1)?
+    })?;
+    let most = req.buckets.clamp(MIN_HOME_BUCKETS, MAX_HOME_BUCKETS) as u64;
+    match lanes.bars(req.query.clone(), BarsOf::Together, most) {
+        Some(asked) => drawn(&asked, store.timeline_bars(&asked)?).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The history of the one row that `reply` has.
+fn drawn(asked: &BarsRequest, reply: BarsReply) -> StoreResult<HomeHistory> {
+    let wrong = |what: &str| StoreError::Engine(format!("the history of the first page is damaged: {what}"));
+    let row = reply.rows.into_iter().next().ok_or_else(|| wrong("its bars are missing"))?;
+    let step = match row.state {
+        BarsState::Coarser(step) => step,
+        BarsState::Exact | BarsState::Counting { .. } | BarsState::NoSuchLane | BarsState::NotKnown(_) => asked.step,
+    };
+    let asked = BarsRequest { step, ..asked.clone() };
+    let mut histogram = vec![[0; 6]; asked.bars()? as usize];
+    for bar in &row.bars {
+        *histogram
+            .get_mut(bar.at as usize)
+            .ok_or_else(|| wrong("a bar lies outside of its time"))? = bar.levels;
+    }
+    let (marks, cuts) = row.marks.into_parts();
+    let mut markers: Vec<HomeMarker> = Vec::new();
+    markers.extend(marks.iter().take(MAX_HOME_MARKS).map(|m| HomeMarker {
+        kind: m.kind.to_string(),
+        ts: m.ts,
+        count: m.count,
+    }));
+    let markers = Bounded::counted(markers, marks.len() as u64, &HOME_MARKS, FieldPath::lit("markers"));
+    let markers = cuts.into_iter().fold(markers, |markers, cut| markers.and(Some(cut)));
+    Ok(HomeHistory {
+        state: row.state,
+        from: asked.whole().from(),
+        bucket_ms: step.ms(),
         error_trend: histogram
             .iter()
             .map(|b| b[Level::Error.index()].saturating_add(b[Level::Fatal.index()]))
@@ -171,141 +248,138 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
         warning_trend: histogram.iter().map(|b| b[Level::Warning.index()]).collect(),
         histogram,
         markers,
-        anomaly_count: anomalies.result.len(),
-        anomalies: marks_of(&anomalies.result),
-        exception_groups: groups.result.len(),
-        exception_events: groups.result.iter().map(|g| g.count).sum(),
-        analysed: req.analyses,
-        coverage: anomalies.coverage.and(groups.coverage),
     })
-}
-
-/// The timeline's marker clusters merged over the lanes: one per kind and bucket, by time, at most
-/// [`MAX_HOME_MARKS`].
-fn markers_of(t: &Timeline) -> Vec<HomeMarker> {
-    let mut merged: BTreeMap<(usize, &str), HomeMarker> = BTreeMap::new();
-    for m in t.lanes.iter().flat_map(|l| &l.markers) {
-        merged
-            .entry((m.bucket, m.kind.as_str()))
-            .and_modify(|e| {
-                e.ts = e.ts.min(m.ts);
-                e.count = e.count.saturating_add(m.count);
-            })
-            .or_insert_with(|| HomeMarker {
-                kind: m.kind.clone(),
-                ts: m.ts,
-                count: m.count,
-            });
-    }
-    let mut out: Vec<HomeMarker> = merged.into_values().collect();
-    out.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.kind.cmp(&b.kind)));
-    out.truncate(MAX_HOME_MARKS);
-    out
 }
 
 /// The highest-scored anomalies, at most [`MAX_HOME_MARKS`], by start time (so a noisy log keeps its worst ranges, not
 /// merely its earliest).
 fn marks_of(anomalies: &[Anomaly]) -> Vec<HomeAnomaly> {
+    let times = |span: TimeSpan| (span.from(), span.last());
     let mut ranked: Vec<&Anomaly> = anomalies.iter().collect();
-    ranked.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
-            .then_with(|| a.from.cmp(&b.from))
-            .then_with(|| a.to.cmp(&b.to))
-    });
+    ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| times(a.span).cmp(&times(b.span))));
     ranked.truncate(MAX_HOME_MARKS);
     let mut out: Vec<HomeAnomaly> = ranked
         .into_iter()
         .map(|a| HomeAnomaly {
             kind: a.kind,
-            from: a.from,
-            to: a.to,
+            span: a.span,
             message: a.message.clone(),
         })
         .collect();
-    out.sort_by_key(|a| (a.from, a.to));
+    out.sort_by_key(|a| times(a.span));
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::AnomalyKind;
-    use crate::api::{Lane, MarkerCluster};
+    use crate::batch::EventId;
+    use crate::ports::page::DataVersion;
+    use crate::ports::timeline::{Bar, LaneBars, Mark, Step};
 
-    fn cluster(kind: &str, bucket: usize, ts: i64, count: u32) -> MarkerCluster {
-        MarkerCluster {
+    /// Two minutes before 1970 began until three after it, in steps of a minute.
+    fn asked() -> BarsRequest {
+        BarsRequest {
+            query: Query::default(),
+            of: BarsOf::Together,
+            rule: 1,
+            step: Step::new(60_000).unwrap(),
+            span: TimeSpan::holding(-119_000, 179_000),
+            since: None,
+            always_show_lifecycle: true,
+        }
+    }
+
+    fn reply(state: BarsState, bars: Vec<Bar>, marks: Vec<Mark>) -> BarsReply {
+        BarsReply {
+            step: asked().step,
+            from: asked().span.from(),
+            rows: vec![LaneBars {
+                lane: None,
+                state,
+                bars,
+                marks: Bounded::with(marks, None),
+                sources: Bounded::with(Vec::new(), None),
+            }],
+            since: None,
+            version: DataVersion::new(1),
+        }
+    }
+
+    fn mark(kind: &str, ts: i64, count: u32) -> Mark {
+        Mark {
             kind: kind.into(),
-            bucket,
             ts,
-            id: 0,
+            id: EventId::from(0),
             count,
-            message: String::new(),
-        }
-    }
-
-    fn lane(markers: Vec<MarkerCluster>) -> Lane {
-        Lane {
-            key: "a".into(),
-            first: 0,
-            last: 0,
-            total: 0,
-            matched: 0,
-            density: Vec::new(),
-            markers,
-            sources: Vec::new(),
+            message: "".into(),
         }
     }
 
     #[test]
-    fn markers_merge_over_lanes_per_kind_and_bucket() {
-        let t = Timeline {
-            from: 0,
-            to: 100,
-            bucket_ms: 10.0,
-            histogram: Vec::new(),
-            lanes: vec![
-                lane(vec![cluster("start", 1, 15, 1), cluster("crash", 5, 55, 2)]),
-                lane(vec![cluster("start", 1, 12, 3)]),
-            ],
-            truncated_lanes: 0,
+    fn empty_bars_have_their_place_in_the_history() {
+        let bar = |at, warnings, fatal| Bar {
+            at,
+            levels: [0, 0, 1, warnings, 2, fatal],
         };
+        let marks = vec![mark("start", 15, 4), mark("crash", 55, 2)];
+        let history = drawn(&asked(), reply(BarsState::Exact, vec![bar(1, 7, 3), bar(4, 0, 0)], marks)).unwrap();
+        assert_eq!((history.from, history.bucket_ms), (-120_000, 60_000));
+        assert_eq!(history.histogram, [[0; 6], [0, 0, 1, 7, 2, 3], [0; 6], [0; 6], [0, 0, 1, 0, 2, 0]]);
         assert_eq!(
-            markers_of(&t),
-            vec![
-                HomeMarker {
-                    kind: "start".into(),
-                    ts: 12,
-                    count: 4
-                },
-                HomeMarker {
-                    kind: "crash".into(),
-                    ts: 55,
-                    count: 2
-                },
-            ]
+            (history.error_trend, history.warning_trend),
+            (vec![0, 5, 0, 0, 2], vec![0, 7, 0, 0, 0])
         );
+        let marker = |kind: &str, ts, count| HomeMarker {
+            kind: kind.into(),
+            ts,
+            count,
+        };
+        let both = vec![marker("start", 15, 4), marker("crash", 55, 2)];
+        assert_eq!(history.markers, Bounded::with(both, None));
+        // Counted in a larger step than the one asked for: the places count in that one.
+        let coarse = BarsState::Coarser(Step::new(300_000).unwrap());
+        let history = drawn(&asked(), reply(coarse.clone(), vec![bar(1, 0, 0)], Vec::new())).unwrap();
+        assert_eq!((history.state, history.from, history.bucket_ms), (coarse, -300_000, 300_000));
+        assert_eq!(history.histogram, [[0; 6], [0, 0, 1, 0, 2, 0]]);
+        // An answer that doesn't fit is an error, never a history with holes.
+        assert!(drawn(&asked(), reply(BarsState::Exact, vec![bar(5, 0, 0)], Vec::new())).is_err());
+        let none = BarsReply {
+            rows: Vec::new(),
+            ..reply(BarsState::Exact, Vec::new(), Vec::new())
+        };
+        assert!(drawn(&asked(), none).is_err());
     }
 
     #[test]
-    fn markers_and_anomalies_are_capped() {
-        let many: Vec<MarkerCluster> = (0..MAX_HOME_MARKS + 5).map(|i| cluster("m", i, i as i64, 1)).collect();
-        let t = Timeline {
-            from: 0,
-            to: 1,
-            bucket_ms: 1.0,
-            histogram: Vec::new(),
-            lanes: vec![lane(many)],
-            truncated_lanes: 0,
-        };
-        assert_eq!(markers_of(&t).len(), MAX_HOME_MARKS);
+    fn markers_over_the_limit_say_how_many_there_are() {
+        let many = (0..MAX_HOME_MARKS as i64 + 5).map(|i| mark("m", i, 1)).collect();
+        let history = drawn(&asked(), reply(BarsState::Exact, Vec::new(), many)).unwrap();
+        let (markers, cuts) = history.markers.into_parts();
+        assert_eq!(markers.len(), MAX_HOME_MARKS);
+        assert_eq!(markers[MAX_HOME_MARKS - 1].ts, MAX_HOME_MARKS as i64 - 1, "the first ones");
+        assert_eq!(cuts.len(), 1);
+        assert_eq!(cuts[0].total(), Total::Exact { n: 205 });
+    }
+
+    #[test]
+    fn marks_that_the_store_left_out_are_missing_in_the_history_too() {
+        let mut answer = reply(BarsState::Exact, Vec::new(), vec![mark("m", 1, 1)]);
+        let of_the_store = Cut::at_least(&crate::limits::LANE_MARKS, FieldPath::lit("marks"), 1, 2);
+        assert!(of_the_store.is_some());
+        answer.rows[0].marks = Bounded::with(vec![mark("m", 1, 1)], of_the_store.clone());
+        let (markers, cuts) = drawn(&asked(), answer).unwrap().markers.into_parts();
+        assert_eq!((markers.len(), cuts), (1, Vec::from_iter(of_the_store)));
+    }
+
+    #[test]
+    fn anomalies_are_capped() {
         let anomalies: Vec<Anomaly> = (0..MAX_HOME_MARKS + 5)
             .rev()
             .map(|i| Anomaly {
                 kind: AnomalyKind::ErrorSpike,
                 instance: None,
-                from: i as i64,
-                to: i as i64 + 1,
+                span: TimeSpan::holding(i as i64, i as i64 + 1),
                 score: 1.0,
                 message: format!("spike {i}"),
                 sample_ids: Vec::new(),
@@ -313,14 +387,13 @@ mod tests {
             .collect();
         let marks = marks_of(&anomalies);
         assert_eq!(marks.len(), MAX_HOME_MARKS);
-        assert_eq!(marks[0].from, 0, "equal scores keep the earliest, in time order");
+        assert_eq!(marks[0].span.from(), 0, "equal scores keep the earliest, in time order");
         // A late, high-scored anomaly survives the cap, and the result is in time order.
         let mut with_worst = anomalies;
         with_worst.push(Anomaly {
             kind: AnomalyKind::Crash,
             instance: None,
-            from: 10_000,
-            to: 10_001,
+            span: TimeSpan::holding(10_000, 10_001),
             score: 99.0,
             message: "worst".into(),
             sample_ids: Vec::new(),
@@ -328,7 +401,7 @@ mod tests {
         let marks = marks_of(&with_worst);
         assert_eq!(marks.len(), MAX_HOME_MARKS);
         assert_eq!(marks.last().map(|m| m.message.as_str()), Some("worst"));
-        assert!(marks.windows(2).all(|w| w[0].from <= w[1].from));
+        assert!(marks.windows(2).all(|w| w[0].span.from() <= w[1].span.from()));
     }
 
     #[test]

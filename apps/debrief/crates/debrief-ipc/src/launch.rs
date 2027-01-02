@@ -114,6 +114,14 @@ impl Child {
         }
     }
 
+    /// What the child used when Debrief stopped it over its memory cap (an elevated child caps itself: always `None`).
+    pub fn over_memory(&self) -> Option<crate::memory_watch::MemoryUse> {
+        match &self.process {
+            Process::Spawned(p) => p.over_memory(),
+            Process::Elevated(_) => None,
+        }
+    }
+
     /// How the child ended (for messages after a broken call).
     pub fn exit_text(&self) -> String {
         match &self.process {
@@ -170,6 +178,13 @@ impl Connection for Child {
             p.note_published_exit();
         }
         self.stop();
+    }
+
+    fn why(&self, e: IpcError) -> IpcError {
+        match (e, self.over_memory()) {
+            (IpcError::Died(_), Some(u)) => IpcError::OverMemory(u),
+            (e, _) => e,
+        }
     }
 }
 

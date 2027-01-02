@@ -49,8 +49,8 @@ pub struct RowKind {
     /// A cheap static row that decides first (speed lever 4, 2026-12-17): no heavy row of the push starts before every such row has
     /// ended, and none starts once one of them is red (the heavy rows are then reported skipped, never passed). 12.2 % of
     /// `conformance`, 8.6 % of `fmt` and 4.7 % of `gates-register` rows were red, and each red push still ran the compiles and the host
-    /// tests beside them. Only a row that takes no `run` slot and runs in seconds belongs here (a row that waits for a slot cannot
-    /// decide first, ER-43).
+    /// tests beside them. Only a row that compiles nothing and runs in seconds belongs here (one that waits for a free machine cannot
+    /// decide first).
     pub static_first: bool,
     /// A self-check row (decision 766 a): it reads the tree's own registers (the gate register, the generators and their goldens), so
     /// when the caller names the tree's own tool (`--tree-tool`, `./dev land` on a merged tree) the row runs with that tool, which knows
@@ -111,17 +111,15 @@ pub const ROWS: &[RowKind] = &[
         // Not `reads_only`: to count a check's findings it may start the tree's own checks, and C37 starts the tree's `./dev`.
         ..fixed("gates-register")
     },
-    // Decision 229 (2026-12-03): the host-target Clippy runs for an inactive app too, beside its Windows Clippy (decision 218).
+    // An app that waits for its turn is not built here: its weekly run is (roadmap 2060, in place of decisions 218 and 229).
     RowKind {
         lint: true,
-        inactive: Inactive::Runs,
         ..per_workspace("clippy")
     },
-    // Decision 218 (2026-12-02): the Windows Clippy runs for an inactive app too, as CI's rule-54 throwaway run is otherwise the only
-    // place that sees an app's Windows-only errors.
+    // Not `lint`: only the kit has this row, and it is no app, so no waiting app's row is named for it.
+    per_workspace("clippy-default"),
     RowKind {
         lint: true,
-        inactive: Inactive::Runs,
         ..per_workspace("clippy-windows")
     },
     // A landing stopped on it on 28 December 2026: only CI asked (roadmap 1835). Not `reads_only`: it compiles the tree.
@@ -148,7 +146,7 @@ pub const ROWS: &[RowKind] = &[
         main_push: true,
         ..fixed("commit-lint")
     },
-    // Roadmap 703: what CI's gitleaks and C99 steps would find, before the commits leave this machine. 0.3 s and no run slot.
+    // Roadmap 703: what CI's gitleaks and C99 steps would find, before the commits leave this machine. 0.3 s, and it waits for nothing.
     RowKind {
         static_first: true,
         reads_only: true,
@@ -451,13 +449,11 @@ mod tests {
         for first in ["fmt", "tests", "commit-lint", "unknown"] {
             assert_eq!(reads_of(first), Reads::Nothing, "{first}");
         }
-        assert_eq!(inactive_skipped_lint_kinds(), ["fmt"]);
         assert_eq!(
-            kind_named("clippy-windows").map(|k| k.inactive),
-            Some(Inactive::Runs),
-            "decision 218"
+            inactive_skipped_lint_kinds(),
+            ["fmt", "clippy", "clippy-windows"],
+            "a waiting app is not built (roadmap 2060)"
         );
-        assert_eq!(kind_named("clippy").map(|k| k.inactive), Some(Inactive::Runs), "decision 229");
         assert_eq!(
             kind_named("lockfile").map(|k| k.inactive),
             Some(Inactive::Runs),

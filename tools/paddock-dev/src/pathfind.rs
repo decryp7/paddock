@@ -1,13 +1,7 @@
-//! Finding a program the way the job would: on the job's own `PATH`, with Windows' spelling of the variable (`Path`) and its program
-//! extensions, never through the parent's `PATH`. The platform is a parameter so that every OS tests both behaviours.
+//! Finding a program the way the job would: on the job's own `PATH`, with Windows' program extensions, never through the parent's `PATH`. The platform is a parameter so that every OS tests both behaviours.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-/// This file's own text, for source audits of its users (rule 79: read through the owner's export).
-#[cfg(test)]
-pub(crate) const SOURCE: &str = include_str!("pathfind.rs");
-
 use paddock_env::{There, there};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Whether `rel` (a path written in a doc or config, `/`-separated) exists below `root` spelled exactly: every component must match a
@@ -33,37 +27,6 @@ pub fn exists_exact(root: &Path, rel: &str) -> std::io::Result<bool> {
         at.push(part);
     }
     at.try_exists()
-}
-
-/// The value of `key` in `vars`: exact on Unix, ignoring case on Windows (the real variable is usually `Path`, and `Env` keeps the
-/// spelling the process had). An exact match wins over a differently-cased one.
-pub fn lookup<'a>(vars: &'a BTreeMap<String, String>, key: &str, windows: bool) -> Option<&'a str> {
-    let found = vars.get(key).or_else(|| {
-        windows
-            .then(|| vars.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v))
-            .flatten()
-    });
-    found.map(String::as_str).filter(|v| !v.is_empty())
-}
-
-/// `vars` with one key per variable. On Windows `PATH` and `Path` are one variable, and a map that holds both would give `get`, `set` and
-/// a child's environment three answers; the key kept is the first in order and its value is the one the process itself reports for
-/// it (`os_value`), falling back to the value it had. Elsewhere `vars` is returned as it is.
-pub fn normalise(vars: BTreeMap<String, String>, windows: bool, os_value: &dyn Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
-    if !windows {
-        return vars;
-    }
-    let mut out: BTreeMap<String, String> = BTreeMap::new();
-    let mut seen: Vec<String> = Vec::new();
-    for (k, v) in &vars {
-        let lower = k.to_ascii_lowercase();
-        if seen.contains(&lower) {
-            continue;
-        }
-        seen.push(lower);
-        out.insert(k.clone(), os_value(k).unwrap_or_else(|| v.clone()));
-    }
-    out
 }
 
 /// The extensions a bare program name may take on Windows, in `PATHEXT` order, limited to the ones a job's npm and node come as
@@ -148,10 +111,6 @@ mod tests {
 
     use super::*;
 
-    fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
-    }
-
     fn touch(dir: &Path, name: &str, mode: u32) {
         let p = dir.join(name);
         std::fs::write(&p, "x").unwrap();
@@ -200,25 +159,10 @@ mod tests {
     }
 
     #[test]
-    fn windows_finds_the_variable_under_any_case_and_unix_only_under_its_own() {
-        let v = vars(&[("Path", "C:\\a"), ("PATHEXT", ".EXE;.CMD")]);
-        assert_eq!(lookup(&v, "PATH", true), Some("C:\\a"));
-        assert_eq!(lookup(&v, "PATH", false), None);
-        assert_eq!(
-            lookup(&vars(&[("PATH", "/x"), ("Path", "/y")]), "PATH", true),
-            Some("/x"),
-            "an exact key wins"
-        );
-        assert_eq!(lookup(&vars(&[("Path", "")]), "PATH", true), None, "empty is unset");
-    }
-
-    #[test]
-    fn a_path_under_the_key_path_finds_a_fake_npm_cmd_with_windows_semantics() {
+    fn without_pathext_a_cmd_is_found_on_windows() {
         let d = tempfile::tempdir().unwrap();
         touch(d.path(), "npm.cmd", 0o644);
-        let env = vars(&[("Path", d.path().to_str().unwrap())]);
-        let path = lookup(&env, "PATH", true).expect("Path is read as PATH");
-        let found = find_program(path, "npm", true, &extensions(None));
+        let found = find_program(&joined(&[d.path()]), "npm", true, &extensions(None));
         assert_eq!(found, Some(d.path().join("npm.cmd")));
     }
 
@@ -281,25 +225,5 @@ mod tests {
             d.path().join("npm")
         };
         assert_eq!(find_program(&p, "npm", cfg!(windows), &extensions(None)), Some(name));
-    }
-
-    #[test]
-    fn a_map_with_path_and_path_is_one_variable_with_the_value_the_process_reports() {
-        let both = vars(&[("PATH", "/x"), ("Path", "/y"), ("HOME", "/h")]);
-        let os = |k: &str| {
-            if k.eq_ignore_ascii_case("path") {
-                Some("/y".to_string())
-            } else {
-                None
-            }
-        };
-        let n = normalise(both.clone(), true, &os);
-        assert_eq!(n.len(), 2, "one key for the path variable, one for HOME: {n:?}");
-        assert_eq!(lookup(&n, "PATH", true), Some("/y"));
-        assert_eq!(lookup(&n, "Path", true), Some("/y"));
-        assert_eq!(lookup(&n, "HOME", true), Some("/h"));
-        assert_eq!(normalise(both.clone(), false, &os), both, "Unix keeps every key");
-        // No answer from the process: the kept key's own value stays.
-        assert_eq!(normalise(both, true, &|_| None).get("PATH").map(String::as_str), Some("/x"));
     }
 }

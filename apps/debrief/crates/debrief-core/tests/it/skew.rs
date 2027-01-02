@@ -3,10 +3,12 @@
 //! stable before the first moved record, live tail and rotation, reload,
 //! clear and the project round trip.
 
-use debrief_core::api::{ChartRequest, FacetRequest, PageRequest, QueryRequest, TimelineRequest};
+use debrief_core::api::{ChartRequest, FacetRequest, PageRequest, QueryRequest, TimelineRequest, DEFAULT_LANES};
 use debrief_core::project::ProjectFile;
 use debrief_core::query::Query;
+use debrief_core::query::Times;
 use debrief_core::skew::{OffsetSpec, SetOffsetRequest, SkewError, SuggestRequest, MAX_OFFSET_MS};
+use debrief_core::time_span::TimeSpan;
 use debrief_core::workspace::WorkspaceState;
 use debrief_core::{LogStore, Profile, Workspace};
 use std::io::Write;
@@ -140,8 +142,7 @@ fn manual_offset_shifts_every_view_and_keeps_earlier_ids() {
     assert_eq!(json["rows"][0].get("skewMs"), None, "unshifted rows carry no skew");
     assert_eq!(json["rows"][10]["skewMs"], 2_350);
     let ranged = Query {
-        from: Some(BASE + 22_000),
-        to: Some(BASE + 23_000),
+        time: Times::During(TimeSpan::holding(BASE + 22_000, BASE + 23_000)),
         ..Default::default()
     };
     let tl = ws
@@ -149,18 +150,23 @@ fn manual_offset_shifts_every_view_and_keeps_earlier_ids() {
             query: Query::default(),
             buckets: 10,
             always_show_lifecycle: true,
+            lanes: DEFAULT_LANES,
         })
         .unwrap();
-    assert_eq!(tl.to, BASE + 29_000 + 2_350);
+    assert_eq!(tl.span.unwrap().last(), BASE + 29_000 + 2_350);
     let facet = ws
         .facet(&FacetRequest {
             query: ranged.clone(),
             field: "@message".into(),
             limit: 10,
+            search: String::new(),
         })
         .unwrap();
     // 22.000–23.000 now holds B 20 (at 22.350) only.
-    assert_eq!(facet.values.iter().map(|v| v.value.as_str()).collect::<Vec<_>>(), ["B 20"]);
+    assert_eq!(
+        facet.values.parts().0.iter().map(|v| v.value.as_str()).collect::<Vec<_>>(),
+        ["B 20"]
+    );
     let chart = ws.chart(&ChartRequest {
         query: Query::default(),
         chart_id: None,
@@ -335,8 +341,8 @@ fn suggestions_from_shared_correlation_ids() {
         reference: Some(a),
         ..Default::default()
     });
-    assert_eq!(r.reference, Some(a));
-    let s = &r.suggestions[0];
+    assert_eq!(r.parts().0.reference, Some(a));
+    let s = &r.parts().0.suggestions.parts().0[0];
     // B is 2.5 s behind and B sees requests 20 ms after A: the latency stays in.
     assert_eq!((s.source, s.suggested_ms, s.pairs, s.confidence), (b, 2_480, 30, 1.0));
 
@@ -346,16 +352,16 @@ fn suggestions_from_shared_correlation_ids() {
         reference: Some(a),
         ..Default::default()
     });
-    assert_eq!(again.suggestions[0].current_ms, 2_480);
-    assert_eq!(again.suggestions[0].suggested_ms, 2_480);
+    assert_eq!(again.parts().0.suggestions.parts().0[0].current_ms, 2_480);
+    assert_eq!(again.parts().0.suggestions.parts().0[0].suggested_ms, 2_480);
 
     // Unknown id fields: nothing to pair.
     let none = ws.suggest_offsets(&SuggestRequest {
         fields: vec!["NoSuchField".into()],
         ..Default::default()
     });
-    assert!(none.suggestions.is_empty());
-    assert_eq!(none.fields, ["NoSuchField"]);
+    assert!(none.parts().0.suggestions.parts().0.is_empty());
+    assert_eq!(none.parts().0.fields, ["NoSuchField"]);
 }
 
 #[test]
@@ -374,7 +380,7 @@ fn noisy_ids_lower_the_confidence() {
     let mut ws = Workspace::new(Profile::default_profile()).unwrap();
     ws.open(std::slice::from_ref(&d.0)).unwrap();
     let r = ws.suggest_offsets(&SuggestRequest::default());
-    let s = &r.suggestions[0];
+    let s = &r.parts().0.suggestions.parts().0[0];
     assert_eq!(s.suggested_ms.abs(), 3_000);
     assert!(s.confidence > 0.5 && s.confidence < 0.8, "{}", s.confidence);
     assert!(s.agreeing < s.pairs);

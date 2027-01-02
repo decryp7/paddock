@@ -10,11 +10,13 @@
 use crate::output::{save_output, ForwardedLog, OutputRequest};
 use crate::sandbox::{sandbox_for, sandbox_for_third_party, PluginHome};
 use crate::working::{Patience, Working};
+use debrief_core::limits;
 use debrief_core::plugin::annotate::{AnnotationView, ViewFilter};
 use debrief_core::plugin::tools::ToolCtx;
 use debrief_ipc::child_log::{ChildKind, ChildLogSpec};
 use debrief_ipc::elevation::Elevation;
 use debrief_ipc::launch::{launch, Child, ChildSpec};
+use debrief_ipc::memory_watch::MemoryUse;
 use debrief_ipc::peer::{code, decode_request, encode_reply, CallCtx, Handler, StreamEvent, CANCEL_GRACE};
 use debrief_ipc::process::SpawnSpec;
 use debrief_ipc::supervisor::{ChildStatus, Lease, Supervisor, SupervisorConfig};
@@ -23,6 +25,7 @@ use debrief_plugin_api::manifest::{Manifest, Permission};
 use debrief_plugin_api::protocol::{HostFileRef, HostRequest, PluginRequest, ToolFail, WireEvent, WireViewRecord, READ_CHUNK};
 use debrief_plugin_api::serve::ELEVATED_ROLE;
 use debrief_plugin_api::tools::FailureReason;
+use paddock_limits::{LimitExceeded, Quantity, Scope};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -141,16 +144,30 @@ impl PluginLimits {
     /// always within the bounds every plugin gets ([`debrief_plugin_api::sandbox::MIN_MEMORY_LIMIT`] to
     /// [`debrief_plugin_api::manifest::MAX_MEMORY_LIMIT`]).
     pub fn memory_cap(&self, manifest: &Manifest) -> u64 {
-        self.memory
-            .get(&*manifest.id)
-            .copied()
-            .or(manifest.memory_limit)
+        self.own_memory(manifest)
             .or(self.default_memory)
             .unwrap_or(crate::sandbox::DEFAULT_MEMORY_LIMIT)
             .clamp(
                 debrief_plugin_api::sandbox::MIN_MEMORY_LIMIT,
                 debrief_plugin_api::manifest::MAX_MEMORY_LIMIT,
             )
+    }
+
+    /// The cap that is this plugin's alone: the user's override, else what its manifest asks for.
+    fn own_memory(&self, manifest: &Manifest) -> Option<u64> {
+        self.memory.get(&*manifest.id).copied().or(manifest.memory_limit)
+    }
+
+    /// The stop of `manifest`'s plugin over its memory cap. Which limit it is says what raises it: the setting for all
+    /// plugins, or the plugin's own cap.
+    fn over_memory(&self, manifest: &Manifest, u: &MemoryUse) -> LimitExceeded {
+        let row = match self.own_memory(manifest) {
+            Some(_) => limits::PLUGIN_OWN_MEMORY,
+            None => limits::PLUGIN_MEMORY,
+        };
+        let stop = LimitExceeded::new(row.id, Quantity::Bytes(u.limit), Scope::Plugin);
+        // conformance: dropped-error — only for two units that differ; both are bytes here
+        stop.reaching(Quantity::Bytes(u.used)).unwrap_or(stop)
     }
 
     /// `spec` with these limits (the normal process; an elevated one caps itself by its manifest).
@@ -507,6 +524,11 @@ impl PluginProcess {
         lock(&self.limits).memory_cap(&self.manifest)
     }
 
+    /// The stop of its process over its memory cap, as the limit it broke.
+    pub(crate) fn over_memory(&self, u: &MemoryUse) -> LimitExceeded {
+        lock(&self.limits).over_memory(&self.manifest, u)
+    }
+
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
@@ -699,11 +721,8 @@ impl PluginProcess {
         let file_ids: Vec<u64> = files.iter().map(|f| f.id).collect();
         let req = make(&files, ticket);
         let lease = self.sup.lease()?;
-        let answer = self.answer(&lease, &req, lent, &rx, &file_ids, &mut on_item);
-        if let Err(e) = &answer {
-            self.sup.report(&lease, e);
-        }
-        answer
+        self.answer(&lease, &req, lent, &rx, &file_ids, &mut on_item)
+            .map_err(|e| self.sup.failed(&lease, e))
     }
 
     /// The one place that waits for an answer without a limit in time. It serves what the plugin asks meanwhile, looks whether the plugin
@@ -917,8 +936,29 @@ mod tests {
             ..PluginLimits::default()
         };
         assert_eq!((l.memory_cap(&quiet), l.memory_cap(&asks)), (768 * MB, 2048 * MB));
+        // The limit that stopped a plugin is the one that raises its cap.
+        let used = MemoryUse {
+            used: 800 * MB,
+            peak: 900 * MB,
+            limit: 768 * MB,
+        };
+        let id = |l: &PluginLimits, m: &Manifest| l.over_memory(m, &used).id;
+        assert_eq!(
+            (id(&l, &quiet), id(&l, &asks)),
+            (limits::PLUGIN_MEMORY.id, limits::PLUGIN_OWN_MEMORY.id)
+        );
+        let stop = l.over_memory(&quiet, &used);
+        assert_eq!(
+            (stop.limit, stop.reached),
+            (Quantity::Bytes(768 * MB), Some(Quantity::Bytes(800 * MB)))
+        );
         l.memory.insert("p.asks".into(), 512 * MB);
         l.memory.insert("p.quiet".into(), 1);
+        assert_eq!(
+            l.over_memory(&quiet, &used).id,
+            limits::PLUGIN_OWN_MEMORY.id,
+            "the user's own cap for it"
+        );
         assert_eq!(l.memory_cap(&asks), 512 * MB, "the user's override wins");
         assert_eq!(
             l.memory_cap(&quiet),

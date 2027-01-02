@@ -5,7 +5,7 @@
 //! oversized frame) is a failure of the worker process.
 
 pub use crate::port_table::{ty, wire_names, WIRE_VERSION};
-use debrief_core::batch::SourceId;
+use debrief_core::batch::{EventId, SourceId};
 use debrief_core::ports::StoreError;
 use debrief_core::Profile;
 use debrief_ipc::RemoteError;
@@ -111,6 +111,15 @@ pub struct OpenProject {
     pub parsers: Option<debrief_core::parser::ParserSetup>,
 }
 
+/// The reply of an operation that can change which files are opened or removed, with the files as they are after it. In one reply, so
+/// that they are known although the worker breaks off right after it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Changed<T> {
+    pub reply: T,
+    pub files: debrief_core::ports::OpenedFiles,
+}
+
 /// An opened project: its store's handle and folder, and its manifest.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,6 +127,7 @@ pub struct OpenedProject {
     pub store: u64,
     pub dir: PathBuf,
     pub manifest: debrief_core::package::ProjectManifest,
+    pub files: debrief_core::ports::OpenedFiles,
 }
 
 /// Error code of every store error (the kind is in [`WireError`]).
@@ -131,6 +141,9 @@ pub struct OpenStore {
     pub profile: Profile,
     /// A new, empty store (one there that is not open is replaced).
     pub create: bool,
+    /// What was opened in it before. A store that is still open keeps its own.
+    #[serde(default)]
+    pub files: debrief_core::ports::OpenedFiles,
     /// Plugins the user turned off (their importers are not installed in the worker's registry).
     #[serde(default)]
     pub disabled_plugins: Vec<String>,
@@ -312,11 +325,14 @@ pub struct Limits {
     pub memory_limit: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Handle {
     pub store: u64,
     /// The worker's [`WIRE_VERSION`]; the client refuses a worker that speaks another.
     pub wire: u32,
+    /// What is opened in it and removed from it. Absent from a worker of another version, which `wire` refuses.
+    #[serde(default)]
+    pub files: debrief_core::ports::OpenedFiles,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -340,12 +356,6 @@ pub struct Source {
 pub struct ExportProject {
     pub manifest: debrief_core::package::ProjectManifest,
     pub out: PathBuf,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct IdsAt {
-    pub from: u64,
-    pub len: usize,
 }
 
 /// What the worker process is doing (tests and the supervisor's view).
@@ -400,6 +410,12 @@ pub enum WireError {
     Locked {
         message: String,
     },
+    EventGone {
+        id: EventId,
+    },
+    PlaceNotKnown,
+    ResultGone,
+    RuleChanged,
 }
 
 impl From<&StoreError> for WireError {
@@ -423,6 +439,10 @@ impl From<&StoreError> for WireError {
             StoreError::Engine(m) => WireError::Engine { message: m.clone() },
             StoreError::Damaged(m) => WireError::Damaged { message: m.clone() },
             StoreError::Locked(m) => WireError::Locked { message: m.clone() },
+            StoreError::EventGone(id) => WireError::EventGone { id: *id },
+            StoreError::PlaceNotKnown => WireError::PlaceNotKnown,
+            StoreError::ResultGone => WireError::ResultGone,
+            StoreError::RuleChanged => WireError::RuleChanged,
         }
     }
 }
@@ -453,6 +473,10 @@ impl From<WireError> for StoreError {
             WireError::Engine { message } => StoreError::Engine(message),
             WireError::Damaged { message } => StoreError::Damaged(message),
             WireError::Locked { message } => StoreError::Locked(message),
+            WireError::EventGone { id } => StoreError::EventGone(id),
+            WireError::PlaceNotKnown => StoreError::PlaceNotKnown,
+            WireError::ResultGone => StoreError::ResultGone,
+            WireError::RuleChanged => StoreError::RuleChanged,
         }
     }
 }
@@ -481,8 +505,8 @@ mod tests {
     #[test]
     fn the_wire_format_is_append_only() {
         const V1: &[&str] = &[
-            "Clear",
             "SetImportWindow",
+            "Clear",
             "Open",
             "Reload",
             "Refresh",
@@ -491,12 +515,15 @@ mod tests {
             "AppendTail",
             "SetSourceEncoding",
         ];
-        assert_eq!(WIRE_VERSION, 4, "4: Query::catalogue_status inside the Query rows");
+        assert_eq!(
+            WIRE_VERSION, 5,
+            "5: the number in the source in each event, the new errors, and the opened files"
+        );
         let names = wire_names();
         assert_eq!(&names[..V1.len()], V1, "the operations' order is the wire encoding");
         let unique: std::collections::HashSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "an operation is listed twice");
-        let ping = debrief_ipc::wire::encode(&StoreOp::Clear).unwrap();
+        let ping = debrief_ipc::wire::encode(&StoreOp::SetImportWindow).unwrap();
         assert_eq!(ping, [0], "the first operation encodes as index 0");
     }
 
@@ -565,6 +592,10 @@ mod tests {
             StoreError::Cancelled,
             StoreError::Io("disk".into()),
             StoreError::Engine("x".into()),
+            StoreError::EventGone(EventId::new((1 << 53) - 1).unwrap()),
+            StoreError::PlaceNotKnown,
+            StoreError::ResultGone,
+            StoreError::RuleChanged,
             StoreError::Query(debrief_core::ql::QlError {
                 message: "unknown field".into(),
                 offset: 3,

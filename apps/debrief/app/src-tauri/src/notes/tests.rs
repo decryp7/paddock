@@ -7,6 +7,7 @@ use crate::app::App;
 use crate::test_support::{block, main_window, samples, test_app, TempDir};
 use crate::windows::CurrentWindow;
 use crate::ErrorCode;
+use debrief_core::ports::ReadQuery;
 use debrief_notes::context::Focus;
 use debrief_notes::{Anchor, NoteChange, NoteDraft, Region};
 use serde_json::{json, Value};
@@ -53,7 +54,15 @@ fn workspace(tag: &str) -> (TempDir, App, std::path::PathBuf) {
 }
 
 fn first_event(app: &App) -> u64 {
-    main_window(app).engine.store().unwrap().ids_at(0, 1).unwrap()[0].0
+    main_window(app)
+        .engine
+        .store()
+        .unwrap()
+        .read(&ReadQuery::first(Default::default(), 500))
+        .unwrap()
+        .rows[0]
+        .id
+        .get()
 }
 
 fn grants(app: &App, label: &str) -> crate::paths::WindowGrants {
@@ -133,7 +142,10 @@ fn anchors_are_filled_and_checked_by_the_engine() {
     assert!(block(notes_remove(main_window(&app), s.id.clone())).unwrap());
     assert_eq!(block(notes_remove(main_window(&app), s.id)).unwrap_err().code, ErrorCode::NotFound);
     let list = block(notes_list(main_window(&app))).unwrap();
-    assert_eq!((list.notes.len(), list.notes[0].resolved, list.max_regions), (1, true, 16));
+    assert_eq!(
+        (list.notes.len(), list.notes[0].resolved.clone(), list.max_regions),
+        (1, Resolved::Found, 16)
+    );
 }
 
 #[test]
@@ -245,7 +257,7 @@ fn anchors_resolve_after_reopening_a_project() {
     let restored = block(notes_restore(w2(), Some(opened["ui"]["notes"].clone()))).unwrap();
     assert_eq!((restored.count, restored.warning), (3, None));
     let list = block(notes_list(w2())).unwrap();
-    assert!(list.notes.iter().all(|n| n.resolved), "{:?}", list.notes);
+    assert!(list.notes.iter().all(|n| n.resolved == Resolved::Found), "{:?}", list.notes);
     let back = block(notes_image_get(w2(), img.key.clone())).unwrap();
     assert_eq!(
         (back.width, back.height, back.path),
@@ -256,7 +268,7 @@ fn anchors_resolve_after_reopening_a_project() {
     let mut v = opened["ui"]["notes"].clone();
     v["notes"][0]["anchor"]["eventId"] = json!(u32::MAX);
     block(notes_restore(w2(), Some(v))).unwrap();
-    assert!(!block(notes_list(w2())).unwrap().notes[0].resolved);
+    assert_eq!(block(notes_list(w2())).unwrap().notes[0].resolved, Resolved::Gone);
     // Damaged and newer records restore nothing and say why; none clears.
     let r = block(notes_restore(w2(), Some(json!({"version": 99})))).unwrap();
     assert!(r.count == 0 && r.warning.unwrap().contains("newer"));

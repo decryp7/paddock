@@ -604,6 +604,7 @@ dependencies = [
  "libc",
  "log",
  "paddock-env",
+ "paddock-limits",
  "quick-xml",
  "rayon",
  "regex",

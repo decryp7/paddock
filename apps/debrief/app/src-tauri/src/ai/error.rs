@@ -1,6 +1,7 @@
 //! The typed error every AI command returns: a stable `code` the UI can act on (hide AI, offer set-up,
 //! retry) and a message that tells the user what to do next. Never carries file contents or secrets.
 
+use debrief_ai::browser::query::NoSearch;
 use debrief_ai::net::NetKind;
 use debrief_ai::AiError;
 
@@ -65,12 +66,30 @@ impl From<AiError> for AiCmdError {
     }
 }
 
+impl From<NoSearch> for AiCmdError {
+    fn from(e: NoSearch) -> Self {
+        match e {
+            NoSearch::Event(why) => why.into(),
+            NoSearch::Nothing(why) => AiCmdError::not_found(why),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn net(kind: NetKind) -> AiError {
         AiError::Connection(debrief_ai::net::NetError::new(kind, "huggingface.co", "x"))
+    }
+
+    #[test]
+    fn an_event_that_cannot_be_read_now_keeps_the_stores_own_code() {
+        use debrief_core::ports::StoreError;
+        let busy = AiCmdError::from(NoSearch::Event(StoreError::Busy("import".into())));
+        assert_eq!(busy.code, AiErrorCode::Busy);
+        let nothing = AiCmdError::from(NoSearch::Nothing("only numbers".into()));
+        assert_eq!(nothing.code, AiErrorCode::NotFound);
     }
 
     #[test]

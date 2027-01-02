@@ -34,7 +34,7 @@ fn feed<'s>(
         return;
     }
     for r in records {
-        book::feed_one(r, source(r.source), &lanes(r), rules, pairers);
+        book::feed_one(r.id.into(), r, source(r.source), &lanes(r), rules, pairers);
     }
 }
 
@@ -78,7 +78,7 @@ impl Workspace {
         self.with_runs(|_, _, anns| {
             anns.iter()
                 .flatten()
-                .filter(|a| book::overlaps(a, req.from, req.to))
+                .filter(|a| book::overlaps(a, req.time))
                 .filter(|a| req.instance.as_ref().is_none_or(|i| a.instance.as_ref() == Some(i)))
                 .cloned()
                 .collect()
@@ -96,7 +96,7 @@ impl Workspace {
         if p.wants_events() {
             let timed = self.records.partition_point(|r| r.ts.is_some());
             for r in &self.records[..timed] {
-                p.add(r, self.source_name(r.source), &self.lane_of(r));
+                p.add(r.id.into(), r, self.source_name(r.source), &self.lane_of(r));
             }
         }
         p.finish()
@@ -109,5 +109,6 @@ impl Workspace {
             ..Default::default()
         })
         .summaries
+        .into_without_cuts("a summary for each kind of run, and the kinds are never cut")
     }
 }

@@ -2,6 +2,7 @@
 //! filters, `where` stages and `stats` give the same answers as over records, and a pre-aggregated table takes
 //! the remaining stages.
 
+use debrief_core::batch::EventId;
 use debrief_core::model::{Level, Record};
 use debrief_core::ql::{self, Expr, QlResult, QueryControl};
 use debrief_core::row::OwnedRow;
@@ -16,7 +17,7 @@ fn row(id: u64, level: Level, msg: &str, ms: i64, host: &str) -> OwnedRow {
     rec.fields.insert("ms".into(), json!(ms));
     rec.fields.insert("host".into(), json!(host));
     OwnedRow {
-        id,
+        id: EventId::new(id).unwrap(),
         rec,
         source: Arc::from("a.log"),
     }
@@ -42,13 +43,13 @@ fn filters_and_leading_where_stages_apply_to_owned_rows() {
     assert_eq!(
         run("level >= warning | where ms > 300"),
         QlResult::Events {
-            ids: vec![2, 3, 4],
+            ids: [2, 3, 4].map(EventId::from).to_vec(),
             fields: None
         }
     );
     assert!(matches!(run("level = fatal"), QlResult::Events { ref ids, .. } if ids.is_empty()));
     // The ids are the store's, whatever the row's own position.
-    assert!(matches!(run("request | sort ms desc | head 2"), QlResult::Events { ref ids, .. } if *ids == [2, 3]));
+    assert!(matches!(run("request | sort ms desc | head 2"), QlResult::Events { ref ids, .. } if *ids == [2, 3].map(EventId::from)));
 }
 
 #[test]

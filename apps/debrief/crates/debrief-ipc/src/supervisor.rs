@@ -128,6 +128,10 @@ pub trait Connection: Send + Sync {
     fn kill_after_failure(&self) {
         self.kill();
     }
+    /// `e` with the reason the connection knows: a broken connection doesn't say by itself that Debrief stopped the child.
+    fn why(&self, e: IpcError) -> IpcError {
+        e
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -254,6 +258,7 @@ impl<C: Connection> Supervisor<C> {
                 Some(restore) => match restore(&conn, restarted) {
                     Ok(()) => Ok(conn),
                     Err(e) => {
+                        let e = conn.why(e);
                         conn.kill();
                         Err(e)
                     }
@@ -287,8 +292,16 @@ impl<C: Connection> Supervisor<C> {
         }
     }
 
+    /// The failure `e` of a call on `lease`, with the reason the connection knows ([`Connection::why`]), reported to the supervisor.
+    pub fn failed(&self, lease: &Lease<C>, e: IpcError) -> IpcError {
+        let e = lease.conn.why(e);
+        self.report(lease, &e);
+        e
+    }
+
     /// Tells the supervisor a call on `lease` failed. A process failure (anything but a typed remote
-    /// error) kills that child and counts a failure, once per child however many calls report it.
+    /// error) kills that child and counts a failure, once per child however many calls report it. A child stopped at its
+    /// memory cap is restarted like any other, but not counted ([`IpcError::counts_as_failure`]).
     pub fn report(&self, lease: &Lease<C>, e: &IpcError) {
         if !e.is_process_failure() {
             return;
@@ -303,7 +316,9 @@ impl<C: Connection> Supervisor<C> {
         if let Some((_, conn)) = dead {
             conn.kill_after_failure();
             self.ledger.count_restart();
-            self.record(e);
+            if e.counts_as_failure() {
+                self.record(e);
+            }
         }
     }
 
@@ -322,11 +337,7 @@ impl<C: Connection> Supervisor<C> {
     /// Runs `f` on the live connection (starting the child if needed); a process failure is reported.
     pub fn call<R>(&self, f: impl FnOnce(&C) -> Result<R, IpcError>) -> Result<R, IpcError> {
         let lease = self.lease()?;
-        let r = f(&lease.conn);
-        if let Err(e) = &r {
-            self.report(&lease, e);
-        }
-        r
+        f(&lease.conn).map_err(|e| self.failed(&lease, e))
     }
 
     /// The child's state now (does not start it).

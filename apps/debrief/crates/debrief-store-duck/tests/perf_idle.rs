@@ -113,7 +113,7 @@ fn background_phases_and_idle_loops() {
             all: true,
             ..CatalogueRequest::default()
         }) {
-            Ok(reply) => cands = reply.candidates.len(),
+            Ok(reply) => cands = reply.candidates.parts().0.len(),
             Err(e) => {
                 failed += 1;
                 if failed == 1 {
@@ -139,7 +139,7 @@ fn background_phases_and_idle_loops() {
     'steps: {
         use debrief_core::names::build::vocabulary_from;
         use debrief_core::names::group::{group, look_alikes};
-        use debrief_core::ports::{Filter, PageQuery};
+        use debrief_core::ports::{Filter, ReadQuery};
         use debrief_core::query::TextMode;
         let t = Instant::now();
         let reply = match store.catalogue(&CatalogueRequest {
@@ -154,28 +154,29 @@ fn background_phases_and_idle_loops() {
         };
         let t_cat = t.elapsed();
         let t = Instant::now();
-        let vocab = vocabulary_from(&reply.candidates);
-        let groups = group(&reply.candidates, &vocab);
+        let vocab = vocabulary_from(reply.candidates.parts().0);
+        let groups = group(reply.candidates.parts().0, &vocab);
         let t_group = t.elapsed();
         let wanted = look_alikes(&groups, 200);
         let mut pages = Vec::new();
         for &i in wanted.iter().take(5) {
             let t = Instant::now();
-            let _ = store.page(&PageQuery {
-                query: Filter {
-                    text: format!("\"{}\"", groups[i].canonical().replace('"', " ")),
-                    text_mode: TextMode::Words,
-                    ..Filter::default()
-                },
-                offset: 0,
-                limit: 30,
-                ..PageQuery::default()
-            });
+            let _ = store.read(
+                &ReadQuery::first(
+                    Filter {
+                        text: format!("\"{}\"", groups[i].canonical().replace('"', " ")),
+                        text_mode: TextMode::Words,
+                        ..Filter::default()
+                    },
+                    30,
+                )
+                .rows_only(),
+            );
             pages.push(ms(t.elapsed()));
         }
         eprintln!(
             "names steps: catalogue(all) {:.0} ms ({} candidates); vocabulary+group {:.0} ms ({} groups); {} look-alikes; page query per look-alike {:?} ms",
-            ms(t_cat), reply.candidates.len(), ms(t_group), groups.len(), wanted.len(), pages
+            ms(t_cat), reply.candidates.parts().0.len(), ms(t_group), groups.len(), wanted.len(), pages
         );
     }
     // The name table rebuild (`Names::refresh`): catalogue, grouping, co-occurrence merge.

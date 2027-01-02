@@ -5,7 +5,7 @@
 //! read anyway, so no run would show a missing one. The workflows another repository copies (`.gitea/workflow-templates`) are held to the same.
 //! A form this file does not know (a scope, a level, a merge key, a workflow or shared action it cannot open) is a finding, never passed over.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::workflow_steps::{actions, is_checkout, parse, root, unread_steps, workflows};
+use super::workflow_steps::{actions, called, is_checkout, parse, root, unread_steps, workflows};
 use paddock_dev::ci_files;
 use std::collections::BTreeMap;
 use yaml_rust2::{Yaml, YamlLoader};
@@ -357,4 +357,48 @@ fn a_block_is_read_as_gitea_reads_it() {
         (of(mixed, "code"), of(mixed, "releases"), of(mixed, "actions")),
         (Some(1), Some(2), Some(0))
     );
+}
+
+/// Every job that may write, and the one that puts out the developer tool, has a name that `ci cancel --force` knows: it ends no run whose
+/// release may be out (roadmap 2039). They are found by what they do, in every file. A job that only calls another workflow of ours hands its
+/// rights on; the jobs of that one are looked at.
+#[test]
+fn a_job_that_writes_is_known_as_a_publishing_one() {
+    let unknown = |all: &BTreeMap<String, String>| {
+        let (mut files, mut jobs, mut releases, mut tool, mut out) = (0, 0, 0, 0, Vec::new());
+        for (file, text) in all.iter().filter(|(f, _)| !f.starts_with(ACTION)) {
+            files += 1;
+            for (id, job) in parse(text)["jobs"].as_hash().unwrap() {
+                jobs += 1;
+                if called(job).is_some_and(|callee| all.contains_key(callee)) {
+                    continue;
+                }
+                let rights = job["permissions"].as_hash().into_iter().flatten();
+                let writes: Vec<_> = rights.filter(|(_, right)| right.as_str() == Some("write")).collect();
+                let runs = job["steps"].as_vec().into_iter().flatten().filter_map(|s| s["run"].as_str());
+                let uploads = runs.into_iter().any(|r| r.contains("dev-tool-publish.sh --upload"));
+                if writes.is_empty() && !uploads {
+                    continue;
+                }
+                releases += usize::from(writes.iter().any(|(scope, _)| scope.as_str() == Some("releases")));
+                tool += usize::from(uploads);
+                let id = id.as_str().unwrap();
+                let name = job["name"].as_str().unwrap_or(id);
+                if !paddock_dev::ci_runs::client::is_publish_job(name) {
+                    out.push(format!("{file} {id}: {name}"));
+                }
+            }
+        }
+        let looked = format!("{jobs} jobs in {files} workflows: {releases} may write releases, {tool} put out the tool");
+        println!("looked at {looked}");
+        assert!(releases > 0 && tool > 0, "the scan no longer finds them: {looked}");
+        out
+    };
+    let mut all = real();
+    assert_eq!(unknown(&all), Vec::<String>::new());
+    // The controls: the release stands in another file, under a name that nobody knows; and a call of a workflow that is not there is no excuse.
+    super::workflow_steps::move_the_release(&mut all, "name: publish\n", "name: put it out\n");
+    assert_eq!(unknown(&all), ["moved.yml publish: put it out"]);
+    all.remove("moved.yml");
+    assert_eq!(unknown(&all), ["dyno-release.yml release: release"]);
 }

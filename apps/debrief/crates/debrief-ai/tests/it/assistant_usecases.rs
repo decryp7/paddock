@@ -6,6 +6,7 @@ use common::*;
 use debrief_ai::assistant::*;
 use debrief_ai::llm::{LlmProvider, Reply, ScriptedProvider};
 use debrief_ai::AiError;
+use debrief_core::batch::EventId;
 use debrief_core::regex_assist;
 use serde_json::json;
 
@@ -452,7 +453,7 @@ fn explain_event_prefetches_facts_and_verifies_citations() {
     assert!(!req.tools.is_empty());
     assert!(n.citations.contains(&Citation::Record { id, verified: true }));
     assert!(n.citations.contains(&Citation::Record {
-        id: 987654,
+        id: EventId::from(987_654),
         verified: false
     }));
     assert!(n
@@ -462,7 +463,7 @@ fn explain_event_prefetches_facts_and_verifies_citations() {
     assert!(n.evidence.record_ids.contains(&id));
     assert!(n.usage.output_tokens > 0);
     assert!(matches!(
-        assistant(&[]).explain_event(store(), 4_000_000),
+        assistant(&[]).explain_event(store(), EventId::from(4_000_000)),
         Err(AiError::NotFound(_))
     ));
 }

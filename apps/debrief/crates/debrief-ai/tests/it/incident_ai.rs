@@ -7,6 +7,7 @@ use common::*;
 use debrief_ai::assistant::*;
 use debrief_ai::llm::ScriptedProvider;
 use debrief_ai::AiError;
+use debrief_core::batch::EventId;
 use debrief_core::known_issues::{KnowledgeText, Origin};
 use serde_json::json;
 
@@ -77,12 +78,12 @@ fn suggestions_are_bounded_and_need_notes() {
 #[test]
 fn the_incident_narrative_cites_report_events_as_verified() {
     let id = first_id("level >= error");
-    let other = id + 1_000_000;
+    let other = EventId::new(id.get() + 1_000_000).unwrap();
     let text = format!("Payments failed (event {id}). A guess about event {other}.");
     let a = assistant(&[&text]);
     let n = a.incident_narrative(store(), "## Summary\nEvents: many\n", &[id]).unwrap();
     assert_eq!(n.text, text);
-    let verified: Vec<(u32, bool)> = n
+    let verified: Vec<(EventId, bool)> = n
         .citations
         .iter()
         .filter_map(|c| match c {

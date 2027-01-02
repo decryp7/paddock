@@ -1,4 +1,4 @@
-//! The tool cache: `<PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/` (and `bin-source/`), where `./dev` keeps paddock-dev
+//! The tool cache: `<PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/` (and its siblings, [`FOLDERS`]), where `./dev` keeps paddock-dev
 //! (`<hash>/paddock-dev-<host>`) .
 //! One mechanism for every cached tool, so a long run never loses the binary it resolved (ER-21; CI run 7773's job-isolation, and
 //! on 2026-11-14 six generators of one train-10 `gen check` found heavy gone):
@@ -160,8 +160,9 @@ fn place_new(bin: &Path, path: &Path) -> std::io::Result<()> {
 }
 
 /// The folders of the cache that hold programs: what was built or downloaded (`bin`), what main's store gave to a job that may use nothing
-/// else (`bin-main`), what a release built from source (`bin-source`), and the runs' own holds (`held`).
-const FOLDERS: [&str; 4] = ["bin", "bin-main", "bin-source", "held"];
+/// else (`bin-main`), what a release took from main's store or built (`bin-release`), what a job
+/// that never downloads built (`bin-source`), and the runs' own holds (`held`).
+const FOLDERS: [&str; 5] = ["bin", "bin-main", "bin-release", "bin-source", "held"];
 
 /// Whether `root` is one of the cache's folders: its programs or a run's own holds (`held`). A program started from
 /// a hold (a detached run its parent started from the parent's own hold, user decision 323) holds itself again, so it does not lose

@@ -37,7 +37,7 @@ const SAFE_ACTIONS: [&str; 8] = [
 /// Commands that start nothing but themselves.
 const SAFE_COMMANDS: [&str; 47] = [
     "[",
-    // Signs a file (.gitea/actions/minisign); what may stand beside it and its key is held by `dyno_release.rs`.
+    // Signs a file (.gitea/actions/minisign); what may stand beside it and its key is held by `app_release.rs`.
     "/opt/paddock-minisign/minisign",
     "base64",
     "basename",

@@ -62,8 +62,7 @@ impl RelatedSource for Fake {
         Ok(self
             .events
             .iter()
-            .filter(|e| f.from.is_none_or(|from| e.ts.is_some_and(|t| t >= from)))
-            .filter(|e| f.to.is_none_or(|to| e.ts.is_some_and(|t| t <= to)))
+            .filter(|e| f.time.span().is_none_or(|span| e.ts.is_some_and(|t| span.contains(t))))
             .filter(|e| f.sources.is_empty() || f.sources.contains(&e.source))
             .filter(|e| f.levels.is_empty() || f.levels.contains(&e.level))
             .filter(|e| phrase.is_empty() || e.message.to_lowercase().contains(&phrase))
@@ -153,7 +152,7 @@ fn the_matching_error_at_the_time_of_the_screenshot_ranks_first_with_its_reasons
     assert_eq!(r.examined, 5);
     // The engine searched the window and each strong clue as a phrase.
     let asked = f.asked.borrow();
-    assert!(asked[0].from.is_some() && asked[0].ql.is_empty());
+    assert!(!asked[0].time.is_all() && asked[0].ql.is_empty());
     assert_eq!(asked[1].ql, "\"HttpRequestException\"");
     assert_eq!(asked[2].ql, "\"91698\"");
 }

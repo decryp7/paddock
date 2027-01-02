@@ -127,7 +127,8 @@ pub fn folders(root: Option<&Path>) -> Option<Folders> {
 
 /// The inputs of a report made from the folders alone (no running app).
 pub fn inputs(f: &Folders, now: Timestamp) -> ReportInputs {
-    let logs = super::log_window(&f.log);
+    // What can't be read is named by `export`, from the same folders.
+    let (logs, _) = super::log_window(&f.log);
     let breadcrumbs = breadcrumbs_from_log(&super::activity_lines(&logs), REPORT_BREADCRUMBS);
     ReportInputs {
         log_dir: Some(f.log.clone()),
@@ -145,7 +146,7 @@ pub fn inputs(f: &Folders, now: Timestamp) -> ReportInputs {
 pub struct Exported {
     pub path: PathBuf,
     pub files: usize,
-    /// Settings files that could not be read ("settings.json is not valid JSON ...").
+    /// Settings files and logs that could not be read ("settings.json is not valid JSON ...").
     pub unreadable: Vec<String>,
 }
 
@@ -153,7 +154,8 @@ pub struct Exported {
 pub fn export(args: &ExportArgs, f: &Folders, cwd: &Path, default_dirs: &[PathBuf], now: Timestamp) -> Result<Exported, String> {
     let dest = resolve(args, cwd, default_dirs, &now.to_zoned(TimeZone::system()))?;
     let inputs = inputs(f, now);
-    let unreadable = super::unreadable_settings(&super::system_info(&inputs));
+    let mut unreadable = super::unreadable_settings(&super::system_info(&inputs));
+    unreadable.extend(super::unread_logs(&inputs).iter().map(ToString::to_string));
     let notes = f.data.join(debrief_core::overwrite::PART_NOTES);
     let notes = paddock_env::PartNotes::watch(notes, paddock_env::log_left_parts);
     let files = super::write(&notes, &inputs, "", &dest, true).map_err(|e| format!("{e:#}"))?.files;
@@ -317,6 +319,17 @@ mod tests {
         assert!(export(&args, &f, &d, &[], now()).unwrap_err().contains("--force"));
         let forced = ExportArgs { force: true, ..args };
         assert!(export(&forced, &f, &d, &[], now()).is_ok());
+        // A log folder that can't be listed is named, and the rest is saved.
+        let f = Folders {
+            log: f.config.join("settings.json"),
+            ..f
+        };
+        let done = export(&forced, &f, &d, &[], now()).unwrap();
+        assert!(
+            done.unreadable.iter().any(|u| u.starts_with("the log folder: ")),
+            "{:?}",
+            done.unreadable
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 }

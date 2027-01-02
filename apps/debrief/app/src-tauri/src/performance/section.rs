@@ -357,6 +357,21 @@ mod tests {
             "everything else applies at the next start"
         );
         assert!(s.fields.iter().all(|f| !f.description.is_empty()), "every field explains itself");
+        // A message about a plugin's memory names this setting, with these words and bounds.
+        let row = debrief_core::limits::PLUGIN_MEMORY;
+        let paddock_limits::RowValue::Setting { path } = row.value else {
+            panic!("a setting holds it")
+        };
+        let field = s
+            .fields
+            .iter()
+            .find(|f| format!("{}.{}", s.id, f.key) == path.as_str())
+            .expect("the setting");
+        let words = paddock_limits::SettingLabels::label(&debrief_core::limits::Labels, path);
+        assert_eq!(words, Some((s.title.as_str(), field.label.as_str())));
+        let mb = |q: paddock_limits::Quantity| q.amount() >> 20;
+        assert_eq!((mb(row.min), mb(row.max)), (u64::from(MIN_PLUGIN_MB), u64::from(MAX_PLUGIN_MB)));
+        assert_eq!(mb(row.default), u64::from(PerformanceSettings::default().plugin_memory_mb));
         let advanced: Vec<&str> = s.fields.iter().filter(|f| f.advanced).map(|f| f.key.as_str()).collect();
         assert_eq!(
             advanced,

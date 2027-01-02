@@ -9,6 +9,7 @@ use crate::test_support::{samples, window, TempDir};
 use crate::tools::tests::ipc;
 use debrief_ai::llm::{LlmProvider, Reply, ScriptedProvider};
 use debrief_ai::AiError;
+use debrief_core::batch::EventId;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -158,10 +159,10 @@ fn proposal_samples_come_from_the_ui_or_the_selected_event() {
     assert_eq!((s.as_str(), f.as_str()), ("a\nb", "x.log"));
     assert_eq!(sample_of(store, None, Some("a".into()), None).unwrap().1, "sample.log");
     assert!(sample_of(store, None, Some("a".repeat(70_000)), None).is_err());
-    let (s, f) = sample_of(store, Some(0), None, None).unwrap();
+    let (s, f) = sample_of(store, Some(EventId::from(0)), None, None).unwrap();
     assert!(!s.is_empty() && !f.is_empty(), "{f}");
     assert_eq!(
-        sample_of(store, Some(u32::MAX), None, None).unwrap_err().code,
+        sample_of(store, Some(EventId::from(u32::MAX)), None, None).unwrap_err().code,
         super::error::AiErrorCode::NotFound
     );
     assert_eq!(
@@ -874,7 +875,7 @@ fn the_model_drafts_the_search_text_and_the_leak_guard_still_checks_it() {
     let page = ipc(
         &main,
         "query_page",
-        json!({"request": {"query": {"text": "timed out"}, "offset": 0, "limit": 1, "descending": false}}),
+        json!({"request": {"query": {"text": "timed out"}, "anchor": "start", "before": 0, "after": 0, "descending": false}}),
     )
     .unwrap();
     let id = page["rows"][0]["id"].as_u64().unwrap();
