@@ -151,7 +151,7 @@ fn tidy(gate: &mut Gate) {
 /// Why an update can't be installed now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotEnded {
-    /// This is under way. Nobody was ended.
+    /// This is under way. Nobody was ended. Its text is the person's (a title, a question), so it stands in no log.
     UnderWay(String),
     /// These may still run from Debrief's files.
     StillRuns {
@@ -165,7 +165,7 @@ pub enum NotEnded {
 impl std::fmt::Display for NotEnded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            NotEnded::UnderWay(what) => write!(f, "this is under way: {what}"),
+            NotEnded::UnderWay(_) => f.write_str("work is under way"),
             NotEnded::StillRuns { who, .. } => write!(f, "this may still run: {}", who.join(", ")),
         }
     }
@@ -241,6 +241,10 @@ impl Shut {
 
 /// Ends all children, each on a thread of its own, or none: false when one of them works.
 fn end_all(under_way: &dyn Fn() -> Option<String>) -> Result<bool, NotEnded> {
+    // Then nobody has to stand aside, and no call has to wait.
+    if let Some(what) = under_way() {
+        return Err(NotEnded::UnderWay(what));
+    }
     let owners: Vec<_> = gate().owners.iter().filter_map(Weak::upgrade).collect();
     let (mut aside, mut works) = (Vec::new(), false);
     for owner in owners {

@@ -7,7 +7,7 @@ use debrief_ipc::peer::{CallCtx, Handler, NoCalls};
 use debrief_ipc::supervisor::{Stop, Supervisor, SupervisorConfig};
 use debrief_ipc::{IpcError, RemoteError};
 use paddock_proc::ProcessId;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -109,17 +109,52 @@ fn what_the_last_call_has_begun_is_seen_and_ends_nobody() {
     assert_eq!(who(&sup), child, "it still records");
 }
 
+/// The gate asks twice what is under way: before anybody stands aside, and while they do. `then` happens at the second time, and finds work.
+fn work_found_while_they_stand_aside(then: impl Fn()) {
+    let asked = AtomicU32::new(0);
+    let under_way = || {
+        (asked.fetch_add(1, Ordering::SeqCst) == 1).then(|| {
+            then();
+            "an import".to_string()
+        })
+    };
+    let said = gate::shut().wait(paddock_testkit::HANG_GUARD, &under_way).unwrap_err();
+    assert_eq!(said, NotEnded::UnderWay("an import".into()));
+}
+
+#[test]
+fn work_that_is_found_while_a_child_stands_aside_brings_it_back() {
+    let sup = supervised(Arc::new(NoCalls));
+    let child = who(&sup);
+    work_found_while_they_stand_aside(|| ());
+    assert_eq!(who(&sup), child);
+}
+
 /// Its owner gave it up while it stood aside.
 #[test]
 fn a_child_that_was_given_up_meanwhile_does_not_come_back() {
     let sup = supervised(Arc::new(NoCalls));
     let child = who(&sup);
-    let shut = gate::shut();
-    let gives_up = || {
-        sup.start_over();
-        Some("something else".to_string())
-    };
-    shut.wait(paddock_testkit::HANG_GUARD, &gives_up).unwrap_err();
-    drop(shut);
+    work_found_while_they_stand_aside(|| sup.start_over());
     assert_ne!(who(&sup), child);
+}
+
+/// An import asks the store worker again and again. One of its calls comes while the worker stands aside.
+#[test]
+fn a_call_that_comes_while_its_child_stands_aside_is_answered_by_it() {
+    let sup = supervised(Arc::new(NoCalls));
+    let child = who(&sup);
+    let (looked, looks) = channel();
+    std::thread::scope(|scope| {
+        let call = Mutex::new(None);
+        work_found_while_they_stand_aside(|| {
+            let (looked, sup) = (looked.clone(), &sup);
+            let waits = move || looked.send(()).is_ok();
+            let asks = scope.spawn(move || sup.lease_while(waits).map(|lease| ProcessId::of(lease.conn.pid())));
+            looks.recv().unwrap();
+            *call.lock().unwrap() = Some(asks);
+        });
+        let asks = call.into_inner().unwrap().unwrap();
+        assert_eq!(asks.join().unwrap().unwrap(), Some(child));
+    });
 }

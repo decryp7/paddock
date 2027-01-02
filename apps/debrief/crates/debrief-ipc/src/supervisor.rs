@@ -216,7 +216,7 @@ struct Shared<C> {
     launch: Launch<C>,
     restore: Option<Restore<C>>,
     child: Mutex<Current<C>>,
-    /// A start is over.
+    /// A start is over, or the child no longer stands aside.
     started: Condvar,
     /// Children that [`Supervisor::retire`] took out of use while calls still ran on them.
     retired: Mutex<Vec<Weak<C>>>,
@@ -234,6 +234,10 @@ struct Current<C> {
     generation: u64,
     /// How often its owner gave the child up, whether one was there or not.
     given_up: u64,
+    /// The child of this generation stands aside ([`crate::gate::Owner::set_aside`]): it comes back, or it ends. Whoever needs it waits.
+    aside: Option<u64>,
+    /// How often [`Supervisor::shutdown`] told those who wait to give up.
+    shutdowns: u64,
     /// How many callers wait for the child to start.
     waiting: usize,
 }
@@ -250,39 +254,55 @@ impl<C: Connection> crate::gate::Owner for Shared<C> {
         let mut child = lock(&self.child);
         // A call takes its hold on the child under this lock, so nobody else has one now.
         match child.live.take_if(|(_, conn)| Arc::strong_count(conn) == 1) {
-            Some((generation, conn)) => crate::gate::Child::Aside(Box::new(Aside {
-                of: self.me.clone(),
-                generation,
-                given_up: child.given_up,
-                conn,
-            })),
+            Some((generation, conn)) => {
+                child.aside = Some(generation);
+                crate::gate::Child::Aside(Box::new(Aside {
+                    of: self.me.clone(),
+                    generation,
+                    given_up: child.given_up,
+                    conn: Some(conn),
+                }))
+            }
             None if child.live.is_some() => crate::gate::Child::Works,
             None => crate::gate::Child::None,
         }
     }
 }
 
-/// A child that no call reaches for the moment.
+/// A child that no call reaches for the moment. Dropped, it ends, and whoever waited for it begins the next start.
 struct Aside<C: Connection> {
     of: Weak<Shared<C>>,
     generation: u64,
     given_up: u64,
-    conn: Arc<C>,
+    /// Until it is put back.
+    conn: Option<Arc<C>>,
+}
+
+impl<C: Connection> Drop for Aside<C> {
+    fn drop(&mut self) {
+        let Some(shared) = self.of.upgrade() else {
+            return;
+        };
+        let mut child = lock(&shared.child);
+        child.aside.take_if(|generation| *generation == self.generation);
+        drop(child);
+        shared.started.notify_all();
+    }
 }
 
 impl<C: Connection> crate::gate::Aside for Aside<C> {
     fn pid(&self) -> Option<u32> {
-        self.conn.pid()
+        self.conn.as_ref()?.pid()
     }
 
-    fn put_back(self: Box<Self>) {
+    fn put_back(mut self: Box<Self>) {
         let Some(shared) = self.of.upgrade() else {
             return;
         };
         let mut child = lock(&shared.child);
         // Else it was stopped or replaced meanwhile, and ends here.
         if child.live.is_none() && child.given_up == self.given_up {
-            child.live = Some((self.generation, self.conn));
+            child.live = self.conn.take().map(|conn| (self.generation, conn));
         }
     }
 }
@@ -294,6 +314,8 @@ impl<C: Connection> Shared<C> {
         if child.live.is_none() {
             // Nor does one come back that is set aside at this moment.
             child.given_up += 1;
+            child.aside = None;
+            self.started.notify_all();
         }
         let Some((_, conn)) = child.live.take_if(|(_, c)| is(c)) else {
             return;
@@ -403,6 +425,8 @@ impl<C: Connection> Supervisor<C> {
                 starts: 0,
                 generation: 0,
                 given_up: 0,
+                aside: None,
+                shutdowns: 0,
                 waiting: 0,
             }),
             started: Condvar::new(),
@@ -445,6 +469,8 @@ impl<C: Connection> Supervisor<C> {
     fn started(&self, mut go_on: impl FnMut() -> bool) -> Result<Lease<C>, IpcError> {
         let mut waits_for = None;
         let mut child = lock(&self.shared.child);
+        // Set once this caller has waited for a child that stands aside.
+        let mut shutdowns = None;
         loop {
             if let Some((generation, conn)) = child.live.as_ref() {
                 return Ok(Lease {
@@ -456,7 +482,14 @@ impl<C: Connection> Supervisor<C> {
                 (Some((number, e)), Some(mine)) if *number >= mine => return Err(e.clone()),
                 _ => {}
             }
+            if shutdowns.is_some_and(|then| then != child.shutdowns) {
+                return Err(IpcError::Stopped);
+            }
             let number = match &child.starting {
+                _ if child.aside.is_some() => {
+                    shutdowns = Some(child.shutdowns);
+                    None
+                }
                 // It is being stopped: whoever comes now needs the next one.
                 Some((_, stop)) if waits_for.is_none() && stop.asked() => None,
                 Some((number, _)) => Some(*number),
@@ -528,9 +561,11 @@ impl<C: Connection> Supervisor<C> {
         self.shared.retire_if(is);
     }
 
-    /// The live connection if there is one. It starts nothing.
+    /// The live connection if there is one. It starts nothing. For a child that stands aside it waits until it is back or ends.
     pub fn running(&self) -> Option<Lease<C>> {
-        let child = lock(&self.shared.child);
+        let aside = |child: &mut Current<C>| child.aside.is_some();
+        let child = self.shared.started.wait_while(lock(&self.shared.child), aside);
+        let child = child.unwrap_or_else(|p| p.into_inner());
         child.live.as_ref().map(|(generation, conn)| Lease {
             conn: conn.clone(),
             generation: *generation,
@@ -551,7 +586,7 @@ impl<C: Connection> Supervisor<C> {
         ChildStatus {
             state: if disabled.is_some() {
                 ChildState::Quarantined
-            } else if child.live.is_some() {
+            } else if child.live.is_some() || child.aside.is_some() {
                 ChildState::Running
             } else {
                 ChildState::Stopped
@@ -588,7 +623,10 @@ impl<C: Connection> Supervisor<C> {
         let current = child.live.take().map(|(_, conn)| conn);
         // One that is set aside at this moment doesn't come back.
         child.given_up += 1;
+        child.aside = None;
+        child.shutdowns += u64::from(for_those_who_wait_too);
         drop(child);
+        self.shared.started.notify_all();
         let retired = std::mem::take(&mut *lock(&self.shared.retired));
         for conn in current.into_iter().chain(retired.iter().filter_map(Weak::upgrade)) {
             conn.kill();
@@ -639,6 +677,60 @@ mod tests {
             backoff_max: Duration::from_millis(4),
             ..SupervisorConfig::new("child \"t\"")
         }
+    }
+
+    /// A child (pid 1) that stands aside, and `meanwhile` once a caller waits for it. What the caller got, and how many children were started.
+    fn who_comes_while_it_stands_aside(
+        meanwhile: impl FnOnce(&Supervisor<Fake>, Box<dyn crate::gate::Aside>),
+    ) -> (Result<Option<u32>, IpcError>, u64) {
+        let starts = Arc::new(AtomicU64::new(0));
+        let n = starts.clone();
+        let sup = Supervisor::new(cfg(), move |_| {
+            let pid = n.fetch_add(1, Ordering::SeqCst) + 1;
+            let (pid, killed) = (u32::try_from(pid).unwrap(), Arc::default());
+            Ok(Fake { pid, killed })
+        });
+        drop(sup.lease().unwrap());
+        let crate::gate::Child::Aside(aside) = crate::gate::Owner::set_aside(&*sup.shared) else {
+            panic!("no call runs on it");
+        };
+        let (looked, looks) = std::sync::mpsc::channel();
+        let got = std::thread::scope(|scope| {
+            let sup = &sup;
+            let comes = scope.spawn(move || {
+                let waits = || {
+                    looked.send(()).unwrap();
+                    true
+                };
+                sup.lease_while(waits).map(|lease| lease.conn.pid())
+            });
+            looks.recv().unwrap();
+            meanwhile(sup, aside);
+            comes.join().unwrap()
+        });
+        (got, starts.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_call_that_comes_while_its_child_stands_aside_runs_on_it_once_it_is_back() {
+        let (got, starts) = who_comes_while_it_stands_aside(|_, aside| aside.put_back());
+        assert_eq!((got.unwrap(), starts), (Some(1), 1));
+    }
+
+    #[test]
+    fn a_call_that_comes_while_its_child_stands_aside_gets_the_next_one_when_it_ends() {
+        let (got, starts) = who_comes_while_it_stands_aside(|_, aside| drop(aside));
+        assert_eq!((got.unwrap(), starts), (Some(2), 2));
+    }
+
+    #[test]
+    fn a_shutdown_sends_away_who_waits_for_a_child_that_stands_aside() {
+        let (got, starts) = who_comes_while_it_stands_aside(|sup, aside| {
+            sup.shutdown();
+            aside.put_back();
+        });
+        assert!(matches!(got, Err(IpcError::Stopped)), "{got:?}");
+        assert_eq!(starts, 1, "nothing starts after a shutdown");
     }
 
     #[test]

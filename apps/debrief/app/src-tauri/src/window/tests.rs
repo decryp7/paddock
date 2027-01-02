@@ -743,6 +743,7 @@ fn once_the_program_goes_for_an_update_nothing_starts_any_more(cx: &mut TestAppC
 fn an_update_is_refused_while_a_job_is_not_done_and_no_other_begins(cx: &mut TestAppContext) {
     use crate::jobs::{Controls, Done, JobKind, JobSpec, Jobs};
     let (app, cx) = started(cx, shown);
+    let _log = crate::activity::test_capture();
     records(&app);
     let jobs = app.state::<Jobs>().clone();
     let job = |title| {
@@ -764,6 +765,14 @@ fn an_update_is_refused_while_a_job_is_not_done_and_no_other_begins(cx: &mut Tes
         page.shows("The update wasn't installed, because this is still under way: an import. Wait for it or cancel it, then try again.")
     );
     assert!(!page.shows(RECORDING_ENDED), "nobody has ended");
+    let logged: Vec<_> = crate::activity::captured().into_iter().map(|line| line.message).collect();
+    assert!(logged
+        .iter()
+        .any(|line| line.starts_with("No update is installed now, because work is under way (job ")));
+    assert!(
+        !logged.iter().any(|line| line.contains("an import")),
+        "a title can be a question: {logged:?}"
+    );
     release.send(()).unwrap();
     first.wait().unwrap().unwrap();
     let mut second = None;

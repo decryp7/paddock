@@ -247,7 +247,13 @@ impl Halted {
     /// Whether none of Debrief's own programs runs any more.
     fn all_ended(&self) -> Ended {
         // An import goes on in the store worker, and a plugin's work in its process, while nobody asks either of them anything.
-        let under_way = || self.jobs.0.first_active().map(|job| job.title);
+        let holds = Mutex::new(String::new());
+        let under_way = || {
+            let job = self.jobs.0.first_active()?;
+            // The log gets no title: it can be a question or a file's name.
+            *crate::sync::lock(&holds) = format!(" (job {}, {})", job.id, job.kind.as_str());
+            Some(job.title)
+        };
         // Asked before anybody ends: afterwards the list has lost it.
         let records = self.records();
         let ended = self.shut.wait(CHILDREN, &under_way);
@@ -257,7 +263,7 @@ impl Halted {
                 (records, Ended::Everything)
             }
             Err(why) => {
-                log::warn!("No update is installed now, because {why}");
+                log::warn!("No update is installed now, because {why}{}", crate::sync::lock(&holds));
                 let told = match why {
                     NotEnded::UnderWay(job) => vec![format!(
                         "The update wasn't installed, because this is still under way: {job}. Wait for it or cancel it, then try again."
