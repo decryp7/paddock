@@ -399,11 +399,13 @@ mod tests {
     struct OtherImpl;
     impl Other for OtherImpl {}
 
-    /// Answers when the test lets it.
+    /// Answers a while after the test lets it.
     struct Held(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
     impl Greeter for Held {
         fn greet(&self) -> String {
             let _ = self.0.lock().unwrap().recv_timeout(HANG_GUARD);
+            // clock: data — longer than the budget that ran out; a pause only adds to it
+            std::thread::sleep(Duration::from_millis(200));
             "late".into()
         }
     }

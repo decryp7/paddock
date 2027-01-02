@@ -14,6 +14,7 @@ use debrief_ipc::IpcError;
 use debrief_plugin_api::protocol::PluginRequest;
 use debrief_plugin_host::{Builtins, Patience};
 use paddock_proc::{Presence, ProcessId};
+use paddock_testkit::HANG_GUARD;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -262,6 +263,10 @@ fn builtins_with(patience: Patience) -> Builtins {
 
 /// A workspace in which the calls in this process have a thousandth of a second each: that budget is none of a plugin's process.
 fn hurried(b: &Builtins) -> Workspace {
+    Workspace::with_registry(Profile::default_profile(), hurried_registry(b)).unwrap()
+}
+
+fn hurried_registry(b: &Builtins) -> PluginRegistry {
     let r = registry(b);
     let short = Some(Duration::from_millis(1));
     r.set_budgets(Budgets {
@@ -269,11 +274,26 @@ fn hurried(b: &Builtins) -> Workspace {
         import: short,
         ..Budgets::default()
     });
-    Workspace::with_registry(Profile::default_profile(), r).unwrap()
+    r
 }
 
-fn plugin_of(ws: &Workspace) -> debrief_core::plugin::PluginInfo {
-    ws.summary().plugins.into_iter().find(|p| p.id == ID).unwrap()
+/// Asks the importer alone, without what a workspace asks of the plugin before and after the import.
+fn import_alone(r: &PluginRegistry, path: &Path) -> anyhow::Result<debrief_core::importers::Imported> {
+    let parsers = r
+        .compile_parsers(&Profile::default_profile(), &debrief_core::parser::ParserSetup::builtins())
+        .unwrap();
+    let ctx = debrief_core::importers::ImportCtx {
+        profile: parsers.base(),
+        path,
+        file_date: None,
+        progress: None,
+    };
+    let content = std::fs::read_to_string(path).unwrap();
+    r.importers().find("fake").unwrap().import(&ctx, &content)
+}
+
+fn plugin_of(r: &PluginRegistry) -> debrief_core::plugin::PluginInfo {
+    r.plugins().into_iter().find(|p| p.id == ID).unwrap()
 }
 
 #[test]
@@ -283,15 +303,16 @@ fn a_plugin_that_stands_still_or_only_computes_is_given_up() {
         let sooner = Sooner::new();
         let b = builtins_with(Patience {
             spin: Duration::MAX,
-            tell: Duration::ZERO,
             sooner: Some(sooner),
             ..Patience::default()
         });
-        // The quick look at the file before it may take its time.
-        let running = Running::start(hurried(&b), file(dir.path(), "a.log", "hang"));
-        // clock: expires — the import that stands still runs out of it
+        let r = hurried_registry(&b);
+        // The process has started then, and may take its time for that.
+        pid(&r);
+        // clock: expires — the import that stands still runs out of it, and no other call is made
         sooner.set(Some(Duration::from_secs(1)));
-        plugin_of(&running.ends())
+        assert!(import_alone(&r, &file(dir.path(), "a.log", "hang")).is_err());
+        plugin_of(&r)
     };
     let spins = || {
         let b = builtins_with(Patience {
@@ -302,7 +323,7 @@ fn a_plugin_that_stands_still_or_only_computes_is_given_up() {
         });
         let mut ws = hurried(&b);
         let _ = ws.open(&[file(dir.path(), "b.log", "spin")]);
-        plugin_of(&ws)
+        plugin_of(ws.registry())
     };
     for (what, info, why) in [
         ("hang", hangs(), "it stood still for "),
@@ -828,10 +849,6 @@ impl Running {
 
     fn cancel(self) -> Workspace {
         self.progress.cancel();
-        self.ends()
-    }
-
-    fn ends(self) -> Workspace {
         paddock_testkit::recv("the import ends", &self.ended)
     }
 }
@@ -927,7 +944,7 @@ fn a_plugin_that_answers_late_stays_on() {
     for i in 0..4 {
         let _ = ws.open(&[file(dir.path(), &format!("{i}.log"), "late")]);
     }
-    let info = plugin_of(&ws);
+    let info = plugin_of(ws.registry());
     assert_eq!((info.failures, info.status), (0, PluginStatus::Active), "{:?}", info.last_error);
 }
 
@@ -1067,10 +1084,12 @@ fn an_elevated_operation_reports_progress_while_it_runs_not_with_its_answer() {
         let out = std::thread::scope(|s| {
             let call = s.spawn(move || r.tools().invoke("fake.tool", op, args, &ctx));
             // The operation goes on only with that file, so what is here by now came before its answer.
-            paddock_testkit::wait_until("the first progress", || arrived().len() >= 2 || call.is_finished());
+            // If nothing comes, it is let go all the same, and the comparison below says what there was.
+            let came = paddock_testkit::wait::poll_until_within(HANG_GUARD, || arrived().len() >= 2 || call.is_finished());
             let early = arrived();
             std::fs::write(data.path().join("goes-on"), "").unwrap();
-            assert_eq!(early, ["started fake.tool steps", "progress fake.tool steps Some(0.5)"], "{op}");
+            let first = ["started fake.tool steps", "progress fake.tool steps Some(0.5)"];
+            assert!(came && early == first, "{op}: before it went on there was {early:?}");
             call.join().unwrap()
         });
         assert_eq!(out, Ok(json!("done")), "{op}");
