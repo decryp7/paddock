@@ -138,12 +138,12 @@ fn rig_in(
         config,
         installs,
         Arc::new(downloader),
-        records.clone(),
+        records,
         Box::new(|_| {}),
     );
     let updater = edit(dir.path(), updater);
     let jobs = Arc::new(JobRegistry::new(Arc::new(NoEvents)));
-    let about = About::new("Demo", "1.0.0", records);
+    let about = About::new("Demo", "1.0.0");
     Rig {
         updates: Arc::new(Updates::new(updater, about, jobs)),
         server,

@@ -29,6 +29,7 @@ pub mod research;
 pub mod results;
 pub mod scripts;
 pub mod snapshot;
+pub mod stay;
 pub mod tools;
 pub mod url;
 
@@ -48,6 +49,7 @@ pub use query::{event_query, EventText};
 pub use research::{check_store_query, clamp_results, CheckedQuery, ResearchReport, ResearchRequest, ResearchSettings, Researcher};
 pub use results::{results_page_from, PageDiagnostics, PageKind, ReadyState, ResultsPage, ResultsReader};
 pub use snapshot::{snapshot_from, DomSnapshot, Element, ElementKind, HandOff};
+pub use stay::{judge_page, Moment, PageAnswer, Yes};
 pub use tools::ResearchTool;
 pub use tools::{browser_specs, BrowserEnv, BrowserTools, PauseReason};
 pub use url::{check_navigation, Navigation, Site, UrlError, WebUrl};

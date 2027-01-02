@@ -66,8 +66,8 @@ impl Work {
 
 /// What is said of a copy.
 pub fn kind() -> jobs::Kind {
-    let kind = jobs::Kind::new("copy").left("The files that were copied stay.");
-    kind.again(|_, cx| copy(false, cx))
+    let kind = jobs::Kind::new("copy", "Copy").left("The files that were copied stay.");
+    kind.again(|_| Some(jobs::Act::simple(|_, cx| copy(false, cx))))
 }
 
 /// Copies files that are not there. With `fails` the disk is full half way.

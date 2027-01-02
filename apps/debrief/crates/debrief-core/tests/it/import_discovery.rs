@@ -1,7 +1,7 @@
 //! Finding the files of an import: the parallel walk lists the same files in the same order as one walker,
-//! reports growing counts from the first moments (phase "finding") and stops promptly when cancelled.
+//! reports growing counts from the first moments (phase "finding") and stops at once when cancelled.
 
-use debrief_core::ingest::{discover, find_files};
+use debrief_core::ingest::{discover, discover_stream, find_files};
 use debrief_core::profile::CompiledProfile;
 use debrief_core::workspace::{ImportPhase, ImportProgress};
 use debrief_core::Profile;
@@ -63,10 +63,14 @@ fn none_known() -> HashSet<String> {
     HashSet::new()
 }
 
+/// The question is whether a person sees progress from the first moment, and counts that never go down. The walk reports after every 256
+/// files, so 2,000 files are eight reports and enough for Windows, where making 20,000 took over 200 s. The other systems keep the large
+/// folder: no other test that runs by itself has one.
 #[test]
 fn the_first_progress_is_finding_and_the_found_count_only_grows() {
+    const FILES: usize = if cfg!(windows) { 2_000 } else { 20_000 };
     let d = TempDir::new("grows");
-    tree(&d.0, 20_000);
+    tree(&d.0, FILES);
     let p = profile();
     let roots = vec![d.0.clone()];
     let progress = ImportProgress::default();
@@ -88,38 +92,42 @@ fn the_first_progress_is_finding_and_the_found_count_only_grows() {
         }
         walk.join().unwrap()
     });
-    assert_eq!(found.len(), 20_000);
+    assert_eq!(found.len(), FILES);
     let last = progress.snapshot();
-    assert_eq!((last.done, last.bytes_total), (20_000, 20_000 * 27));
+    assert_eq!((last.done, last.bytes_total), (FILES, FILES as u64 * 27));
     assert!(counts.windows(2).all(|w| w[0].1 <= w[1].1 && w[0].2 <= w[1].2), "counts went down");
     assert!(last.current.is_some(), "the folder being listed is named");
 }
 
+/// The question is whether a Cancel is heard between two files. How many files are left when it comes doesn't matter.
 #[test]
-fn cancelling_while_finding_stops_the_walk_promptly() {
+fn cancelling_while_finding_stops_the_walk_at_the_next_file() {
     let d = TempDir::new("cancel");
-    tree(&d.0, 20_000);
+    // Many files in each folder: while one is walked through, nobody else asks.
+    for i in 0..300 {
+        let dir = d.0.join(format!("d{}", i / 100));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("f{i}.log")), "2026-10-14 10:00:00 INFO x\n").unwrap();
+    }
     let p = profile();
     let roots = vec![d.0.clone()];
     // Cancelled before the first folder: nothing is listed.
     let progress = ImportProgress::default();
     let _run = progress.begin();
     progress.cancel();
-    let t = Instant::now();
     assert!(discover(&roots, &p, &HashSet::new(), &none_known(), &progress, 8).is_empty());
-    assert!(t.elapsed() < Duration::from_secs(2));
-    // Cancelled once files were found: the walk ends with fewer than all of them.
+    // Cancelled at the third file: no other one comes, however far the walkers are ahead.
     let progress = ImportProgress::default();
     let _run = progress.begin();
-    let found = std::thread::scope(|s| {
-        let walk = s.spawn(|| discover(&roots, &p, &HashSet::new(), &none_known(), &progress, 2));
-        while progress.snapshot().done == 0 && !walk.is_finished() {
-            std::thread::yield_now();
+    let mut found = 0;
+    discover_stream(&roots, &p, &HashSet::new(), &none_known(), &progress, 2, &|_| 1, &mut |_| {
+        found += 1;
+        if found == 3 {
+            progress.cancel();
         }
-        progress.cancel();
-        walk.join().unwrap()
+        true
     });
-    assert!(found.len() < 20_000, "{} files after the cancel", found.len());
+    assert_eq!(found, 3);
 }
 
 #[test]

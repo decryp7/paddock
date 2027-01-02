@@ -878,6 +878,56 @@ fn an_agent_goes_on_with_the_alarms_of_its_last_run() {
     assert_eq!(damaged, 1, "what Dyno did: {said:?}");
 }
 
+/// What Dyno did says why no saved map is offered, and what helps.
+#[test]
+fn a_start_without_the_saved_maps_says_why() {
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let dirs = Dirs::at(tmp.path().join("data"));
+    let starts = || {
+        let fake = Fake::new();
+        Running::start(dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap()
+    };
+    // What one start says; the entries of the starts before stay.
+    let mut before = 0;
+    let mut said = |title: &str| {
+        let running = starts();
+        let all = dyno_agent::agent::lock(&running.shared.core).store.activity(50).unwrap();
+        running.stop();
+        let new = all.len() - std::mem::replace(&mut before, all.len());
+        // The newest come first.
+        all.into_iter()
+            .take(new)
+            .filter(|a| a.title == title)
+            .map(|a| a.detail)
+            .collect::<Vec<_>>()
+    };
+    let (file, list) = ("Saved disk maps", "Saved disk maps could not be read");
+    assert!(said(file).is_empty() && said(list).is_empty(), "all is well");
+
+    let raw = rusqlite::Connection::open(dirs.cache_db()).unwrap();
+    raw.execute_batch("ALTER TABLE disk_saved RENAME COLUMN nodes TO away").unwrap();
+    let why = said(list);
+    assert!(
+        why.len() == 1 && why[0].contains("no such column") && why[0].contains("Start Dyno again"),
+        "{why:?}"
+    );
+    raw.execute_batch("ALTER TABLE disk_saved RENAME COLUMN away TO nodes").unwrap();
+
+    raw.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let why = said(file);
+    assert!(why.len() == 1 && why[0].contains("another program has their file open"), "{why:?}");
+    raw.execute_batch("ROLLBACK").unwrap();
+
+    let junk = "INSERT INTO disk_saved (target_key, target, status, limits, scanned_at, saved_at, record_format, nodes, stored_bytes, \
+                packed_bytes, last_shown_at) VALUES ('k', 't', 's', 'l', 1, 1, 1, 'junk', 1, 1, 1)";
+    raw.execute(junk, []).unwrap();
+    let why = said(list);
+    assert!(
+        why.len() == 1 && why[0].contains("is damaged") && why[0].contains("Forget saved maps"),
+        "{why:?}"
+    );
+}
+
 /// 889: Windows' log is read after the start, so a window that is open by then hears that the alarm is back.
 #[test]
 fn an_alarm_put_aside_until_a_restart_is_back_after_one_or_when_nobody_knows() {

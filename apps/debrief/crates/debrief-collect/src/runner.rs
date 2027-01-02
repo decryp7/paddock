@@ -2,6 +2,7 @@
 //! so the collection logic can be tested with a fake.
 
 use paddock_proc::{Limits, Outcome, Output, RunError};
+use std::sync::mpsc;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -37,6 +38,8 @@ pub enum CommandError {
     NotFound(String),
     #[error("{0} did not finish within {1} s and was stopped")]
     TimedOut(String, u64),
+    #[error("{0} was stopped, because the collection was cancelled")]
+    Cancelled(String),
     #[error("could not run {0}: {1}")]
     Io(String, String),
     /// Why its output is not whole, in words that name the program.
@@ -48,8 +51,21 @@ pub enum CommandError {
 /// and returns its output or a typed error. Never panics.
 pub trait CommandRunner {
     fn run(&self, program: &str, args: &[String], timeout: Duration) -> Result<CommandOutput, CommandError>;
+
+    /// [`CommandRunner::run`] that stops the program once `cancelled` says so. A runner that can't do that waits for its end.
+    fn run_until(
+        &self,
+        program: &str,
+        args: &[String],
+        timeout: Duration,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<CommandOutput, CommandError> {
+        self.run(program, args, timeout)
+    }
 }
 
+/// How often a running tool is looked at for its end and a Cancel.
+const LOOK: Duration = Duration::from_millis(10);
 /// Largest stdout kept per command.
 const MAX_STDOUT: usize = 256 << 20;
 
@@ -59,13 +75,44 @@ pub struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
     fn run(&self, program: &str, args: &[String], timeout: Duration) -> Result<CommandOutput, CommandError> {
+        self.run_until(program, args, timeout, &|| false)
+    }
+
+    fn run_until(
+        &self,
+        program: &str,
+        args: &[String],
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<CommandOutput, CommandError> {
         let mut cmd = paddock_proc::command(program);
         cmd.args(args);
         // clock: matter — the caller's plan says how long a tool may take
-        let out = paddock_proc::run_bounded(cmd, Limits::new(timeout).max_output(MAX_STDOUT)).map_err(|e| match e {
-            RunError::NotFound(_) => CommandError::NotFound(program.into()),
-            e => CommandError::Io(program.into(), e.to_string()),
-        })?;
+        let limits = Limits::new(timeout).max_output(MAX_STDOUT);
+        let (started, process) = mpsc::channel();
+        let (out, stopped) = std::thread::scope(|scope| {
+            let run = scope.spawn(move || paddock_proc::run_bounded_noting(cmd, limits, &|id| paddock_env::nobody_waits(started.send(id))));
+            let (mut tool, mut stopped) = (None, false);
+            while !run.is_finished() {
+                tool = process.try_recv().ok().flatten().or(tool);
+                if let (false, true, Some(id)) = (stopped, cancelled(), tool) {
+                    stopped = true;
+                    let left = paddock_proc::kill_tree(id);
+                    log::info!("{program} was stopped, because the collection was cancelled: {left:?}");
+                }
+                std::thread::park_timeout(LOOK);
+            }
+            (run.join(), stopped)
+        });
+        let out = out
+            .map_err(|_| CommandError::Io(program.into(), "the run failed inside Debrief".into()))?
+            .map_err(|e| match e {
+                RunError::NotFound(_) => CommandError::NotFound(program.into()),
+                e => CommandError::Io(program.into(), e.to_string()),
+            })?;
+        if stopped {
+            return Err(CommandError::Cancelled(program.into()));
+        }
         outcome_of(program, timeout, &out)
     }
 }
@@ -92,6 +139,23 @@ fn outcome_of(program: &str, timeout: Duration, out: &Output) -> Result<CommandO
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tool that runs for long ends with the Cancel.
+    #[test]
+    fn a_cancelled_tool_is_stopped() {
+        let looks = std::cell::Cell::new(0);
+        let cancelled = || {
+            looks.set(looks.get() + 1);
+            looks.get() > 3
+        };
+        let answer = SystemRunner.run_until(
+            "sh",
+            &["-c".into(), "exec sleep 600".into()],
+            paddock_testkit::HANG_GUARD,
+            &cancelled,
+        );
+        assert_eq!(answer, Err(CommandError::Cancelled("sh".into())));
+    }
 
     /// Output that is missing a part, or may be: what there is of it is kept, and nobody takes it for the whole.
     #[test]

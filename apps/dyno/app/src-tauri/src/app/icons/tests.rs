@@ -4,12 +4,14 @@ use crate::app::tests::{ends, Stage};
 use crate::tray_hint;
 use dyno_core::health::HealthReport;
 use dyno_core::protocol::{Reply, Request};
-use dyno_core::widgets::popover_values::{Navigate, Page as To};
+use dyno_core::widgets::popover_values::Page as To;
 use gpui::test_support::Page;
 use gpui::theme::Theme;
-use gpui::TestAppContext;
+use gpui::{App, Task, TestAppContext, Window};
+use paddock_desktop::notices;
 use paddock_desktop::tray::{Event, Place, Rect};
-use paddock_desktop::{notices, windows};
+use paddock_desktop::windows::{self, By, Step};
+use std::cell::Cell;
 use std::time::Duration;
 
 /// The items stand beside each other at the upper edge.
@@ -38,7 +40,7 @@ fn popup(stage: &Stage) -> Option<Page> {
 
 /// The person clicks the first item, some time after the popup was closed.
 fn opens(stage: &Stage) -> Page {
-    stage.cx.executor().advance_clock(Duration::from_secs(2));
+    stage.later(Duration::from_secs(2));
     let id = places(stage).remove(0);
     stage.icon.send(Event::ClickOn(id));
     popup(stage).expect("the popup is open")
@@ -70,7 +72,7 @@ fn the_popup_opens_at_the_item_that_was_clicked(cx: &mut TestAppContext) {
         stage.icon.send(Event::ClickOn(ids[n].clone()));
         let left = f32::from(popup(&stage).expect("the popup is open").frame().origin.x);
         stage.cx.update(paddock_desktop::tray::close_popover);
-        stage.cx.executor().advance_clock(Duration::from_secs(2));
+        stage.later(Duration::from_secs(2));
         left
     };
     let (first, third) = (left(0), left(2));
@@ -205,8 +207,7 @@ fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     stage.main().vanish();
     let held = stage.agent.fake.hold_samples();
-    stage.until("the icons say it", || {
-        stage.later(Duration::from_secs(1));
+    stage.until_later(Duration::from_secs(1), "the icons say it", || {
         stage
             .icon
             .items
@@ -216,7 +217,7 @@ fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
     });
     // It opens after that.
     let page = opens(&stage);
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(page.shows("Nothing new") && page.shows("popup-notice"));
     assert!(stage.link().connected() && !page.shows("Monitoring"));
     let tips = || stage.icon.items.borrow().iter().map(|i| i.tooltip.clone()).collect::<Vec<_>>();
@@ -229,7 +230,7 @@ fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
     stage.until("a new connection is there", || {
         stage.link().connection().is_some_and(|now| before.as_ref() != Some(&now))
     });
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(page.shows("popup-notice") && !page.shows("Monitoring"));
     drop(held);
     stage.until("it is as before", || page.shows("Monitoring") && !page.shows("popup-notice"));
@@ -240,15 +241,60 @@ fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
 fn a_button_of_the_popup_leads_to_its_window_and_closes_it(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     stage.main().vanish();
+    stage.cx.update(windows::steps);
+    // The popup takes the keyboard without making Dyno the active program, so its button has to do that.
+    let by = By::Popover;
     settled(&stage).click("Open Dyno");
     assert!(popup(&stage).is_none());
     stage.main();
+    assert_eq!(stage.cx.update(windows::steps), [Step::Asked(by), Step::Ahead(by)]);
     let page = settled(&stage);
     page.click("popup-more").click("Settings…");
     stage.until("the settings are open", || {
         stage.cx.read(|cx| windows::get("settings", cx)).is_some()
     });
     assert!(popup(&stage).is_none());
+}
+
+#[gpui::test]
+fn the_settings_of_the_popup_stand_in_front_of_the_main_window(cx: &mut TestAppContext) {
+    let (stage, by) = (Stage::new(cx), By::Popover);
+    stage.cx.update(|cx| crate::engine_settings::show(None, cx));
+    stage.rests();
+    // Both are open, and the main window stands in front.
+    let window = |name| stage.cx.read(|cx| windows::get(name, cx));
+    let in_front = || stage.cx.read(|cx| cx.active_window());
+    stage.cx.update(|cx| windows::to_front("main", cx));
+    stage.rests();
+    assert_eq!(in_front(), window("main"));
+    let page = settled(&stage);
+    stage.cx.update(windows::steps);
+    page.click("popup-more").click("Settings…");
+    let brought = Cell::new(0);
+    stage.until("both were brought to the front", || {
+        let steps = stage.cx.update(windows::steps);
+        brought.set(brought.get() + steps.iter().filter(|step| **step == Step::Ahead(by)).count());
+        brought.get() == 2
+    });
+    assert_eq!(in_front(), window("settings"), "the main window comes first, and then the settings");
+}
+
+/// "Quit and stop measuring" first waits for the agent, and the wish must last that long.
+#[gpui::test]
+fn the_window_that_keeps_dyno_from_quitting_stands_in_front(cx: &mut TestAppContext) {
+    for entry in ["Quit Dyno (stops measuring)", crate::quit::QUIT_STOP_LABEL] {
+        let stage = Stage::new(cx);
+        stage.shell().set_keeps_measuring(false);
+        let main = stage.main().window();
+        let refuse = |window: &mut Window, cx: &mut App| windows::before_close(window, cx, |_, _| Some(Task::ready(false)));
+        stage.cx.update(|cx| main.update(cx, |_, window, cx| refuse(window, cx))).unwrap();
+        let page = settled(&stage);
+        stage.cx.update(windows::steps);
+        page.click("popup-more").click(entry);
+        stage.until("the main window stands in front", || {
+            stage.cx.update(windows::steps).contains(&Step::Ahead(By::Popover))
+        });
+    }
 }
 
 /// On a small screen not all widgets fit. The head and the buttons stay, and the keys lead to the last widget and back.
@@ -276,7 +322,8 @@ fn on_a_small_screen_the_popup_scrolls_by_keyboard(cx: &mut TestAppContext) {
 fn the_menu_sends_the_main_window_to_its_page(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     stage.main().vanish();
-    stage.shell().navigate(Navigate::Page(To::Power));
+    stage.shell().navigate(To::Power);
+    stage.rests();
     stage.icon.choose("Open Dyno");
     assert!(stage.main().shows("page-power"));
 }
@@ -370,7 +417,7 @@ fn icons_that_go_and_come_back_are_told_in_the_window(cx: &mut TestAppContext) {
     stage.icon.send(Event::Gone);
     stage.cx.run_until_parked();
     stage.later(std::time::Duration::from_secs(9));
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!main.shows("health-status"), "a panel that starts anew has a moment for it");
     stage.later(std::time::Duration::from_secs(1));
     stage.until("the status bar says it", || main.shows("health-status"));

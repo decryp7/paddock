@@ -254,7 +254,7 @@ fn the_unresolved_imports_row_runs_for_a_change_without_rust_files() {
     assert!(crate::gate_rows::row_set().contains(&"unresolved-imports"));
 }
 
-/// The contracts line of the conformance `tests` phase compiles paddock-dev's tests, so the row hands the executor the build folder
+/// The line of the conformance phase `toolTests` compiles paddock-dev's tests, so the row hands the executor the build folder
 /// (as configuration, through `PADDOCK_GATE_TARGET_DIR`, never a CARGO_* variable) and runs through heavy (ER-24).
 #[test]
 fn the_conformance_tests_row_passes_the_build_folder_to_the_executor_and_runs_heavy() {

@@ -10,7 +10,6 @@ use debrief_plugin_api::protocol::{PluginRequest, ToolFail, MAX_LOG_LINE};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 const ID: &str = "test.fake";
 /// The log the host keeps of the fake plugin's elevated process.
@@ -162,7 +161,7 @@ fn a_crash_in_the_middle_of_a_stream_is_a_typed_error_and_leaves_no_partial_file
         args: Json(json!({"folder": "fake", "name": "crash.bin", "size": 2_000_000})),
         data_dir: Some(f.data_dir().to_string_lossy().into_owned()),
     };
-    match f.process.call::<Result<Json, ToolFail>>(&req, Some(Duration::from_secs(30)), true) {
+    match f.process.call::<Result<Json, ToolFail>>(req, true) {
         Err(IpcError::Died(m)) => assert!(m.contains("elevated"), "{m}"),
         other => panic!("expected the elevated process to have died: {other:?}"),
     }

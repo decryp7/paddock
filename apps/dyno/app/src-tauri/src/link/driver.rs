@@ -70,6 +70,7 @@ impl Executor {
         let (launcher_jobs, jobs) = channel();
         let (notices, notices_rx) = channel();
         let (l, ev, h) = (link.clone(), events.clone(), held.clone());
+        // thread: the link's own, for as long as it lives.
         std::thread::Builder::new().name("dyno-launcher".into()).spawn(move || {
             while let Ok(job) = jobs.recv() {
                 match job {
@@ -114,6 +115,7 @@ impl Executor {
             }
         })?;
         let sink = link.sink.clone();
+        // thread: the link's own; what it tells the windows goes through the bridge.
         std::thread::Builder::new().name("dyno-notify".into()).spawn(move || {
             while let Ok(n) = notices_rx.recv() {
                 match n {
@@ -373,6 +375,7 @@ impl Drop for Executor {
 }
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
+    // thread: work of the link, which hears the end as an event.
     if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(f) {
         logging::warn(&format!("the {name} thread could not be started: {e}"));
     }

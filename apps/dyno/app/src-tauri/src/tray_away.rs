@@ -32,6 +32,7 @@ impl AwayTimer {
             old.cancel();
         }
         let (clock, pending) = (Arc::clone(&self.clock), Arc::clone(&self.pending));
+        // thread: it is for the tray.
         std::thread::spawn(move || {
             if clock.wait(AWAY_DELAY, &token).is_err() {
                 return;

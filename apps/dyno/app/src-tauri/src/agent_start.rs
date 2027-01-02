@@ -233,11 +233,14 @@ fn beside_the_link(shell: &Arc<Shell>, link: &Arc<AgentLink>, ops: &Arc<ServiceO
             words.set_keeps_measuring(quit::keeps_measuring(service));
         }
     };
+    // thread: it only changes the words of the tray menu.
     background::run("dyno-quit-words", move || {
         look();
+        // thread: as above, again and again.
         background::every("dyno-quit-words", paces.words, look);
     });
     let status = shell.clone();
+    // thread: it runs for as long as the program, and what it tells goes through the bridge.
     background::every("dyno-status-beat", paces.status, move || status.replay_status());
     // Windows has no service: the app's own logon entry starts it, and `Shell::settings_changed` writes that one again.
     if !cfg!(windows) {
@@ -249,6 +252,7 @@ fn beside_the_link(shell: &Arc<Shell>, link: &Arc<AgentLink>, ops: &Arc<ServiceO
 /// registration is replaced once per version and whenever launchd says it is stale (`paddock_service::Manager::on_start`), so measuring
 /// goes on without the user's help.
 fn repair_the_service(link: Arc<AgentLink>, ops: Arc<ServiceOps>, login: Arc<dyn LoginSystem>, after: Duration) {
+    // thread: nobody waits for it, and Quit knows of it through `ops`.
     background::run("dyno-service-repair", move || {
         std::thread::sleep(after);
         // Quit waits for it from here on, and not for the pause before.

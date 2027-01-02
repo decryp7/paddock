@@ -9,7 +9,7 @@ use crate::link::{Access, Listener};
 use crate::peer::{Handler, Peer, PeerOptions};
 use crate::process::{ChildProcess, SpawnSpec};
 use crate::sandbox::SandboxSpec;
-use crate::supervisor::Connection;
+use crate::supervisor::{Connection, Stop};
 use crate::IpcError;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -210,6 +210,11 @@ fn container_access(spawn: &SpawnSpec) -> Result<Access, IpcError> {
 /// Starts the child described by `spec` and accepts its connection; `handler` answers the calls the child
 /// makes back (host services; [`crate::peer::NoCalls`] when there are none).
 pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcError> {
+    launch_until(spec, handler, &Stop::default())
+}
+
+/// [`launch`] that ends with [`IpcError::Cancelled`] when `stop` is asked for before the handshake is done.
+pub fn launch_until(spec: &ChildSpec, handler: Arc<dyn Handler>, stop: &Stop) -> Result<Child, IpcError> {
     let mode = crate::elevation::decide(&spec.elevation, crate::elevation::is_elevated())?;
     let access = match mode {
         crate::elevation::LaunchMode::RunAs => Access::OwnerAndAdmins,
@@ -244,7 +249,7 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
             (Process::Elevated(p), pid)
         }
     };
-    let look = crate::start_look::look_at(&process, &spec.spawn.label, spec.spawn.connect_window);
+    let look = crate::start_look::look_at(&process, &spec.spawn.label, spec.spawn.connect_window, stop.clone());
     let opts = spec.peer.clone();
     let accepted = crate::runtime::run(async move { listener.accept(Some(pid), look, handler, opts).await })
         .map_err(IpcError::Spawn)

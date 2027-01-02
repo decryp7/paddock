@@ -83,7 +83,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     defaults:
       run:
         working-directory: .
@@ -116,7 +116,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
     defaults:
       run:
         shell: bash
@@ -292,7 +292,7 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' && !cancelled() && (needs.build.outputs.linux != '' || needs.build.outputs.windows != '' || needs.build-macos.outputs.macos != '') }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     defaults:
       run:
         shell: bash

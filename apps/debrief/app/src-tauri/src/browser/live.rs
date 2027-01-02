@@ -294,7 +294,7 @@ fn live_search_every_engine_gives_results_or_a_recognised_hand_off() {
             notify: Arc::new(|_| {}),
             lease: Default::default(),
         };
-        let reader = ChromiumPage::reader(window.clone());
+        let reader = ChromiumPage::of_chat(window.clone(), control.clone(), || false);
         let driver = ReadOnlyDriver {
             page: ChromiumPage::of_chat(window, control.clone(), || true),
             control: control.clone(),

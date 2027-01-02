@@ -264,6 +264,7 @@ impl Section for CrashReports {
 /// Logs what the OS recorded for earlier runs (program and time, never content or file names), on a thread of its own: a folder can
 /// hold thousands of entries and the start must not wait for it.
 pub fn log_at_start_in_background(folders: Vec<Folder>, now: i64) {
+    // thread: it only writes to the log.
     let spawned = std::thread::Builder::new()
         .name("crash-reports".into())
         .spawn(move || log_at_start(&folders, now));

@@ -67,6 +67,12 @@ pub struct SurveyLimits {
     pub files_at_once: usize,
 }
 
+impl From<&SurveyRequest> for SurveyLimits {
+    fn from(req: &SurveyRequest) -> SurveyLimits {
+        SurveyLimits::from_request(req)
+    }
+}
+
 impl SurveyLimits {
     pub const MAX_PER_GROUP: usize = 20_000;
     pub const MAX_TOTAL: usize = 100_000;
@@ -172,11 +178,11 @@ impl SurveyControl {
 pub fn run<S: SurveyStore + ?Sized>(
     store: &S,
     base_toml: &str,
-    req: &SurveyRequest,
+    limits: impl Into<SurveyLimits>,
     control: &SurveyControl,
 ) -> Result<FolderSetup, SurveyError> {
     let started = Instant::now();
-    let limits = SurveyLimits::from_request(req);
+    let limits = limits.into();
     let summary = store.summary().map_err(store_failed)?;
     if summary.sources.is_empty() && summary.unrecognized.is_empty() {
         return Err(SurveyError::NothingOpened);
@@ -203,11 +209,11 @@ pub fn run<S: SurveyStore + ?Sized>(
 /// the samples too, for validating further proposals.
 pub fn survey_only<S: SurveyStore + ?Sized>(
     store: &S,
-    req: &SurveyRequest,
+    limits: impl Into<SurveyLimits>,
     control: &SurveyControl,
 ) -> Result<(FolderSurvey, Sampled), SurveyError> {
     let started = Instant::now();
-    let limits = SurveyLimits::from_request(req);
+    let limits = limits.into();
     let summary = store.summary().map_err(store_failed)?;
     if summary.sources.is_empty() && summary.unrecognized.is_empty() {
         return Err(SurveyError::NothingOpened);

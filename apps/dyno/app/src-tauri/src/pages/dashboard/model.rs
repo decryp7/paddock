@@ -361,12 +361,11 @@ impl From<Nothing> for WidgetState<Shown, Act> {
 }
 
 fn failed(why: &Trouble, topics: &'static [Topic]) -> WidgetState<Shown, Act> {
-    let (Trouble::Failed(words) | Trouble::Away(words) | Trouble::Never(words)) = why;
     WidgetState::Error {
-        title: words.to_string(),
+        title: why.reason().to_string(),
         cause: None,
         // Where the computer doesn't have it, asking again brings the same.
-        next: (!matches!(why, Trouble::Never(_))).then(|| WidgetAction {
+        next: why.again().map(|_| WidgetAction {
             label: "Try again".into(),
             action: Act::Ask(topics),
         }),
@@ -395,7 +394,7 @@ fn answered<T>(shows: Shows<T>, known: &Known, topics: &'static [Topic], show: i
 fn is_old(value: Shown, why: &Trouble, topics: &'static [Topic]) -> Shown {
     match why {
         Trouble::Away(_) => value,
-        Trouble::Failed(why) | Trouble::Never(why) => Shown::Old(Box::new(value), why.clone(), topics),
+        why => Shown::Old(Box::new(value), why.reason().clone(), topics),
     }
 }
 
@@ -854,16 +853,14 @@ pub(super) struct Unusual {
 pub(super) fn is_usual(shows: Shows<&BaselineOverview>, zone: &TimeZone, region: &Region) -> Option<Usual> {
     match shows {
         Shows::Now(overview) => usual(overview, zone, region),
-        Shows::Old(_, at, Trouble::Failed(why) | Trouble::Never(why)) => {
-            let at = region.date_time(at.to_zoned(zone.clone()).datetime());
+        Shows::Unasked | Shows::Waiting | Shows::Unknown(Trouble::Away(_)) | Shows::Old(_, _, Trouble::Away(_)) => None,
+        Shows::Old(_, at, why) => {
+            let (at, why) = (region.date_time(at.to_zoned(zone.clone()).datetime()), why.reason());
             Some(Usual::Line(format!("Whether this is usual is not known since {at}: {why}")))
         }
-        Shows::Unknown(Trouble::Failed(why) | Trouble::Never(why)) => {
-            Some(Usual::Line(format!("Whether this is usual is not known: {why}")))
-        }
+        Shows::Unknown(why) => Some(Usual::Line(format!("Whether this is usual is not known: {}", why.reason()))),
         // The newer answer is about to say it.
         Shows::Then(..) | Shows::Renews(..) | Shows::Earlier(..) => None,
-        Shows::Unasked | Shows::Waiting | Shows::Unknown(Trouble::Away(_)) | Shows::Old(_, _, Trouble::Away(_)) => None,
     }
 }
 

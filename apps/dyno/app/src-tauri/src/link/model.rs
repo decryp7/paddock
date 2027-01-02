@@ -784,7 +784,7 @@ fn key_of(w: &World) -> (u64, u64) {
 }
 
 fn check_all(mutant: Mutant, budget: Budget, bound: Bound) -> Vec<(&'static str, Explored)> {
-    // One thread per scenario: they share nothing.
+    // thread: one for each scenario of this test, because they share nothing.
     std::thread::scope(|scope| {
         let handles: Vec<_> = scenarios(mutant, budget, bound)
             .into_iter()

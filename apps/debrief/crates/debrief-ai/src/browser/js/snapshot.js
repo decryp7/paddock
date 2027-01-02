@@ -1,4 +1,4 @@
-// Evaluated in the page by Debrief (see `scripts.rs`); `A` = { nonce, maxElements }.
+// Evaluated in the page by Debrief (see `scripts.rs`); `A` = { nonce, at, maxElements }.
 // Numbers the interactive elements (`data-debrief-ref`, stable while the page lives), visible ones first, and
 // collects the raw facts Rust classifies: input fields, frame addresses, CAPTCHA-like class and id names.
 function (A) {
@@ -8,6 +8,8 @@ function (A) {
     o.url = location.href;
     return JSON.stringify(o);
   }
+  // Debrief's yes is for the page at this address only.
+  if (location.href !== A.at) return ret({ error: 'moved' });
   try {
     var SEL = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[role=tab],[role=menuitem],[role=textbox],[role=searchbox],[role=combobox],[contenteditable=true]';
     var BOILER = 'nav,footer,aside,header,[role=navigation],[role=banner],[role=contentinfo]';

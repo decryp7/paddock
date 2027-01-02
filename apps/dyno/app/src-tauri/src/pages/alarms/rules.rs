@@ -4,11 +4,12 @@ use super::active::{lines, unread};
 use super::asks::{changed, hears, Follows, Stats};
 use super::model::{self, sentence};
 use super::rule_window;
-use crate::data;
+use crate::data::{self, changing, Outcome};
 use crate::pages::clock::{clock, minute};
 use crate::pages::parts::{badge, card, column, note, row, said, title, Tone};
 use crate::pages::saved;
 use crate::pages::told::{last_sent, switch, Does, Newer, Told};
+use crate::pages::trouble;
 use crate::pages::words::duration;
 use dyno_core::alarms::custom::{CustomAlertRule, MAX_RULES};
 use dyno_core::alarms::names;
@@ -23,9 +24,9 @@ use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{
     div, px, AnyElement, App, AppContext, Context, Div, ElementId, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Window,
+    Subscription, Task, Window,
 };
-use paddock_desktop::dialogs::{Choice, Question};
+use paddock_desktop::dialogs::{self, Choice, Question};
 
 /// The tab.
 pub(super) struct Rules {
@@ -35,9 +36,9 @@ pub(super) struct Rules {
     until: Entity<InputState>,
     /// The hours that are saved, as far as the fields know.
     shown: QuietHours,
-    /// Muting, and the person's own rules.
-    rules: Does,
-    /// Notifications, quiet hours and the network.
+    /// Why the last change of a rule didn't work.
+    problem: Option<SharedString>,
+    /// The quiet hours, and why the last change of a setting didn't work.
     saves: Does,
     _sees: [Subscription; 2],
     _hears: [Subscription; 4],
@@ -70,7 +71,7 @@ impl Rules {
             from,
             until,
             shown,
-            rules: Does::default(),
+            problem: None,
             saves: Does::default(),
         };
         tab.sees(window, cx);
@@ -113,19 +114,12 @@ impl Rules {
         let change = move |settings: &mut Settings| {
             let quiet = &mut settings.alarms.quiet;
             (quiet.start_minute, quiet.end_minute) = (from, until);
+            Ok(())
         };
-        self.changes(change, cx);
-    }
-
-    fn changes(&mut self, change: impl Fn(&mut Settings) + Send + 'static, cx: &mut Context<Self>) {
         if !self.saves.begins() {
             return;
         }
-        let change = move |settings: &mut Settings| {
-            change(settings);
-            Ok(())
-        };
-        let then = |tab: &mut Self, saved: data::Outcome<Settings>, cx: &mut Context<Self>| {
+        let then = |tab: &mut Self, saved: Outcome<Settings>, cx: &mut Context<Self>| {
             // at once: the hours go to their fields. What went wrong stands on the page already.
             if let Ok(settings) = saved.into_result() {
                 tab.shown = settings.alarms.quiet;
@@ -135,24 +129,80 @@ impl Rules {
         Does::waits(saved::change(change, cx), |tab: &mut Self| &mut tab.saves, then, cx);
     }
 
+    /// Turns one switch of the settings. It is off until the page shows what came of it, and no other one.
+    fn turns_setting(&mut self, id: &'static str, sets: fn(&mut Settings, bool), on: bool, cx: &mut Context<Self>) {
+        let change = move |settings: &mut Settings| {
+            sets(settings, on);
+            Ok(())
+        };
+        if let Some(saved) = changing::turns(&self.settings, id, |cx| saved::change(change, cx), cx) {
+            self.saves.problem = None;
+            Self::hears(saved, |tab, why| tab.saves.problem = Some(why), cx);
+        }
+    }
+
+    fn hears<T: 'static>(sent: Task<Outcome<T>>, failed: fn(&mut Self, String), cx: &mut Context<Self>) {
+        cx.spawn(async move |tab, cx| {
+            let outcome = sent.await;
+            // conformance: dropped-error — the person left the page; the agent has done it or has refused it
+            let _ = tab.update(cx, |tab: &mut Self, cx| {
+                if let Some(why) = outcome.problem() {
+                    failed(tab, trouble::said(why));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn rule_failed(&mut self, why: String) {
+        self.problem = Some(why.into());
+    }
+
     fn mutes(&mut self, rule: String, muted: bool, cx: &mut Context<Self>) {
-        if self.rules.begins() {
-            let begun = data::act(Request::MuteRule { rule, muted }, changed, cx);
-            // A rule without an open alarm sends no news.
-            let then = |tab: &mut Self, _, cx: &mut Context<Self>| tab.stats.update(cx, Follows::again);
-            Does::waits(begun, |tab: &mut Self| &mut tab.rules, then, cx);
+        let (stats, name) = (self.stats.read(cx).asked.clone(), SharedString::from(rule.clone()));
+        let mute = |cx: &App| data::act(Request::MuteRule { rule, muted }, changed, cx);
+        if let Some(sent) = changing::turns(&stats, name, mute, cx) {
+            self.problem = None;
+            Self::hears(sent, Self::rule_failed, cx);
         }
     }
 
     fn turns(&mut self, rule: CustomAlertRule, cx: &mut Context<Self>) {
-        if self.rules.begins() {
-            let begun = data::act(
-                Request::UpsertAlertRule { rule },
-                |r| matches!(r, Reply::Settings(_)).then_some(()),
-                cx,
-            );
-            Does::waits(begun, |tab: &mut Self| &mut tab.rules, |_, _, _| {}, cx);
+        let (name, request) = (SharedString::from(rule.id.clone()), Request::UpsertAlertRule { rule });
+        if let Some(sent) = changing::turns(&self.settings, name, |cx| data::act(request, is_saved, cx), cx) {
+            self.problem = None;
+            Self::hears(sent, Self::rule_failed, cx);
         }
+    }
+
+    /// Asks the person first.
+    fn deletes(&self, rule: &CustomAlertRule, window: &Window, cx: &mut Context<Self>) {
+        let question = Question {
+            title: format!("Delete “{}”?", rule.name).into(),
+            message: "The rule stops raising alarms. Alarms it already raised stay until you acknowledge them.".into(),
+            choices: vec![Choice::new("delete", "Delete rule").destroys()],
+        };
+        let (asked, id) = (dialogs::ask(window.window_handle(), question, cx), rule.id.clone());
+        cx.spawn(async move |tab, cx| {
+            let answer = asked.await;
+            // conformance: dropped-error — the person left the page
+            let _ = tab.update(cx, |tab: &mut Self, cx| match answer {
+                Ok(Some(_)) => {
+                    tab.problem = None;
+                    let sent = data::act(Request::DeleteAlertRule { id: id.clone() }, is_saved, cx);
+                    let sent = changing::sends(&tab.settings, vec![id.into()], sent, cx);
+                    Self::hears(sent, Self::rule_failed, cx);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tab.rule_failed(e.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn quiet_words(words: impl Into<SharedString>, cx: &Context<Self>) -> Div {
@@ -168,10 +218,11 @@ impl Rules {
     }
 
     fn mute_button(&self, rule: &str, muted: bool, cx: &Context<Self>) -> Button {
+        let off = !self.stats.read(cx).asked.read(cx).is_at_rest(rule);
         let (id, label) = if muted { ("unmute", "Unmute") } else { ("mute", "Mute") };
         let name = rule.to_owned();
         Button::new(SharedString::from(format!("{id}-{rule}")), Kind::Quiet, label)
-            .off(self.rules.now)
+            .off(off)
             .on_click(cx.listener(move |tab, _, _, cx| tab.mutes(name.clone(), !muted, cx)))
     }
 
@@ -236,20 +287,14 @@ impl Rules {
             let enabled = *on;
             tab.turns(CustomAlertRule { enabled, ..turned.clone() }, cx);
         });
-        let edit =
-            Button::new(id("edit-rule"), Kind::Quiet, "Edit…").on_click(move |_, window, cx| rule_window::show(Some(&edits), window, cx));
+        let off = !self.settings.read(cx).is_at_rest(&rule.id);
+        let edit = Button::new(id("edit-rule"), Kind::Quiet, "Edit…")
+            .off(off)
+            .on_click(move |_, window, cx| rule_window::show(Some(&edits), window, cx));
         let delete = Button::new(id("delete-rule"), Kind::Quiet, "Delete…")
-            .off(self.rules.now)
-            .on_click(cx.listener(move |_, _, window, cx| {
-                let question = Question {
-                    title: format!("Delete “{}”?", deletes.name).into(),
-                    message: "The rule stops raising alarms. Alarms it already raised stay until you acknowledge them.".into(),
-                    choices: vec![Choice::new("delete", "Delete rule").destroys()],
-                };
-                let delete = Request::DeleteAlertRule { id: deletes.id.clone() };
-                Does::once_sure(question, delete, |tab: &mut Self| &mut tab.rules, window, cx);
-            }));
-        let state = (rule.enabled, self.rules.now);
+            .off(off)
+            .on_click(cx.listener(move |tab, _, window, cx| tab.deletes(&deletes, window, cx)));
+        let state = (rule.enabled, off);
         row(Theme::get(cx).space.s3)
             .min_h(px(32.0))
             .child(switch(id("rule"), words, "", state, turn, cx).flex_1().min_w(px(0.0)))
@@ -281,11 +326,8 @@ impl Rules {
     fn heard(&self, settings: &Settings, cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
         let turns = |id: &'static str, label: &'static str, about: &'static str, on: bool, sets: fn(&mut Settings, bool)| {
-            let change = cx.listener(move |tab: &mut Self, on: &bool, _, cx| {
-                let on = *on;
-                tab.changes(move |settings| sets(settings, on), cx);
-            });
-            switch(id, label, about, (on, self.saves.now), change, cx)
+            let change = cx.listener(move |tab: &mut Self, on: &bool, _, cx| tab.turns_setting(id, sets, *on, cx));
+            switch(id, label, about, (on, !self.settings.read(cx).is_at_rest(id)), change, cx)
         };
         let quiet = settings.alarms.quiet;
         let hours = quiet.enabled.then(|| {
@@ -342,7 +384,7 @@ impl Rules {
 
     fn body(&self, (stats, settings): (&AlarmStats, &Settings), cx: &Context<Self>) -> AnyElement {
         let own = &settings.custom_alerts;
-        let problem = self.rules.problem.clone().map(|why| note("rules-problem", Tone::Danger, why, cx));
+        let problem = self.problem.clone().map(|why| note("rules-problem", Tone::Danger, why, cx));
         let lines = lines("rule-lines", [unread(&stats.not_read, cx), problem], cx);
         let inside = column(Theme::get(cx).space.s3)
             .max_w(px(760.0))
@@ -353,6 +395,11 @@ impl Rules {
             .child(self.heard(settings, cx));
         div().size_full().overflow_y_scrollbar().child(inside).into_any_element()
     }
+}
+
+/// The answer to every request that changes an own rule.
+pub(super) fn is_saved(reply: Reply) -> Option<()> {
+    matches!(reply, Reply::Settings(_)).then_some(())
 }
 
 fn is_full(own: &[CustomAlertRule]) -> bool {

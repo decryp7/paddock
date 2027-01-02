@@ -39,7 +39,7 @@ fn the_title_stands_in_the_middle_of_the_window(cx: &mut TestAppContext) {
 fn a_long_title_touches_nothing(cx: &mut TestAppContext) {
     let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
     let page = titled("A long title of a window that is much too narrow for all of its words", 400.0, &cx);
-    let (title, end) = (page.bounds("window-title").unwrap(), page.bounds("title-end").unwrap());
+    let (title, end) = (page.whole("window-title"), page.whole("title-end"));
     let before = if cfg!(target_os = "macos") { px(80.0) } else { px(12.0) };
     assert!(title.left() >= before && title.right() <= end.left(), "{title:?} {end:?}");
     assert!(

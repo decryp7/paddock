@@ -1,13 +1,14 @@
 //! The form of an own rule, in a window of its own.
 
 use super::model::{watched, At, Draft, WATCHED};
-use crate::data;
+use super::rules::is_saved;
+use crate::data::{self, changing};
 use crate::dialogs::{buttons, close};
 use crate::pages::parts::{column, note, row, said, Tone};
 use crate::pages::told::{last_sent, switch, Does, Told};
 use dyno_core::alarms::custom::{CustomAlertRule, CustomOp};
 use dyno_core::health::Severity;
-use dyno_core::protocol::{Reply, Request};
+use dyno_core::protocol::Request;
 use dyno_core::settings::Settings;
 use gpui::button::{Button, IconButton, Kind};
 use gpui::component::input::{InputEvent, InputState};
@@ -126,11 +127,9 @@ impl Form {
             }
         };
         if self.saves.begins() {
-            let begun = data::act(
-                Request::UpsertAlertRule { rule },
-                |r| matches!(r, Reply::Settings(_)).then_some(()),
-                cx,
-            );
+            let name = rule.id.clone().into();
+            let begun = data::act(Request::UpsertAlertRule { rule }, is_saved, cx);
+            let begun = changing::sends(&self.saved, vec![name], begun, cx);
             Does::closes(begun, |form: &mut Self| &mut form.saves, window, cx);
         }
     }

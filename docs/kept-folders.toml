@@ -410,6 +410,16 @@ owner = ".gitea/actions/git-private (owner file paddock-git-owner); cleaned by .
 cap = "one copy of 404 MB (9,574 files) per Git version in use; a copy is made only when the disk has 1 GB free"
 eviction = "a copy of another key, not used for 2 days, is removed when it can be renamed (Windows refuses while a program runs in it); entries of the job's copy's tmp older than 7 days go, the folder stays; only folders with the owner file are touched"
 
+[[entry]]
+id = "windows-files"
+path = "/sccache/xwin/<cargo-xwin>-<SDK>-<CRT>-x86_64/ on CI's Linux machine: Microsoft's SDK and C library, and nothing else (roadmap 2062)"
+shared_by = "every Linux job that checks our Windows code; each reads them through a link `xwin` in a folder of its own. Any Linux job could change them, so no program that we ship is built with them"
+key = "the versions of cargo-xwin, of the SDK and of the C library, and the one architecture (ci_windows_files::version)"
+lock = "`.lock-<version>` while one job makes a version, in a folder beside its place, and renames it there when it is whole; `.lock`, short, while a job takes a version and renews the time of its `DONE`, and while old ones are looked at and deleted. None for the whole use, which ER-51 asks for: no job lasts the 7 days after which a version goes, and the files are only read. cargo-xwin writes two small cmake files beside `xwin`, in the job's own folder, always with the same text"
+owner = "`./dev ci windows-files` (ci_windows_files.rs)"
+cap = "about 631 MB a version (measured in run 15406); two versions after a change, more only while an old one was taken in the last 7 days"
+eviction = "the job that makes a version deletes those that nobody took for 7 days, and what a stopped maker or a stopped delete left for as long; a time that can't be read keeps the folder, and the job's log names it"
+
 [[derivation]]
 file = "conformance/ci/dev-tool-cache.sh"
 why = "reads the tool home (PADDOCK_DEV_HOME) to find a cached `./dev` binary for a CI step; it creates nothing (entry dev-tool-cache)"

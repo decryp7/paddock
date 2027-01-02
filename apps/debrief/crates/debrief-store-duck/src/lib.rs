@@ -575,6 +575,8 @@ impl Inner {
                 let handle = conn.interrupt_handle();
                 let _w = wait_log::watch("store query progress poller starts");
                 relay = progress::Relay::start(&conn, control.clone(), progress::POLL);
+                #[cfg(all(feature = "exit-hold", debug_assertions))]
+                progress::hold_for_tests("query");
                 Some(control.on_cancel(Box::new(move || handle.interrupt())))
             }
             None => None,
@@ -765,6 +767,8 @@ impl Inner {
         let started = std::time::Instant::now();
         // From here the progress reads "finding files" with live counts; it ends with this function, however.
         let _run = progress.begin();
+        #[cfg(all(feature = "exit-hold", debug_assertions))]
+        progress::hold_for_tests("import");
         let (profile, parser_set, roots, removed) = {
             let s = read_lock(&self.state);
             (s.profile.clone(), s.parsers.clone(), s.roots.clone(), s.removed.clone())
@@ -1004,6 +1008,8 @@ impl DuckStore {
 
     /// [`DuckStore::open`] with chosen limits.
     pub fn open_with(dir: &Path, profile: Profile, registry: PluginRegistry, opts: StoreOptions) -> StoreResult<DuckStore> {
+        #[cfg(all(feature = "exit-hold", debug_assertions))]
+        progress::hold_for_tests("open");
         if !dir.join(DB_FILE).is_file() {
             return Err(StoreError::NotFound(format!("no store in {}", dir.display())));
         }

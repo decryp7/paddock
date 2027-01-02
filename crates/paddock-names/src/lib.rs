@@ -24,8 +24,8 @@ mod segment;
 mod service;
 
 pub use catalogue::{
-    Catalogue, Clarification, Entry, How, MAX_ALIASES, MAX_ENTRIES, MAX_FIELDS, MAX_MATCHES,
-    MAX_NAME_CHARS, MAX_NAMES, MAX_OPTIONS, MAX_TEXT_CHARS, Match, NamesError, Search, TIE_GAP,
+    Catalogue, Clarification, Entry, How, MAX_ALIASES, MAX_ENTRIES, MAX_FIELDS, MAX_NAME_CHARS,
+    MAX_NAMES, MAX_OPTIONS, MAX_TEXT_CHARS, Match, NamesError, Search, TIE_GAP,
 };
 pub use distance::{allowed_typos, edit_distance_capped};
 pub use group::{Candidate, Group, MAX_SPELLINGS, Spelling, group, vocabulary_from};
@@ -33,4 +33,6 @@ pub use normalise::{
     NormName, Style, file_name, normalise, normalise_as, squash, strip_extension, vendor_prefixes,
 };
 pub use segment::{MAX_SEGMENTS, MAX_TOKEN_CHARS, Vocabulary, pieces, segment, split_raw};
-pub use service::{NAMES_SEARCH, NamesSearchReply, NamesSearchRequest, NamesService, RequestError};
+pub use service::{
+    MAX_MATCHES, NAMES_SEARCH, NamesSearchReply, NamesSearchRequest, NamesService, RequestError,
+};

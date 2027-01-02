@@ -77,4 +77,5 @@ kept! {
     RunLatest "run-latest",
     RunLatestLauncher "run-latest-launcher",
     WindowsGitCopy "windows-git-copy",
+    WindowsFiles "windows-files",
 }

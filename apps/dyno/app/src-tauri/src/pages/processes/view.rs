@@ -200,7 +200,7 @@ impl Processes {
                     (None, _) => {}
                 }
             }
-            Event::Sorted(_) | Event::Columns | Event::Retry => {}
+            Event::Chosen | Event::Sorted(_) | Event::Columns | Event::Remove(_) | Event::Save | Event::Retry => {}
         }
     }
 

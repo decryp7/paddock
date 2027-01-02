@@ -11,7 +11,9 @@ pub use crate as gpui;
 
 pub mod button;
 pub mod chart;
+pub mod editor;
 pub mod field;
+pub mod first;
 pub mod focus;
 pub mod font;
 pub mod keys;
@@ -22,6 +24,7 @@ pub mod press;
 #[cfg(target_os = "linux")]
 pub mod seat;
 pub mod select;
+pub mod settling;
 pub mod table;
 #[cfg(feature = "test-support")]
 pub mod test_support;

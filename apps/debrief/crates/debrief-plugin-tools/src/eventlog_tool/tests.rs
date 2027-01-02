@@ -2,6 +2,7 @@ use super::*;
 use debrief_plugin_api::tools::TaskSink;
 use debrief_plugin_windows::eventlog::{Batch, Channel, EventLogError, EventStream, RawEvent};
 use std::sync::Mutex;
+use std::time::Duration;
 
 fn xml(channel: &str, id: u64) -> String {
     format!(

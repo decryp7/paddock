@@ -56,6 +56,8 @@ pub enum UserAction {
     RefuseAddress,
     /// As [`UserAction::RefuseAddress`], for the text of the page.
     RefuseText,
+    /// From now on a load that goes on can't be ended.
+    RefuseStop,
     /// From now on the page opens no address.
     RefuseNavigation,
     /// Held answers are sent, and nothing is held from now on.
@@ -74,6 +76,7 @@ impl UserAction {
             UserAction::HoldEvaluate => "hold-evaluate",
             UserAction::RefuseAddress => "refuse-address",
             UserAction::RefuseText => "refuse-text",
+            UserAction::RefuseStop => "refuse-stop",
             UserAction::RefuseNavigation => "refuse-navigation",
             UserAction::ReleaseAnswers => "release-answers",
         }
@@ -228,6 +231,8 @@ pub enum Click {
     NotAnswered,
     /// The script answers, and the server of the next page answers only after the page was asked for its address and its state.
     Later,
+    /// The script answers, and the server of the next page never does.
+    Never,
 }
 
 /// The page that a click leads to, until the server answers, and how often the old one is asked about its state before that.
@@ -237,31 +242,51 @@ fn click_file(url_file: &Path) -> PathBuf {
     url_file.with_extension("click")
 }
 
-/// The arguments of our script, when it is a click.
-fn a_click(expression: &str) -> Option<Value> {
+/// The arguments of our script, when it is one.
+fn our_script(expression: &str) -> Option<Value> {
     let (_, args) = expression.rsplit_once(")(")?;
     let args: Value = serde_json::from_str(args.strip_suffix(')')?).ok()?;
-    (args["op"] == "click").then_some(args)
+    args["nonce"].is_string().then_some(args)
+}
+
+/// What our script answers on the page at `at`: an empty page, except for a click.
+fn our_answer(args: &Value, url_file: &str, at: &str) -> Value {
+    let answer = |mut o: Value| {
+        o["nonce"] = args["nonce"].clone();
+        o["origin"] = at.splitn(4, '/').take(3).collect::<Vec<_>>().join("/").into();
+        o["url"] = at.into();
+        json!({"result": {"value": o.to_string()}})
+    };
+    if args["at"] != at {
+        return answer(json!({"error": "moved"}));
+    }
+    if args["op"] == "click" {
+        return clicked(url_file, &answer);
+    }
+    if args["op"].is_string() {
+        record_call("act");
+    }
+    answer(json!({"ok": true, "title": "fake"}))
 }
 
 /// The page after a click of ours ([`FakeBrowser::click_leads_to`]), and what the script answers.
-fn clicked(args: &Value, url_file: &str, at: &str) -> Value {
+fn clicked(url_file: &str, answer: &dyn Fn(Value) -> Value) -> Value {
     let Ok(leads) = std::fs::read_to_string(click_file(Path::new(url_file))) else {
         return json!({});
     };
     let Some((how, to)) = leads.split_once(' ') else {
         return json!({});
     };
-    if how == format!("{:?}", Click::Later) {
-        *COMING.lock().unwrap_or_else(|e| e.into_inner()) = Some((to.to_string(), 3));
+    let asked = [(Click::Later, 3), (Click::Never, u32::MAX)];
+    if let Some((_, asked)) = asked.into_iter().find(|(c, _)| how == format!("{c:?}")) {
+        *COMING.lock().unwrap_or_else(|e| e.into_inner()) = Some((to.to_string(), asked));
     } else {
         let _ = std::fs::write(url_file, to);
     }
     if how == format!("{:?}", Click::NotAnswered) {
         return json!({});
     }
-    let origin = at.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
-    json!({"result": {"value": json!({"nonce": args["nonce"], "origin": origin}).to_string()}})
+    answer(json!({"ok": true}))
 }
 
 /// The next page's server answers when the old page was asked often enough: the event that the load ended.
@@ -320,6 +345,7 @@ static PAGE_LIST_HELD: AtomicBool = AtomicBool::new(false);
 static ATTACH_HELD: AtomicBool = AtomicBool::new(false);
 static ADDRESS_REFUSED: AtomicBool = AtomicBool::new(false);
 static TEXT_REFUSED: AtomicBool = AtomicBool::new(false);
+static STOP_REFUSED: AtomicBool = AtomicBool::new(false);
 static NAVIGATION_REFUSED: AtomicBool = AtomicBool::new(false);
 static EVALUATE_HELD: AtomicBool = AtomicBool::new(false);
 static ANSWERS_RELEASED: AtomicBool = AtomicBool::new(false);
@@ -353,6 +379,7 @@ fn apply_control() {
             "hold-evaluate" => EVALUATE_HELD.store(true, Ordering::SeqCst),
             "refuse-address" => ADDRESS_REFUSED.store(true, Ordering::SeqCst),
             "refuse-text" => TEXT_REFUSED.store(true, Ordering::SeqCst),
+            "refuse-stop" => STOP_REFUSED.store(true, Ordering::SeqCst),
             "refuse-navigation" => NAVIGATION_REFUSED.store(true, Ordering::SeqCst),
             "release-answers" => ANSWERS_RELEASED.store(true, Ordering::SeqCst),
             "quit" => std::process::exit(0),
@@ -439,7 +466,9 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
         let mut reply = if closed && on_page {
             // The window is gone: its page answers no more, as Chrome answers for a closed target.
             json!({"id": req["id"], "error": {"code": -32001, "message": "No session or target with given id found"}})
-        } else if (method == "Target.getTargetInfo" && ADDRESS_REFUSED.load(Ordering::SeqCst))
+        } else if ((method == "Target.getTargetInfo" || req["params"]["expression"] == "location.href")
+            && ADDRESS_REFUSED.load(Ordering::SeqCst))
+            || (method == "Page.stopLoading" && STOP_REFUSED.load(Ordering::SeqCst))
             || (req["params"]["expression"].as_str().is_some_and(|e| e.contains("innerText")) && TEXT_REFUSED.load(Ordering::SeqCst))
         {
             json!({"id": req["id"], "error": {"code": -32000, "message": "not now"}})
@@ -460,13 +489,19 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
                 "Runtime.evaluate" if req["params"]["expression"].as_str() == Some("document.readyState") => {
                     json!({"result": {"value": "complete"}})
                 }
-                "Runtime.evaluate" => match req["params"]["expression"].as_str().and_then(a_click) {
-                    Some(args) => clicked(&args, url_file, &url()),
+                "Runtime.evaluate" if req["params"]["expression"] == "location.href" => json!({"result": {"value": url()}}),
+                "Runtime.evaluate" => match req["params"]["expression"].as_str().and_then(our_script) {
+                    Some(args) => our_answer(&args, url_file, &url()),
                     None => json!({}),
                 },
                 "Page.navigate" if NAVIGATION_REFUSED.load(Ordering::SeqCst) => json!({"frameId": "F", "errorText": "refused"}),
                 // One page, so the earlier one is the same.
                 "Page.getNavigationHistory" => json!({"currentIndex": 0, "entries": [{"id": 1, "url": url()}]}),
+                // What was coming is given up, and the browser says that its load has ended.
+                "Page.stopLoading" => {
+                    *COMING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    json!({})
+                }
                 "Page.navigate" => {
                     if let Some(u) = req["params"]["url"].as_str() {
                         let _ = std::fs::write(url_file, u);
@@ -502,7 +537,7 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
             let _ = ws.send(Message::text(ev.to_string()));
         }
         let expression = req["params"]["expression"].as_str().unwrap_or("");
-        let event = match a_click(expression) {
+        let event = match our_script(expression) {
             Some(_) => COMING
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

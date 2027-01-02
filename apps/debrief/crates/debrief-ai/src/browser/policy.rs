@@ -70,6 +70,9 @@ impl AgentAction {
 pub enum AskKind {
     /// Load a site this chat has not been allowed to visit.
     NewSite,
+    /// "Let the AI read this page?": the text of a page that this chat didn't open goes to the AI. The answers are "Once", "For this site"
+    /// and "No". Nothing is loaded.
+    ReadPage,
     /// Data from the loaded logs would leave in the address.
     LeavingData,
     TypeText,
@@ -84,7 +87,7 @@ pub struct Ask {
     pub kind: AskKind,
     /// The site the action loads or acts on.
     pub site: Option<Site>,
-    /// The full address it would load.
+    /// The full address it would load, or of the page that it would read.
     pub url: Option<String>,
     /// The element it acts on ("search box \"Search\"").
     pub element: Option<String>,

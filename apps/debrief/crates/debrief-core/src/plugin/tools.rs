@@ -3,7 +3,7 @@
 //! Monitor, running the process monitor or collecting a diagnostics bundle.
 //!
 //! A [`Tool`] describes itself once ([`ToolInfo`]): its operations, each with
-//! an argument [`Schema`] and a time budget, the platforms it runs on and
+//! an argument [`Schema`], the platforms it runs on and
 //! whether it usually needs administrator rights. The host
 //! ([`ToolHost`], from [`crate::PluginRegistry::tools`]) then
 //!
@@ -12,9 +12,10 @@
 //!   quarantined or not responding (with the plugin's reason);
 //! * validates the arguments against the operation's schema before the tool
 //!   sees them, so a tool only parses well-formed input;
-//! * runs the operation under the plugin's guard on a helper thread: a panic
-//!   becomes an error counted towards quarantine, and an operation that runs
-//!   past its budget is abandoned and marks the plugin hung.
+//! * runs the operation under the plugin's guard: a panic becomes an error
+//!   counted towards quarantine. It has no time limit: whoever holds the
+//!   plugin's process judges whether it still works, and the caller can
+//!   cancel ([`Waiter`]).
 //!
 //! Long-running work (a running monitor, a started collector set) is reported
 //! through [`ToolCtx::tasks`] so the shell can list it (tray, status bar) and
@@ -30,7 +31,7 @@ use std::sync::Arc;
 // contract (ADR 0017).
 pub use debrief_plugin_api::tools::{
     failure_reason, FailureReason, Field, NoPaths, NoTasks, OpSpec, PathAccess, PathKind, PathPolicy, Platform, Schema, SchemaError,
-    TaskSink, Tool, ToolCtx, ToolFailure, ToolInfo, ToolTask, DEFAULT_OP_BUDGET, MAX_ARGS_BYTES, MAX_ID_LEN,
+    TaskSink, Tool, ToolCtx, ToolFailure, ToolInfo, ToolTask, Waiter, MAX_ARGS_BYTES, MAX_ID_LEN,
 };
 
 /// A tool as registered: its description and the guard of its plugin.
@@ -84,7 +85,9 @@ pub enum ToolError {
         op: String,
         error: SchemaError,
     },
-    /// The plugin refused (inactive, quarantined, hung) or the call failed, crashed or overran.
+    /// The caller cancelled it.
+    Cancelled,
+    /// The plugin refused (inactive, quarantined, hung) or the call failed, crashed or stood still.
     Failed(String),
     /// The call needs rights the user lacks (administrator, a group): the next step is to restart elevated.
     Denied(String),
@@ -100,6 +103,9 @@ pub enum ToolError {
 
 /// A failed call as a [`ToolError`]: a [`ToolFailure`] or an OS "permission denied" in its chain keeps its reason.
 fn failed(e: anyhow::Error) -> ToolError {
+    if e.chain().any(|c| c.is::<crate::ingest::ImportCancelled>()) {
+        return ToolError::Cancelled;
+    }
     let message = format!("{e:#}");
     match failure_reason(&e) {
         Some(FailureReason::Denied) => ToolError::Denied(message),
@@ -116,6 +122,7 @@ impl fmt::Display for ToolError {
                 write!(f, "tool \"{tool}\" has no operation \"{op}\" (it has: {})", known.join(", "))
             }
             ToolError::Unsupported(reason) => write!(f, "{reason}"),
+            ToolError::Cancelled => write!(f, "the call was cancelled"),
             ToolError::InvalidArgs { tool, op, error } | ToolError::PathRefused { tool, op, error } => write!(f, "{tool} {op}: {error}"),
             ToolError::Failed(message) | ToolError::Denied(message) | ToolError::Missing(message) => write!(f, "{message}"),
         }
@@ -189,7 +196,7 @@ impl ToolHost {
     }
 
     /// Validates `args` against the op's schema and runs the op under the
-    /// plugin's guard and the op's budget.
+    /// plugin's guard.
     pub fn invoke(&self, tool: &str, op: &str, args: Value, ctx: &ToolCtx) -> std::result::Result<Value, ToolError> {
         let t = self.find(tool)?;
         let spec = t.info.ops.iter().find(|o| o.name == op).ok_or_else(|| ToolError::UnknownOp {
@@ -228,7 +235,7 @@ impl ToolHost {
         let what = format!("tool {} {}", t.info.id, spec.name);
         let run = move || inner.invoke(&op_name, args, &ctx);
         match &t.guard {
-            Some(g) => g.call_detached_within(CallKind::Tool, spec.budget, &what, run),
+            Some(g) => g.call(CallKind::Tool, &what, run),
             None => crate::guard::catch(&what, run),
         }
         .map_err(failed)
@@ -241,7 +248,7 @@ impl ToolHost {
         let what = format!("tool {} stop", t.info.id);
         let run = move || inner.stop(&id, &ctx);
         match &t.guard {
-            Some(g) => g.call_detached_within(CallKind::Tool, Some(DEFAULT_OP_BUDGET), &what, run),
+            Some(g) => g.call(CallKind::Tool, &what, run),
             None => crate::guard::catch(&what, run),
         }
         .map_err(failed)
