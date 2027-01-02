@@ -519,29 +519,101 @@ fn there_is_no_list_of_methods_and_no_http_1() {
     r.end();
 }
 
+/// Clients wait until the system takes no more of them. Nobody accepts yet.
+#[cfg(unix)]
+fn fill(listener: &Listener) -> Vec<tokio::net::UnixStream> {
+    use std::io::ErrorKind;
+    listener.set_queue(4).unwrap();
+    let mut waiting = Vec::new();
+    // Tokio's connect gives back what the system says, and never waits for a place.
+    let full = runtime().block_on(async {
+        loop {
+            match tokio::net::UnixStream::connect(listener.name()).await {
+                Ok(client) => waiting.push(client),
+                Err(e) => break e.kind(),
+            }
+            assert!(waiting.len() < 100, "the queue is never full");
+        }
+    });
+    println!("{} could wait, then {full:?}", waiting.len());
+    // Linux says "try again", macOS refuses.
+    assert!(matches!(
+        full,
+        ErrorKind::WouldBlock | ErrorKind::ConnectionRefused
+    ));
+    assert!(!waiting.is_empty());
+    waiting
+}
+
+/// The same on Windows, where a pipe has one free end.
+#[cfg(windows)]
+fn fill(listener: &Listener) -> Vec<Stream> {
+    let mut waiting = Vec::new();
+    let full = loop {
+        match Stream::connect(listener.name(), Duration::from_millis(200)) {
+            Ok(client) => waiting.push(client),
+            Err(e) => break e,
+        }
+        assert!(waiting.len() < 100, "the queue is never full");
+    };
+    println!("{} could wait, then {full}", waiting.len());
+    assert!(!waiting.is_empty());
+    waiting
+}
+
 /// Clients that leave at once, and a queue that is full before the server looks at it.
 #[test]
 fn clients_that_leave_and_a_full_queue_dont_end_the_server() {
     let listener = Listener::bind().unwrap();
     let at = listener.name().to_owned();
-    // Nobody accepts yet. Windows has one free end of the pipe, a Unix socket a queue.
-    let waiting: Vec<Stream> = (0..300)
-        .map_while(|_| Stream::connect(&at, Duration::from_millis(200)).ok())
-        .collect();
-    println!("{} could wait", waiting.len());
-    assert!(
-        !waiting.is_empty() && waiting.len() < 300,
-        "the queue was never full"
-    );
-    drop(waiting);
+    drop(fill(&listener));
     let r = start_on(listener, limited(Trial::default()));
-    for _ in 0..200 {
-        drop(Stream::connect(&at, HANG_GUARD).unwrap());
-    }
     wait_until("a good client gets in", || {
         r.try_connect()
             .is_some_and(|s| r.answers(&mut r.calls(s)).is_ok())
     });
+    let (mut left, mut refused) = (0, 0);
+    for _ in 0..200 {
+        // A queue of four can be full for a moment, and macOS refuses then.
+        match Stream::connect(&at, HANG_GUARD) {
+            Ok(client) => {
+                left += 1;
+                drop(client);
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    println!("{left} came and left at once, {refused} found the queue full");
+    assert!(left > 0);
+    wait_until("a good client gets in again", || {
+        r.try_connect()
+            .is_some_and(|s| r.answers(&mut r.calls(s)).is_ok())
+    });
+    r.end();
+}
+
+/// What our own `connect` does at a full queue on Linux: it waits for a place, longer than the limit that it was given (`endpoint/unix.rs` doesn't
+/// read it). It gets in when the server accepts.
+#[cfg(target_os = "linux")]
+#[test]
+fn our_connect_knows_no_limit_at_a_full_queue() {
+    let listener = Listener::bind().unwrap();
+    let at = listener.name().to_owned();
+    let waiting = fill(&listener);
+    let (says, heard) = std::sync::mpsc::channel();
+    let client = std::thread::spawn(move || {
+        says.send(Stream::connect(&at, Duration::from_millis(100)).map(drop))
+            .unwrap();
+    });
+    let early = heard.recv_timeout(Duration::from_secs(2));
+    assert!(
+        early.is_err(),
+        "connect came back at a full queue: {early:?}"
+    );
+    drop(waiting);
+    let r = start_on(listener, limited(Trial::default()));
+    heard.recv_timeout(HANG_GUARD).unwrap().unwrap();
+    client.join().unwrap();
     r.end();
 }
 

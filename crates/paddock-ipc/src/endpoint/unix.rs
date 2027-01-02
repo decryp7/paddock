@@ -90,6 +90,15 @@ impl Listener {
         Err(last)
     }
 
+    #[allow(unsafe_code)]
+    pub(super) fn set_queue(&self, clients: u8) -> io::Result<()> {
+        // SAFETY: a socket that lives here and listens already; a second `listen` only changes the length of its queue.
+        if unsafe { libc::listen(self.listener.as_raw_fd(), clients.into()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// A socket at the fixed `path` with the file mode `access.mode` (a service's endpoint). The
     /// parent folder must exist. A stale socket file from a crashed run is replaced; anything else at the path is an error.
     pub(super) fn bind_fixed(path: &str, access: &super::Access) -> io::Result<Listener> {

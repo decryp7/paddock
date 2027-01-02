@@ -27,9 +27,28 @@ pub enum End {
 /// A copy of the stream still lives, or (Windows) the pipe was made without overlapped work or belongs to another runtime.
 #[cfg(unix)]
 pub fn to_async(stream: Stream, _: End) -> io::Result<Box<dyn Both>> {
-    Ok(Box::new(tokio::net::UnixStream::from_std(
-        stream.into_os()?,
-    )?))
+    socket_to_async(stream.into_os()?)
+}
+
+/// [`to_async`] for the bare socket, whatever mode it is in. One read of a socket that waits inside the system stops a whole thread of the
+/// runtime, and tokio refuses such a socket only in builds with debug checks. So the mode is set and read back here, always.
+///
+/// # Errors
+/// The mode can't be set or read, or tokio can't take the socket.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub fn socket_to_async(socket: std::os::unix::net::UnixStream) -> io::Result<Box<dyn Both>> {
+    use std::os::fd::AsRawFd;
+    socket.set_nonblocking(true)?;
+    // SAFETY: asks for the flags of a socket that lives here, and writes nothing.
+    let flags = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if flags & libc::O_NONBLOCK == 0 {
+        return Err(io::Error::other("the socket still waits inside the system"));
+    }
+    Ok(Box::new(tokio::net::UnixStream::from_std(socket)?))
 }
 
 /// Hands `stream` to the runtime that this thread has entered.
