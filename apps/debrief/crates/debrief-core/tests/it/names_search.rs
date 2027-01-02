@@ -54,19 +54,19 @@ fn search_explains_every_match_and_remembers_what_the_user_said() {
     let st: &dyn Store = &s;
     names.refresh(st).unwrap();
     let r = names.search(st, "grafic bilder", 3).unwrap();
-    let top = &r.values[0];
+    let top = &r.values.parts().0[0];
     assert_eq!(top.group.as_deref(), Some("executable|graphic builder"));
     assert!(!top.why.is_empty() && !top.evidence.is_empty() && top.spellings.len() >= 2);
     assert!(r.clarify.is_none());
     assert_eq!(names.context().recent, ["grafic bilder"], "the search is remembered as context");
 
     // "gfx" means nothing yet; the user says it means the group, and it outranks everything after that.
-    assert!(names.search(st, "gfx", 3).unwrap().values.is_empty());
+    assert!(names.search(st, "gfx", 3).unwrap().values.parts().0.is_empty());
     names.write(|b| b.accept("gfx", "executable|graphic builder", false));
     let r = names.search(st, "gfx", 3).unwrap();
-    assert_eq!(serde_json::to_value(&r.values[0]).unwrap()["via"], "userAlias");
+    assert_eq!(serde_json::to_value(&r.values.parts().0[0]).unwrap()["via"], "userAlias");
     names.write(|b| b.undo());
-    assert!(names.search(st, "gfx", 3).unwrap().values.is_empty());
+    assert!(names.search(st, "gfx", 3).unwrap().values.parts().0.is_empty());
 }
 
 #[test]
