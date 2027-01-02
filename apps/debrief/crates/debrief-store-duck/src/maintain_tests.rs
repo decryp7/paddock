@@ -267,6 +267,9 @@ fn a_failed_time_ordering_is_reported_kept_and_done_again_by_the_ordering_job() 
         "the import says so: {notices:?}"
     );
     assert_eq!(stale(&store), 1, "and the store remembers it");
+    // The positions can be written again.
+    let again = "CREATE TABLE ord (pos UBIGINT NOT NULL, id UBIGINT NOT NULL)";
+    store.inner.conn().unwrap().execute_batch(again).unwrap();
     drop(store);
     // Opening does not order inside the open call; the app sees the gap and runs the ordering job.
     let store = DuckStore::open(&dir.0, Profile::default_profile(), PluginRegistry::new()).unwrap();

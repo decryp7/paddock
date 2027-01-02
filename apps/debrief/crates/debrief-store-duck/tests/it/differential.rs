@@ -473,7 +473,11 @@ fn check_counted_timelines(p: &Pair) {
     let before = p.duck.answered_from_counts();
     let (lanes, _) = same_timeline(p, "a field that isn't counted", &by_logger, &[COARSE_TIMELINE_BUCKETS]);
     assert!(lanes.all > 2, "{} lanes", lanes.all);
-    assert_eq!(p.duck.answered_from_counts(), before);
+    assert_eq!(
+        p.duck.answered_from_counts(),
+        before + 1,
+        "only all lanes together, which need no field"
+    );
 }
 
 /// Facet fields compared with every query: a built-in one and an extracted one.

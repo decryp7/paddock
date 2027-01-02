@@ -322,6 +322,16 @@ impl CompiledQuery {
         group_key_row_in(&self.group_keys, &self.scopes, row)
     }
 
+    /// The instance key of any event whose fields have these values: `text` is asked with a field's name.
+    pub fn group_key_from<'a>(&self, source_name: &str, text: impl Fn(&str) -> Option<&'a str>) -> String {
+        let value = |i: usize| match &*self.group_by[i] {
+            "@source" => Some(Cow::Owned(source_name.to_string())),
+            name => text(name).map(Cow::Borrowed),
+        };
+        let applies = |i: usize| self.scopes.applies(&self.group_by[i], source_name);
+        group_key_with(self.group_by.len(), |i| applies(i).then(|| value(i)).flatten(), source_name)
+    }
+
     /// The instance key of an event, and what it is made from.
     pub fn instance_of(&self, row: &dyn RowRef) -> Instance {
         instance_row_in(&self.group_keys, &self.scopes, row)

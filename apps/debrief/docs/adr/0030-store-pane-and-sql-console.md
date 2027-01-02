@@ -30,7 +30,7 @@ Three small ports join `debrief_core::ports::Store` (interface segregation; thei
   index, last commit, writer heap and threads, the last failure) and `store_memory` (DuckDB's limit, used and
   spilled bytes, threads, the console's limit, the budgets 768 MB importing / 300 MB querying, cached analyses and
   their size; the worker fills in its PID, resident memory and Low memory mode, the app the window's running jobs).
-  Everything comes from the catalog (`segments`, `segment_fields`, `histogram`, `meta`, `analysis_cache`,
+  Everything comes from the catalog (`segments`, `segment_fields`, `writers`, `meta`, `analysis_runs`,
   `duckdb_memory()`) and the file system; no event is scanned. The last import is kept in `meta` (`last_import`, JSON),
   so it survives reopening.
 - **`Maintain`**: `maintain(action)` with `Compact` (merge small segments however few there are, drop rows of removed
