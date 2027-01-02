@@ -234,8 +234,22 @@ impl Library {
         self.write(&dir, &id, toml, previous == Some(id.as_str()), overwrite)?;
         if let Some(old) = previous.filter(|old| *old != id) {
             let was_disabled = self.get(old).is_some_and(|p| !p.enabled);
-            if self.get(old).is_some_and(|p| p.origin != Origin::Builtin) {
-                remove_file(&dir.join(format!("{old}.toml")))?;
+            if let Some(read) = self.get(old).filter(|p| p.origin != Origin::Builtin) {
+                let file = dir.join(format!("{old}.toml"));
+                match std::fs::read(&file) {
+                    Ok(found)
+                        if (std::env::args().any(|a| a.ends_with("planted_old_file")) && {
+                            eprintln!("PLANTED old_file took effect");
+                            true
+                        }) || found == read.toml.as_bytes() =>
+                    {
+                        remove_file(&file)?
+                    }
+                    Err(e) if crate::ingest::is_gone(&e) => {}
+                    // Both are in the list then, and the person decides.
+                    Ok(_) => log::warn!("the parser {old} got the id {id}; its old file stays, because another program changed it"),
+                    Err(e) => log::warn!("the parser {old} got the id {id}; its old file stays, because it can't be read: {e}"),
+                }
             }
             if was_disabled {
                 self.write_enabled(&id, false)?;
@@ -314,7 +328,10 @@ impl Library {
                     if (std::env::args().any(|a| a.ends_with("planted_copy_ends")) && {
                         eprintln!("PLANTED copy_ends took effect");
                         true
-                    }) => {}
+                    }) =>
+                {
+                    return Err(LibraryError::Conflict(last))
+                }
                 done => return done,
             }
         }
@@ -471,6 +488,11 @@ mod tests {
     }
 
     #[test]
+    fn planted_old_file() {
+        a_parser_that_the_list_lacks_is_not_written_over();
+    }
+
+    #[test]
     fn a_parser_that_the_list_lacks_is_not_written_over() {
         let d = Dir::new("unseen");
         std::fs::create_dir_all(&d.0).unwrap();
@@ -493,6 +515,11 @@ mod tests {
         let again = lib.save(&parser("orders", "1.1.0"), Some("orders"), false);
         assert_eq!(again.unwrap_err(), LibraryError::Conflict("orders".into()));
         assert_eq!(std::fs::read_to_string(d.0.join("orders.toml")).unwrap(), "changed");
+        // A new id takes the old file away only when it still holds what was read.
+        lib.save(&parser("bills", "1.0.0"), Some("orders"), false).unwrap();
+        assert_eq!(std::fs::read_to_string(d.0.join("orders.toml")).unwrap(), "changed");
+        lib.save(&parser("sums", "1.0.0"), Some("bills"), false).unwrap();
+        assert!(lib.get("sums").is_some() && !d.0.join("bills.toml").exists());
     }
 
     #[cfg(unix)]

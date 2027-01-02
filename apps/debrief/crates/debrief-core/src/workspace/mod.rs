@@ -571,7 +571,9 @@ impl Workspace {
             opened.push(p);
         }
         let found = crate::ingest::files_to_read(&opened, &self.roots, &self.profile, &self.removed, &HashSet::new());
-        crate::ingest::note_unread(&mut self.unrecognized, &found.unread, |p| opened.iter().any(|o| p.starts_with(o)));
+        crate::ingest::note_unread(&mut self.unrecognized, &found.unread, |u| {
+            opened.iter().any(|o| Path::new(&u.path).starts_with(o))
+        });
         let mut files: Vec<PathBuf> = found.files.into_iter().map(|(p, _)| p).collect();
         // Archive entries are recorded as "<archive>!/<entry>"; the archive itself counts as known.
         let known: HashSet<&str> = self

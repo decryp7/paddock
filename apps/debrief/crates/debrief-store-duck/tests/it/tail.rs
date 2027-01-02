@@ -215,7 +215,7 @@ fn clef(n: u32) -> String {
 }
 
 /// A file that can't be read at the moment is not a deleted one: its events stay, the answer is "not known" with the reason, and the next
-/// refresh that can read it goes on by itself. In the place of the file stands first a folder, which opens but can't be read, and then a
+/// refresh that looks at it goes on. In the place of the file stands first a folder, which opens but can't be read, and then a
 /// link to itself, of which the system can't say what it is.
 #[cfg(unix)]
 #[test]
@@ -252,11 +252,11 @@ fn a_followed_file_that_cannot_be_read_is_no_deleted_one() {
             "{note:?}"
         );
         assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotKnown(_)), "{stand_in}");
-        // The file is back with one line more. Nothing names it: a file with such a note is looked at each time.
+        // The file is back with one line more. Naming it looks at once; by itself it is tried after a pause.
         std::fs::rename(&a, folder.join(stand_in)).unwrap();
         append(&aside, &clef(n as u32));
         std::fs::rename(&aside, &a).unwrap();
-        store.append_tail(&[]).unwrap();
+        store.append_tail(std::slice::from_ref(&a)).unwrap();
         let s = store.summary().unwrap();
         assert_eq!((s.total, s.unrecognized.len()), (n + 1, 0), "{stand_in}: {:?}", s.unrecognized);
         assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotInLogs(_)), "{stand_in}");

@@ -419,12 +419,38 @@ pub(crate) fn delimiter(cfg: &str, text: &str) -> Option<u8> {
     DELIMITERS
         .iter()
         .filter_map(|&d| {
-            let counts: Vec<usize> = first_rows(text, d, 20).iter().map(csv::StringRecord::len).collect();
-            let first = *counts.first()?;
-            (counts.len() > 1 && first > 1 && counts.iter().all(|&c| c == first)).then_some((d, first))
+            let rows = first_rows(text, d, 20);
+            let first = rows.first()?.len();
+            let even = rows.iter().all(|r| {
+                r.len() == first
+                    && ((std::env::args().any(|a| a.ends_with("planted_quoted_text")) && {
+                        eprintln!("PLANTED quoted_text took effect");
+                        true
+                    }) || !splits_quoted_text(text, r, d))
+            });
+            (rows.len() > 1 && first > 1 && even).then_some((d, first))
         })
         .max_by_key(|&(_, n)| n)
         .map(|(d, _)| d)
+}
+
+/// Whether `row` of `text` was split inside a text in quotes. The CSV reader knows quotes only at the start of a cell, so it splits
+/// `assembly="Worker, Version=2"`, which is no CSV.
+fn splits_quoted_text(text: &str, row: &csv::StringRecord, delim: u8) -> bool {
+    let start = row.position().map_or(0, |p| p.byte() as usize);
+    let bytes = text.as_bytes().get(start..).unwrap_or_default();
+    // The reader's position can lie before blank lines.
+    let bytes = bytes.iter().skip_while(|b| matches!(b, b'\n' | b'\r'));
+    let (mut cells, mut quoted) = (1, false);
+    for &b in bytes {
+        match b {
+            b'"' => quoted = !quoted,
+            b'\n' | b'\r' if !quoted => break,
+            b if b == delim && !quoted => cells += 1,
+            _ => {}
+        }
+    }
+    cells != row.len()
 }
 
 /// The first `n` rows of `text` that are not blank, read as the import reads them: a line break inside quotes does not end a row.
@@ -709,6 +735,22 @@ mod tests {
         // A file that ends without a line break keeps its rows.
         assert_eq!(first_rows("a;b\n1;2\n3;4\n", b';', 9).len(), 3);
         assert_eq!(first_rows("a;b\n1;2", b';', 9).len(), 2);
+    }
+
+    /// Lines with the same commas inside quoted values are no CSV; a quote inside a quoted cell is.
+    #[test]
+    fn planted_quoted_text() {
+        a_comma_inside_a_quoted_value_is_no_delimiter();
+    }
+
+    #[test]
+    fn a_comma_inside_a_quoted_value_is_no_delimiter() {
+        let line =
+            |n| format!("2026-10-14 10:00:0{n} INFO Loaded assembly=\"OrderScheduler, Version=2.1.0.0, Culture=neutral\" in {n} ms\n");
+        assert_eq!(delimiter("auto", &(0..4).map(line).collect::<String>()), None);
+        let xml = "<event logger=\"Shop.Orders, Shop\" level=\"INFO\">\n<event logger=\"Shop.Stock, Shop\" level=\"WARN\">\n";
+        assert_eq!(delimiter("auto", xml), None);
+        assert_eq!(delimiter("auto", "Time,Text\n\n1,\"a 5\"\" pipe, cut\"\n2,ok\n"), Some(b','));
     }
 
     #[test]

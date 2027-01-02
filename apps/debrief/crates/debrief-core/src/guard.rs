@@ -605,13 +605,25 @@ impl Guard {
                         .unwrap_or_else(|_| Err(anyhow!("plugin \"{}\" ({what}) ended without a result", self.owner)));
                 }
                 *s = Detached::Abandoned;
-                drop(s);
+                let s = if (std::env::args().any(|a| a.ends_with("planted_hung")) && {
+                    eprintln!("PLANTED hung took effect");
+                    true
+                }) {
+                    drop(s);
+                    None
+                } else {
+                    Some(s)
+                };
+                #[cfg(test)]
+                tests::abandoned(&state);
                 let message = format!(
                     "plugin \"{}\" ({what}) did not finish within {}; the call was abandoned",
                     self.owner,
                     fmt_duration(budget)
                 );
+                // Held until the mark stands: a call that ends right now takes it away afterwards, never before.
                 self.health.mark_hung(&self.owner, &message);
+                drop(s);
                 Err(anyhow!(message))
             }
         }

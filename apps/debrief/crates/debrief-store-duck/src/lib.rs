@@ -878,9 +878,11 @@ impl Inner {
         }
         // After a Cancel nobody knows how far the walk came.
         let walked = if progress.is_cancelled_flag() { &[] } else { paths };
+        let opened = read_lock(&self.state).roots.clone();
         self.change_unread(&conn, |all| {
             let looked_again = |p: &Path| walked.iter().any(|w| p.starts_with(w));
-            ingest::note_unread(&mut all.files, &unrecognized, looked_again);
+            ingest::note_unread(&mut all.files, &unrecognized, |u| looked_again(Path::new(&u.path)));
+            ingest::links::gather(&mut all.files, &opened);
             all.forget_age(looked_again);
             all.too_old.extend(too_old);
         })?;

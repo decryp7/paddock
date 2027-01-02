@@ -2,6 +2,7 @@
 //! in a circle, and what lies outside the folder was never opened. One whose target is read anyway says nothing new; the others are told.
 
 use super::discover::Unread;
+use crate::api::UnrecognizedFile;
 use crate::profile::CompiledProfile;
 use paddock_env::{there, There};
 use std::path::{Path, PathBuf};
@@ -14,6 +15,21 @@ const ADVICE: &str = "Open the target itself if its logs belong here.";
 /// Whether `path` is a link (on Windows also a junction). One that can't be looked at is not known to be one.
 pub(crate) fn is_link(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_symlink())
+}
+
+/// `path` by its own name when it is a link. Resolving it as a whole gives its target instead.
+pub fn link_itself(path: &Path) -> Option<PathBuf> {
+    let folder = path
+        .parent()
+        .filter(|_| {
+            !(std::env::args().any(|a| a.ends_with("planted_link_itself")) && {
+                eprintln!("PLANTED link_itself took effect");
+                true
+            }) && is_link(path)
+        })?
+        .canonicalize()
+        .ok()?;
+    Some(folder.join(path.file_name()?))
 }
 
 /// What to say of `link`, which lies in an opened folder; `rel` is its path inside it. `None`: its target is read anyway, or is nothing that
@@ -76,11 +92,32 @@ pub(crate) fn told(links: Vec<Unread>, folder: &Path) -> Vec<Unread> {
     {
         return links;
     }
-    vec![Unread {
+    vec![many(folder, links.len())]
+}
+
+fn many(folder: &Path, links: usize) -> Unread {
+    Unread {
         path: folder.to_path_buf(),
-        reason: format!("{} links, targets not read. {ADVICE}", links.len()),
-        links: links.len(),
-    }]
+        reason: format!("{links} links, targets not read. {ADVICE}"),
+        links,
+    }
+}
+
+/// Puts the links told one by one into one entry per opened folder when they have become many, or when it has such an entry already.
+/// Its number is that of the time when it was made; opening the folder again counts anew.
+pub fn gather(all: &mut Vec<UnrecognizedFile>, roots: &[PathBuf]) {
+    for root in roots {
+        let single = |u: &UnrecognizedFile| u.links == 1 && Path::new(&u.path).starts_with(root);
+        let number = all.iter().filter(|u| single(u)).count();
+        let gathered = all.iter().any(|u| u.links > 1 && Path::new(&u.path) == root);
+        if gathered || number > MAX_LINKS {
+            all.retain(|u| !single(u));
+        }
+        if !gathered && number > MAX_LINKS {
+            all.push(many(root, number).into_file(roots));
+        }
+    }
+    all.sort_by(|a, b| a.name.cmp(&b.name));
 }
 
 #[cfg(test)]
@@ -217,7 +254,7 @@ mod tests {
         std::fs::write(away.join("day.log"), "x").unwrap();
         // `mklink` is a command of the shell, and it doesn't take the long form of a path.
         let plain = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_string();
-        let made = std::process::Command::new("cmd")
+        let made = crate::process::quiet_command("cmd")
             .args(["/d", "/c", "mklink", "/J", &plain(&logs.join("j")), &plain(&away)])
             .output()
             .unwrap();

@@ -787,7 +787,7 @@ const LOG_INFO_ROWS: u64 = 10_000;
 
 /// Reads again the rows live tail appended to one catalogued source (the first marked in `catalogue_tail`) and adds
 /// their names to its rows; nothing else of the source is read. Idle when no source is marked. A read or a commit that
-/// fails is logged and the mark stays: it is tried again after a pause, and after the last one at each change of the store (`news`).
+/// fails is logged and the mark stays: it is tried again after a pause, and after the last one at changes of the store (`news`), one source at each.
 fn step_tail(
     running: &crate::shutdown::Active,
     s: &Shared,
@@ -805,27 +805,29 @@ fn step_tail(
         rows.collect::<duckdb::Result<_>>()?
     };
     // One that fails does not keep the others waiting.
-    let mut ready = {
+    let (ready, others) = {
         let mut failed = lock(&s.tail_failed);
         failed.retain(|id| marked.iter().any(|(source, _)| source == id));
         let ready = |id: &u32| !failed.held_back(id, now) || (news && failed.gave_up(id));
-        marked
+        let mut ready: Vec<_> = marked
             .into_iter()
-            .take(
-                if (std::env::args().any(|a| a.ends_with("planted_tail_first")) && {
-                    eprintln!("PLANTED tail_first took effect");
+            .filter(|(id, _)| {
+                (std::env::args().any(|a| a.ends_with("planted_held_back")) && {
+                    eprintln!("PLANTED held_back took effect");
                     true
-                }) {
-                    1
-                } else {
-                    99
-                },
-            )
-            .filter(|(id, _)| ready(id))
-            .collect::<Vec<_>>()
-            .into_iter()
+                }) || ready(id)
+            })
+            .collect();
+        if !(std::env::args().any(|a| a.ends_with("planted_tail_first")) && {
+            eprintln!("PLANTED tail_first took effect");
+            true
+        }) {
+            ready.sort_by_key(|(id, _)| failed.order(id));
+        }
+        let others = ready.iter().skip(1).any(|(id, _)| !failed.gave_up(id));
+        (ready.first().copied(), others)
     };
-    let Some((source, from_id)) = ready.next() else {
+    let Some((source, from_id)) = ready else {
         return Ok(Turn::Idle);
     };
     let failed = |what: &str, e: anyhow::Error| {
@@ -833,8 +835,9 @@ fn step_tail(
         log::warn!("catalogue: {what}: {e:#}");
         // Who waits on the status sees that names are missing.
         s.changes.bump();
-        if ready.len() > 0 {
+        if others {
             s.gate.news();
+            return Ok(Turn::Blocked);
         }
         Ok(Turn::Idle)
     };
@@ -938,6 +941,10 @@ fn run(s: &Shared, conn: &Connection, write_lock: &Mutex<()>) {
         }
         // Not held while waiting: the exit handler waits for statements, never for an idle thread.
         drop(running);
+        // What failed is tried when its pause is over, not at the next wake-up.
+        let due = [&s.failed, &s.tail_failed].into_iter().filter_map(|f| lock(f).next_due()).min();
+        let until = due.map(|due| due.saturating_sub(s.started.elapsed()).max(crate::turns::BLOCKED_RETRY));
+        let wait = until.map_or(wait, |until| until.min(wait));
         let mut woken = lock(&s.wake.0);
         if !*woken {
             woken = s.wake.1.wait_timeout(woken, wait).map(|r| r.0).unwrap_or_else(|p| p.into_inner().0);
@@ -1519,12 +1526,17 @@ mod tests {
 
     /// What fails is tried again by itself after growing pauses, it is counted as failed meanwhile, and another source does not wait for it.
     #[test]
+    fn planted_tail_due() {
+        a_source_that_fails_is_tried_again_after_a_pause_and_holds_up_no_other();
+    }
+
+    #[test]
     fn planted_tail_first() {
         a_source_that_fails_is_tried_again_after_a_pause_and_holds_up_no_other();
     }
 
     #[test]
-    fn planted_tail_due() {
+    fn planted_held_back() {
         a_source_that_fails_is_tried_again_after_a_pause_and_holds_up_no_other();
     }
 
@@ -1552,6 +1564,16 @@ mod tests {
         assert_eq!(marks(&conn, 1).len(), 1, "before its time");
         assert_eq!(at(16), Turn::Worked, "nothing changed in the store: it is tried by itself");
         assert_eq!((marks(&conn, 1).len(), lock(&s.tail_failed).len()), (0, 0));
+        // One that was given up waits behind the others.
+        lock(&s.tail_failed).give_up(1);
+        append(&conn, 1, 12, "ran delta.dll", &[]);
+        append(&conn, 2, 13, "ran epsilon.dll", &[]);
+        s.gate.news();
+        assert_eq!(at(17), Turn::Worked);
+        assert_eq!((marks(&conn, 1).len(), marks(&conn, 2).len()), (1, 0));
+        s.gate.news();
+        assert_eq!(at(18), Turn::Worked, "then it has its turn");
+        assert_eq!(marks(&conn, 1).len(), 0);
     }
 
     /// P2-2: a tail read that fails is logged and left marked; it is not tried again at once (the loop

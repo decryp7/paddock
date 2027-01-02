@@ -144,9 +144,23 @@ impl Inner {
     /// Whether the store says already that exactly `unread` could not be looked into below `paths`.
     pub(crate) fn knows_unread(&self, paths: &[PathBuf], unread: &[UnrecognizedFile]) -> bool {
         let below = |u: &&UnrecognizedFile| u.unlisted && paths.iter().any(|p| Path::new(&u.path).starts_with(p));
-        let known = lock(&self.unread);
-        let mut known: Vec<&str> = known.left.files.iter().filter(below).map(|u| u.path.as_str()).collect();
-        let mut new: Vec<&str> = unread.iter().map(|u| u.path.as_str()).collect();
+        let all = lock(&self.unread);
+        // A link below a folder with one entry for its many links is told of by that one.
+        let told = |u: &&UnrecognizedFile| {
+            let folder = |k: &UnrecognizedFile| k.links > 1 && Path::new(&u.path).starts_with(&k.path);
+            u.links == 1 && all.left.files.iter().any(folder)
+        };
+        let mut known: Vec<&str> = all.left.files.iter().filter(below).map(|u| u.path.as_str()).collect();
+        let mut new: Vec<&str> = unread
+            .iter()
+            .filter(|u| {
+                (std::env::args().any(|a| a.ends_with("planted_told_by_one")) && {
+                    eprintln!("PLANTED told_by_one took effect");
+                    true
+                }) || !told(u)
+            })
+            .map(|u| u.path.as_str())
+            .collect();
         known.sort_unstable();
         new.sort_unstable();
         known == new
@@ -236,9 +250,9 @@ mod tests {
         // One that ends takes the note away when it has walked the folder.
         let conn = store.inner.conn().unwrap();
         let whole = || {
-            store
-                .inner
-                .change_unread(&conn, |all| ingest::note_unread(&mut all.files, &[], |p| p.starts_with(&logs)))?;
+            store.inner.change_unread(&conn, |all| {
+                ingest::note_unread(&mut all.files, &[], |u| Path::new(&u.path).starts_with(&logs))
+            })?;
             Ok(ImportReport::default())
         };
         store.inner.noting_unread(&conn, paths, paths, &progress, whole).unwrap();
@@ -340,6 +354,11 @@ mod tests {
     }
 
     #[test]
+    fn planted_told_by_one() {
+        a_link_in_a_followed_folder_is_told_and_not_followed();
+    }
+
+    #[test]
     fn a_link_in_a_followed_folder_is_told_and_not_followed() {
         let dir = tempfile::tempdir().unwrap();
         let top = dir.path().canonicalize().unwrap();
@@ -369,5 +388,20 @@ mod tests {
             );
         }
         assert!(matches!(in_logs(&store, "nothing of this"), InLogs::NotKnown(_)));
+        // Many links, some of them in a folder below: when that folder is named, there is nothing new to read.
+        let below = logs.join("below");
+        std::fs::create_dir(&below).unwrap();
+        let links: Vec<PathBuf> = (0..15).map(|n| below.join(format!("{n}.clef"))).collect();
+        let links: Vec<PathBuf> = links.into_iter().chain((0..10).map(|n| logs.join(format!("l{n}.clef")))).collect();
+        for link in &links {
+            std::os::unix::fs::symlink(&away, link).unwrap();
+        }
+        store.tail_refresh(&links, std::time::Duration::ZERO).unwrap();
+        let told = names(&store);
+        assert!(told.len() == 1 && told[0].1.starts_with("26 links, targets not read."), "{told:?}");
+        let generation = || store.inner.generation.load(std::sync::atomic::Ordering::SeqCst);
+        let before = generation();
+        store.tail_refresh(std::slice::from_ref(&below), std::time::Duration::ZERO).unwrap();
+        assert_eq!((generation(), names(&store)), (before, told));
     }
 }

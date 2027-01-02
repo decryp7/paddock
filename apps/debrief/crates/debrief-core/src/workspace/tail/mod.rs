@@ -425,13 +425,6 @@ impl Workspace {
         let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
         // Folders named in `changed`: every tailed file below them is checked.
         let mut scopes: Vec<PathBuf> = Vec::new();
-        // An entry for many links stands for more than one folder: only opening it again settles it.
-        let groups: BTreeSet<PathBuf> = self
-            .unrecognized
-            .iter()
-            .filter(|u| u.links > 1)
-            .map(|u| PathBuf::from(&u.path))
-            .collect();
         for given in changed {
             let p = normalize(given);
             if !(std::env::args().any(|a| a.ends_with("planted_given_path")) && {
@@ -441,12 +434,16 @@ impl Workspace {
                 && !matches!(there(p.metadata()), There::NotKnown(_))
             {
                 // While it could not be resolved, the note was made under the path as it was given.
-                crate::ingest::note_unread(&mut self.unrecognized, &[], |known| known == given);
+                crate::ingest::note_unread(&mut self.unrecognized, &[], |u| Path::new(&u.path) == given);
             }
-            if self.is_inner_link(&p) {
-                dirs.extend(p.parent().map(Path::to_path_buf));
-                cands.insert(p);
-                continue;
+            // Of a link both: its target may be a log that is followed, and the link itself is told of as at the opening.
+            if let Some(link) = crate::ingest::links::link_itself(given).filter(|l| self.is_inner_link(l)) {
+                dirs.extend(link.parent().map(Path::to_path_buf));
+                let unresolved = link == p;
+                cands.insert(link);
+                if unresolved {
+                    continue;
+                }
             }
             let look = there(p.metadata());
             if let There::NotKnown(why) = &look {
@@ -467,8 +464,13 @@ impl Workspace {
                 let folders: BTreeSet<PathBuf> = entries.iter().filter(|e| is_folder(e)).map(std::fs::DirEntry::path).collect();
                 let whole = unread.is_none();
                 let unread: Vec<_> = unread.into_iter().map(|u| u.into_file(&self.roots)).collect();
-                crate::ingest::note_unread(&mut self.unrecognized, &unread, |known| {
-                    !groups.contains(known)
+                crate::ingest::note_unread(&mut self.unrecognized, &unread, |u| {
+                    let known = Path::new(&u.path);
+                    // An entry for many links stands for more than this folder: only opening it again settles it.
+                    ((std::env::args().any(|a| a.ends_with("planted_link_beside")) && {
+                        eprintln!("PLANTED link_beside took effect");
+                        true
+                    }) || u.links <= 1)
                         && (known == p || (known.parent() == Some(&p) && !folders.contains(known) && (whole || cands.contains(known))))
                 });
                 scopes.push(p.clone());
@@ -477,7 +479,7 @@ impl Workspace {
                 if let Some(d) = p.parent() {
                     dirs.insert(d.to_path_buf());
                 }
-                crate::ingest::note_unread(&mut self.unrecognized, &[], |known| known == p);
+                crate::ingest::note_unread(&mut self.unrecognized, &[], |u| Path::new(&u.path) == p);
                 cands.insert(p);
             }
         }
@@ -673,11 +675,17 @@ impl Workspace {
         }
         if !st.attached {
             st.attached = true;
-            if !(std::env::args().any(|a| a.ends_with("planted_own_name")) && {
-                eprintln!("PLANTED own_name took effect");
+            if (std::env::args().any(|a| a.ends_with("planted_rotated")) && {
+                eprintln!("PLANTED rotated took effect");
                 true
-            }) {
-                st.state = followed(&st.seed.mode);
+            }) || matches!(st.state, TailFileState::Error { .. })
+            {
+                if !(std::env::args().any(|a| a.ends_with("planted_own_name")) && {
+                    eprintln!("PLANTED own_name took effect");
+                    true
+                }) {
+                    st.state = followed(&st.seed.mode);
+                }
             }
             self.source_error(id, None);
         }
@@ -693,12 +701,9 @@ impl Workspace {
     fn note_links(&mut self, cands: &mut BTreeSet<PathBuf>) {
         let links: Vec<PathBuf> = cands.iter().filter(|p| self.is_inner_link(p)).cloned().collect();
         for root in self.roots.clone() {
-            // One entry for many links stands for these too.
-            let told = |u: &crate::api::UnrecognizedFile| u.links > 1 && Path::new(&u.path) == root;
-            let grouped = self.unrecognized.iter().any(told);
             let mut unread = Vec::new();
             for link in links.iter().filter(|l| l.starts_with(&root)) {
-                if !cands.remove(link) || grouped || self.removed.contains(link) {
+                if !cands.remove(link) || self.removed.contains(link) {
                     continue;
                 }
                 let rel = link.strip_prefix(&root).unwrap_or(link);
@@ -712,10 +717,16 @@ impl Workspace {
                     unread.extend(crate::ingest::links::unread_link(link, rel, &self.roots, &self.profile));
                 }
             }
-            let told = crate::ingest::links::told(unread, &root);
-            let told: Vec<_> = told.into_iter().map(|u| u.into_file(&self.roots)).collect();
-            crate::ingest::note_unread(&mut self.unrecognized, &told, |known| links.iter().any(|l| l == known));
+            let unread: Vec<_> = unread.into_iter().map(|u| u.into_file(&self.roots)).collect();
+            crate::ingest::note_unread(&mut self.unrecognized, &unread, |u| links.iter().any(|l| l == Path::new(&u.path)));
         }
+        if (std::env::args().any(|a| a.ends_with("planted_link_gather")) && {
+            eprintln!("PLANTED link_gather took effect");
+            true
+        }) {
+            return;
+        }
+        crate::ingest::links::gather(&mut self.unrecognized, &self.roots);
     }
 
     /// Notes that nobody knows what stands at `path`. The next look tries it again.

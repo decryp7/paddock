@@ -25,6 +25,8 @@ struct Tries {
     failed: usize,
     /// When it is tried next; `None`: it was given up.
     next: Option<Duration>,
+    /// When it was tried last.
+    last: Duration,
 }
 
 /// What failed, and when each is tried again. `now` is the time since any fixed moment.
@@ -42,9 +44,17 @@ impl<K: Eq + Hash> Retries<K> {
     pub fn failed(&mut self, key: K, now: Duration) -> Failed {
         let pause = |failed: usize| PAUSES.get(failed).map(|s| now + Duration::from_secs(*s));
         let Some(tries) = self.0.get_mut(&key) else {
-            self.0.insert(key, Tries { failed: 1, next: pause(0) });
+            self.0.insert(
+                key,
+                Tries {
+                    failed: 1,
+                    next: pause(0),
+                    last: now,
+                },
+            );
             return Failed::First;
         };
+        tries.last = now;
         if tries.next.is_none_or(|next| now < next) {
             return Failed::NotCounted;
         }
@@ -59,7 +69,14 @@ impl<K: Eq + Hash> Retries<K> {
 
     /// No try follows, whatever the pauses say.
     pub fn give_up(&mut self, key: K) {
-        self.0.insert(key, Tries { failed: 1, next: None });
+        self.0.insert(
+            key,
+            Tries {
+                failed: 1,
+                next: None,
+                last: Duration::ZERO,
+            },
+        );
     }
 
     /// It worked.
@@ -79,6 +96,25 @@ impl<K: Eq + Hash> Retries<K> {
 
     pub fn gave_up(&self, key: &K) -> bool {
         self.0.get(key).is_some_and(|t| t.next.is_none())
+    }
+
+    /// Sorts what is to be tried: what was given up comes after everything else, among it first what was tried longest ago.
+    pub fn order(&self, key: &K) -> Option<Duration> {
+        self.0.get(key).filter(|t| t.next.is_none()).map(|t| {
+            if (std::env::args().any(|a| a.ends_with("planted_by_last")) && {
+                eprintln!("PLANTED by_last took effect");
+                true
+            }) {
+                Duration::ZERO
+            } else {
+                t.last
+            }
+        })
+    }
+
+    /// When the next try is due.
+    pub fn next_due(&self) -> Option<Duration> {
+        self.0.values().filter_map(|t| t.next).min()
     }
 
     pub fn contains(&self, key: &K) -> bool {
@@ -109,6 +145,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn planted_by_last() {
+        the_pauses_grow_and_end();
+    }
+
+    #[test]
     fn the_pauses_grow_and_end() {
         let at = Duration::from_secs;
         let mut r = Retries::default();
@@ -127,7 +168,19 @@ mod tests {
         assert_eq!(r.failed("a", at(735)), Failed::GaveUp);
         assert!(r.gave_up(&"a") && r.held_back(&"a", at(1 << 30)) && !r.any_waits() && !r.any_due(at(1 << 30)));
         assert_eq!(r.failed("a", at(1 << 30)), Failed::NotCounted);
+        // Of those given up each gets its turn, after all others.
+        r.give_up("b");
+        let mut keys = ["a", "b", "c"];
+        keys.sort_by_key(|k| r.order(k));
+        assert_eq!(keys, ["c", "b", "a"]);
+        r.failed("b", at(1 << 31));
+        assert!(r.order(&"a") < r.order(&"b"));
+        assert_eq!(r.next_due(), None);
+        r.failed("c", at(7));
+        assert_eq!(r.next_due(), Some(at(12)));
         r.done(&"a");
+        r.done(&"b");
+        r.done(&"c");
         assert!(r.is_empty() && !r.held_back(&"a", at(0)));
         assert_eq!(r.failed("a", at(0)), Failed::First, "it begins anew");
     }

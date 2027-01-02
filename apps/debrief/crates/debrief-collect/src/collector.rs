@@ -83,7 +83,7 @@ pub struct Collector<'a> {
     /// Reported as the installed Debrief version in the environment snapshot.
     pub debrief_version: String,
     /// Whether an existing bundle of the same name may be replaced (the user confirmed it).
-    /// Without it, [`Collector::run`] fails with [`debrief_core::overwrite::FileExists`].
+    /// Without it, [`Collector::run`] fails with [`debrief_core::overwrite::NotWritten::Exists`].
     pub overwrite: bool,
 }
 

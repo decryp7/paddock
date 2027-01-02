@@ -103,16 +103,6 @@ fn canonical(p: &Path) -> PathBuf {
     })
 }
 
-/// `p` by its own name when it is a link.
-fn link_itself(p: &Path) -> Option<PathBuf> {
-    let link = !(std::env::args().any(|a| a.ends_with("planted_link_store")) && {
-        eprintln!("PLANTED link_store took effect");
-        true
-    }) && p.symlink_metadata().ok()?.is_symlink();
-    let folder = p.parent().filter(|_| link)?.canonicalize().ok()?;
-    Some(folder.join(p.file_name()?))
-}
-
 /// The file of a source path (an archive member's path names the archive first).
 fn file_of(path: &str) -> &str {
     path.split(debrief_core::archive::ENTRY_SEPARATOR).next().unwrap_or(path)
@@ -567,7 +557,17 @@ impl DuckStore {
         // Of a link both: its target may be a log that is followed, and the link itself is told of like one found by opening the folder.
         let mut hint: Vec<PathBuf> = changed
             .iter()
-            .flat_map(|p| [Some(canonical(p)), link_itself(p)])
+            .flat_map(|p| {
+                [
+                    Some(canonical(p)),
+                    debrief_core::ingest::links::link_itself(p).filter(|_| {
+                        !(std::env::args().any(|a| a.ends_with("planted_link_store")) && {
+                            eprintln!("PLANTED link_store took effect");
+                            true
+                        })
+                    }),
+                ]
+            })
             .flatten()
             .collect();
         {
@@ -640,7 +640,7 @@ impl DuckStore {
             log::warn!("live tail could not read a followed file: {}", file.reason);
         }
         self.inner.change_unread(&conn, |all| {
-            ingest::note_unread(&mut all.files, &failed, |p| seen.contains(p.to_string_lossy().as_ref()));
+            ingest::note_unread(&mut all.files, &failed, |u| u.links <= 1 && seen.contains(&u.path));
         })?;
         // Files to read in full: the ones above, and files that appeared under an opened folder.
         let known: HashSet<String> = followed(&conn)?.iter().map(|f| file_of(&f.path).to_string()).collect();
@@ -851,7 +851,7 @@ impl Inner {
         // The import below notes what it could not read by itself.
         self.change_unread(&conn, |all| {
             let looked_again = |p: &Path| paths.iter().any(|w| p.starts_with(w));
-            ingest::note_unread(&mut all.files, &unrecognized, looked_again);
+            ingest::note_unread(&mut all.files, &unrecognized, |u| looked_again(Path::new(&u.path)));
             all.forget_age(looked_again);
         })?;
         if !rest.is_empty() {

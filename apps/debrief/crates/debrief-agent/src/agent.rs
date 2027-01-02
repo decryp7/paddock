@@ -172,7 +172,15 @@ impl Agent {
         self.state.entry(&name).last_run_ms = Some(now.as_millisecond());
         self.save_state();
         let (cfg, deps, stop) = (self.cfg.clone(), self.deps.job.clone(), self.stop.clone());
-        let handle = std::thread::spawn(move || run_schedule(&cfg, &cfg.schedules[i], reason, &deps, &stop));
+        let handle = std::thread::spawn(move || {
+            if (std::env::args().any(|a| a.ends_with("planted_slow_run")) && {
+                eprintln!("PLANTED slow_run took effect");
+                true
+            }) {
+                std::thread::sleep(std::time::Duration::from_secs(6));
+            }
+            run_schedule(&cfg, &cfg.schedules[i], reason, &deps, &stop)
+        });
         self.running.insert(name, handle);
     }
 

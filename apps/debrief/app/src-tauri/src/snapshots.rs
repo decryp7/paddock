@@ -68,8 +68,8 @@ impl fmt::Display for SnapshotError {
 
 impl std::error::Error for SnapshotError {}
 
-impl From<debrief_core::overwrite::FileExists> for SnapshotError {
-    fn from(e: debrief_core::overwrite::FileExists) -> Self {
+impl From<debrief_core::overwrite::NotWritten> for SnapshotError {
+    fn from(e: debrief_core::overwrite::NotWritten) -> Self {
         Self::Io(e.to_string())
     }
 }

@@ -1869,10 +1869,41 @@ fn a_log_that_starts_anew_is_read_while_nobody_knows_where_the_old_one_is() {
     ws.refresh_tail(std::slice::from_ref(&a)).unwrap();
     let states = ws.tail_status().files;
     assert!(!states.iter().any(|s| matches!(s.state, TailFileState::Error { .. })), "{states:?}");
-    std::fs::rename(&a, &old).unwrap();
-    std::fs::rename(&new, &a).unwrap();
+    assert_eq!((ws.records().len(), ws.not_read()), (5, None));
+}
+
+/// A log that had let go of its path is found under its new name as soon as somebody can look, and is told as a rotated one.
+#[cfg(unix)]
+#[test]
+fn planted_rotated() {
+    a_log_that_had_let_go_is_found_under_its_new_name();
+}
+
+#[test]
+fn a_log_that_had_let_go_is_found_under_its_new_name() {
+    use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!(
+            "what a folder's rights forbid is allowed here (an administrator)",
+            "run the test as a user whose file rights hold"
+        );
+    }
+    let d = Dir::new("found-again");
+    let a = d.write("logs/a.log", &lines(0..2, "A"));
+    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
+    ws.open(&[d.path("logs")]).unwrap();
+    std::fs::rename(&a, d.path("logs/a.log.1")).unwrap();
+    d.write("logs/a.log", &lines(5..8, "B"));
+    let rights = |mode| std::fs::set_permissions(d.path("logs"), std::fs::Permissions::from_mode(mode)).unwrap();
+    rights(0o300);
+    ws.refresh_tail(std::slice::from_ref(&a)).unwrap();
+    rights(0o700);
+    assert!(ws.not_read().unwrap().contains("gone or has a new name"));
+    // Nothing names it: what nobody knows is looked at each time.
     let r = ws.refresh_tail(&[]).unwrap();
     assert_eq!((r.deleted.len(), r.rotated.len()), (0, 1), "{r:?}");
+    let states = ws.tail_status().files;
+    assert!(states.iter().any(|s| matches!(s.state, TailFileState::Rotated)), "{states:?}");
     assert_eq!((ws.records().len(), ws.not_read()), (5, None));
 }
 
@@ -1917,6 +1948,11 @@ fn planted_link_live() {
 }
 
 #[test]
+fn planted_link_itself() {
+    a_link_that_appears_is_told_and_not_followed();
+}
+
+#[test]
 fn a_link_that_appears_is_told_and_not_followed() {
     use std::os::unix::fs::symlink;
     let d = Dir::new("new-link");
@@ -1940,6 +1976,70 @@ fn a_link_that_appears_is_told_and_not_followed() {
     assert_eq!(ws.not_read(), None);
 }
 
+/// Links that come one after another are counted together, and what is wrong with their folder is told beside them.
+#[cfg(unix)]
+#[test]
+fn planted_link_gather() {
+    many_links_that_appear_are_one_entry_beside_that_of_their_folder();
+}
+
+#[test]
+fn planted_link_beside() {
+    many_links_that_appear_are_one_entry_beside_that_of_their_folder();
+}
+
+#[test]
+fn planted_link_same() {
+    many_links_that_appear_are_one_entry_beside_that_of_their_folder();
+}
+
+#[test]
+fn many_links_that_appear_are_one_entry_beside_that_of_their_folder() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let d = Dir::new("many-new-links");
+    d.write("logs/a.log", &lines(0..2, "A"));
+    let away = d.write("away/b.log", &lines(0..3, "B"));
+    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
+    ws.open(&[d.path("logs")]).unwrap();
+    let told = |ws: &Workspace| {
+        ws.summary()
+            .unrecognized
+            .into_iter()
+            .map(|u| u.reason)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for (new, singles) in [(0..15, 15), (15..25, 0), (25..26, 0)] {
+        let links: Vec<_> = new.map(|n| d.path(&format!("logs/l{n}.log"))).collect();
+        for link in &links {
+            symlink(&away, link).unwrap();
+        }
+        ws.refresh_tail(&links).unwrap();
+        let why = told(&ws);
+        assert_eq!(why.matches("Link, target not read.").count(), singles, "{why}");
+        assert_eq!(
+            why.matches("25 links, targets not read.").count(),
+            usize::from(singles == 0),
+            "{why}"
+        );
+    }
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!(
+            "what a folder's rights forbid is allowed here (an administrator)",
+            "run the test as a user whose file rights hold"
+        );
+    }
+    let rights = |mode| std::fs::set_permissions(d.path("logs"), std::fs::Permissions::from_mode(mode)).unwrap();
+    rights(0o300);
+    ws.refresh_tail(&[d.path("logs")]).unwrap();
+    rights(0o700);
+    let why = told(&ws);
+    assert!(why.contains("25 links") && why.contains("can't be listed in full"), "{why}");
+    ws.refresh_tail(&[d.path("logs")]).unwrap();
+    let why = told(&ws);
+    assert!(why.contains("25 links") && why.lines().count() == 1, "{why}");
+}
+
 /// The path of a change leads through a link, and a folder above can't be entered for a while.
 #[cfg(unix)]
 #[test]
@@ -1957,16 +2057,16 @@ fn a_note_under_a_path_that_could_not_be_resolved_goes_when_it_can() {
         );
     }
     let d = Dir::new("through-a-link");
-    d.write("real/top/logs/a.log", &lines(0..2, "A"));
+    d.write("real/top/mid/logs/a.log", &lines(0..2, "A"));
     std::os::unix::fs::symlink(d.path("real"), d.path("link")).unwrap();
     let mut ws = Workspace::new(Profile::default_profile()).unwrap();
-    ws.open(&[d.path("real/top/logs")]).unwrap();
+    ws.open(&[d.path("real/top/mid/logs")]).unwrap();
     let rights = |mode| std::fs::set_permissions(d.path("real/top"), std::fs::Permissions::from_mode(mode)).unwrap();
     rights(0o000);
-    ws.refresh_tail(&[d.path("link/top/logs")]).unwrap();
+    ws.refresh_tail(&[d.path("link/top/mid/logs")]).unwrap();
     let noted = ws.not_read();
     rights(0o700);
     assert!(noted.unwrap().contains("can't be looked at"));
-    ws.refresh_tail(&[d.path("link/top/logs")]).unwrap();
+    ws.refresh_tail(&[d.path("link/top/mid/logs")]).unwrap();
     assert_eq!(ws.not_read(), None);
 }
