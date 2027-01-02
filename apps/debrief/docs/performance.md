@@ -67,6 +67,26 @@ Machines: "Mac mini" is the M4 Pro, 14 cores, 64 GB, shared with other agents' b
 Read the numbers as indications and compare only within one run's A/B. Results recorded before the template existed miss
 some fields; "n/s" means the source does not state them.
 
+### 2027-01-02, one counted call of the exact .NET profiler (branch `feat/debrief-exact`, roadmap 1599)
+
+Crate `debrief-exact` ([ADR 0073](adr/0073-exact-dotnet-profiler.md), Proposed), 2 January 2027. What one call of a counted method costs more, in
+nanoseconds. Workload: a loop over one small method that is never melted, in the sample `crates/debrief-exact/tests/samples/Calls.cs`; test
+`calls::cost`. Limit in the plan: 50 ns.
+
+Commits: Mac, the branch before its last test changes; Windows `f78ae4077c`. Load of the computers at the time: not written down.
+
+| Where | Build | Only counted | With times |
+|---|---|---|---|
+| Mac, .NET 10 | profile `dist` | 8.5 | 13.1 |
+| Mac, .NET 10 | profile `release` | 10.3 | 15.3 |
+| Windows, .NET 10 (CI run 15658) | profile `release` | 29.1 | 48.7 |
+| Windows, .NET Framework 4.8.1, 64 bits (same run) | profile `release` | 25.8 | 46.1 |
+| Windows, .NET Framework 4.8.1, 32 bits (same run) | profile `release` | 42.9 | **84.0**, over the limit |
+
+One run each on Windows, on a CI computer that other jobs use too, so its numbers are rough. Command: `cargo nextest run --release -p debrief-exact
+-E 'test(/::cost::/)' --success-output immediate` in `apps/debrief`. On Windows the test starts nothing outside a run that a person has agreed to
+(`tests/it/guard.rs`).
+
 ### 2027-01-01, timeline: 50 lanes of 1,000 bars in one GPUI frame (branch `feat/debrief-first`, roadmap 1115 and 2072)
 
 - **Commit:** the kit at fd9f46b34a; a measuring program outside the repository, kept with the notes of the branch
