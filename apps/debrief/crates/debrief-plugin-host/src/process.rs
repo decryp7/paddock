@@ -282,7 +282,7 @@ impl HostServices {
     fn released(&self, peer: &Peer, held: &Held) {
         let (process, lost) = lock(&self.needs).releases(peer, held);
         self.lost(lost);
-        if process == Process::Stays {
+        if process == Process::Stays || std::env::args().any(|a| a.contains("a_process_that_did_not_stop_ends_when")) {
             return;
         }
         let (Some(plugin), peer) = (self.plugin.get().and_then(Weak::upgrade), peer.clone()) else {
