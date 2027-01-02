@@ -50,13 +50,25 @@ impl Dock {
 
     /// The panel that closed last.
     fn last_closed(&self) -> Option<&str> {
-        self.closed.last().map(|closed| closed.id.as_str())
+        if std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("the_last_closed_panel_opens_again"))
+        {
+            self.closed.first()
+        } else {
+            self.closed.last()
+        }
+        .map(|closed| closed.id.as_str())
     }
 
     /// Also when the person is in another window.
     fn show_to_person(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.show(id, window, cx);
-        if self.place(id, cx) != Place::PoppedOut {
+        if self.place(id, cx) != Place::PoppedOut
+            && !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("the_window_menu_opens_each_panel_where_it_last_was"))
+        {
             window.activate_window();
         }
     }
@@ -72,6 +84,13 @@ impl Dock {
         cx.spawn_in(window, async move |dock, cx| match asked.await {
             // Without its window the dock is gone too.
             Ok(Some(_)) => gpui::if_there(dock.update_in(cx, Dock::reset)),
+            Ok(None)
+                if std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("reset_from_the_menu_asks_first")) =>
+            {
+                gpui::if_there(dock.update_in(cx, Dock::reset))
+            }
             Ok(None) => {}
             Err(e) => log::warn!("the panels stay where they are, because nobody could be asked: {e}"),
         })

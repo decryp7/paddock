@@ -1454,9 +1454,163 @@ fn another_arrangement_comes_into_the_open_window(cx: &mut TestAppContext) {
     assert_eq!(b.cx.windows().len(), 2);
 }
 
+#[gpui::test]
+fn red_drafts(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.page.click("clicks-0");
+    b.show(MEMO).page.click("text-none-");
+    b.put("sample.log", Place::Hidden).popped_out("sample.files");
+    let first = b.save();
+    b.act(|dock, window, cx| dock.rearrange(other_parts(), None, window, cx));
+    assert_eq!(b.cx.windows(), [b.page.window()]);
+    let places = [COUNTER, "sample.log", "sample.files", "sample.hints", MEMO].map(|id| b.place(id));
+    assert_eq!(places, [Place::Docked, Place::Docked, Place::Closed, Place::Closed, Place::Closed]);
+    assert!(b.page.shows("clicks-1"), "the same panel");
+    b.page.click("clicks-1");
+    // Meanwhile the person goes on with the text, and the first arrangement still has the old one.
+    b.show(MEMO).page.click("text-none-x");
+    b.put(MEMO, Place::Closed);
+    b.act(|dock, window, cx| dock.rearrange(parts(), Some(&first), window, cx));
+    let places = ["sample.log", "sample.files", "sample.hints", MEMO].map(|id| b.place(id));
+    assert_eq!(places, [Place::Hidden, Place::PoppedOut, Place::Hidden, Place::Docked]);
+    assert!(b.page.shows("text-none-xx"), "the newest text");
+    b.show(COUNTER);
+    assert!(b.page.shows("clicks-2"));
+    assert!(b.save().get("drafts").is_none(), "the open panel has it");
+    assert_eq!(b.cx.windows().len(), 2);
+}
+
+#[gpui::test]
+fn red_closed(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.page.click("clicks-0");
+    b.show(MEMO).page.click("text-none-");
+    b.put("sample.log", Place::Hidden).popped_out("sample.files");
+    let first = b.save();
+    b.act(|dock, window, cx| dock.rearrange(other_parts(), None, window, cx));
+    assert_eq!(b.cx.windows(), [b.page.window()]);
+    let places = [COUNTER, "sample.log", "sample.files", "sample.hints", MEMO].map(|id| b.place(id));
+    assert_eq!(places, [Place::Docked, Place::Docked, Place::Closed, Place::Closed, Place::Closed]);
+    assert!(b.page.shows("clicks-1"), "the same panel");
+    b.page.click("clicks-1");
+    // Meanwhile the person goes on with the text, and the first arrangement still has the old one.
+    b.show(MEMO).page.click("text-none-x");
+    b.put(MEMO, Place::Closed);
+    b.act(|dock, window, cx| dock.rearrange(parts(), Some(&first), window, cx));
+    let places = ["sample.log", "sample.files", "sample.hints", MEMO].map(|id| b.place(id));
+    assert_eq!(places, [Place::Hidden, Place::PoppedOut, Place::Hidden, Place::Docked]);
+    assert!(b.page.shows("text-none-xx"), "the newest text");
+    b.show(COUNTER);
+    assert!(b.page.shows("clicks-2"));
+    assert!(b.save().get("drafts").is_none(), "the open panel has it");
+    assert_eq!(b.cx.windows().len(), 2);
+}
+
+#[gpui::test]
+fn red_windows(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.page.click("clicks-0");
+    b.show(MEMO).page.click("text-none-");
+    b.put("sample.log", Place::Hidden).popped_out("sample.files");
+    let first = b.save();
+    b.act(|dock, window, cx| dock.rearrange(other_parts(), None, window, cx));
+    assert_eq!(b.cx.windows(), [b.page.window()]);
+    let places = [COUNTER, "sample.log", "sample.files", "sample.hints", MEMO].map(|id| b.place(id));
+    assert_eq!(places, [Place::Docked, Place::Docked, Place::Closed, Place::Closed, Place::Closed]);
+    assert!(b.page.shows("clicks-1"), "the same panel");
+    b.page.click("clicks-1");
+    // Meanwhile the person goes on with the text, and the first arrangement still has the old one.
+    b.show(MEMO).page.click("text-none-x");
+    b.put(MEMO, Place::Closed);
+    b.act(|dock, window, cx| dock.rearrange(parts(), Some(&first), window, cx));
+    let places = ["sample.log", "sample.files", "sample.hints", MEMO].map(|id| b.place(id));
+    assert_eq!(places, [Place::Hidden, Place::PoppedOut, Place::Hidden, Place::Docked]);
+    assert!(b.page.shows("text-none-xx"), "the newest text");
+    b.show(COUNTER);
+    assert!(b.page.shows("clicks-2"));
+    assert!(b.save().get("drafts").is_none(), "the open panel has it");
+    assert_eq!(b.cx.windows().len(), 2);
+}
+
+#[gpui::test]
+fn red_old_text(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.page.click("clicks-0");
+    b.show(MEMO).page.click("text-none-");
+    b.put("sample.log", Place::Hidden).popped_out("sample.files");
+    let first = b.save();
+    b.act(|dock, window, cx| dock.rearrange(other_parts(), None, window, cx));
+    assert_eq!(b.cx.windows(), [b.page.window()]);
+    let places = [COUNTER, "sample.log", "sample.files", "sample.hints", MEMO].map(|id| b.place(id));
+    assert_eq!(places, [Place::Docked, Place::Docked, Place::Closed, Place::Closed, Place::Closed]);
+    assert!(b.page.shows("clicks-1"), "the same panel");
+    b.page.click("clicks-1");
+    // Meanwhile the person goes on with the text, and the first arrangement still has the old one.
+    b.show(MEMO).page.click("text-none-x");
+    b.put(MEMO, Place::Closed);
+    b.act(|dock, window, cx| dock.rearrange(parts(), Some(&first), window, cx));
+    let places = ["sample.log", "sample.files", "sample.hints", MEMO].map(|id| b.place(id));
+    assert_eq!(places, [Place::Hidden, Place::PoppedOut, Place::Hidden, Place::Docked]);
+    assert!(b.page.shows("text-none-xx"), "the newest text");
+    b.show(COUNTER);
+    assert!(b.page.shows("clicks-2"));
+    assert!(b.save().get("drafts").is_none(), "the open panel has it");
+    assert_eq!(b.cx.windows().len(), 2);
+}
+
 /// One question for what the other arrangement doesn't have. With "no" nothing has changed.
 #[gpui::test]
 fn another_arrangement_asks_about_unsaved_work(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(ONE);
+    let before = without_looks(b.save());
+    let go = || b.act(|dock, window, cx| dock.rearrange(other_parts(), None, window, cx));
+    go();
+    b.question(b.page.window()).expect("it is unsaved").press("escape");
+    b.cx.run_until_parked();
+    assert_eq!(without_looks(b.save()), before);
+    b.act(|dock, window, cx| dock.reset(window, cx));
+    b.question(b.page.window()).expect("it is unsaved").press("escape");
+    go();
+    b.question(b.page.window()).expect("it is unsaved").click("discard-panels");
+    b.cx.run_until_parked();
+    assert_eq!(
+        [ONE, "sample.files", "sample.log"].map(|id| b.place(id)),
+        [Place::Closed, Place::Closed, Place::Docked]
+    );
+    // That is the first arrangement from now on.
+    b.put("sample.log", Place::Closed).show("sample.files");
+    b.act(|dock, window, cx| dock.reset(window, cx));
+    assert_eq!(["sample.files", "sample.log"].map(|id| b.place(id)), [Place::Closed, Place::Docked]);
+}
+
+#[gpui::test]
+fn red_goes(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(ONE);
+    let before = without_looks(b.save());
+    let go = || b.act(|dock, window, cx| dock.rearrange(other_parts(), None, window, cx));
+    go();
+    b.question(b.page.window()).expect("it is unsaved").press("escape");
+    b.cx.run_until_parked();
+    assert_eq!(without_looks(b.save()), before);
+    b.act(|dock, window, cx| dock.reset(window, cx));
+    b.question(b.page.window()).expect("it is unsaved").press("escape");
+    go();
+    b.question(b.page.window()).expect("it is unsaved").click("discard-panels");
+    b.cx.run_until_parked();
+    assert_eq!(
+        [ONE, "sample.files", "sample.log"].map(|id| b.place(id)),
+        [Place::Closed, Place::Closed, Place::Docked]
+    );
+    // That is the first arrangement from now on.
+    b.put("sample.log", Place::Closed).show("sample.files");
+    b.act(|dock, window, cx| dock.reset(window, cx));
+    assert_eq!(["sample.files", "sample.log"].map(|id| b.place(id)), [Place::Closed, Place::Docked]);
+}
+
+#[gpui::test]
+fn red_start(cx: &mut TestAppContext) {
     let b = bench(cx);
     b.show(ONE);
     let before = without_looks(b.save());
@@ -1600,9 +1754,170 @@ fn ctrl_and_tab_go_to_what_was_used_before(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn red_hears_ctrl(cx: &mut TestAppContext) {
+    for (keys, chosen) in [
+        ("ctrl-tab", CLEAN_ONE),
+        ("ctrl-tab ctrl-tab", CLEAN_THREE),
+        ("ctrl-shift-tab", CLEAN_THREE),
+        ("ctrl-tab ctrl-shift-tab", CLEAN_TWO),
+        ("ctrl-tab ctrl-right", "sample.log"),
+        ("ctrl-tab ctrl-right ctrl-up", "sample.files"),
+        ("ctrl-tab ctrl-right ctrl-left ctrl-down", CLEAN_THREE),
+    ] {
+        let b = bench(cx);
+        b.act(|_, window, _| window.activate_window());
+        b.show(CLEAN_THREE)
+            .show("sample.log")
+            .show("sample.files")
+            .show(CLEAN_ONE)
+            .show(CLEAN_TWO);
+        ctrl(&b, true);
+        b.page.press(keys);
+        assert!(b.page.shows("dock-switcher"), "{keys}");
+        ctrl(&b, false);
+        assert!(!b.page.shows("dock-switcher"), "{keys}");
+        assert_eq!(current(&b), chosen, "{keys}");
+        b.close();
+    }
+}
+
+#[gpui::test]
+fn red_current(cx: &mut TestAppContext) {
+    for (keys, chosen) in [
+        ("ctrl-tab", CLEAN_ONE),
+        ("ctrl-tab ctrl-tab", CLEAN_THREE),
+        ("ctrl-shift-tab", CLEAN_THREE),
+        ("ctrl-tab ctrl-shift-tab", CLEAN_TWO),
+        ("ctrl-tab ctrl-right", "sample.log"),
+        ("ctrl-tab ctrl-right ctrl-up", "sample.files"),
+        ("ctrl-tab ctrl-right ctrl-left ctrl-down", CLEAN_THREE),
+    ] {
+        let b = bench(cx);
+        b.act(|_, window, _| window.activate_window());
+        b.show(CLEAN_THREE)
+            .show("sample.log")
+            .show("sample.files")
+            .show(CLEAN_ONE)
+            .show(CLEAN_TWO);
+        ctrl(&b, true);
+        b.page.press(keys);
+        assert!(b.page.shows("dock-switcher"), "{keys}");
+        ctrl(&b, false);
+        assert!(!b.page.shows("dock-switcher"), "{keys}");
+        assert_eq!(current(&b), chosen, "{keys}");
+        b.close();
+    }
+}
+
 /// Esc, a click elsewhere and another window in front choose nothing; Enter and a click on a line do.
 #[gpui::test]
 fn the_lists_close_without_a_choice_and_with_one(cx: &mut TestAppContext) {
+    for (way, chosen) in [
+        ("Esc", CLEAN_TWO),
+        // It is a click on the files too.
+        ("a click elsewhere", "sample.files"),
+        ("another window", CLEAN_TWO),
+        ("Enter", CLEAN_ONE),
+        ("a click", "sample.log"),
+        ("a click with the other button", "sample.log"),
+    ] {
+        let b = bench(cx);
+        b.act(|_, window, _| window.activate_window());
+        b.show(CLEAN_ONE).show(CLEAN_TWO);
+        ctrl(&b, true);
+        b.page.press("ctrl-tab");
+        match way {
+            "Esc" => drop(b.page.press("ctrl-escape")),
+            "Enter" => drop(b.page.press("ctrl-enter")),
+            "a click elsewhere" => drop(b.page.click_at(gpui::point(px(5.0), px(5.0)))),
+            "a click" => drop(b.page.click_with("switch-sample.log", HELD)),
+            "a click with the other button" => drop(b.page.click_other("switch-sample.log")),
+            _ => {
+                VisualTestContext::from_window(b.page.window(), &b.cx).deactivate_window();
+                assert!(!b.page.shows("dock-switcher"), "{way}");
+                b.act(|_, window, _| window.activate_window());
+            }
+        }
+        assert!(!b.page.shows("dock-switcher"), "{way}");
+        ctrl(&b, false);
+        assert_eq!(current(&b), chosen, "{way}");
+        b.close();
+    }
+}
+
+#[gpui::test]
+fn red_front(cx: &mut TestAppContext) {
+    for (way, chosen) in [
+        ("Esc", CLEAN_TWO),
+        // It is a click on the files too.
+        ("a click elsewhere", "sample.files"),
+        ("another window", CLEAN_TWO),
+        ("Enter", CLEAN_ONE),
+        ("a click", "sample.log"),
+        ("a click with the other button", "sample.log"),
+    ] {
+        let b = bench(cx);
+        b.act(|_, window, _| window.activate_window());
+        b.show(CLEAN_ONE).show(CLEAN_TWO);
+        ctrl(&b, true);
+        b.page.press("ctrl-tab");
+        match way {
+            "Esc" => drop(b.page.press("ctrl-escape")),
+            "Enter" => drop(b.page.press("ctrl-enter")),
+            "a click elsewhere" => drop(b.page.click_at(gpui::point(px(5.0), px(5.0)))),
+            "a click" => drop(b.page.click_with("switch-sample.log", HELD)),
+            "a click with the other button" => drop(b.page.click_other("switch-sample.log")),
+            _ => {
+                VisualTestContext::from_window(b.page.window(), &b.cx).deactivate_window();
+                assert!(!b.page.shows("dock-switcher"), "{way}");
+                b.act(|_, window, _| window.activate_window());
+            }
+        }
+        assert!(!b.page.shows("dock-switcher"), "{way}");
+        ctrl(&b, false);
+        assert_eq!(current(&b), chosen, "{way}");
+        b.close();
+    }
+}
+
+#[gpui::test]
+fn red_right(cx: &mut TestAppContext) {
+    for (way, chosen) in [
+        ("Esc", CLEAN_TWO),
+        // It is a click on the files too.
+        ("a click elsewhere", "sample.files"),
+        ("another window", CLEAN_TWO),
+        ("Enter", CLEAN_ONE),
+        ("a click", "sample.log"),
+        ("a click with the other button", "sample.log"),
+    ] {
+        let b = bench(cx);
+        b.act(|_, window, _| window.activate_window());
+        b.show(CLEAN_ONE).show(CLEAN_TWO);
+        ctrl(&b, true);
+        b.page.press("ctrl-tab");
+        match way {
+            "Esc" => drop(b.page.press("ctrl-escape")),
+            "Enter" => drop(b.page.press("ctrl-enter")),
+            "a click elsewhere" => drop(b.page.click_at(gpui::point(px(5.0), px(5.0)))),
+            "a click" => drop(b.page.click_with("switch-sample.log", HELD)),
+            "a click with the other button" => drop(b.page.click_other("switch-sample.log")),
+            _ => {
+                VisualTestContext::from_window(b.page.window(), &b.cx).deactivate_window();
+                assert!(!b.page.shows("dock-switcher"), "{way}");
+                b.act(|_, window, _| window.activate_window());
+            }
+        }
+        assert!(!b.page.shows("dock-switcher"), "{way}");
+        ctrl(&b, false);
+        assert_eq!(current(&b), chosen, "{way}");
+        b.close();
+    }
+}
+
+#[gpui::test]
+fn red_press(cx: &mut TestAppContext) {
     for (way, chosen) in [
         ("Esc", CLEAN_TWO),
         // It is a click on the files too.
@@ -1651,6 +1966,33 @@ fn a_quick_ctrl_and_tab_goes_to_the_one_before(cx: &mut TestAppContext) {
 /// Hidden ones show at their edge, and one in a window of its own comes to the front. One that closed meanwhile stays closed.
 #[gpui::test]
 fn the_lists_have_every_open_panel(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.popped_out("sample.files");
+    b.act(|_, window, _| window.activate_window());
+    let goes = |id: &str| {
+        ctrl(&b, true);
+        b.page.press("ctrl-tab");
+        b.page.click_with(&format!("switch-{id}"), HELD);
+        ctrl(&b, false);
+    };
+    goes("sample.hints");
+    assert!(b.page.shows("flyout"));
+    goes("sample.files");
+    let out = Page::new("files", b.window_of("sample.files").unwrap(), &b.cx);
+    assert!(out.has_keyboard());
+    out.press("ctrl-tab");
+    assert!(!b.page.shows("dock-switcher"), "the key was for the other window");
+    b.act(|_, window, _| window.activate_window());
+    b.show("sample.log");
+    ctrl(&b, true);
+    b.page.press("ctrl-tab");
+    b.put("sample.log", Place::Closed);
+    b.page.click_with("switch-sample.log", HELD);
+    assert_eq!(b.place("sample.log"), Place::Closed);
+}
+
+#[gpui::test]
+fn red_host(cx: &mut TestAppContext) {
     let b = bench(cx);
     b.popped_out("sample.files");
     b.act(|_, window, _| window.activate_window());
