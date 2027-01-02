@@ -174,7 +174,7 @@ mod tests {
         std::fs::write(away.join("day.log"), "x").unwrap();
         // `mklink` is a command of the shell, and it doesn't take the long form of a path.
         let plain = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_string();
-        let made = std::process::Command::new("cmd")
+        let made = crate::process::quiet_command("cmd")
             .args(["/d", "/c", "mklink", "/J", &plain(&logs.join("j")), &plain(&away)])
             .output()
             .unwrap();
