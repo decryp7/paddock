@@ -72,9 +72,6 @@ fn stand_in(log: &Path) -> std::io::Result<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = args.first().cloned().unwrap_or_default();
     // The installer doesn't wait for this one. While it had the log open, the installer could not write into it, and its line was lost.
-    if command == "hold-installing" {
-        return Ok(0);
-    }
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -86,6 +83,10 @@ fn stand_in(log: &Path) -> std::io::Result<i32> {
     };
     // In one piece: another program may write at the same time.
     file.write_all(format!("{line}\n").as_bytes())?;
+    if command == "hold-installing" {
+        // Planted: it still has the log open when the uninstaller writes its last line.
+        std::thread::sleep(std::time::Duration::from_secs(10));
+    }
     let chosen = |what: &str| {
         let text = std::env::var_os(format!("PADDOCK_STUB_{what}"));
         text.map(|text| text.to_string_lossy().into_owned())
