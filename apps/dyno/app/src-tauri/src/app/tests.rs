@@ -311,7 +311,6 @@ impl Stage {
     }
 
     /// Another agent starts. It has measured when the windows hear of it.
-    /// Wait for it here and not for the connection: that is there before the windows know of it, and until then "Try again" asks for another one.
     pub fn next_agent(&self) {
         self.agent.refuses.store(false, Ordering::SeqCst);
         self.link().reconnect();
@@ -327,6 +326,7 @@ impl Stage {
     }
 
     fn windows_know(&self) {
+        crate::link::driver::news::goes();
         self.until("the next agent answers", || self.cx.read(|cx| data::standing(cx).away().is_none()));
     }
 

@@ -1014,8 +1014,11 @@ fn kept(stage: &Stage, runs: Vec<BenchRun>) {
 }
 
 fn another_agent(stage: &Stage) {
-    stage.agent_goes();
-    stage.next_agent();
+    let before = stage.link().connection().unwrap().number;
+    stage.agent.finish(Duration::ZERO);
+    stage.until("another agent answers", || {
+        stage.link().connection().is_some_and(|now| now.number > before)
+    });
 }
 
 fn runs_of(stage: &Stage) -> Vec<BenchRun> {
