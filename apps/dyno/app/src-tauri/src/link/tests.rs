@@ -1415,7 +1415,7 @@ fn an_agent_that_never_answers_is_reported_with_retry_and_retry_ends_that_proces
 /// A look in that window must not be read as the new agent having exited (the retry then backed off and launched a third).
 #[test]
 fn a_look_between_retry_asking_for_a_launch_and_the_launch_does_not_judge_the_new_agent_by_the_old_ones_exit() {
-    let r = stub_rig(Child::Running { pid: 4242 });
+    let r = stub_rig(Child::Running { pid: held_pid() });
     let handle = spawn_and_wait_for_the_silent_agent(&r);
     // The second launch is held back: the machine has asked for it, the process does not exist yet.
     let hold = lock(&r.launcher.gate);

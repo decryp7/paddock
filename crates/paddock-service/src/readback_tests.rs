@@ -1138,7 +1138,13 @@ fn whether_a_process_still_runs_is_asked_of_the_machine_that_named_it() {
     let app = Box::new(FakeAppService::new(&sys));
     let boxed = || Box::new(sys.clone());
     let run_entry = WindowsRun::new(spec(Kind::UserAgent), Target::exe("C:\\p.exe"), boxed());
-    let backends: [Box<dyn Backend>; 5] = [
+    let elevated = ElevatedWindowsService::new(
+        spec(Kind::SystemService),
+        SVC_EXE.into(),
+        boxed(),
+        Box::new(FakeElevator::new(&sys)),
+    );
+    let backends: [Box<dyn Backend>; 6] = [
         Box::new(LaunchdBundled::new(
             spec(Kind::UserAgent),
             501,
@@ -1149,6 +1155,7 @@ fn whether_a_process_still_runs_is_asked_of_the_machine_that_named_it() {
         Box::new(system_unit(&sys)),
         Box::new(run_entry),
         Box::new(scm(&sys)),
+        Box::new(elevated),
     ];
     for mut b in backends {
         let seen = [made_up, here].map(|id| b.process_presence(id));
