@@ -218,7 +218,7 @@ impl Eyes for Place<'_> {
         }
         self.held_by_the_night(Some(&Change {
             main: "origin/main",
-            head: commit,
+            head: if commit.is_empty() { commit } else { "origin/main" },
         }))
     }
 

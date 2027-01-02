@@ -315,7 +315,7 @@ pub fn judge(
     let (mine, others): (Vec<_>, Vec<_>) = n
         .app_red
         .iter()
-        .partition(|(app, _)| changed.as_ref().is_ok_and(|changed| changed.contains(*app)));
+        .partition(|(app, _)| n.red.is_empty() && changed.as_ref().is_ok_and(|changed| changed.contains(*app)));
     let red: Vec<RedJob> = n.red.iter().chain(mine.into_iter().flat_map(|(_, jobs)| jobs)).cloned().collect();
     let of_apps = others
         .iter()

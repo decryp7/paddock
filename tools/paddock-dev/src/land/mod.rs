@@ -938,7 +938,7 @@ fn land_inner(
             Step::NightlyHold,
             branch,
             "the red-nightly hold, before CI is dispatched",
-            |p| match p.nightly_hold(&main, &head) {
+            |p| match p.nightly_hold(&main, if head.is_empty() { &head } else { &main }) {
                 Held::Landable => Ok(((), "clear".into())),
                 Held::Refused(why) => Err(stop(
                     Step::NightlyHold,

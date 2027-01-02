@@ -66,7 +66,7 @@ pub(super) fn of_run(client: &mut Client, info: &RunInfo, jobs: &[TimedJob]) -> 
             }
         }
         let unnamed = gaps(&jobs);
-        if !unnamed.is_empty() && !red {
+        if !unnamed.is_empty() && !red && all == unnamed {
             return Err(unnamed.join("; "));
         }
         all

@@ -24,7 +24,7 @@ pub fn landing_of(server: &str, repo: &str, workflow: &str, sha: &str, root: &st
 fn under_the_night(landing: Landing, night: Result<Option<Nightly>, Unread>, root: &std::path::Path, sha: &str) -> Landing {
     let change = Change {
         main: "origin/main",
-        head: sha,
+        head: if sha.is_empty() { sha } else { "origin/main" },
     };
     with_nightly(landing, &crate::ci_runs::nightly_hold_of(night, root, Some(&change)))
 }
