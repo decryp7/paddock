@@ -810,8 +810,8 @@ for what the check finds go in the same branch as the check, or land before it (
 Report-only stays allowed for the first green run on the real tree (rule 5), but only at zero. C100 (`./dev gates check`) enforces it: a
 `[[report_only]]` entry that the register at the merge base lacks is refused when its check reports any finding over the whole tree, and when
 the findings cannot be counted (ER-33); the count is the one `./dev conformance --only <id>` reports, run for the new entries only. An entry
-the base already carries is not judged, and an id that names no check (a register or port) is not counted. *Why:* C172, C176/C177, C179 and
-C174/C175 each reached the end of their report-only phase with the findings they reported on day one untouched, so the phase bought a date
+the base already carries is not judged, and an id that names no check (a register or port) is not counted. *Why:* C172, C176/C177, C179, C175
+and the check of the git fixtures (gone since) each reached the end of their report-only phase with the findings they reported on day one untouched, so the phase bought a date
 and no fixes. Status: in force.
 
 ## Production code reads the time through the clock port (user decision 358, 2026-12-10)

@@ -736,12 +736,12 @@ mod tests {
             on_thread.wait(Duration::MAX, &stopped).ok();
         });
         assert!(clock.wait_for_pending(1, GUARD), "the thread never waited");
-        // Without the guard the look has no end, so after 10 s the wait is ended from here, and the test is red.
+        // Without the guard the look has no end, so after `GUARD` the wait is ended from here, and the test is red.
         let (done, looked) = mpsc::channel::<()>();
         let last = stop.clone();
         let net = std::thread::spawn(move || {
             // clock: guard — the limit under test is 200 ms; this one comes only when that is missing
-            let in_time = looked.recv_timeout(Duration::from_secs(10)).is_ok();
+            let in_time = looked.recv_timeout(GUARD).is_ok();
             last.cancel();
             in_time
         });
