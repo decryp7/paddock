@@ -313,6 +313,9 @@ impl<R: Rows> Table<R> {
     }
 
     /// The view stays at the last row while new ones come, until the person scrolls away from it.
+    ///
+    /// Only for rows whose newest stands last. Don't use it where the person can turn the order: with the newest first, new rows would come
+    /// above a view at the top, and nobody would see them.
     pub fn follow(mut self) -> Self {
         (self.follows, self.following) = (true, true);
         self
