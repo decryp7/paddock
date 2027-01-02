@@ -4,6 +4,7 @@
 use super::page::{Count, PageAnchor, PageQuery, ReadQuery, ReadReply};
 use super::{Query as QueryPort, StoreResult};
 use crate::api::{SourceInfo, UnrecognizedFile};
+use crate::ingest::Problem;
 use crate::query::{Query, TextIn};
 use paddock_limits::Total;
 
@@ -57,34 +58,17 @@ pub fn in_logs(store: &dyn QueryPort, text: &str) -> InLogs {
 
 /// Why the events are not all that stands in the logs. `None`: they are.
 fn left_out(logs: &[SourceInfo], files: &[UnrecognizedFile]) -> Option<String> {
-    let in_part = |log: &&SourceInfo| {
-        log.skipped > 0 || log.dropped > 0 || log.error.is_some() || log.problems.iter().any(|p| p.count > 0 && p.kind.loses_text())
-    };
+    let in_part =
+        |log: &&SourceInfo| log.skipped > 0 || log.dropped > 0 || log.error.is_some() || log.problems.iter().any(Problem::lost_text);
     let logs_in_part = logs.iter().filter(in_part).count();
     (logs_in_part + files.len() > 0).then(|| {
+        let wanted = logs.iter().flat_map(|log| &log.problems).find_map(|p| p.detail.as_deref());
         format!(
-            "the events don't hold all of the text: logs of which something was left out: {logs_in_part}, files that were not read: {}",
-            files.len()
+            "the events don't hold all of the text: logs of which something was left out: {logs_in_part}, files that were not read: {}{}",
+            files.len(),
+            wanted.map(|which| format!(". For example: {which}")).unwrap_or_default()
         )
     })
-}
-
-/// What an answer to the question above means.
-fn judge(answer: StoreResult<ReadReply>) -> InLogs {
-    let reply = match answer {
-        Ok(reply) => reply,
-        Err(e) => return InLogs::NotKnown(format!("the search in the logs failed: {e}").into()),
-    };
-    if !reply.rows.is_empty() {
-        return InLogs::Found;
-    }
-    match reply.matches {
-        Total::Exact { n: 0 } if reply.reading_in => InLogs::NotKnown("logs are still being read in".into()),
-        Total::Exact { n: 0 } => InLogs::NotInLogs(AllLooked(())),
-        Total::Exact { .. } | Total::AtLeast { .. } | Total::Unknown => {
-            InLogs::NotKnown("the search in the logs did not look at everything".into())
-        }
-    }
 }
 
 #[cfg(test)]
@@ -140,7 +124,7 @@ mod tests {
 
     #[test]
     fn a_log_that_was_not_read_whole_is_named() {
-        use crate::ingest::{Problem, ProblemKind};
+        use crate::ingest::ProblemKind;
         let log = |change: &dyn Fn(&mut SourceInfo)| {
             let mut log: SourceInfo = serde_json::from_value(serde_json::json!({
                 "id": 1, "path": "a", "name": "a", "group": "a", "importer": "text", "records": 1, "skipped": 0, "splitEvents": 0,
@@ -154,21 +138,23 @@ mod tests {
             kind,
             count,
             sample_lines: Vec::new(),
+            detail: None,
         };
         assert_eq!(left_out(&[log(&|_| {})], &[]), None);
         assert_eq!(
             left_out(&[log(&|l| l.problems = vec![problem(ProblemKind::TimestampUnparsed, 3)])], &[]),
             None
         );
-        let changes: [&dyn Fn(&mut SourceInfo); 4] = [
+        let changes: [&dyn Fn(&mut SourceInfo); 5] = [
             &|l| l.skipped = 1,
             &|l| l.dropped = 1,
             &|l| l.error = Some("it ended early".into()),
             &|l| l.problems = vec![problem(ProblemKind::Encoding, 1)],
+            &|l| l.problems = vec![Problem::left_out(0, "what stood before".into())],
         ];
         for (i, change) in changes.iter().enumerate() {
             let why = left_out(&[log(&|_| {}), log(change)], &[]).unwrap();
-            assert!(why.ends_with("left out: 1, files that were not read: 0"), "change {i}: {why}");
+            assert!(why.contains("left out: 1, files that were not read: 0"), "change {i}: {why}");
         }
         let file = UnrecognizedFile {
             path: "b".into(),

@@ -845,6 +845,7 @@ impl Inner {
             ..ImportReport::default()
         };
         let mut unrecognized = Vec::new();
+        let mut before_window = 0;
         for o in outcomes {
             match o {
                 Outcome::Imported(r) => {
@@ -854,7 +855,14 @@ impl Inner {
                 }
                 Outcome::Unrecognized(u) => unrecognized.push(u),
                 Outcome::Notice(n) => report.notices.push(n),
+                Outcome::BeforeWindow => before_window += 1,
             }
+        }
+        if let (1.., Some(window)) = (before_window, env.window) {
+            report.notices.push(format!(
+                "files that were not opened, because they were last changed before the time window of the import, {}: {before_window}",
+                window.words()
+            ));
         }
         {
             let mut s = write_lock(&self.state);

@@ -93,7 +93,7 @@ fn source_problems(conn: &Connection, sources: &mut [SourceInfo]) -> StoreResult
     use debrief_core::ingest::{Problem, ProblemKind};
     let mut by_source: HashMap<u32, Vec<Problem>> = HashMap::new();
     let mut stmt = conn
-        .prepare("SELECT source, kind, count, samples FROM diagnostics ORDER BY source, kind")
+        .prepare("SELECT source, kind, count, samples, detail FROM diagnostics ORDER BY source, kind")
         .map_err(engine)?;
     let rows = stmt
         .query_map([], |r| {
@@ -102,15 +102,21 @@ fn source_problems(conn: &Connection, sources: &mut [SourceInfo]) -> StoreResult
                 r.get::<_, String>(1)?,
                 r.get::<_, u64>(2)?,
                 r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
             ))
         })
         .map_err(engine)?;
     for row in rows {
-        let (source, kind, count, samples) = row.map_err(engine)?;
+        let (source, kind, count, samples, detail) = row.map_err(engine)?;
         let Some(kind) = ProblemKind::from_id(&kind) else { continue };
         let mut sample_lines: Vec<u32> = serde_json::from_str(&samples).unwrap_or_default();
         sample_lines.truncate(debrief_core::ingest::MAX_SAMPLES);
-        by_source.entry(source).or_default().push(Problem { kind, count, sample_lines });
+        by_source.entry(source).or_default().push(Problem {
+            kind,
+            count,
+            sample_lines,
+            detail,
+        });
     }
     for s in sources {
         if let Some(mut p) = by_source.remove(&s.id) {

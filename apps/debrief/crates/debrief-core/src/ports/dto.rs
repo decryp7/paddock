@@ -305,7 +305,7 @@ impl DiagnosticRow {
             kind: p.kind,
             count: p.count,
             sample_lines: p.sample_lines,
-            detail: None,
+            detail: p.detail,
             fix: None,
         }
     }
@@ -430,6 +430,7 @@ pub(super) mod tests {
                 kind: ProblemKind::LineTooLong,
                 count: 2,
                 sample_lines: vec![5, 9],
+                detail: None,
             },
         );
         assert_eq!(serde_json::to_value(&row).unwrap()["kind"], "lineTooLong");

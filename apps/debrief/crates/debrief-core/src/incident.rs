@@ -7,6 +7,7 @@
 use crate::analysis::{Anomaly, AnomalyKind};
 use crate::api::{QueryRequest, Severity};
 use crate::batch::EventId;
+use crate::ingest::ProblemKind;
 use crate::known_issues::{IssueReport, MAX_ISSUES_CHECKED};
 use crate::limits::{FieldPath, INCIDENT_ISSUES, INCIDENT_MOMENTS, INCIDENT_NOTES, INCIDENT_PROBLEMS, INCIDENT_WARNINGS};
 use crate::ports::{Bounded, Cut, Store, StoreResult};
@@ -358,13 +359,20 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
 
     // Import problems: what could not be read, so the reader knows what the data lacks.
     let problems = unread.list("import problems", store.problems());
-    let problems: Vec<_> = problems.into_iter().filter(|p| p.count > 0).collect();
+    let problems: Vec<_> = problems
+        .into_iter()
+        .filter(|p| p.count > 0 || p.kind == ProblemKind::LeftOut)
+        .collect();
     let blocks: Vec<Block> = unread
         .first("import problems", problems, top * 2, &INCIDENT_PROBLEMS)
         .into_iter()
         .map(|p| Block::Finding {
             severity: severity_word(p.severity).into(),
-            title: format!("{}: {} ({})", p.source_name, p.kind.id(), p.count),
+            title: match p.count {
+                // Of a part that was left out on purpose, and nobody counted its events. The detail says so.
+                0 => format!("{}: {}", p.source_name, p.kind.id()),
+                n => format!("{}: {} ({n})", p.source_name, p.kind.id()),
+            },
             detail: p.detail.unwrap_or_default(),
         })
         .collect();
