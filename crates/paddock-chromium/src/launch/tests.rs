@@ -861,7 +861,7 @@ fn a_close_without_a_download_cancels_nothing() {
     let mut b = f.launch();
     let p = b.start_page().unwrap();
     let e = p
-        .navigate("https://a.test/z.zip", Duration::from_secs(10))
+        .navigate("https://a.test/z.zip", paddock_testkit::HANG_GUARD)
         .unwrap_err()
         .to_string();
     assert!(e.contains("file download"), "{e}");
@@ -933,7 +933,7 @@ fn the_start_page_is_driven_so_the_window_has_one_tab() {
     let p = b.start_page().unwrap();
     assert_eq!(b.page_count().unwrap(), 1);
     assert!(!f.fake.calls().contains(&"Target.createTarget".to_string()));
-    p.navigate("https://example.test/", Duration::from_secs(10))
+    p.navigate("https://example.test/", paddock_testkit::HANG_GUARD)
         .unwrap();
     assert_eq!(p.info().unwrap().url, "https://example.test/");
     let second = b.new_page().unwrap();
@@ -1402,7 +1402,7 @@ fn waiting_for_a_page_polls_and_times_out_on_the_clock() {
     let rule = Rule::default();
     f.fake.page_shows(&json!({"state": "loading"})).unwrap();
     std::thread::scope(|s| {
-        let h = s.spawn(|| p.wait_ready(None, &rule, Duration::from_secs(10)));
+        let h = s.spawn(|| p.wait_ready(None, &rule, paddock_testkit::HANG_GUARD));
         assert!(
             clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD),
             "a poll waits on the clock"
@@ -1419,9 +1419,9 @@ fn waiting_for_a_page_polls_and_times_out_on_the_clock() {
     });
     f.fake.page_shows(&json!({"state": "loading"})).unwrap();
     std::thread::scope(|s| {
-        let h = s.spawn(|| p.wait_ready(None, &rule, Duration::from_secs(10)));
+        let h = s.spawn(|| p.wait_ready(None, &rule, paddock_testkit::HANG_GUARD));
         assert!(clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD));
-        clock.advance(Duration::from_secs(10));
+        clock.advance(paddock_testkit::HANG_GUARD);
         // The poll after the deadline sees the time is up.
         while !h.is_finished() {
             if clock.waiters() >= 2 {
@@ -1449,7 +1449,7 @@ fn the_user_closing_the_window_ends_the_page_while_the_process_runs() {
     assert_eq!(b.gone(&p), Some(Gone::PageClosed));
     assert!(matches!(p.evaluate("1"), Err(Error::Closed)));
     assert!(matches!(
-        p.navigate("https://x.test/", Duration::from_secs(5)),
+        p.navigate("https://x.test/", paddock_testkit::HANG_GUARD),
         Err(Error::Closed)
     ));
     assert!(matches!(p.info(), Err(Error::Closed)));
@@ -1470,13 +1470,13 @@ fn the_first_load_waits_until_the_tabs_own_first_navigation_has_settled() {
     assert!(matches!(e, Err(Error::Timeout(_))), "{e:?}");
     assert!(!f.fake.calls().iter().any(|c| c == "Page.navigate"));
     std::thread::scope(|s| {
-        let load = s.spawn(|| p.navigate("https://a.test/", Duration::from_secs(20)));
+        let load = s.spawn(|| p.navigate("https://a.test/", paddock_testkit::HANG_GUARD));
         f.fake.act(UserAction::FinishStartPage).unwrap();
         load.join().unwrap().unwrap();
     });
     assert!(f.fake.calls().iter().any(|c| c == "Page.navigate"));
     // Settled once is settled: later loads do not wait for it again.
-    p.navigate("https://b.test/", Duration::from_secs(10))
+    p.navigate("https://b.test/", paddock_testkit::HANG_GUARD)
         .unwrap();
 }
 
@@ -1488,12 +1488,12 @@ fn a_restart_between_loads_is_not_blamed_on_the_next_abort() {
     let f = Fixture::new(Mode::Obey, 1);
     let b = f.launch();
     let p = b.new_page().unwrap();
-    p.navigate("https://a.test/", Duration::from_secs(10))
+    p.navigate("https://a.test/", paddock_testkit::HANG_GUARD)
         .unwrap();
     f.fake.act(UserAction::RestartNetworkService).unwrap();
     f.fake.act(UserAction::AbortLoads).unwrap();
     let e = p
-        .navigate("https://b.test/", Duration::from_secs(10))
+        .navigate("https://b.test/", paddock_testkit::HANG_GUARD)
         .unwrap_err()
         .to_string();
     assert!(e.contains("network service unchanged (process 101)"), "{e}");
@@ -1509,8 +1509,8 @@ fn a_first_navigation_whose_events_left_the_log_counts_as_settled() {
     f.fake.act(UserAction::SlowStartPage).unwrap();
     let p = b.new_page().unwrap();
     p.call("Debug.flood", json!({})).unwrap();
-    // The load is sent (the fake, still on its first navigation, cancels it), not held until the 20 s run out.
-    let e = p.navigate("https://a.test/", Duration::from_secs(20));
+    // The load is sent (the fake, still on its first navigation, cancels it), not held until its time runs out.
+    let e = p.navigate("https://a.test/", paddock_testkit::HANG_GUARD);
     assert!(
         matches!(&e, Err(Error::Protocol(m)) if m.contains("net::ERR_ABORTED")),
         "{e:?}"
@@ -1532,7 +1532,7 @@ fn without_a_frame_tree_the_target_id_names_the_main_frame() {
     assert!(matches!(e, Err(Error::Timeout(_))), "{e:?}");
     assert!(!f.fake.calls().iter().any(|c| c == "Page.navigate"));
     f.fake.act(UserAction::FinishStartPage).unwrap();
-    p.navigate("https://a.test/", Duration::from_secs(20))
+    p.navigate("https://a.test/", paddock_testkit::HANG_GUARD)
         .unwrap();
 }
 
@@ -1543,7 +1543,7 @@ fn closing_the_window_ends_the_wait_for_the_tabs_first_navigation() {
     f.fake.act(UserAction::SlowStartPage).unwrap();
     let p = b.new_page().unwrap();
     std::thread::scope(|s| {
-        let load = s.spawn(|| p.navigate("https://a.test/", Duration::from_secs(20)));
+        let load = s.spawn(|| p.navigate("https://a.test/", paddock_testkit::HANG_GUARD));
         f.fake.act(UserAction::CloseWindow).unwrap();
         let _ = b.page_count();
         assert!(matches!(load.join().unwrap(), Err(Error::Closed)));
@@ -1562,7 +1562,7 @@ fn a_load_in_progress_ends_at_once_when_the_window_is_closed() {
     f.fake.act(UserAction::CloseWindow).unwrap();
     let _ = b.page_count();
     assert!(matches!(
-        p.wait_load(since, Duration::from_secs(20)),
+        p.wait_load(since, paddock_testkit::HANG_GUARD),
         Err(Error::Closed)
     ));
 }
@@ -1572,7 +1572,7 @@ fn a_page_that_never_loads_times_out_and_back_is_not_an_error() {
     let f = Fixture::new(Mode::Obey, 1);
     let b = f.launch();
     let p = b.start_page().unwrap();
-    p.back(Duration::from_secs(10)).unwrap();
+    p.back(paddock_testkit::HANG_GUARD).unwrap();
     f.fake.act(UserAction::StallLoads).unwrap();
     let _ = b.page_count();
     assert!(matches!(
@@ -1853,7 +1853,7 @@ fn a_page_is_read_snapshot_by_snapshot() {
     );
     assert!(s.load_finished && !s.has_password_field);
     assert_eq!(
-        p.wait_ready(Some("#main"), &Rule::default(), Duration::from_secs(10))
+        p.wait_ready(Some("#main"), &Rule::default(), paddock_testkit::HANG_GUARD)
             .unwrap(),
         Outcome::Ready
     );
@@ -1866,7 +1866,7 @@ fn a_page_is_read_snapshot_by_snapshot() {
         .page_shows(&json!({"state": "complete", "quiet": 10.0, "text": "Verify you are human"}))
         .unwrap();
     assert_eq!(
-        p.wait_ready(None, &Rule::default(), Duration::from_secs(10))
+        p.wait_ready(None, &Rule::default(), paddock_testkit::HANG_GUARD)
             .unwrap(),
         Outcome::Challenge(crate::Challenge::HumanCheck)
     );
@@ -2029,7 +2029,7 @@ fn the_connection_bounds_waits_and_keeps_only_recent_events() {
         Err(Error::Timeout("a command"))
     ));
     b.conn
-        .call(None, "Debug.flood", json!({}), Duration::from_secs(20))
+        .call(None, "Debug.flood", json!({}), paddock_testkit::HANG_GUARD)
         .unwrap();
     assert!(b.conn.mark() >= 1100);
     assert!(
@@ -2040,12 +2040,12 @@ fn the_connection_bounds_waits_and_keeps_only_recent_events() {
     );
     let p = b.start_page().unwrap();
     assert!(
-        matches!(p.navigate("https://unreachable.test/", Duration::from_secs(10)), Err(Error::Protocol(m)) if m.contains("did not load"))
+        matches!(p.navigate("https://unreachable.test/", paddock_testkit::HANG_GUARD), Err(Error::Protocol(m)) if m.contains("did not load"))
     );
     f.fake.act(UserAction::DropConnection).unwrap();
     assert_eq!(
         b.conn
-            .wait_event(u64::MAX, Duration::from_secs(20), |_| false)
+            .wait_event(u64::MAX, paddock_testkit::HANG_GUARD, |_| false)
             .map(|e| e.method),
         None
     );
@@ -2054,8 +2054,12 @@ fn the_connection_bounds_waits_and_keeps_only_recent_events() {
         "the wait ended because the connection closed"
     );
     assert!(matches!(
-        b.conn
-            .call(None, "Target.getTargets", json!({}), Duration::from_secs(5)),
+        b.conn.call(
+            None,
+            "Target.getTargets",
+            json!({}),
+            paddock_testkit::HANG_GUARD
+        ),
         Err(Error::Closed)
     ));
     b.kill();
@@ -2079,7 +2083,7 @@ fn going_back_ends_at_once_when_the_window_is_closed_meanwhile() {
             f.fake.act(UserAction::CloseWindow).unwrap();
         });
         assert!(matches!(
-            p.back(Duration::from_secs(20)),
+            p.back(paddock_testkit::HANG_GUARD),
             Err(Error::Closed)
         ));
     });
