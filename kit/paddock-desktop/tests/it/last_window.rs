@@ -258,3 +258,28 @@ fn a_main_window_that_the_system_takes_away_counts_too(cx: &mut TestAppContext) 
         assert_eq!(app.now(), (false, false, ends), "{setting:?}");
     }
 }
+
+fn unsaved() -> dialogs::Question {
+    dialogs::Question {
+        title: "Close the file?".into(),
+        message: "It has changes that are not saved.".into(),
+        choices: vec![dialogs::Choice::new("discard", "Discard changes").destroys()],
+    }
+}
+
+#[gpui::test]
+fn measured_a_question_left_open(cx: &mut TestAppContext) {
+    let app = App::new(cx, OnClose::Quit, Icon::Seen);
+    let main = app.window("main").unwrap().window();
+    app.cx.update(|cx| dialogs::ask(main, unsaved(), cx)).detach();
+    assert!(app.question().is_some());
+}
+
+#[gpui::test]
+fn measured_a_question_answered(cx: &mut TestAppContext) {
+    let app = App::new(cx, OnClose::Quit, Icon::Seen);
+    let main = app.window("main").unwrap().window();
+    app.cx.update(|cx| dialogs::ask(main, unsaved(), cx)).detach();
+    assert!(app.question().is_some());
+    app.question().unwrap().click("cancel");
+}
