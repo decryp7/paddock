@@ -59,6 +59,29 @@ fn the_models_projects_equal_the_planners_job_table_for_every_job() {
     }
 }
 
+/// The tests of the Windows set-up program run once a night: the nightly reaches them only through its one call of ci.yml without an app, where
+/// the plan switches them on. The weekly run calls ci.yml for one app at a time, and there the plan leaves them out.
+#[test]
+fn the_nightly_reaches_the_tests_of_the_windows_set_up_program_once_and_the_weekly_run_never() {
+    use paddock_ci_config::jobs::{RunnerJob, runner_jobs};
+    let (tests, ci) = ("./.gitea/workflows/setup-windows-tests.yml", "./.gitea/workflows/ci.yml");
+    let jobs = |file: &str| -> Vec<RunnerJob> {
+        let text = std::fs::read_to_string(root().join(".gitea/workflows").join(file)).unwrap();
+        runner_jobs(&text).unwrap()
+    };
+    let calls = |file: &str, what: &str| -> Vec<RunnerJob> { jobs(file).into_iter().filter(|j| j.uses.as_deref() == Some(what)).collect() };
+    assert_eq!(calls("ci.yml", tests).len(), 1);
+    for night in ["nightly.yml", "weekly-apps.yml"] {
+        assert!(calls(night, tests).is_empty(), "{night}");
+    }
+    let [nightly] = &calls("nightly.yml", ci)[..] else {
+        panic!("the nightly calls ci.yml once")
+    };
+    let has = |j: &RunnerJob, key: &str| j.with.iter().any(|(k, v)| k == key && !v.is_empty());
+    assert!(has(nightly, "os_full") && !has(nightly, "app"), "{nightly:?}");
+    assert!(calls("weekly-apps.yml", ci).iter().all(|j| has(j, "app")));
+}
+
 /// A positive control (ER-33): a table that differs from the model is seen.
 #[test]
 fn a_job_table_that_differs_from_the_model_is_seen() {
@@ -88,7 +111,7 @@ fn every_job_but_the_plan_needs_the_plan_and_asks_rerun_jobs_for_itself() {
 fn the_inputs_file_declares_what_no_condition_shows() {
     let d = declared();
     assert_eq!(d.projects["plan"], ["everything"]);
-    assert!(d.projects.contains_key("gitleaks") && d.projects.contains_key("test-cache-shadow") && d.projects.contains_key("quick"));
+    assert!(d.projects.contains_key("gitleaks") && d.projects.contains_key("quick"));
 }
 
 /// The probe that the check sees what it checks (ER-33): on the real tree it reads ci.yml's jobs and the action files, the model builds
@@ -149,7 +172,10 @@ fn the_plan_job_runs_the_check_on_every_run() {
 #[test]
 fn every_graded_job_of_ci_yml_ends_with_its_result_record() {
     let m = real_model();
-    let graded: Vec<_> = m.jobs.iter().filter(|j| !j.optional).collect();
+    // A job that calls a workflow has no steps: the jobs of that workflow write their own.
+    let calls: Vec<_> = m.jobs.iter().filter(|j| !j.optional).filter_map(|j| j.calls.as_deref()).collect();
+    assert_eq!(calls, ["./.gitea/workflows/setup-windows-tests.yml"]);
+    let graded: Vec<_> = m.jobs.iter().filter(|j| !j.optional && j.calls.is_none()).collect();
     assert!(
         graded.len() >= 10 && graded.iter().any(|j| j.id == "plan"),
         "a positive control: the graded jobs were read: {graded:?}"

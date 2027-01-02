@@ -66,7 +66,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     defaults:
       run:
         shell: bash
@@ -211,8 +211,7 @@ jobs:
       group: ${{ matrix.os == 'macos-latest' && 'seal-on-the-mac' || format('{0}-bundle-{1}-{2}', inputs.app, github.run_id, matrix.os) }}
       cancel-in-progress: false
     runs-on: ${{ matrix.os }}
-    # Version 4 of the image has the libraries that GPUI needs.
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v4' || '' }}
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v5' || '' }}
     defaults:
       run:
         shell: bash
@@ -401,8 +400,8 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     container:
-      # Version 3, by its hash: another image under the same name would be the first code beside the key.
-      image: dev.decryptology.net/decryp7/paddock-ci@sha256:15589006fcccee5b6ceee40eaf9b3006c294346725b39e23637b2db45968de24
+      # By its hash too: another image under the same name would be the first code beside the key.
+      image: dev.decryptology.net/decryp7/paddock-ci:v5@sha256:d4da12db62da2b4fab7aaddf1fd513a3c46470119556e9a92cf302378860e83b
     defaults:
       run:
         shell: bash
@@ -526,7 +525,7 @@ jobs:
     if: ${{ !cancelled() && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     defaults:
       run:
         shell: bash
@@ -637,7 +636,7 @@ jobs:
       releases: write
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci@sha256:15589006fcccee5b6ceee40eaf9b3006c294346725b39e23637b2db45968de24
+      image: dev.decryptology.net/decryp7/paddock-ci:v5@sha256:d4da12db62da2b4fab7aaddf1fd513a3c46470119556e9a92cf302378860e83b
     defaults:
       run:
         shell: bash

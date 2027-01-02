@@ -131,6 +131,8 @@ pub struct ProjectDecl {
     pub id: String,
     /// The folder, relative to the repository root.
     pub folder: String,
+    /// Why no CI job tests it, for a project without one.
+    pub no_job: Option<String>,
 }
 
 /// The folders and file names the adapters read, declared once in `docs/repo-graph.toml` `[paths]` (ADR 0117 §14: the adapters'

@@ -2,7 +2,7 @@
 // environment (no network: the libduckdb download is a shim).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -78,37 +78,10 @@ function imageLib(s, version) {
   return dir;
 }
 
-test('the CI image libduckdb is used when it has the pinned version, without a download', () => {
+test('a container fetches the pinned library into its temp folder, a host runner into a kept folder', () => {
   const s = scratch();
   try {
-    const lib = imageLib(s, '1.5.6');
-    const { env } = run(s, 'libduckdb-env.sh', { RUNNER_OS: 'Linux', PADDOCK_CI_IMAGE: '1', DUCKDB_LIB_DIR: lib, DUCKDB_INCLUDE_DIR: lib, DEBRIEF_FETCH_LIBDUCKDB: fakeFetch(s, '1.5.6') });
-    assert.ok(!existsSync(join(s.root, 'fetched')), 'nothing fetched');
-    assert.match(env, new RegExp(`^DUCKDB_LIB_DIR=${lib}$`, 'm'));
-    assert.match(env, new RegExp(`^LD_LIBRARY_PATH=${lib}$`, 'm'));
-  } finally {
-    s.done();
-  }
-});
-
-test('a DuckDB 2.x image is recognised by duckdb_v2.h, not by the 1.5.6 in its duckdb.h', () => {
-  const s = scratch();
-  try {
-    const lib = imageLib(s, '2.0.0');
-    const { env } = run(s, 'libduckdb-env.sh', { RUNNER_OS: 'Linux', PADDOCK_CI_IMAGE: '1', DUCKDB_LIB_DIR: lib, DUCKDB_INCLUDE_DIR: lib, DEBRIEF_FETCH_LIBDUCKDB: fakeFetch(s, '2.0.0') });
-    assert.match(env, new RegExp(`^DUCKDB_LIB_DIR=${lib}$`, 'm'));
-    assert.ok(!existsSync(join(s.root, 'fetched')), 'nothing fetched');
-  } finally {
-    s.done();
-  }
-});
-
-test('an image with another libduckdb version, or a host runner, fetches the pinned one into a kept folder', () => {
-  const s = scratch();
-  try {
-    const lib = imageLib(s, '1.4.0');
-    const linux = run(s, 'libduckdb-env.sh', { RUNNER_OS: 'Linux', RUNNER_TEMP: join(s.root, 'tmp'), LD_LIBRARY_PATH: '/before', PADDOCK_CI_IMAGE: '1', DUCKDB_LIB_DIR: lib, DEBRIEF_FETCH_LIBDUCKDB: fakeFetch(s, '1.5.6') });
-    assert.match(linux.stdout, /::notice::the CI image's libduckdb is not 1\.5\.6/);
+    const linux = run(s, 'libduckdb-env.sh', { RUNNER_OS: 'Linux', RUNNER_TEMP: join(s.root, 'tmp'), LD_LIBRARY_PATH: '/before', DEBRIEF_FETCH_LIBDUCKDB: fakeFetch(s, '1.5.6') });
     assert.match(linux.env, new RegExp(`^DUCKDB_LIB_DIR=${join(s.root, 'tmp', 'libduckdb')}/x$`, 'm'));
     writeFileSync(join(s.root, 'github-env'), '');
     // A stand-in `./dev` that answers `ci isolation path libduckdb <name>` as the tool does (the real answer is tested in the tool's own tests).
@@ -127,7 +100,7 @@ test('an image with another libduckdb version, or a host runner, fetches the pin
 
 // CI run 7822 (2026-11-09): the download answered 504 four times, the failure was swallowed by `eval "$(...)"` and the job
 // went on with the image's DuckDB 1.x in DUCKDB_LIB_DIR, so 235 tests failed on "async_threads" not being recognised.
-test('a failed download fails the step with an error instead of falling back to the image libduckdb', () => {
+test('a failed download fails the step with an error, also when an older CI image has set a libduckdb', () => {
   const s = scratch();
   try {
     const lib = imageLib(s, '1.5.6');
@@ -135,6 +108,17 @@ test('a failed download fails the step with an error instead of falling back to 
     assert.notEqual(r.status, 0, r.stdout);
     assert.match(r.stdout, /::error::.*libduckdb 2\.0\.0/);
     assert.doesNotMatch(readFileSync(join(s.root, 'github-env'), 'utf8'), /DUCKDB_LIB_DIR/, 'nothing written for later steps');
+  } finally {
+    s.done();
+  }
+});
+
+// DuckDB 2.0.1 ships headers that say 2.0.0: they name the version of the interface, not of the library.
+test('a repair release whose headers say an older patch number is the pinned one', () => {
+  const s = scratch();
+  try {
+    const { env } = run(s, 'libduckdb-env.sh', { RUNNER_OS: 'Linux', RUNNER_TEMP: join(s.root, 'tmp'), DEBRIEF_FETCH_LIBDUCKDB: fakeFetch(s, '2.0.1', { unpacks: '2.0.0' }) });
+    assert.match(env, new RegExp(`^DUCKDB_LIB_DIR=${join(s.root, 'tmp', 'libduckdb')}/x$`, 'm'));
   } finally {
     s.done();
   }

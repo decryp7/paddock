@@ -12,7 +12,7 @@ pub use crate::ending::{Ended, Follows, IfEnds, IfStays, LastWork, Worked, befor
 pub use crate::ending::{not_stored, pretend_stuck};
 use crate::last_window;
 pub use crate::last_window::{OnClose, main, on_last_close};
-pub use front::{By, for_a_person};
+pub use front::{By, asked, for_a_person};
 #[cfg(any(test, feature = "test-support"))]
 pub use front::{Step, steps};
 use futures::FutureExt;
@@ -211,6 +211,11 @@ pub fn show<V: Render>(
     showing
 }
 
+/// Who asked for what leads to a question now: in this step, or with the end of the program that is under way.
+pub(crate) fn asked_to_ask(cx: &App) -> Option<By> {
+    front::asked(cx).or_else(|| cx.try_global::<Windows>()?.ending.asked())
+}
+
 /// The open window with this name.
 pub fn get(name: &str, cx: &App) -> Option<AnyWindowHandle> {
     let window = cx.try_global::<Windows>()?.named.get(name)?.window?;
@@ -335,7 +340,9 @@ fn closes_now(window: &mut Window, cx: &mut App) -> bool {
 /// As [`closes_now`], without a look at what it means for the program.
 fn closes_itself(window: &mut Window, cx: &mut App) -> bool {
     let agreed = Agreed::default();
-    let Some(mut asked) = asked(window, &agreed, cx) else { return true };
+    let Some(mut asked) = ask_parts(window, &agreed, cx) else {
+        return true;
+    };
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         while asked.await {
@@ -368,7 +375,7 @@ fn ask_again(window: AnyWindowHandle, agreed: &Agreed, cx: &mut App) -> Option<T
 }
 
 /// Asks one part of the window after the other. `None`: all of them let it close at once.
-fn asked(window: &mut Window, agreed: &Agreed, cx: &mut App) -> Option<Task<bool>> {
+fn ask_parts(window: &mut Window, agreed: &Agreed, cx: &mut App) -> Option<Task<bool>> {
     let handle = window.window_handle();
     let asks = cx.default_global::<Windows>().asks.get(&handle.window_id())?;
     let mut asks = asks.iter().map(|ask| ask.may.clone()).collect::<Vec<_>>().into_iter();
@@ -449,6 +456,12 @@ pub(crate) async fn may_all_close(cx: &mut AsyncApp) -> Option<Agreed> {
         if let Some(asked) = asked
             && !asked.await
         {
+            // It may have refused without a question, and then it says itself why.
+            cx.update(|cx| {
+                if let Some(by) = asked_to_ask(cx) {
+                    for_a_person(by, cx, |cx| bring(window, cx));
+                }
+            });
             return None;
         }
     }

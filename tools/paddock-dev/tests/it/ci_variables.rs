@@ -10,11 +10,9 @@ const PLANS: (&str, Option<&str>) = ("plan", Some("Affected projects"));
 const RECORDS: Option<&str> = Some("Record test results (test cache)");
 
 /// Who else asks for a variable.
-const ASKS: [(&str, &str, Option<&str>); 6] = [
+const ASKS: [(&str, &str, Option<&str>); 4] = [
     ("PLAN_RELEASE", "plan", Some("Test cache plan")),
     ("PLAN_FULL_OS", "plan", Some("Test cache plan")),
-    ("PLAN_RELEASE", "test-cache-shadow", Some("Test cache lookup (the plan job's own)")),
-    ("PLAN_FULL_OS", "test-cache-shadow", Some("Test cache lookup (the plan job's own)")),
     ("PLAN_SINCE_RUN", "paddock-dev", RECORDS),
     ("PLAN_SINCE_RUN", "crate", RECORDS),
 ];

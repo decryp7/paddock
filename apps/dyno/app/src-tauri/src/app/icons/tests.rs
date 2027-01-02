@@ -7,7 +7,7 @@ use dyno_core::protocol::{Reply, Request};
 use dyno_core::widgets::popover_values::Page as To;
 use gpui::test_support::Page;
 use gpui::theme::Theme;
-use gpui::TestAppContext;
+use gpui::{App, Task, TestAppContext, Window};
 use paddock_desktop::notices;
 use paddock_desktop::tray::{Event, Place, Rect};
 use paddock_desktop::windows::{self, By, Step};
@@ -277,6 +277,24 @@ fn the_settings_of_the_popup_stand_in_front_of_the_main_window(cx: &mut TestAppC
         brought.get() == 2
     });
     assert_eq!(in_front(), window("settings"), "the main window comes first, and then the settings");
+}
+
+/// "Quit and stop measuring" first waits for the agent, and the wish must last that long.
+#[gpui::test]
+fn the_window_that_keeps_dyno_from_quitting_stands_in_front(cx: &mut TestAppContext) {
+    for entry in ["Quit Dyno (stops measuring)", crate::quit::QUIT_STOP_LABEL] {
+        let stage = Stage::new(cx);
+        stage.shell().set_keeps_measuring(false);
+        let main = stage.main().window();
+        let refuse = |window: &mut Window, cx: &mut App| windows::before_close(window, cx, |_, _| Some(Task::ready(false)));
+        stage.cx.update(|cx| main.update(cx, |_, window, cx| refuse(window, cx))).unwrap();
+        let page = settled(&stage);
+        stage.cx.update(windows::steps);
+        page.click("popup-more").click(entry);
+        stage.until("the main window stands in front", || {
+            stage.cx.update(windows::steps).contains(&Step::Ahead(By::Popover))
+        });
+    }
 }
 
 /// On a small screen not all widgets fit. The head and the buttons stay, and the keys lead to the last widget and back.

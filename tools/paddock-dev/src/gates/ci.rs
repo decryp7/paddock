@@ -234,16 +234,6 @@ fn parse_matrix(n: &Node) -> Matrix {
         match k.as_str() {
             "include" => match v.text() {
                 Some(t) if t.contains("fromJSON(needs.plan.outputs.apps)") => m.app_legs = true,
-                // A sharded job of an app workflow (debrief.yml's `include: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}`, one of
-                // the outputs plan_since::app_output_names lists): every shard unless a rerun of failures names some, and each
-                // shard runs the same steps, so the model runs one.
-                Some(t)
-                    if crate::plan_since::app_output_names()
-                        .iter()
-                        .any(|o| o.ends_with("_shards") && t.contains(&format!("fromJSON(needs.plan.outputs.{o})"))) =>
-                {
-                    m.axes.push(("shard".to_string(), vec!["1".to_string()]));
-                }
                 // The legs of the workspaces' jobs of ci.yml: every OS unless a rerun of the earlier run's failures narrows them (the
                 // planner writes the whole set otherwise: plan_ci::OS_LEGS), so the model runs them on all three.
                 Some(t)
@@ -424,15 +414,10 @@ fn join_lines(v: &Json, key: &str) -> String {
 
 /// The legs of one app: every half the change can reach (the model assumes the planner marks them, §2.4).
 fn app_legs(app: &str, contract: &Json) -> Result<Vec<BTreeMap<String, String>>, String> {
-    let has = |k: &str| {
-        contract
-            .get(k)
-            .is_some_and(|v| v.as_array().map_or(!v.is_null(), |a| !a.is_empty()))
-    };
     if contract.get("workflow").is_some_and(|w| !w.is_null()) {
         return Ok(Vec::new());
     }
-    if !(contract.get("cargo").and_then(Json::as_str).is_some_and(|s| !s.is_empty()) || has("prepare") || has("checks")) {
+    if !crate::active_apps::has_ci(contract) {
         return Ok(Vec::new());
     }
     let oses: Vec<String> = match contract.get("os").and_then(Json::as_array) {
@@ -603,15 +588,8 @@ impl Lookup for Scope<'_> {
                         Val::Opaque(name.to_string())
                     }
                     // The jobs a manual rerun of an earlier run's failures names (`since_run`): empty on every other run, which is
-                    // what the model decides ("a branch run"); each job's `if` then reads its own name from the default list. The
-                    // same for an app workflow's narrowing outputs of such a rerun (debrief.yml's `rust_test_filter`;
-                    // plan_since::SincePlan::app_outputs): empty, so every step runs whole.
+                    // what the model decides ("a branch run"); each job's `if` then reads its own name from the default list.
                     (Some(_), Some("outputs"), Some("rerun_jobs")) => Val::Null,
-                    (Some(_), Some("outputs"), Some(out))
-                        if !out.ends_with("_shards") && crate::plan_since::app_output_names().iter().any(|o| o == out) =>
-                    {
-                        Val::Null
-                    }
                     (Some(job), Some("outputs"), Some(out)) => match self.planners.get(job).and_then(|o| o.get(out)) {
                         // An output computed from the event alone is evaluated; one read from a step is the planner's mark.
                         Some(e) if !e.contains("steps.") => expr::eval(e.trim().trim_start_matches("${{").trim_end_matches("}}"), self).0,
@@ -1220,9 +1198,9 @@ fn base_scope_clone<'a>(s: &Scope<'a>) -> Scope<'a> {
 
 /// The workflows that a branch or a train runs by dispatch. No workflow runs on a pull request (the contract test
 /// `no_workflow_runs_on_a_pull_request`), so a branch run of these is a dispatch on the branch's ref, and ADR 0060 §2.4
-/// counts it at the `branch` level ("pull requests and branch runs"). Every other dispatch stays `manual`. These are the
-/// workflows that had the `pull_request` trigger until 2026-11-12; a test checks each one has `workflow_dispatch`.
-pub const BRANCH_DISPATCH: &[&str] = &[".gitea/workflows/ci.yml", ".gitea/workflows/debrief.yml"];
+/// counts it at the `branch` level ("pull requests and branch runs"). Every other dispatch stays `manual`: also that of debrief.yml,
+/// which runs by its schedule since Debrief is a leg of ci.yml (roadmap 2043). A test checks each one has `workflow_dispatch`.
+pub const BRANCH_DISPATCH: &[&str] = &[".gitea/workflows/ci.yml"];
 
 fn contexts(wf: &Workflow) -> Vec<Context> {
     let mut out = Vec::new();
@@ -1711,17 +1689,6 @@ jobs:
         let m = build(&sources(&[(".gitea/workflows/ci.yml", wf)]));
         assert_eq!(find(&m, "all.mjs").len(), 3, "ubuntu, windows and macos");
         assert_eq!(only(&m, "win.mjs").os.as_deref(), Some("windows-latest"));
-    }
-
-    #[test]
-    fn an_app_workflows_rerun_outputs_read_as_a_normal_run_every_step_and_one_shard() {
-        let wf = "on:\n  pull_request:\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    outputs:\n      rerun_jobs: ${{ steps.plan.outputs.rerun_jobs }}\n      rust_test_filter: ${{ steps.plan.outputs.rust_test_filter }}\n      e2e_shards: ${{ steps.plan.outputs.e2e_shards }}\n    steps:\n      - id: plan\n        run: node plan.mjs\n  f:\n    needs: [plan]\n    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"f\"]'), 'f') }}\n    runs-on: ubuntu-latest\n    steps:\n      - if: needs.plan.outputs.rust_test_filter == ''\n        run: node lint.mjs\n      - if: ${{ !cancelled() && needs.plan.outputs.rust_test_filter == '' }}\n        run: node doc.mjs\n  e:\n    needs: [plan]\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}\n    steps:\n      - run: node e2e.mjs\n      - if: needs.plan.outputs.other_filter == ''\n        run: node other.mjs\n";
-        let m = build(&sources(&[(".gitea/workflows/app.yml", wf)]));
-        assert_eq!(only(&m, "lint.mjs").levels[&Level::Branch], Status::Gated);
-        assert_eq!(only(&m, "doc.mjs").levels[&Level::Branch], Status::Gated);
-        assert_eq!(only(&m, "e2e.mjs").levels[&Level::Branch], Status::Gated);
-        // An output the planner never writes is not taken as empty.
-        assert_ne!(only(&m, "other.mjs").levels[&Level::Branch], Status::Gated);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 # `./dev ci setup-windows-tests` (tools/paddock-dev/src/ci_setup_windows.rs) never runs on anything but a Gitea Actions job (ER-14) and prints which elevated
 # properties are not measured (ER-33).
 #
-#   nightly.yml        every night, as a job of the nightly (it is part of the green night)
+#   ci.yml             in each run that tests everything on every system: the nightly, and the run that a release rests on
 #   manual             Actions > setup-windows-tests > Run workflow (a branch's trial: ./dev ci dispatch setup-windows-tests.yml --ref <branch>)
 #
 # Confined (ER-51): the tests name everything `PaddockSetupTest...` and remove it; the script sweeps the same names before the run and in a
@@ -31,7 +31,7 @@ on:
     secrets:
       BUILD_INPUTS_TOKEN:
         required: false
-      # The compile cache's key (the nightly passes it).
+      # The compile cache's key (the caller passes it).
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID:
         required: false
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY:
@@ -72,7 +72,6 @@ jobs:
         shell: bash
     env:
       CARGO_TERM_COLOR: always
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -94,11 +93,17 @@ jobs:
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # A slot of the host (job isolation; after Git bash on Windows): setup-rust's sccache folder and port are this job's.
       - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
@@ -121,7 +126,7 @@ jobs:
           --may-not-look "windows::stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone=G5: it needs SeDebugPrivilege"
           --may-not-look "windows::apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced=G4: a file symlink needs the symlink privilege or Developer Mode"
           --may-not-look "windows::guard_blocks_on_the_installer_accounts_uninstall_key_only=G8: it needs a second account"
-          -- cargo nextest run --profile ci -p paddock-setup --features test-seams --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
+          -- cargo nextest run --locked --profile ci -p paddock-setup --features test-seams --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
 
       # Last, whatever happened above (a failed or cancelled step too): the folders, values and programs the tests make.
       - name: Clean up what the tests make

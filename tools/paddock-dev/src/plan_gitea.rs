@@ -27,8 +27,8 @@ pub const CI_JOBS: &[(&str, &[&str])] = &[
     ("crates", &["crates"]),
     ("crate", &["crates"]),
     ("kit", &["kit"]),
-    ("test-cache-shadow", &["crates"]),
     ("app", &["apps"]),
+    ("setup-windows-tests", &["crates"]),
     ("gitleaks", &["conformance"]),
     // The short checks in one job (C99, audit). The job itself runs on every change (the audit step); its C99 step runs for `c99`, so an edit
     // of it marks that and conformance, as every plan does.

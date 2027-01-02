@@ -1,0 +1,20 @@
+2027-01-01T21:02:48.5458895Z ::group::Runner Information
+2027-01-01T21:02:48.5458945Z Job: publish
+2027-01-01T21:02:48.5458971Z ::group::Operating System
+2027-01-01T21:02:48.5538006Z ::group::Starting job container
+2027-01-01T21:02:48.9557787Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T21:02:49.0704744Z ::group::Getting Git version info
+2027-01-01T21:02:49.0791824Z ::group::Initializing the repository
+2027-01-01T21:02:49.0842792Z ::group::Disabling automatic garbage collection
+2027-01-01T21:02:49.0863128Z ::group::Setting up auth
+2027-01-01T21:02:49.1404363Z ::group::Fetching the repository
+2027-01-01T21:02:49.3062574Z ::group::Determining the checkout info
+2027-01-01T21:02:49.3064692Z ::group::Setting up sparse checkout
+2027-01-01T21:02:49.3134975Z ::group::Checking out the ref
+2027-01-01T21:02:49.5133907Z ::group::Removing auth
+2027-01-01T21:02:49.5871429Z ::group::Run node conformance/ci/receive-artifacts.mjs --max-bytes 1000000000 \
+2027-01-01T21:02:49.5871678Z   SIGNED: caeeff4288eb4acf76551125de7311f74c7b14e9f8dba038a02d1af6101ee5f5  Dyno.app.tar.gz
+2027-01-01T21:02:51.6382700Z ::group::Run set -euo pipefail
+2027-01-01T21:03:05.8111913Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T21:03:05.8112635Z Cleaning up container for job publish
+2027-01-01T21:03:06.1839156Z Job succeeded

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::tests::Stage;
+use crate::link::Sink;
 use dyno_core::disk::volume::Freshness;
 use dyno_core::widgets::dashboard::ValueTone;
 use dyno_core::widgets::popover_values::{AlarmRow, Level, PopoverValue, VolumeRow};
@@ -43,6 +44,14 @@ impl<'a> Shown<'a> {
         let this = Self { stage, popup, page };
         this.is_high(720.0);
         this
+    }
+
+    /// The agent has news of the drives, as it can at any moment. Until the person asks, nobody wants the values again.
+    fn hears_of_the_drives(&self) {
+        let shell = self.stage.shell();
+        shell.disk_volumes(dyno_core::process::ListOrReason::capped(vec![]));
+        self.stage.rests();
+        assert!(!shell.popover_refresh_wanted());
     }
 
     fn is_high(&self, high: f32) {
@@ -148,6 +157,7 @@ fn long_lists_scroll_in_the_popup(cx: &mut TestAppContext) {
 fn a_widget_that_failed_is_asked_again(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let shown = Shown::new(&stage);
+    shown.hears_of_the_drives();
     shown.gives("disk-space", volumes(2));
     assert!(shown.page.shows("2\u{a0}volumes"));
     shown.gives("disk-space", failed("disk-space"));
@@ -217,6 +227,7 @@ fn the_tab_key_follows_the_order_of_the_widgets(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let shown = || {
         let shown = Shown::new(&stage);
+        shown.hears_of_the_drives();
         shown.gives("active-alarms", alarms(1, 0));
         shown.gives("disk-space", failed("disk-space"));
         shown

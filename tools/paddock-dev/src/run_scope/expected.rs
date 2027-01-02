@@ -239,8 +239,8 @@ pub fn expected_of(model: &JobModel, outputs: &[(String, String)], planned: &Pla
                 job: job.id.clone(),
                 leg: kept,
                 projects: job.projects.clone(),
-                // Its last step is its record (`ci_job_model`).
-                says_end: true,
+                // Its last step is its record (`ci_job_model`). A job that calls a workflow has no step and no log.
+                says_end: job.calls.is_none(),
             };
             if out.insert(name.clone(), entry).is_some() {
                 return Err(format!(
@@ -264,6 +264,7 @@ pub fn test_outputs(ran: &Scope) -> Vec<(String, String)> {
         })
         .collect();
     out.push(("any_app".into(), (!ran.apps.is_empty()).to_string()));
+    out.push((jobs::SETUP_WINDOWS_OUTPUT.into(), ran.os_full.to_string()));
     out
 }
 
@@ -455,9 +456,7 @@ mod tests {
             map.keys().any(|n| n.starts_with("quick checks (")),
             "quick runs for conformance: {map:?}"
         );
-        // The test-cache shadow has no project gate of its own (its steps are gated), so a full run lists it; the jobs
-        // gated by a project output the plan did not set are not listed.
-        assert!(map.keys().any(|n| n.starts_with("test cache")), "{map:?}");
+        // A job gated by a project output that the plan did not set is not listed.
         assert!(
             !map.keys()
                 .any(|n| n.starts_with("crate") || n.starts_with("reference apps") || n.starts_with("app ")),
@@ -499,6 +498,17 @@ mod tests {
     fn each_job_of_ci_yml_says_how_it_ended_and_the_run_s_line_keeps_that() {
         let map = expected_of(&model(), &test_outputs(&ran(&["conformance"])), &PlannedLegs::default()).unwrap();
         assert!(!map.is_empty() && map.values().all(|e| e.says_end), "{map:?}");
+        // The job that calls a workflow has no log in which it could say it. It runs with the crates, in a full run.
+        let called = |os_full: bool, project: &str| {
+            let ran = Scope {
+                os_full,
+                ..ran(&[project])
+            };
+            let map = expected_of(&model(), &test_outputs(&ran), &PlannedLegs::default()).unwrap();
+            map.get("paddock-setup Windows tests").map(|e| (e.job.clone(), e.says_end))
+        };
+        assert_eq!(called(true, "crates"), Some((jobs::SETUP_WINDOWS_JOB.to_string(), false)));
+        assert_eq!((called(false, "crates"), called(true, "conformance")), (None, None));
         assert!(app_expected(APP_WF, &BTreeMap::new()).unwrap().values().all(|e| !e.says_end));
         let scope = || crate::run_scope::ci_scope(Default::default(), false, Default::default(), false).with_expected(map.clone());
         let read = crate::run_scope::read(&format!("{}\n", scope().line())).unwrap().unwrap();
