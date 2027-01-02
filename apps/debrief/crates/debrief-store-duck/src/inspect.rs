@@ -409,7 +409,7 @@ impl Maintain for DuckStore {
         let message = match action {
             MaintenanceAction::Compact => {
                 let c = {
-                    let _writing = lock(&self.inner.write_lock);
+                    let _writing = self.inner.write_lock.hold();
                     let conn = self.inner.conn()?;
                     let c = crate::compact::compact_with(&conn, &self.inner.dir, &self.inner.schema, true).map_err(|e| {
                         if e.is::<crate::compact::CompactCancelled>() {
@@ -447,7 +447,7 @@ impl Maintain for DuckStore {
                     .as_ref()
                     .ok_or_else(|| StoreError::Engine(self.inner.fts_error.clone().unwrap_or_else(|| "no full-text index".into())))?;
                 let n = {
-                    let _writing = lock(&self.inner.write_lock);
+                    let _writing = self.inner.write_lock.hold();
                     let conn = self.inner.conn()?;
                     f.rebuild(&conn).map_err(|e| engine(format!("{e:#}")))?
                 };
@@ -464,7 +464,7 @@ impl Maintain for DuckStore {
             }
             MaintenanceAction::OrderEvents => {
                 {
-                    let _writing = lock(&self.inner.write_lock);
+                    let _writing = self.inner.write_lock.hold();
                     let conn = self.inner.conn()?;
                     let notice = self.inner.reorder(&conn);
                     // Cancel interrupted the ordering: it rolled back, the old positions and their mark are kept.

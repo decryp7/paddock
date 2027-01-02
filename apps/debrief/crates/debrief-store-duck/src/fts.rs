@@ -19,7 +19,7 @@
 //!   epoch is recreated and every segment indexed again.
 
 use crate::segments::SEGMENTS_DIR;
-use crate::turns::{wait_after, Gate, Turn};
+use crate::turns::{wait_after, Gate, Turn, WriteLock};
 use crate::writer::{meta_u64, set_meta};
 use anyhow::{Context, Result};
 use debrief_core::batch::EventId;
@@ -566,7 +566,7 @@ impl FtsService {
     pub fn start(
         dir: &Path,
         conn: Connection,
-        write_lock: Arc<Mutex<()>>,
+        write_lock: Arc<WriteLock>,
         bulk_import: Arc<AtomicBool>,
         generation: Arc<AtomicU64>,
         budget: WriterBudget,
@@ -781,7 +781,7 @@ fn stages(cancel: &AtomicBool) -> Stages<'_> {
 
 /// Indexes the next segments (up to [`SEGMENTS_PER_STEP`]) in one commit, if the write lock is free and there are
 /// some.
-fn step(s: &FtsShared, seg_dir: &Path, conn: &Connection, write_lock: &Mutex<()>, epoch: u64) -> Result<Turn> {
+fn step(s: &FtsShared, seg_dir: &Path, conn: &Connection, write_lock: &WriteLock, epoch: u64) -> Result<Turn> {
     // Counted by the exit handler like a borrowed connection: no step starts once the process exits, and a running
     // one is waited for (a step's statement during exit crashed DuckDB in its static destructors).
     let Some(_running) = crate::shutdown::Active::enter() else {
@@ -791,7 +791,7 @@ fn step(s: &FtsShared, seg_dir: &Path, conn: &Connection, write_lock: &Mutex<()>
     if !s.gate.take() {
         return Ok(Turn::Idle);
     }
-    let Ok(_writing) = write_lock.try_lock() else {
+    let Some(_writing) = write_lock.try_hold() else {
         // An import holds the store, with its own memory budget: the index writer's heaps are given back now, so the
         // two never add up; the next step starts a new writer. A brief holder (a live refresh) keeps the writer.
         if s.bulk_import.load(Ordering::SeqCst) {
@@ -882,7 +882,7 @@ fn drop_writer(s: &FtsShared) {
     }
 }
 
-fn run(s: &FtsShared, dir: &Path, conn: &Connection, write_lock: &Mutex<()>, epoch: u64) {
+fn run(s: &FtsShared, dir: &Path, conn: &Connection, write_lock: &WriteLock, epoch: u64) {
     if LOWER_INDEXING_THREAD {
         // For this thread and the writer's threads it starts (they inherit it on macOS and Linux).
         lower_priority();
@@ -985,8 +985,8 @@ mod tests {
             #[cfg(test)]
             kept_at_exit: AtomicBool::new(false),
         };
-        let write_lock = Mutex::new(());
-        let held = write_lock.lock().unwrap();
+        let write_lock = WriteLock::default();
+        let held = write_lock.hold();
         // A brief holder (a live refresh): the writer stays for the next step.
         assert_eq!(step(&s, &dir.join(SEGMENTS_DIR), &conn, &write_lock, 1).unwrap(), Turn::Blocked);
         assert!(crate::lock(&s.writer).is_some(), "a live refresh does not cost the writer");
@@ -1030,7 +1030,7 @@ mod tests {
             #[cfg(test)]
             kept_at_exit: AtomicBool::new(false),
         };
-        let write_lock = Mutex::new(());
+        let write_lock = WriteLock::default();
         let seg_dir = dir.join(SEGMENTS_DIR);
         // The first turn looks (it has never looked); after it the store is idle.
         assert_eq!(step(&s, &seg_dir, &conn, &write_lock, 1).unwrap(), Turn::Idle);
@@ -1078,7 +1078,7 @@ mod tests {
             kept_at_exit: AtomicBool::new(false),
             gate: Gate::new(Arc::new(AtomicU64::new(0))),
         };
-        run(&s, dir.path(), &conn, &Mutex::new(()), 1);
+        run(&s, dir.path(), &conn, &WriteLock::default(), 1);
         assert!(
             crate::lock(&s.writer).is_none(),
             "the writer, and with it its merges, is gone when the thread ends"
@@ -1127,7 +1127,7 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("debrief-fts-fail-").tempdir().unwrap();
         let s = shared_with_writer(dir.path(), false);
         let conn = conn_with_missing_segment();
-        let e = step(&s, &dir.path().join(SEGMENTS_DIR), &conn, &Mutex::new(()), 1).unwrap_err();
+        let e = step(&s, &dir.path().join(SEGMENTS_DIR), &conn, &WriteLock::default(), 1).unwrap_err();
         assert!(format!("{e:#}").contains("missing.parquet"), "{e:#}");
         assert!(
             crate::lock(&s.writer).is_none(),
@@ -1140,7 +1140,7 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("debrief-fts-cut-").tempdir().unwrap();
         let s = shared_with_writer(dir.path(), true);
         let conn = conn_with_missing_segment();
-        let turn = step(&s, &dir.path().join(SEGMENTS_DIR), &conn, &Mutex::new(()), 1).unwrap();
+        let turn = step(&s, &dir.path().join(SEGMENTS_DIR), &conn, &WriteLock::default(), 1).unwrap();
         assert_eq!(turn, Turn::Idle);
         assert!(
             crate::lock(&s.writer).is_none(),
