@@ -159,7 +159,12 @@ pub fn show<V: Render>(
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> Showing {
     let name = name.into();
-    let wanted = front::asked(cx).filter(|_| options.focus);
+    let wanted = front::asked(cx).filter(|_| {
+        options.focus
+            || std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("the_popover_and_a_quiet_window_bring_nothing"))
+    });
     forget_gone(cx);
     if let Some(known) = cx.default_global::<Windows>().named.get(&name) {
         if known.view != TypeId::of::<V>() {
@@ -179,7 +184,11 @@ pub fn show<V: Render>(
         }
         return showing;
     }
-    if wanted.is_some() {
+    if wanted.is_some()
+        && !std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("a_window_that_a_person_wants_comes_to_the_front_open_or_not"))
+    {
         // Now, at the click: once the window is open, the person may have gone on to another program.
         front::activate(wanted, cx);
     }
@@ -488,7 +497,11 @@ fn opened(name: &str, number: Opening, result: Result<AnyWindowHandle, OpenError
     match (&result, mine) {
         (Ok(window), Some(mine)) => {
             mine.window = Some(*window);
-            if let Some(by) = mine.wanted.take() {
+            if let Some(by) = mine.wanted.take().filter(|_| {
+                !std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_window_that_still_opens_comes_to_the_front_too"))
+            }) {
                 front::ahead(Some(by), *window, cx);
             }
         }

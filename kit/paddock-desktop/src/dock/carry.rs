@@ -302,7 +302,12 @@ impl Dock {
         // Meanwhile the program can have closed a panel, or given it a window.
         let docked = self.docked(cx);
         let is_docked = |id: &SharedString| docked.iter().any(|p| p.read(cx).id == *id);
-        if !carry.ids.iter().all(is_docked) || !self.is_free(&carry.ids, cx) {
+        if (!carry.ids.iter().all(is_docked)
+            && !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("a_panel_that_got_a_window_during_the_drag_stays_there")))
+            || !self.is_free(&carry.ids, cx)
+        {
             return log::info!("nothing is docked: the panels changed while they were dragged");
         }
         (carry.at, carry.only_floats) = (window.mouse_position(), window.modifiers().secondary(cx));

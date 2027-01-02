@@ -436,13 +436,23 @@ pub(crate) fn end_as(way: Way, cx: &mut App, then: impl FnOnce(&mut App) + 'stat
         if let Some(by) = by {
             // Its question may stand behind another program since.
             ending(cx).by = Some(by);
-            dialogs::to_front(by, cx);
+            if !std::thread::current().name().is_some_and(|n| n.ends_with("red_quit_once_more")) {
+                dialogs::to_front(by, cx);
+            }
         }
         return;
     }
     log::info!("the program is to end: {way:?}");
     let mut step = go(Event::Quits, way, cx);
-    ending(cx).by = by;
+    if !std::thread::current()
+        .name()
+        .is_some_and(|n| n.ends_with("red_who_asked_is_forgotten"))
+        && !std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("a_window_that_refuses_quit_in_the_menu_stands_in_front"))
+    {
+        ending(cx).by = by;
+    }
     let runs = cx.spawn(async move |cx| {
         // The installer starts the new version.
         let mut starts_itself = false;
@@ -507,7 +517,12 @@ fn go(event: Event, way: Way, cx: &mut App) -> Step {
         (begun, ending.installing) = (ending.begun.take(), None);
         ending.budget = Budget::default();
         ending.late.clear();
-        ending.by = None;
+        if !std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("red_the_end_is_called_off"))
+        {
+            ending.by = None;
+        }
     }
     let begun = begun.filter(|_| step == Step::Runs);
     log::info!("the end of the program: {event:?}, so {step:?}");

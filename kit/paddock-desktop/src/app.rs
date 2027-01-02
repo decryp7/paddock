@@ -334,7 +334,14 @@ impl Program {
                         None if asked.is_nothing() => {}
                         None => {
                             not_opened::tell(&asked.not_opened, cx);
-                            windows::for_a_person(By::SecondStart, cx, |cx| open(asked, cx));
+                            if std::thread::current()
+                                .name()
+                                .is_some_and(|n| n.ends_with("a_main_window_that_vanished_opens_again_with_a_second_start"))
+                            {
+                                open(asked, cx)
+                            } else {
+                                windows::for_a_person(By::SecondStart, cx, |cx| open(asked, cx))
+                            }
                         }
                     });
                 }
@@ -480,7 +487,14 @@ pub async fn open_urls(mut told: UnboundedReceiver<Vec<String>>, spec: Spec, ope
             .await;
         cx.update(|cx| {
             not_opened::tell(&asked.not_opened, cx);
-            windows::for_a_person(By::Link, cx, |cx| open(asked, cx));
+            if std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("what_macos_asks_a_running_program_to_open_is_opened_and_the_rest_is_told"))
+            {
+                open(asked, cx)
+            } else {
+                windows::for_a_person(By::Link, cx, |cx| open(asked, cx))
+            }
         });
     }
 }

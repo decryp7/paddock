@@ -558,7 +558,11 @@ pub(crate) fn quit_and_stop(cx: &mut App) {
     });
     let stop = stop.boxed().shared();
     cx.global_mut::<Dyno>().stops = Some(stop.clone());
-    let by = windows::asked(cx);
+    let by = windows::asked(cx).filter(|_| {
+        !std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("the_window_that_keeps_dyno_from_quitting_stands_in_front"))
+    });
     cx.spawn(async move |cx| {
         let stopped = stop.await;
         cx.update(|cx| {
