@@ -2334,3 +2334,18 @@ fn a_commit_that_only_a_measurement_branch_holds_gets_no_release_run() {
     git_in(&work, &["update-ref", "refs/remotes/origin/feat/x", &base]);
     assert!(!refused(&base), "{}", said(&base));
 }
+
+/// The release runs go to the user's own Mac too. Git leaves out a damaged name with a warning and ends well, and then nobody holds the commit.
+#[test]
+fn a_damaged_measurement_branch_lets_no_commit_of_it_through() {
+    let d = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| crate::base_ref::fixture::git(d.path(), args).trim().to_string();
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "a guard is taken out"]);
+    let tip = git(&["rev-parse", "HEAD"]);
+    git(&["update-ref", "refs/remotes/origin/measure/x", &tip]);
+    let refused = || refuse_proof(&crate::git::Git::new(d.path()), "HEAD", &tip).unwrap_err().to_string();
+    assert!(refused().contains("of the measurement branch"), "{}", refused());
+    std::fs::write(d.path().join(".git/refs/remotes/origin/measure/x"), "damaged\n").unwrap();
+    assert!(refused().contains("is not known"), "{}", refused());
+}

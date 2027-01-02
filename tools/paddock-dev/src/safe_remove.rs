@@ -311,7 +311,7 @@ fn git_say(repo: &Path, why: Own) -> Refusal {
 /// `and` names further commits that must be on a remote.
 fn own_work(git: &crate::git::Git, and: &[&str]) -> Result<(), Own> {
     let dir = git
-        .without_a_word(&["rev-parse", "--absolute-git-dir"])
+        .text(&["rev-parse", "--absolute-git-dir"])
         .map_err(|e| Own::NotKnown("an unfinished operation", e.to_string()))?;
     let unfinished = crate::worktree::git::unfinished_in(Path::new(dir.trim_end_matches(['\r', '\n'])));
     if let Some(what) = unfinished.map_err(|e| Own::NotKnown("an unfinished operation", e))? {
@@ -331,7 +331,7 @@ fn own_work(git: &crate::git::Git, and: &[&str]) -> Result<(), Own> {
 fn on_a_remote(git: &crate::git::Git, names: &[&str], commits: &[&str]) -> Result<(), Own> {
     let ask = ["for-each-ref", "--format=%(refname) %(objecttype) %(*objecttype)"];
     let refs = git
-        .without_a_word(&[&ask, names].concat())
+        .text(&[&ask, names].concat())
         .map_err(|e| Own::NotKnown("names that lead nowhere", e.to_string()))?;
     // Git counts only commits below, so a name for anything else would be left out without a word.
     let leads_to_a_commit = |r: &&str| matches!(r.split(' ').skip(1).collect::<Vec<_>>()[..], ["commit", ""] | ["tag", "commit"]);
@@ -342,7 +342,7 @@ fn on_a_remote(git: &crate::git::Git, names: &[&str], commits: &[&str]) -> Resul
         )));
     }
     let ahead = git
-        .without_a_word(&[&["rev-list", "--count"], commits, &["--not", "--remotes"]].concat())
+        .text(&[&["rev-list", "--count"], commits, &["--not", "--remotes"]].concat())
         .map_err(|e| Own::NotKnown("unpushed commits", e.to_string()))?;
     match ahead.trim().parse::<u64>() {
         Ok(0) => Ok(()),
@@ -382,7 +382,7 @@ fn repo_proof(repo: &RepoDir, top: &Path) -> Result<(), Refusal> {
         return Err(named("it holds a stash"));
     }
     let remotes = git
-        .without_a_word(&["for-each-ref", "--format=%(refname)", "refs/remotes"])
+        .text(&["for-each-ref", "--format=%(refname)", "refs/remotes"])
         .map_err(|e| named(&git_fail(repo_dir, "a remote", e)))?;
     if remotes.trim().is_empty() {
         return Err(named("it has no remote branch, so nothing in it is known to be pushed"));

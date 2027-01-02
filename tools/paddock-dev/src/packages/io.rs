@@ -28,9 +28,8 @@ pub struct RealProcs;
 impl Procs for RealProcs {
     fn capture(&mut self, program: &str, args: &[&str], cwd: &Path) -> Result<String, String> {
         crate::test_cost::charge_argv("packages::RealProcs", program, args)?;
-        // Git leaves out what it can't read, warns and ends well: a crate that is missing so would count as never published.
         if program == "git" {
-            return crate::git::Git::new(cwd).without_a_word(args).map_err(|e| e.to_string());
+            return crate::git::Git::new(cwd).text(args).map_err(|e| e.to_string());
         }
         let out = crate::git_env::program(program)
             .args(args)
@@ -162,10 +161,11 @@ mod tests {
 
     /// What git 2.98.0 wrote on 2 January 2027 for a repository with one crate: `a` came up with v0.9.0, and its file changed after that.
     fn recorded(words: &[String]) -> String {
-        let commit = ["HEAD", "v0.9.0", "v0.10.0"].into_iter().find(|c| words.iter().any(|w| w == c));
-        match (words[0].as_str(), commit) {
-            ("tag", None) => "v0.9.0\nv0.10.0\n".into(),
-            ("ls-tree", Some(commit)) => {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let known = |commit: &str| ["HEAD", "v0.9.0", "v0.10.0"].contains(&commit);
+        match words[..] {
+            ["tag", "--list", "v[0-9]*", "--sort=version:refname"] => "v0.9.0\nv0.10.0\n".into(),
+            ["ls-tree", "-r", "-t", commit, "crates/"] if known(commit) => {
                 let (all, a, lib) = if commit == "v0.9.0" {
                     (
                         "ee1811af942f0fec4ea0d6147c6fbeb9ed450708",
@@ -187,7 +187,17 @@ mod tests {
                      100644 blob {lib}\tcrates/a/lib.rs\n"
                 )
             }
-            ("grep", Some(commit)) => format!("{commit}:crates/Cargo.toml:[workspace]\n{commit}:crates/a/Cargo.toml:version = \"1.0.0\"\n"),
+            [
+                "grep",
+                "-e",
+                "^version = ",
+                "-e",
+                "^\\[workspace",
+                commit,
+                "--",
+                "crates/Cargo.toml",
+                "crates/*/Cargo.toml",
+            ] if known(commit) => format!("{commit}:crates/Cargo.toml:[workspace]\n{commit}:crates/a/Cargo.toml:version = \"1.0.0\"\n"),
             _ => panic!("nobody recorded git {words:?}"),
         }
     }

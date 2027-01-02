@@ -214,6 +214,9 @@ impl Kc {
     fn git(&self, noisy: bool, args: &[&str]) -> Result<String, String> {
         let r = self.started(noisy, args)?;
         if r.success {
+            if let Some(words) = crate::git::left_out(args, &r.stderr) {
+                return Err(format!("git {} may have left something out: {words}", subcommand(args)));
+            }
             return r.stdout.map(|text| text.trim_end_matches(['\n', '\r']).to_string());
         }
         if noisy {
