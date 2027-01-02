@@ -134,6 +134,8 @@ impl Profiles for DuckStore {
                     .into(),
             ));
         }
+        // Before anything changes: when another import runs, the profile stays as it was. And a Cancel from now on is for this import.
+        let importing = Importing::bulk(&self.inner)?;
         let missing = self.inner.changed_files()?;
         if !missing.is_empty() {
             let shown: Vec<&str> = missing.iter().take(5).map(String::as_str).collect();
@@ -149,7 +151,7 @@ impl Profiles for DuckStore {
         // The profile's extractors, pipeline and markers apply to every source whatever its parser, so a
         // derivation or parsing change reads every source again (a parser change reads only its sources).
         self.inner.swap_profile(parsers);
-        Importing::bulk(&self.inner)?.run(Inner::reimport)
+        importing.run(Inner::reimport)
     }
 
     fn preview_parse(&self, req: &ParsePreviewRequest) -> StoreResult<ParsePreview> {

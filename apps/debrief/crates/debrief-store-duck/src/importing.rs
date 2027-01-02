@@ -64,7 +64,8 @@ mod tests {
     use super::*;
     use crate::maintain_tests::Dir;
     use crate::DuckStore;
-    use debrief_core::ports::{Ingest, Tail};
+    use debrief_core::api::WorkspaceState;
+    use debrief_core::ports::{Ingest, Profiles, Tail};
     use debrief_core::{PluginRegistry, Profile};
 
     /// A store that has read two logs, and the folder they are in.
@@ -127,6 +128,57 @@ mod tests {
         drop(writing);
         session.wait().unwrap();
         assert_eq!(ids(&store), before);
+    }
+
+    /// Calls `begin` while another part writes to the store. It has to take the store before it waits for that, so that a Cancel in
+    /// this time (a window that closes) reaches it.
+    #[track_caller]
+    fn cancelled_while_it_waits_to_write(store: &DuckStore, begin: impl FnOnce() -> StoreResult<ImportSession> + Send) -> ImportReport {
+        std::thread::scope(|s| {
+            let writing = lock(&store.inner.write_lock);
+            let begun = s.spawn(begin);
+            let taken = paddock_testkit::poll_for(paddock_testkit::HANG_GUARD, || store.inner.is_importing().then_some(()));
+            store.progress().cancel();
+            drop(writing);
+            let report = begun.join().unwrap().unwrap().wait().unwrap();
+            assert!(
+                taken.is_some(),
+                "it waited to write before it took the store, and read {} events",
+                report.events
+            );
+            report
+        })
+    }
+
+    #[test]
+    fn a_cancel_while_a_changed_file_still_waits_to_be_replaced_is_heard() {
+        let dir = Dir::new("cancel-before-refresh");
+        let (store, logs) = with_two_logs(&dir);
+        let report = cancelled_while_it_waits_to_write(&store, || store.refresh(&[logs.join("b.log")]));
+        assert_eq!(report.events, 0, "{report:?}");
+    }
+
+    #[test]
+    fn a_cancel_while_a_restore_still_waits_to_empty_the_store_is_heard() {
+        let dir = Dir::new("cancel-before-restore");
+        let (store, logs) = with_two_logs(&dir);
+        let state = WorkspaceState {
+            roots: vec![logs.to_string_lossy().into_owned()],
+            ..WorkspaceState::default()
+        };
+        let report = cancelled_while_it_waits_to_write(&store, || store.restore(&state));
+        assert_eq!(report.events, 0, "{report:?}");
+    }
+
+    #[test]
+    fn a_profile_stays_as_it_was_when_another_import_has_the_store() {
+        let dir = Dir::new("profile-while-importing");
+        let (store, _) = with_two_logs(&dir);
+        let before = store.active_profile().unwrap();
+        let other = before.with_override("[[extract]]\nname = \"n\"\nregex = '(?P<n>\\d+)'").unwrap();
+        let _importing = Importing::bulk(&store.inner).unwrap();
+        assert!(matches!(store.set_profile(other), Err(StoreError::Busy(_))));
+        assert_eq!(store.active_profile().unwrap().extract.len(), before.extract.len());
     }
 
     #[test]
