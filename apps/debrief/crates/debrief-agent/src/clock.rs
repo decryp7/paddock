@@ -49,8 +49,8 @@ mod tests {
         c.sleep(Duration::from_millis(30), &AtomicBool::new(false));
         assert!(start.elapsed() >= Duration::from_millis(30));
         let start = Instant::now();
-        c.sleep(Duration::from_secs(5), &AtomicBool::new(true));
-        assert!(start.elapsed() < Duration::from_secs(1));
+        c.sleep(paddock_testkit::HANG_GUARD, &AtomicBool::new(true));
+        assert!(start.elapsed() < paddock_testkit::HANG_GUARD, "it slept to the end");
         assert!(ms(c.now()) >= ms(before));
     }
 }

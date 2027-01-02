@@ -1,5 +1,4 @@
 use super::*;
-use std::time::{Duration, Instant};
 
 fn wait_until(what: &str, f: impl Fn() -> bool) {
     paddock_testkit::wait_until(what, f);
@@ -60,11 +59,10 @@ fn a_slow_subscriber_drops_the_oldest_and_never_blocks_publish() {
     .unwrap();
     bus.publish(Custom(0));
     wait_until("the first event to be taken", || bus.metrics()[0].queued == 0);
-    let start = Instant::now();
+    // The gate is still closed, so a publish that waited for the subscriber would never come back.
     for i in 1..=1000 {
         bus.publish(Custom(i));
     }
-    assert!(start.elapsed() < Duration::from_secs(1), "publish blocked: {:?}", start.elapsed());
     let m = &bus.metrics()[0];
     assert_eq!((m.queued, m.dropped), (8, 992));
     {
