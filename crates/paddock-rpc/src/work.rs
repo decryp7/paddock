@@ -92,8 +92,9 @@ impl Works {
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&id);
             drop(place);
-            // The caller may have left; the work has ended either way.
-            drop(say.send(ended));
+            if say.send(ended).is_err() {
+                // The caller has left; the work has ended either way.
+            }
         });
         Ok(hear.await.unwrap_or(Ended::NotKnown))
     }
