@@ -121,7 +121,7 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
-        let reset = cx.listener(|page, _, window, cx| page.dock.update(cx, |dock, cx| dock.ask_to_reset(window, cx)));
+        let reset = cx.listener(|page, _, _, cx| page.dock.update(cx, |dock, cx| dock.ask_to_reset(cx)));
         column(px(0.0))
             .size_full()
             .bg(t.colors.bg)

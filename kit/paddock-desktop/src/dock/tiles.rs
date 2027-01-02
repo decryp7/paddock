@@ -5,7 +5,9 @@ use super::divider::{Drawn, Grabbed, Inner, Outer, Splits};
 use super::panel::DockPanel;
 use super::tree::{self, Anchor, Area};
 use super::{Changed, Dock, skin};
-use gpui::component::dock::{DockArea, DockAreaState, DockEvent, DockLayout, DockPlacement, InsertTarget, NodeId, PanelId, panel_handle};
+use gpui::component::dock::{
+    DockArea, DockAreaState, DockEvent, DockLayout, DockPlacement, InsertTarget, NodeId, PaneRef, PanelId, panel_handle,
+};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, ModifiersChangedEvent, ParentElement,
     Render, Styled, Subscription, WeakEntity, Window, div, px,
@@ -13,6 +15,8 @@ use gpui::{
 
 pub(super) struct Tiles {
     pub(super) dock: WeakEntity<Dock>,
+    /// They stand in the window of the dock. Else the person pulled them out.
+    pub(super) is_main: bool,
     pub(super) area: Entity<DockArea>,
     /// The divider that the person drags.
     pub(super) grabbed: Option<Grabbed>,
@@ -33,12 +37,12 @@ impl EventEmitter<Changed> for Tiles {}
 
 impl Tiles {
     /// Without a panel.
-    pub(super) fn build(window: &mut Window, cx: &mut Context<Dock>) -> Entity<Self> {
+    pub(super) fn build(is_main: bool, window: &mut Window, cx: &mut Context<Dock>) -> Entity<Self> {
         let dock = cx.weak_entity();
-        cx.new(|cx| Self::new(dock, window, cx))
+        cx.new(|cx| Self::new(dock, is_main, window, cx))
     }
 
-    fn new(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(dock: WeakEntity<Dock>, is_main: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let places = Places::default();
         let (area, splits) = skin::area(dock.clone(), cx.weak_entity(), &places, window, cx);
         let changes = cx.subscribe_in(&area, window, |this, area, event: &DockEvent, window, cx| {
@@ -53,6 +57,7 @@ impl Tiles {
         });
         Self {
             dock,
+            is_main,
             area,
             grabbed: None,
             outer: Default::default(),
@@ -119,6 +124,21 @@ impl Tiles {
         let ids = trees.flat_map(|tree| tree.panels().collect::<Vec<_>>());
         // conformance: dropped-error — the failure gives the view back: it is no panel of this kind
         ids.filter_map(|id| area.panel(id)?.view().downcast().ok()).collect()
+    }
+
+    /// The panel in front of each group.
+    pub(super) fn fronts(&self, cx: &App) -> Vec<Entity<DockPanel>> {
+        let area = self.area.read(cx);
+        let mut ids = Vec::new();
+        for tree in Area::ALL.iter().filter_map(|a| area.layout(a.placement())) {
+            tree.root().walk(&mut |node| {
+                if let PaneRef::Tabs { panels, active_ix } = node.kind() {
+                    ids.extend(panels.get(active_ix).copied());
+                }
+            });
+        }
+        // conformance: dropped-error — the failure gives the view back: it is no panel of this kind
+        ids.into_iter().filter_map(|id| area.panel(id)?.view().downcast().ok()).collect()
     }
 
     /// The panels with their ids, as they are saved.

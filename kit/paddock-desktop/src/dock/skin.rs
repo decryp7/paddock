@@ -195,6 +195,9 @@ impl TabGroupRenderer for Group {
     }
 
     fn render_tab_bar(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> AnyElement {
+        if self.is_named_by_window(group, cx) {
+            return div().into_any_element();
+        }
         match tools(group, cx).and_then(|all| all.get(group.active_ix()).cloned()) {
             Some(panel) => {
                 let title = self.title(group, &panel, window, cx);
@@ -224,6 +227,13 @@ impl TabGroupRenderer for Group {
 }
 
 impl Group {
+    /// In a window that was pulled out the title bar names the panel, when the window has only this group and no tabs stand above it.
+    fn is_named_by_window(&self, group: &TabGroupContext, cx: &App) -> bool {
+        let Some(tiles) = self.tiles.upgrade() else { return false };
+        let tiles = tiles.read(cx);
+        !tiles.is_main && tiles.fronts(cx).len() == 1 && (group.panels().len() == 1 || tools(group, cx).is_some())
+    }
+
     /// From here the panels of the group are dragged.
     fn row(&self, group: &TabGroupContext, is_title: bool, content: impl IntoElement) -> Div {
         carry::row(&self.tiles, &self.places, group.node(), is_title, content)
@@ -247,10 +257,17 @@ impl Group {
         let [left, right, bottom] =
             [DockPlacement::Left, DockPlacement::Right, DockPlacement::Bottom].map(|part| self.fold(part, group, cx));
         let before = [left, bottom].into_iter().flatten().collect::<Vec<_>>();
-        let hide = away_button(&self.dock, &id, Place::Hidden, IconName::Minus, false).small();
+        // A tool hides at an edge of the dock, so in a window of its own it goes back there.
+        let is_main = self.tiles.upgrade().is_none_or(|tiles| tiles.read(cx).is_main);
+        let (to, icon) = if is_main {
+            (Place::Hidden, IconName::Minus)
+        } else {
+            (Place::Docked, IconName::PanelLeft)
+        };
+        let away = away_button(&self.dock, &id, to, icon, false).small();
         title_row(&id, name, before, cx)
             .children(menu)
-            .child(hide)
+            .child(away)
             .child(zoom)
             .children(right)
     }

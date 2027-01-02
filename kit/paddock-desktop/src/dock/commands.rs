@@ -1,6 +1,6 @@
 //! What a program's Window menu has for the panels: each of them, the one that closed last, and the first arrangement.
 
-use super::{Called, Dock, Place, kinds};
+use super::{Called, Dock, Place, in_host, kinds};
 use crate::dialogs::{self, Choice, Question};
 use crate::menus::{Command, Entry};
 use gpui::text::t;
@@ -30,9 +30,9 @@ pub fn commands(dock: &WeakEntity<Dock>, cx: &App) -> Vec<Entry> {
     });
     let asked = dock.clone();
     let last = last.off_while(move |cx| asked.upgrade().is_none_or(|dock| dock.read(cx).last_closed().is_none()));
-    let reset = command(dock, "panels.reset", &t("dock-reset"), |dock, window, cx| {
+    let reset = command(dock, "panels.reset", &t("dock-reset"), |dock, _, cx| {
         cx.emit(Called);
-        dock.ask_to_reset(window, cx);
+        dock.ask_to_reset(cx);
     });
     panels.chain([Entry::Separator, last.into(), reset.into()]).collect()
 }
@@ -45,7 +45,7 @@ fn command(
     work: impl Fn(&mut Dock, &mut Window, &mut Context<Dock>) + 'static,
 ) -> Command {
     let (dock, asked) = (dock.clone(), dock.clone());
-    let work = move |cx: &mut App| super::in_host(&dock, cx, |dock, window, cx| work(dock, window, cx));
+    let work = move |cx: &mut App| in_host(&dock, cx, |dock, window, cx| work(dock, window, cx));
     Command::new(id, label, work).off_while(move |_| asked.upgrade().is_none())
 }
 
@@ -69,16 +69,15 @@ impl Dock {
     }
 
     /// Asks, and then gives the first arrangement ([`reset`](Self::reset)): it can't be taken back.
-    pub fn ask_to_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn ask_to_reset(&mut self, cx: &mut Context<Self>) {
         let question = Question {
             title: t("dock-reset-title"),
             message: t("dock-reset-message"),
             choices: vec![Choice::new(RESET, t("dock-reset"))],
         };
         let asked = dialogs::ask(self.host, question, cx);
-        cx.spawn_in(window, async move |dock, cx| match asked.await {
-            // Without its window the dock is gone too.
-            Ok(Some(_)) => gpui::if_there(dock.update_in(cx, Dock::reset)),
+        cx.spawn(async move |dock, cx| match asked.await {
+            Ok(Some(_)) => cx.update(|cx| in_host(&dock, cx, Dock::reset)),
             Ok(None) => {}
             Err(e) => log::warn!("the panels stay where they are, because nobody could be asked: {e}"),
         })

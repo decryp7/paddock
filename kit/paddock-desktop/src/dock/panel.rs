@@ -392,9 +392,9 @@ impl Panel for DockPanel {
         // Around the text, which hides what stands beside it.
         let tab = div().relative().child(carry::notes_tab(&self.tiles, &self.id)).child(tab);
         let tab = tab.id("tab");
-        let middle = cx.listener(|panel, event: &ClickEvent, window, cx| {
+        let middle = cx.listener(|panel, event: &ClickEvent, _, cx| {
             if event.is_middle_click() {
-                super::go(&panel.dock, &panel.id, Place::Closed, window, cx);
+                super::go(&panel.dock, &panel.id, Place::Closed, cx);
             }
         });
         tab.when(self.kind.is_document, |tab| tab.on_aux_click(middle))
@@ -407,9 +407,10 @@ impl Panel for DockPanel {
             let full = panel.dock.upgrade().is_some_and(|d| d.read(cx).is_full());
             let to = |to: Place| {
                 let (dock, id) = (panel.dock.clone(), panel.id.clone());
-                Entry::new(super::label(to), move |window, cx| super::go(&dock, &id, to, window, cx)).off(to == Place::PoppedOut && full)
+                Entry::new(super::label(to), move |_, cx| super::go(&dock, &id, to, cx)).off(to == Place::PoppedOut && full)
             };
-            let mut entries = vec![to(Place::PoppedOut)];
+            let is_docked = panel.tiles.upgrade().is_none_or(|tiles| tiles.read(cx).is_main);
+            let mut entries = vec![to(if is_docked { Place::PoppedOut } else { Place::Docked })];
             if !panel.kind.is_document {
                 entries.push(to(Place::Hidden));
             }
@@ -417,7 +418,7 @@ impl Panel for DockPanel {
             if panel.kind.is_document {
                 let close = |label: SharedString, but: Option<SharedString>| {
                     let dock = panel.dock.clone();
-                    Entry::new(label, move |window, cx| super::close_documents(&dock, but.as_ref(), window, cx))
+                    Entry::new(label, move |_, cx| super::close_documents(&dock, but.as_ref(), cx))
                 };
                 entries.extend([
                     close(t("dock-close-others"), Some(panel.id.clone())),
