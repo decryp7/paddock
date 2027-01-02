@@ -6492,8 +6492,11 @@ a program that had ended and was only still listed.
 - `git worktree remove` deletes first and forgets then. With one file that it can't delete (on Windows an open one) it ends with an error, has taken a part of the folder and its `.git`, and has
   forgotten the worktree. `worktree drop` read the error as "git would not remove it", said that nothing was removed and named a command that could no longer work.
   Now the folder is moved away whole, everything is asked again there, git forgets the worktree, and only then something is deleted (`tools/paddock-dev/src/worktree/away.rs`).
+  Also a commit made since the worktree was judged keeps it: without a branch nothing else names it. One kernel lock holds from the first look until git has forgotten, so nobody takes a removal that
+  works for one that stopped. And the undoing is tested at each command that does it, not only where it is written.
   Lesson: an error of a command that changes something doesn't say that nothing was changed. Look at what is there, or order the steps so that the question can't arise. The tests let each
   call to git of a removal end badly once, with the real git behind it (`git_played::watch`).
 - The other way round, git can end well and have left something out: a folder that it can't look into (`ls-files --others`), a damaged branch (`for-each-ref`), a file whose object is gone
-  (`grep`). Only its error output says so. Ask with `Git::without_a_word` or `Git::listed` wherever "not in the list" decides something. A push also read git's words "not in" as
+  (`grep`). Only its error output says so. First the callers had to know that and ask in a special way, and the fourth one didn't. Now `Git` itself takes no answer
+  with words beside it, whoever asks (`git::left_out`); 1657 starts of git in seven ordinary commands had none. A push also read git's words "not in" as
   "the file is not there", and the file's own name had them: ask git for the list instead.
