@@ -15,7 +15,7 @@ use crate::live::LiveSlot;
 use crate::profile::ProfileDoc;
 use crate::{err, CmdResult};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -39,7 +39,7 @@ pub struct WindowState {
     /// opened from the OS, restored sessions); the UI takes them after `debrief://open`.
     pending: Mutex<Vec<String>>,
     /// Paths waiting for the user's answer to "open here or in a new window?".
-    pending_ask: Mutex<Vec<String>>,
+    pending_ask: Mutex<VecDeque<Vec<String>>>,
     /// The running live tail session, if any.
     pub(crate) live: LiveSlot,
     /// The folders this window watches for new files (ADR 0048).
@@ -131,16 +131,20 @@ impl WindowState {
         std::mem::take(&mut *crate::sync::lock(&self.pending))
     }
 
-    /// True: nothing waited for an answer, so the question isn't open yet.
+    /// The files of one question. True: no other question is open, so this one is asked now.
     pub(crate) fn add_pending_ask(&self, paths: Vec<String>) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
         let mut waiting = crate::sync::lock(&self.pending_ask);
-        let asks = waiting.is_empty() && !paths.is_empty();
-        waiting.extend(paths);
-        asks
+        waiting.push_back(paths);
+        waiting.len() == 1
     }
 
-    pub(crate) fn take_pending_ask(&self) -> Vec<String> {
-        std::mem::take(&mut *crate::sync::lock(&self.pending_ask))
+    /// The open question is answered: its files, and those of the next question, which is asked now.
+    pub(crate) fn take_pending_ask(&self) -> (Vec<String>, Option<Vec<String>>) {
+        let mut waiting = crate::sync::lock(&self.pending_ask);
+        (waiting.pop_front().unwrap_or_default(), waiting.front().cloned())
     }
 
     pub fn title(&self) -> String {
@@ -466,9 +470,12 @@ pub(crate) mod tests {
         assert!(!w.is_pristine(), "something is about to open");
         assert_eq!(w.take_pending(), ["/a"]);
         assert!(w.take_pending().is_empty());
+        assert!(!w.add_pending_ask(Vec::new()));
         assert!(w.add_pending_ask(vec!["/b".into()]));
-        assert_eq!(w.take_pending_ask(), ["/b"]);
-        assert!(w.take_pending_ask().is_empty());
+        assert!(!w.add_pending_ask(vec!["/c".into()]), "one question at a time");
+        assert_eq!(w.take_pending_ask(), (vec!["/b".into()], Some(vec!["/c".into()])));
+        assert_eq!(w.take_pending_ask(), (vec!["/c".into()], None));
+        assert_eq!(w.take_pending_ask(), (Vec::new(), None));
         w.set_title("Incident — Debrief");
         assert_eq!(w.title(), "Incident — Debrief");
         w.set_project(Some("/p.debriefz".into()));
