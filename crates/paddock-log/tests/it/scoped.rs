@@ -285,6 +285,7 @@ fn an_error_carries_breadcrumbs_and_repeats_are_summarised() {
         ),
         (Some("OpenFile"), Some("2"))
     );
+    assert_eq!(lines[1]["StepsToReproduce"], "1. Ran OpenFile");
     assert_eq!(lines[2]["Repeats"], 2);
 }
 
