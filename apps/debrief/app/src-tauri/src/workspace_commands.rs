@@ -1661,8 +1661,9 @@ mod tests {
     fn the_main_instance_lets_a_reopened_store_go_with_its_window() {
         let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Main, 4_294_967_294, SESSION);
         app.state::<Windows>().remove("w-2").unwrap();
-        // While it is removed it has the other name.
-        let names = [store.with_extension("going"), store];
+        // While it is removed it has the other name. That one is looked at last: a rename between the two looks is then seen.
+        let going = store.with_extension("going");
+        let names = [store, going];
         paddock_testkit::wait_until("the store's folder to go", || {
             names.iter().all(|name| crate::test_support::is_gone(name))
         });
