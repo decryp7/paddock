@@ -70,13 +70,13 @@ app	pitwall	macos-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwa
 app	pitwall	ubuntu-latest		git fetch --no-tags --depth=1 origin '+refs/tags/pitwall-v*:refs/tags/pitwall-v*'
 app	pitwall	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C13 --paddock .
 app	pitwall	ubuntu-latest	apps/pitwall	../../dev coverage-profiles target/llvm-cov-target
-app	pitwall	ubuntu-latest	apps/pitwall	TZ=Pacific/Auckland cargo nextest run -p pitwall-core -p pitwall-server --profile ci
+app	pitwall	ubuntu-latest	apps/pitwall	TZ=Pacific/Auckland cargo nextest run --locked -p pitwall-core -p pitwall-server --profile ci
 app	pitwall	ubuntu-latest	apps/pitwall	bash scripts/ci/privacy-check.sh
 app	pitwall	ubuntu-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-app
 app	pitwall	ubuntu-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-cli
 app	pitwall	ubuntu-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-server
 app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov clean --workspace
-app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov nextest -p pitwall-core --profile ci --no-report
+app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov nextest --locked -p pitwall-core --profile ci --no-report
 app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov report -p pitwall-core --failure-mode all --summary-only --fail-under-lines 99
 app	pitwall	ubuntu-latest	apps/pitwall	node --test scripts/ci/*.test.mjs
 app	pitwall	windows-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-app
@@ -114,7 +114,7 @@ job	conformance			bash "dev" ci sccache-stats
 job	conformance			bash "dev" ci setup-rust --help >/dev/null
 job	conformance			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db ""
 job	conformance			cargo --version
-job	conformance			cargo nextest run --manifest-path tools/paddock-dev/Cargo.toml --profile ci --no-tests=fail -E 'test(/^contracts::/) | test(/^audit::tests::(every_shared_|the_rust_reader_and_the_script_agree|the_families_real_list)/)'
+job	conformance			cargo nextest run --locked --manifest-path tools/paddock-dev/Cargo.toml --profile ci --no-tests=fail -E 'test(/^contracts::/) | test(/^audit::tests::(every_shared_|the_rust_reader_and_the_script_agree|the_families_real_list)/)'
 job	conformance			continue
 job	conformance			do
 job	conformance			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -225,7 +225,7 @@ job	crates		crates	cargo hakari generate --diff
 job	crates		crates	cargo hakari manage-deps --dry-run
 job	crates		crates	cargo hakari verify
 job	crates		crates	cargo llvm-cov clean --workspace
-job	crates		crates	cargo llvm-cov nextest --profile ci --workspace --all-features --no-report
+job	crates		crates	cargo llvm-cov nextest --locked --profile ci --workspace --all-features --no-report
 job	crates		crates	cargo llvm-cov report --failure-mode all --ignore-filename-regex '(paddock-updater/src|paddock-secrets/src/os|paddock-service/src|paddock-watch/src|paddock-metrics/src|paddock-siblings/src|paddock-power/src)/native\.rs$|paddock-proc/src/testchild\.rs$|paddock-setup/src/(main\.rs|native/.*)$|paddock-chromium/src/fake\.rs$|paddock-ipc/src/bin/test_child\.rs$|paddock-ipc/src/testing/.*\.rs$|paddock-plugin-test/src/bin/(fixture|fixture_v1|misbehaving)\.rs$|paddock-plugin-api/src/entry\.rs$|paddock-plugin-test/src/process\.rs$|cargo-paddock-plugin/src/main\.rs$|paddock-ipc/src/endpoint/(unix|windows)\.rs$|paddock-service/src/privileged/trust_real/windows\.rs$' --lcov --output-path lcov.info
 job	crates		crates	cargo machete $(ls -d paddock-*/ | grep -v '^paddock-workspace-hack/$'
 job	tools			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db ""

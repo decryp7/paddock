@@ -66,6 +66,9 @@ Its allow list may only shrink (ER-46).
 | C30 to blocking | wall-clock assertions in tests | the current allow list | the existing C30 tests |
 | start budget (ADR 0108's counted budget, per test) | a test that starts more than N programs without a declared budget | to be measured on the tree | a planted test starting N+1 stand-ins fails on the Mac |
 
+**Since January 2027 (decision 2155 of 2027-01-02, roadmap 2156):** C30 doesn't become blocking for clock reads. Its part that only warned, and
+its allow list, are gone; C201 blocks clock reads in the folders it names. C30 keeps the grace periods, as an error. WP-16 falls away.
+
 ### 3. Tests
 
 - **The layer runs on all three real OSes**, in the member check and in every CI run that reaches it. This is the only code

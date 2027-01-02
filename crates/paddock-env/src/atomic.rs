@@ -318,7 +318,10 @@ fn flushed(
 
 fn not_offered(e: &std::io::Error) -> bool {
     #[cfg(unix)]
-    if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP)) {
+    // One number on Linux, two on macOS.
+    if e.raw_os_error()
+        .is_some_and(|code| [libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code))
+    {
         return true;
     }
     e.kind() == std::io::ErrorKind::Unsupported

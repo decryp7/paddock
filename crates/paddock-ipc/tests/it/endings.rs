@@ -11,6 +11,10 @@ use paddock_ipc::testing::endings::ratchet::Ratchet;
 use paddock_ipc::testing::endings::{
     self, Fault, Outcome, Scenario, failure_text, ipc, judge, run_all,
 };
+use paddock_jobs::time::Clock;
+use std::io::Read;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 fn kinds(faults: &[Fault]) -> Vec<&'static str> {
     faults.iter().map(Fault::kind).collect()
@@ -64,6 +68,133 @@ fn the_reference_ends_an_unread_close_right_when_the_endpoint_reacts_before_the_
     .expect("applies");
     let faults = judge(&observed, &expect);
     assert!(faults.is_empty(), "{faults:?}\n{:?}", observed.log);
+}
+
+/// Run 15855: the send that waited got its place just before the clock moved, and the next one waited with a limit of its own,
+/// which nobody let pass. Here the peer's side reads until that place is free, and the sender goes on only when the clock has
+/// moved. The scenario must still end, with a later send as the one that stalls.
+#[test]
+fn a_send_that_gets_its_place_just_before_the_clock_moves_leaves_the_next_one_to_stall() {
+    let (held, holds) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (hold, count, seen) = (held.clone(), holds.clone(), holds.clone());
+    let order = ipc::StallOrder {
+        after_push: Box::new(move |clock| {
+            if hold.load(Ordering::SeqCst) && clock.monotonic().is_zero() {
+                count.fetch_add(1, Ordering::SeqCst);
+                while clock.monotonic().is_zero() {
+                    std::thread::yield_now();
+                }
+            }
+        }),
+        before_clock_moves: Box::new(move |peer, clock| {
+            held.store(true, Ordering::SeqCst);
+            let mut read = Vec::new();
+            let mut some = [0u8; 4096];
+            // Until the sender is held, not until nothing waits: between two sends nothing waits either.
+            while seen.load(Ordering::SeqCst) == 0 {
+                if clock.pending() == 0 {
+                    std::thread::yield_now();
+                    continue;
+                }
+                let n = peer.read(&mut some).expect("the owner has more to send");
+                assert!(n > 0, "the owner ended before its send got a place");
+                read.extend_from_slice(&some[..n]);
+            }
+            read
+        }),
+    };
+    let report = endings::conclude(
+        "ipc-host",
+        Scenario::Stall,
+        &Applicability::none(),
+        endings::PRECONDITION_VERDICT,
+        ipc::logged(|| ipc::stall(order)),
+    );
+    // Only what the ratchet lists for this scenario may be wrong with the end: no hang.
+    let mut ratchet = Ratchet::load_from(env!("CARGO_MANIFEST_DIR")).expect("the ratchet file");
+    ratchet
+        .entries
+        .retain(|e| e.endpoint == "ipc-host" && e.scenario == Scenario::Stall.name());
+    if let Err(e) = ratchet.check("ipc-host", std::slice::from_ref(&report)) {
+        panic!("{e}\n\n{}", failure_text(std::slice::from_ref(&report)));
+    }
+    assert_eq!(
+        holds.load(Ordering::SeqCst),
+        1,
+        "one send got its place while the clock stood still"
+    );
+}
+
+/// Why the rig of `scenario` failed; panics when it didn't.
+fn rig_failure(
+    scenario: Scenario,
+    ran: Result<(endings::Observed, endings::Expect), String>,
+) -> String {
+    let report = endings::conclude(
+        "ipc-host",
+        scenario,
+        &Applicability::none(),
+        endings::PRECONDITION_VERDICT,
+        ran,
+    );
+    match &report.outcome {
+        Outcome::RigFailure(endings::RigFailure::Drive(why)) => why.clone(),
+        _ => panic!("no failure of the rig: {}", report.summary()),
+    }
+}
+
+/// A sender that crashes ends its thread too. That isn't the stalled send that the scenario is about.
+#[test]
+fn a_sender_that_panics_in_the_stall_is_a_rig_failure() {
+    let (armed, crashed) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (on, gone) = (armed.clone(), crashed.clone());
+    let order = ipc::StallOrder {
+        after_push: Box::new(move |_| {
+            if on.load(Ordering::SeqCst) {
+                gone.store(true, Ordering::SeqCst);
+                panic!("planted: the sender crashes");
+            }
+        }),
+        before_clock_moves: Box::new(move |peer, clock| {
+            armed.store(true, Ordering::SeqCst);
+            let mut read = Vec::new();
+            let mut some = [0u8; 4096];
+            while !crashed.load(Ordering::SeqCst) {
+                if clock.pending() == 0 {
+                    std::thread::yield_now();
+                    continue;
+                }
+                let n = peer.read(&mut some).expect("the owner has more to send");
+                assert!(n > 0, "the owner ended before its send got a place");
+                read.extend_from_slice(&some[..n]);
+            }
+            read
+        }),
+    };
+    let why = rig_failure(Scenario::Stall, ipc::logged(|| ipc::stall(order)));
+    assert!(why.contains("the sending thread panicked"), "{why}");
+}
+
+/// The same for the owner that closes while its peer doesn't read: its sender crashes after the first push.
+#[test]
+fn a_sender_that_panics_before_the_close_is_a_rig_failure() {
+    // clock: expires — the sender is gone, so the wait for a send that waits runs out for certain
+    let bound = std::time::Duration::from_millis(200);
+    let why = rig_failure(
+        Scenario::OwnerCloseWhilePeerNotReading,
+        ipc::logged(|| {
+            ipc::owner_close_unread(ipc::PeerReads::Nothing, bound, || {
+                panic!("planted: the sender crashes")
+            })
+        }),
+    );
+    assert!(why.contains("the sending thread panicked"), "{why}");
 }
 
 #[test]
@@ -521,6 +652,18 @@ fn ipc_launcher_ends_every_connection_right_or_is_in_the_ratchet() {
     }
 }
 
+/// What a rig hands in that saw every state `scenario` depends on.
+fn all_held(scenario: Scenario) -> endings::Observed {
+    endings::Observed {
+        evidence: scenario
+            .default_preconditions()
+            .iter()
+            .map(|p| (*p, endings::Evidence::Held("rigged".into())))
+            .collect(),
+        ..Default::default()
+    }
+}
+
 #[test]
 fn a_rig_that_cannot_drive_a_scenario_turns_the_run_red_and_a_declared_not_applicable_does_not() {
     let declared = Applicability::of("rigged", &[(Scenario::Stall, "declared in the register")]);
@@ -529,7 +672,7 @@ fn a_rig_that_cannot_drive_a_scenario_turns_the_run_red_and_a_declared_not_appli
             Err("the endpoint did not start".into())
         } else {
             Ok((
-                endings::Observed::default(),
+                all_held(s),
                 endings::Expect {
                     reason: endings::ReasonRule::Optional,
                     end_line: false,
@@ -564,9 +707,9 @@ fn a_rig_that_cannot_drive_a_scenario_turns_the_run_red_and_a_declared_not_appli
         "{message}"
     );
     // Without the broken rig the same run is green.
-    let fine = run_all("rigged", &declared, |_| -> Result<_, String> {
+    let fine = run_all("rigged", &declared, |s| -> Result<_, String> {
         Ok((
-            endings::Observed::default(),
+            all_held(s),
             endings::Expect {
                 reason: endings::ReasonRule::Optional,
                 end_line: false,

@@ -123,7 +123,7 @@ fn a_run_nobody_sees(listener: std::net::TcpListener, answers: &'static str, sen
 /// the repository on the server, so nothing can have been pushed. Control: when that trial is gone, it goes on to the repository.
 #[test]
 fn a_trial_behind_another_one_pushes_nothing_until_it_has_its_turn() {
-    use paddock_dev::ci_runs::dispatch_queue::Queue;
+    use paddock_dev::ci_runs::dispatch_queue::{Line, Queue};
     use std::io::{BufRead, BufReader, Read};
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     let scratch = tempfile::tempdir().unwrap();
@@ -138,7 +138,7 @@ fn a_trial_behind_another_one_pushes_nothing_until_it_has_its_turn() {
     std::fs::write(clone.join(".gitea/workflows/ci.yml"), text).unwrap();
     // This test holds the ticket, so its holder is alive.
     let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
-    let before = Queue::new(queue.clone()).join("fix/first", 1, me).unwrap();
+    let before = Queue::new(Line::Trials, queue.clone()).join("fix/first", 1, me).unwrap();
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());

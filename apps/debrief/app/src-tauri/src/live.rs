@@ -246,7 +246,6 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
         1 => "A live tail alert was raised. Open Debrief to see it.".to_string(),
         n => format!("{n} live tail alerts were raised. Open Debrief to see them."),
     };
-    // Window getters wait for the main thread: they run there, never on this worker.
     let label = label.to_string();
     let seen = app.desk().look(&label).is_some_and(|w| w.visible && !w.minimized);
     notify(app, NotificationKind::LiveAlert, seen, "Debrief live alert", &body);
@@ -1018,7 +1017,7 @@ mod tests {
         // Closing the window frees it; its live tail ends with it.
         let weak = Arc::downgrade(main.arc());
         drop(main);
-        crate::window_manager::destroyed(app.handle(), "main");
+        app.screen().gone(&app, "main", crate::desk::Gone::Closed);
         // A batch the watcher had in flight (the store re-reading the file) finishes, then lets go.
         paddock_testkit::wait_until("the last reference to the window state to go", || weak.upgrade().is_none());
         assert!(weak.upgrade().is_none());

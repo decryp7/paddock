@@ -2,9 +2,6 @@
  "plan": [
   "everything"
  ],
- "dev-tool-prebuild": [
-  "paddock-dev"
- ],
  "paddock-dev": [
   "paddock-dev"
  ],
@@ -25,6 +22,9 @@
  ],
  "app": [
   "apps"
+ ],
+ "setup-windows-tests": [
+  "crates"
  ],
  "gitleaks": [
   "conformance"

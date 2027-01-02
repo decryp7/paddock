@@ -10,6 +10,7 @@ const LINE: &str = "plan scope: {\"v\":3}";
 /// Run 7 with these artifacts and, of artifact 9, this download.
 fn run_7(artifacts: Vec<Value>, zip: Option<Vec<u8>>) -> Result<Option<String>, String> {
     let mut f = Fake::default();
+    f.json(&format!("{API}/runs/7"), json!({"id": 7}));
     f.json(
         &format!("{API}/runs/7/artifacts?name={ARTIFACT_NAME}&limit=50&page=1"),
         json!({"total_count": artifacts.len(), "artifacts": artifacts}),
@@ -59,6 +60,13 @@ fn a_plan_that_is_given_no_file_writes_none_and_one_that_cannot_be_written_is_a_
         said.len() == 1 && said[0].starts_with("::warning::the plan record was not written"),
         "{said:?}"
     );
+}
+
+#[test]
+fn a_run_that_the_server_does_not_have_is_no_run_without_a_record() {
+    let mut f = Fake::default();
+    let said = scope_of_run(&mut Client::new(&mut f, "https://gitea.invalid", "o/r", "t"), 8);
+    assert_eq!(said, Err("the server has no run 8".to_string()));
 }
 
 #[test]

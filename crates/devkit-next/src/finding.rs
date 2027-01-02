@@ -1,6 +1,8 @@
 //! The judgement: facts in, findings out.
 
-use crate::fact::{Active, CiServer, Clearance, Fact, Facts, Landing, Nightly, Stage, Work};
+use crate::fact::{
+    Active, AfterLanding, CiServer, Clearance, Fact, Facts, Landing, Nightly, Stage, Work,
+};
 use crate::sign::{Hands, hands};
 use serde::{Deserialize, Serialize};
 
@@ -34,10 +36,17 @@ pub enum Kind {
     Nightly {
         /// Its run.
         run: u64,
-        /// How many jobs are red without one.
+        /// At least so many jobs are red without one: where several entries are held by different jobs, the most that hold one of them.
         jobs: usize,
         /// The cleared entries that can't land because of it.
         holds: Vec<u32>,
+    },
+    /// The run after a landing is red without a recorded fix. It holds nothing until the nightly finds the same.
+    AfterLanding {
+        /// Its run.
+        run: u64,
+        /// How many jobs are red without one.
+        jobs: usize,
     },
     /// An entry is cleared and no landing runs.
     Cleared {
@@ -90,6 +99,7 @@ impl Kind {
             Kind::Ill { .. } => "ill",
             Kind::Forgotten { .. } => "forgotten",
             Kind::Nightly { .. } => "nightly",
+            Kind::AfterLanding { .. } => "after-landing",
             Kind::Cleared { .. } => "cleared",
             Kind::Stopped { .. } => "stopped",
             Kind::Changed { .. } => "changed",
@@ -104,7 +114,7 @@ impl Kind {
     pub fn key(&self) -> String {
         let word = self.word();
         match self {
-            Kind::Nightly { run, .. } => format!("{word} {run}"),
+            Kind::Nightly { run, .. } | Kind::AfterLanding { run, .. } => format!("{word} {run}"),
             Kind::Red { entry, run } => format!("{word} {entry} {run}"),
             Kind::Cleared { entry, .. }
             | Kind::Stopped { entry }
@@ -125,8 +135,9 @@ pub(crate) fn hidden(key: &str, judged: &Judged) -> bool {
     let entry: Option<u32> = words.next().and_then(|n| n.parse().ok());
     judged.not_known.iter().any(|lost| match lost.what {
         What::Nightly => matches!(word, "nightly" | "cleared" | "stopped" | "free"),
+        What::AfterLanding => word == "after-landing",
         What::Landing => matches!(word, "cleared" | "free"),
-        What::Roadmap => !matches!(word, "nightly" | "ill" | "forgotten"),
+        What::Roadmap => !matches!(word, "nightly" | "after-landing" | "ill" | "forgotten"),
         What::Server => matches!(word, "ill" | "forgotten"),
         What::Runs => word == "red" && entry.is_some_and(|e| lost.entries.contains(&e)),
         What::Clearance | What::Stopped => match word {
@@ -158,6 +169,8 @@ pub enum What {
     Landing,
     /// Whether the nightly holds landings.
     Nightly,
+    /// What the run after a landing says.
+    AfterLanding,
     /// How the CI server is.
     Server,
     /// Whether a clearance still holds.
@@ -197,6 +210,7 @@ impl Judged {
         let mut judged = Judged::default();
         judged.miss(What::Roadmap, None, why);
         judged.miss(What::Nightly, None, why);
+        judged.miss(What::AfterLanding, None, why);
         judged.miss(What::Server, None, why);
         judged
     }
@@ -222,12 +236,17 @@ impl Judged {
     }
 }
 
-/// Whether landings are held, by which nightly; `None`: not known.
-fn held_by(nightly: &Fact<Nightly>) -> Option<Option<u64>> {
-    match nightly {
-        Fact::Is(Nightly::Holds { run, .. }) => Some(Some(*run)),
+/// The nightly that holds the landing of `c`, as its run and how many of its jobs; `None`: not known. What holds every landing holds this one.
+fn held_by(facts: &Facts, c: &Clearance) -> Option<Option<(u64, usize)>> {
+    let of = |nightly: &Fact<Nightly>| match nightly {
+        Fact::Is(Nightly::Holds { run, jobs }) => Some(Some((*run, *jobs))),
         Fact::Is(Nightly::Clear) | Fact::HasNone => Some(None),
         Fact::NotKnown(_) => None,
+    };
+    match (of(&c.night), of(&facts.nightly)) {
+        (Some(Some(holds)), _) | (_, Some(Some(holds))) => Some(Some(holds)),
+        (Some(None), Some(None)) => Some(None),
+        (None, _) | (_, None) => None,
     }
 }
 
@@ -237,6 +256,7 @@ pub fn judge(facts: &Facts) -> Judged {
     out.look(&facts.work, What::Roadmap, None);
     out.look(&facts.landing, What::Landing, None);
     out.look(&facts.nightly, What::Nightly, None);
+    out.look(&facts.after_landing, What::AfterLanding, None);
     out.look(&facts.server, What::Server, None);
     out.read += usize::from(facts.helpers.is().is_some());
     let none = Work {
@@ -254,11 +274,21 @@ pub fn judge(facts: &Facts) -> Judged {
             Stage::Building | Stage::Review => None,
         })
     };
-    let held: Vec<u32> = cleared()
-        .filter(|(_, c)| c.holds == Fact::Is(true))
-        .map(|(id, _)| id)
-        .collect();
+    let (mut held, mut red) = (Vec::new(), None);
     if let Fact::Is(Nightly::Holds { run, jobs }) = facts.nightly {
+        red = Some((run, jobs));
+    }
+    for (id, c) in cleared().filter(|(_, c)| c.holds == Fact::Is(true)) {
+        if let Some(Some(by)) = held_by(facts, c) {
+            held.push(id);
+            red = red.max(Some(by));
+        }
+    }
+    if let Fact::Is(AfterLanding::Red { run, jobs }) = facts.after_landing {
+        let kind = Kind::AfterLanding { run, jobs };
+        out.findings.insert(0, Finding { kind, since: None });
+    }
+    if let Some((run, jobs)) = red {
         let holds = held.clone();
         let kind = Kind::Nightly { run, jobs, holds };
         out.findings.insert(0, Finding { kind, since: None });
@@ -280,17 +310,19 @@ pub fn judge(facts: &Facts) -> Judged {
     }
     // Building, review and landing go on side by side, so a free place is one also while a landing runs. Only something that can land now
     // comes first, and that was said above.
-    let known =
-        cleared().all(|(_, c)| c.holds.not_known().is_none() && c.stopped.not_known().is_none());
+    let known = cleared().all(|(_, c)| {
+        let unread = [
+            c.holds.not_known(),
+            c.stopped.not_known(),
+            c.night.not_known(),
+        ];
+        unread.iter().all(Option::is_none)
+    });
     let lands = |f: &Finding| matches!(f.kind, Kind::Cleared { .. });
     let place = work.free && work.ready > 0 && !out.findings.iter().any(lands);
-    if let (true, true, Some(by), None) = (
-        place,
-        known,
-        held_by(&facts.nightly),
-        facts.landing.not_known(),
-    ) {
-        let held = if by.is_some() { held } else { Vec::new() };
+    let nightly = facts.nightly.not_known().is_none();
+    if place && known && nightly && facts.landing.not_known().is_none() {
+        let by = red.map(|(run, _)| run);
         let ready = work.ready;
         let kind = Kind::Free { ready, held, by };
         out.findings.push(Finding { kind, since: None });
@@ -310,8 +342,12 @@ fn entry(facts: &Facts, e: &Active, out: &mut Judged) {
     if let Some(c) = cleared {
         out.look(&c.holds, What::Clearance, Some(entry));
         out.look(&c.stopped, What::Stopped, Some(entry));
+        // What is not known for every landing was said once.
+        if facts.nightly.not_known().is_none() {
+            out.look(&c.night, What::Nightly, Some(entry));
+        }
     }
-    let holds = |c: &&Clearance| c.holds == Fact::Is(true) && held_by(&facts.nightly) == Some(None);
+    let holds = |c: &&Clearance| c.holds == Fact::Is(true) && held_by(facts, c) == Some(None);
     let free = facts.landing == Fact::Is(Landing::None);
     // What needs a repair waits for whoever makes it, so these are said only when nobody works on the entry.
     let repair = if let Some(Some(red)) = e.red.is() {

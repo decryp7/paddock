@@ -40,6 +40,7 @@
 //! `paddock_testkit_start::Reaper::spawn_test` when it does (ADR 0100 D8, ADR 0103).
 
 use crate::path::{finds_dir, finds_file};
+use paddock_env::test_own::{STARTED_VAR, TestStart};
 use paddock_env::{There, there};
 use std::ffi::{OsStr, OsString};
 use std::ops::{Deref, DerefMut};
@@ -146,6 +147,8 @@ pub const STATE_FOLDERS: &[&str] = &["PADDOCK_PREPUSH_STATE", "PADDOCK_WAIT_STAT
 pub fn allowed_names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = REDIRECTED.to_vec();
     names.push("PATH");
+    // Set by the kit too: when this test started.
+    names.push(STARTED_VAR);
     names.extend(STATE_FOLDERS.iter().copied());
     names.extend(FIXED.iter().map(|(k, _)| *k));
     // Set by the kit, never read from the machine: this test process's pid (ER-51, paddock_env::lifeline).
@@ -326,6 +329,10 @@ impl TestCommand {
         }
         for (k, v) in FIXED {
             cmd.env(k, v);
+        }
+        // Always the start of this very test, never one that was found: a test that runs in a test begins anew.
+        if let Some(started) = TestStart::of(None).handed_on() {
+            cmd.env(STARTED_VAR, started);
         }
         for k in PASSED_THROUGH {
             if let Some(v) = machine.var(k) {

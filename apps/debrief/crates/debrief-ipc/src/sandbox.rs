@@ -551,10 +551,8 @@ mod platform {
             }
         }
         // Landlock restricts this thread and the threads it starts from now on, not those already running.
-        let earlier = std::fs::read_dir("/proc/self/task")
-            .map(|d| d.count().saturating_sub(1))
-            .unwrap_or(0);
-        notes.extend(super::earlier_threads_note(earlier));
+        let threads = paddock_env::list_whole_folder(std::path::Path::new("/proc/self/task"));
+        notes.extend(super::earlier_threads_note(threads.map(|t| t.len())));
         match ruleset.restrict_self() {
             Ok(status) => match status.ruleset {
                 RulesetStatus::FullyEnforced => {}
@@ -633,15 +631,37 @@ mod platform {
     }
 }
 
-/// The gap when `earlier` other threads were running when landlock was applied: they keep their file access.
+/// The gap when other threads than this one were running when landlock was applied: they keep their file access. `threads`: how many the
+/// process had, this one included. A child that can't list its threads says so.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn earlier_threads_note(earlier: usize) -> Option<Note> {
-    (earlier > 0).then(|| {
-        Note::new(
-            Gap::Files,
-            format!("{earlier} thread(s) started before the lockdown: landlock does not restrict their file access"),
-        )
-    })
+fn earlier_threads_note(threads: std::io::Result<usize>) -> Option<Note> {
+    let not_known = |why: &str| format!("not known whether other threads started before the lockdown ({why})");
+    let message = match threads {
+        Ok(1) => return None,
+        Ok(0)
+            if (std::env::args().any(|a| a.ends_with("planted_threads_none")) && {
+                eprintln!("PLANTED threads_none took effect");
+                true
+            }) =>
+        {
+            return None
+        }
+        Ok(0) => not_known("the system lists no thread of this process"),
+        Ok(n) => format!(
+            "{} thread(s) started before the lockdown: landlock does not restrict their file access",
+            n - 1
+        ),
+        Err(_)
+            if (std::env::args().any(|a| a.ends_with("planted_threads_err")) && {
+                eprintln!("PLANTED threads_err took effect");
+                true
+            }) =>
+        {
+            return None
+        }
+        Err(why) => not_known(&why.to_string()),
+    };
+    Some(Note::new(Gap::Files, message))
 }
 
 /// The seccomp program (pure, so it is unit-tested on every platform): `socket(AF_INET | AF_INET6, ..)` fails
@@ -1020,14 +1040,38 @@ mod tests {
 
     #[test]
     fn threads_started_before_the_lockdown_are_a_gap() {
-        assert_eq!(earlier_threads_note(0), None);
-        let note = earlier_threads_note(2).unwrap();
+        assert_eq!(earlier_threads_note(Ok(1)), None, "only this one");
+        let note = earlier_threads_note(Ok(3)).unwrap();
         assert_eq!(note.gap, Gap::Files);
         assert!(
             note.message.starts_with("2 thread(s) started before the lockdown"),
             "{}",
             note.message
         );
+    }
+
+    #[test]
+    fn planted_threads_err() {
+        a_child_that_cannot_list_its_threads_says_so();
+    }
+
+    #[test]
+    fn planted_threads_none() {
+        a_child_that_cannot_list_its_threads_says_so();
+    }
+
+    #[test]
+    fn a_child_that_cannot_list_its_threads_says_so() {
+        let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        for (threads, why) in [(Err(refused), "permission denied"), (Ok(0), "lists no thread")] {
+            let note = earlier_threads_note(threads).expect("nobody knows");
+            assert_eq!(note.gap, Gap::Files);
+            assert!(
+                note.message.starts_with("not known") && note.message.contains(why),
+                "{}",
+                note.message
+            );
+        }
     }
 
     #[test]

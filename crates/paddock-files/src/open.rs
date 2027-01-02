@@ -66,7 +66,7 @@ impl Invocation {
 /// `path` as the OS tools expect it, in the native spelling: Windows verbatim paths lose their prefix, which Explorer and editors
 /// do not understand, and a path that has no plain spelling (a volume without a drive letter, over 259 units, an unsafe name)
 /// is refused with the cause and the next step, never passed on with the prefix.
-fn tool_path(os: Os, path: &Path) -> std::result::Result<PathBuf, NotPlain> {
+pub(crate) fn tool_path(os: Os, path: &Path) -> std::result::Result<PathBuf, NotPlain> {
     let rules = match os {
         Os::Windows => paddock_env::Os::Windows,
         Os::Mac => paddock_env::Os::MacOs,

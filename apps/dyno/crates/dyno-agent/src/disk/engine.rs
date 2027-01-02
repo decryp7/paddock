@@ -374,7 +374,7 @@ impl Walk {
                             .map(|s| (*s).to_string())
                             .or_else(|| panic.downcast_ref::<String>().cloned())
                             .unwrap_or_default();
-                        log::error!(Pass = epoch, Cause = cause.as_str(); "A disk reader thread panicked; the scan ends as failed");
+                        log::error!(Epoch = epoch, Cause = cause.as_str(); "A disk reader thread panicked; the scan ends as failed");
                         w.fail(ScanFailure::Internal {
                             detail: "a reader thread stopped unexpectedly".into(),
                         });

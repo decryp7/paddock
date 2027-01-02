@@ -22,6 +22,7 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 aho-corasick = { version = "1" }
 base64 = { version = "0.23" }
 crc32fast = { version = "1" }
+digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
 email_address = { version = "0.2" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
@@ -63,7 +64,6 @@ security-framework-sys = { version = "2" }
 [target.x86_64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
 crossbeam-utils = { version = "0.8", default-features = false, features = ["std"] }
-digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
 getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 libc = { version = "0.2" }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }

@@ -287,6 +287,16 @@ pub(crate) mod test_support {
         path
     }
 
+    /// Whether nothing is at `path` any more, for a wait. Windows refuses a look at what it is still removing: that is still there.
+    pub fn is_gone(path: &std::path::Path) -> bool {
+        match paddock_env::there(path.symlink_metadata()) {
+            paddock_env::There::No => true,
+            paddock_env::There::Yes(_) => false,
+            paddock_env::There::NotKnown(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => false,
+            paddock_env::There::NotKnown(e) => panic!("whether {} is gone is not known: {e}", path.display()),
+        }
+    }
+
     /// Notes for what tests write, in one folder of the process.
     pub fn part_notes() -> paddock_env::PartNotes {
         static NOTES: std::sync::OnceLock<paddock_env::PartNotes> = std::sync::OnceLock::new();
@@ -710,8 +720,8 @@ pub(crate) mod test_support {
             ai: std::sync::Arc::new(ai::core::AiCore::new(None, safe_mode, ai::core::AiDeps { pitwall: None })),
         };
         change(&mut parts);
-        let screen = test_window::Screen::default();
-        let app = start::app(parts, Box::new(screen.clone()), Box::new(screen.clone()));
+        let (screen, desk) = test_window::Screen::with_desk();
+        let app = start::app(parts, Box::new(screen.clone()), desk, Box::new(screen.clone()));
         app.probe(screen, clock);
         start::join(&app);
         // The repository samples count as chosen in the main window (files in a test's own folder do not).
@@ -756,9 +766,9 @@ pub(crate) mod test_support {
 
     /// A window with this label, on the screen when it was not.
     pub fn window(app: &App, label: &str) -> test_window::TestWindow {
-        use crate::desk::Desk as _;
-        if app.screen().look(label).is_none() {
-            app.screen().put(
+        if app.desk().look(label).is_none() {
+            app.desk().open(label, crate::desk::Opening::Hidden).unwrap();
+            app.screen().shows(
                 label,
                 crate::desk::Look {
                     visible: true,

@@ -4,8 +4,8 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 110;
 
-/// What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step
-/// runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the
+/// What a `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step
+/// runs nextest, keeps its exit code and hands it here; a failed test is exit 5, no test run is exit 6, and any other code (the
 /// build or the set-up broke) is exit 7, so the step needs no `continue-on-error`.
 #[derive(clap::Args)]
 pub(crate) struct Args {

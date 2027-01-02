@@ -4,12 +4,12 @@
 //! entry allows at most `count` sites: a site beyond it is reported at its own file and line, as an unlisted one is. After a run, an
 //! entry that matched fewer sites than its count is stale, a warning, so the list only ever names the sites that still exist.
 //!
-//! The reader also owns the error paths, so every check that uses it has the same ones on both hosts (ER-21 class "the two hosts
+//! The reader also owns the error paths, so every check that uses it has the same ones (ER-21 class "the two hosts
 //! diverge on an error path": C125 in 865498235, then C121 and C124): an allow file that is missing, not JSON, without its list or
 //! with a malformed entry is one unwaivable check-broken finding and nothing else ([`read`]), and a file the check cannot read is a
 //! not-measured error at that file ([`AllowList::read`]). Used by C131, declaring the [`Spec`] it reads with in
-//! [`super::Check::allow_list`]. The port of `conformance/src/util/allow-list.mjs`; `tests/it/check_allow_list.rs` compares the error
-//! paths of every user on both hosts.
+//! [`super::Check::allow_list`]. `tests/it/check_allow_list.rs` tests the error
+//! paths of every user.
 //!
 //! A rename is not a change to the list: the reader takes git's own rename detection between the merge base and the tree
 //! ([`Ctx::renames`]) and an entry follows its file. An entry written under the old path counts for the new one (and says so in a warning

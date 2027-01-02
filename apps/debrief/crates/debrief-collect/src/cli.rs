@@ -1,6 +1,7 @@
 //! Command-line front end: `debrief-collect [--plan plan.json|plan.toml] [--out dir] [--print-default-plan]`.
 
 use crate::{CollectPlan, Collector, Progress, SystemRunner};
+use paddock_env::PartNotes;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -14,10 +15,13 @@ impl Progress for StderrProgress {
 
 const USAGE: &str = "usage: debrief-collect [--plan plan.json|plan.toml] [--out dir] [--print-default-plan]";
 
-/// The folder of this account for the notes about unfinished bundles.
-pub fn notes_folder() -> paddock_env::Result<PathBuf> {
+/// The notes of this account about unfinished bundles. What an earlier run left is removed meanwhile.
+pub fn notes() -> paddock_env::Result<PartNotes> {
     let app = paddock_env::AppId::new("debrief-collect", "Debrief Collect")?;
-    Ok(paddock_env::AppDirs::for_app(&app)?.data().join("unfinished"))
+    Ok(PartNotes::watch(
+        paddock_env::AppDirs::for_app(&app)?.data().join("unfinished"),
+        tell,
+    ))
 }
 
 /// Tells on the terminal what an earlier run left and nobody can reach.
@@ -31,8 +35,8 @@ fn tell(left: std::io::Result<paddock_env::LeftParts>) {
     }
 }
 
-/// Runs the CLI, writing normal output to `out`; `notes` is [`notes_folder`]. The error carries the exit code and message.
-pub fn run(args: &[String], out: &mut dyn Write, notes: impl FnOnce() -> paddock_env::Result<PathBuf>) -> Result<(), (i32, String)> {
+/// Runs the CLI, writing normal output to `out`; `notes` is [`notes`]. The error carries the exit code and message.
+pub fn run(args: &[String], out: &mut dyn Write, notes: impl FnOnce() -> paddock_env::Result<PartNotes>) -> Result<(), (i32, String)> {
     let mut plan_path: Option<PathBuf> = None;
     let mut out_dir = PathBuf::from(".");
     let mut it = args.iter();
@@ -59,7 +63,6 @@ pub fn run(args: &[String], out: &mut dyn Write, notes: impl FnOnce() -> paddock
         None => CollectPlan::default(),
     };
     let notes = notes().map_err(|e| (1, format!("no folder for the notes about an unfinished bundle: {e}")))?;
-    let notes = paddock_env::PartNotes::watch(notes, tell);
     let collector = Collector::new(plan, &SystemRunner, &StderrProgress, &notes);
     let result = collector.run(&out_dir).map_err(|e| (1, format!("{e:#}")))?;
     let _ = writeln!(out, "{}", result.bundle.display());

@@ -3,6 +3,7 @@
 //! Only the previewed report is saved, one save runs at a time, and the path is chosen only by the user: the picker's answer is checked
 //! again ([`validate_destination`](crate::validate_destination)), and nothing is written before the zip is complete.
 
+use crate::codes::{Seen, kept};
 use crate::{
     AppInfo, Collected, Preview, Redactor, Saved, Section, builtin, suggested_name,
     validate_destination,
@@ -207,8 +208,7 @@ impl Diagnostics {
             now: paddock_log::now_utc(&*self.clock),
         };
         for section in &self.sections {
-            let told =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| section.reported(&cx)));
+            let told = paddock_jobs::caught(|| section.reported(&cx));
             if told.is_err() {
                 // The panic hook logged the cause.
                 log::error!(
@@ -268,7 +268,7 @@ impl Diagnostics {
                 false,
             )
         })?;
-        let report = {
+        let (report, names) = {
             let cache = lock(&self.cache);
             let cached = cache.as_ref().filter(|c| c.token == token);
             let cached = cached.ok_or_else(|| {
@@ -278,7 +278,8 @@ impl Diagnostics {
                     true,
                 )
             })?;
-            cached.collected.assemble(description)
+            let collected = &cached.collected;
+            (collected.assemble(description), collected.names().clone())
         };
         let job = {
             let mut active = lock(&self.active);
@@ -300,6 +301,7 @@ impl Diagnostics {
             window: window.to_string(),
             suggested: suggested_name(&self.app, paddock_log::now_utc(&*self.clock)),
             report,
+            names,
             place: SavePlace(self.clone()),
         })
     }
@@ -335,6 +337,8 @@ pub struct PendingSave {
     window: String,
     suggested: String,
     report: crate::Report,
+    /// What the codes in it stand for.
+    names: Seen,
     place: SavePlace,
 }
 
@@ -345,15 +349,17 @@ impl PendingSave {
         let Some(job) = self.job.take() else {
             return SaveOutcome::Cancelled;
         };
-        let outcome = run_save(
+        let mut outcome = run_save(
             job,
             self.picker.as_ref(),
             &self.window,
             &self.suggested,
             &self.report,
         );
-        if matches!(outcome, SaveOutcome::Saved(_)) {
-            self.place.0.mark_reported();
+        if let SaveOutcome::Saved(saved) = &mut outcome {
+            let state = &self.place.0;
+            saved.names = kept::write(&self.names, &state.app, &state.dirs);
+            state.mark_reported();
         }
         outcome
     }

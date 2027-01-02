@@ -13,7 +13,7 @@
 //!   remove and refresh. A source built with another [`VERSION`] is built again.
 //! - Bounds: see [`debrief_core::catalogue`]; one thread, one source in memory at a time.
 
-use crate::turns::{wait_after, Gate, Turn};
+use crate::turns::{wait_after, Gate, Turn, WakeUp, WriteLock};
 use crate::{engine, lock};
 use anyhow::Result;
 use debrief_core::catalogue::*;
@@ -493,7 +493,7 @@ impl Changes {
 
 struct Shared {
     stop: AtomicBool,
-    wake: (Mutex<bool>, Condvar),
+    wake: Arc<WakeUp>,
     /// Sources not catalogued yet, as last seen.
     pending: AtomicU64,
     /// The moment that the times of the tries count from.
@@ -516,6 +516,9 @@ struct Shared {
     /// Checkpoints run under / outside an [`crate::shutdown::Active`] guard (tests: the exit handler must count each).
     #[cfg(test)]
     checkpoints: (AtomicU64, AtomicU64),
+    /// How often the loop began to wait.
+    #[cfg(test)]
+    parked: AtomicU64,
     /// Whether the thread dropped its connection after the process began to exit (tests).
     #[cfg(test)]
     dropped_while_exiting: AtomicBool,
@@ -529,7 +532,7 @@ impl Shared {
     fn new(heavy: Arc<Mutex<()>>, generation: Arc<AtomicU64>) -> Shared {
         Shared {
             stop: AtomicBool::new(false),
-            wake: (Mutex::new(true), Condvar::new()),
+            wake: Arc::new((Mutex::new(true), Condvar::new())),
             pending: AtomicU64::new(0),
             started: std::time::Instant::now(),
             failed: Mutex::default(),
@@ -542,6 +545,8 @@ impl Shared {
             heavy,
             #[cfg(test)]
             checkpoints: (AtomicU64::new(0), AtomicU64::new(0)),
+            #[cfg(test)]
+            parked: AtomicU64::new(0),
             #[cfg(test)]
             dropped_while_exiting: AtomicBool::new(false),
             gate: Gate::new(generation),
@@ -574,7 +579,7 @@ pub(crate) struct CatalogueService {
 impl CatalogueService {
     pub(crate) fn start(
         conn: Connection,
-        write_lock: Arc<Mutex<()>>,
+        write_lock: Arc<WriteLock>,
         heavy: Arc<Mutex<()>>,
         generation: Arc<AtomicU64>,
     ) -> Result<CatalogueService> {
@@ -692,12 +697,12 @@ impl Drop for CatalogueService {
 }
 
 /// One turn: tidy, then build the next source. `running` proves the exit handler counts its statements.
-fn step(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_lock: &Mutex<()>) -> Result<Turn> {
+fn step(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_lock: &WriteLock) -> Result<Turn> {
     step_at(running, s, conn, write_lock, s.started.elapsed())
 }
 
 /// [`step`] at the time `now`, which decides what failed before and is tried again.
-fn step_at(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_lock: &Mutex<()>, now: Duration) -> Result<Turn> {
+fn step_at(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_lock: &WriteLock, now: Duration) -> Result<Turn> {
     // Nothing changed since the last look, and nothing is to be tried again: nothing to tidy and nothing new to build (and no statement to run).
     let news = s.gate.take();
     if !news
@@ -710,7 +715,7 @@ fn step_at(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, wri
         return Ok(Turn::Idle);
     }
     let todo = {
-        let Ok(_writing) = write_lock.try_lock() else {
+        let Some(_writing) = write_lock.try_hold() else {
             s.gate.news();
             return Ok(Turn::Blocked);
         };
@@ -742,7 +747,7 @@ fn step_at(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, wri
         }
     };
     // The write lock is taken without waiting for an import: the next turn tries again.
-    let Ok(writing) = write_lock.try_lock() else {
+    let Some(writing) = write_lock.try_hold() else {
         s.gate.news();
         return Ok(Turn::Blocked);
     };
@@ -768,7 +773,7 @@ fn failed_again(failed: &Mutex<Retries<u32>>, source: u32, now: Duration) -> Str
 }
 
 /// The turn that follows a commit: its rows count toward the checkpoint.
-fn finish_turn(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_lock: &Mutex<()>, written: Option<u64>) -> Turn {
+fn finish_turn(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_lock: &WriteLock, written: Option<u64>) -> Turn {
     // A long run of builds does not keep its rows in memory until it ends.
     let unsaved = s.unsaved_rows.fetch_add(written.unwrap_or(0), Ordering::SeqCst) + written.unwrap_or(0);
     s.rows_high.fetch_max(unsaved, Ordering::SeqCst);
@@ -792,7 +797,7 @@ fn step_tail(
     running: &crate::shutdown::Active,
     s: &Shared,
     conn: &Connection,
-    write_lock: &Mutex<()>,
+    write_lock: &WriteLock,
     news: bool,
     now: Duration,
 ) -> Result<Turn> {
@@ -849,7 +854,7 @@ fn step_tail(
     };
     // A read that stopped at the scan bound goes on from the last row it read.
     let read_to = if read.truncated { read.last_id } else { seen_to };
-    let Ok(writing) = write_lock.try_lock() else {
+    let Some(writing) = write_lock.try_hold() else {
         s.gate.news();
         return Ok(Turn::Blocked);
     };
@@ -915,7 +920,7 @@ fn hold_for_exit_tests(s: &Shared, conn: &Connection) {
     note("stopped");
 }
 
-fn run(s: &Shared, conn: &Connection, write_lock: &Mutex<()>) {
+fn run(s: &Shared, conn: &Connection, write_lock: &WriteLock) {
     #[cfg(all(feature = "exit-hold", debug_assertions))]
     hold_for_exit_tests(s, conn);
     while !s.stop.load(Ordering::SeqCst) {
@@ -947,6 +952,8 @@ fn run(s: &Shared, conn: &Connection, write_lock: &Mutex<()>) {
         let wait = until.map_or(wait, |until| until.min(wait));
         let mut woken = lock(&s.wake.0);
         if !*woken {
+            #[cfg(test)]
+            s.parked.fetch_add(1, Ordering::SeqCst);
             woken = s.wake.1.wait_timeout(woken, wait).map(|r| r.0).unwrap_or_else(|p| p.into_inner().0);
         }
         *woken = false;
@@ -957,11 +964,13 @@ fn run(s: &Shared, conn: &Connection, write_lock: &Mutex<()>) {
 /// the database file, then the run's freed pages go back to the OS. Without it a worker that had catalogued 20 copies
 /// of the samples idled at about 440 MB (130 MB once reopened), DuckDB holding 145 MB of the uncheckpointed rows
 /// (docs/performance.md, 2026-10-31).
-/// False when an import holds the write lock (it checkpoints when it ends; the next idle turn tries again), or when the
+/// False when another thread writes (the end of its write wakes the loop, which tries again), or when the
 /// process is exiting (no new statement; `_running` keeps the exit handler waiting for one already running).
 #[cfg_attr(not(test), allow(unused_variables))] // `s` only records the checkpoints for the tests
-fn settle(_running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_lock: &Mutex<()>) -> bool {
-    let Ok(_writing) = write_lock.try_lock() else { return false };
+fn settle(_running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_lock: &WriteLock) -> bool {
+    let Some(_writing) = write_lock.try_hold_or_wake(&s.wake) else {
+        return false;
+    };
     if crate::shutdown::down() {
         return false;
     }
@@ -1116,10 +1125,7 @@ impl crate::DuckStore {
         let service = self.inner.catalogue.as_ref().ok_or_else(|| engine("the store has no catalogue"))?;
         let conn = self.inner.conn()?;
         // Under the write lock and in one transaction, so it cannot interleave with a catalogue commit.
-        let _writing = debrief_core::wait_log::lock_watched(
-            &self.inner.write_lock,
-            "store write lock (held by the catalogue, the indexer or another write)",
-        );
+        let _writing = self.inner.write_lock.hold();
         conn.execute_batch("BEGIN TRANSACTION").map_err(engine)?;
         let deleted = DELETE_SQL.iter().try_for_each(|sql| conn.execute(sql, params![source]).map(|_| ()));
         match deleted {
@@ -1277,7 +1283,7 @@ mod tests {
         conn.execute_batch(&crate::schema::ddl(&debrief_core::batch::EventSchema::plain()))
             .unwrap();
         let shared = test_shared();
-        let write_lock = Mutex::new(());
+        let write_lock = WriteLock::default();
         let running = crate::shutdown::Active::enter().expect("the process is not exiting");
         // The first turn looks (it has never looked); after it the store is idle.
         assert_eq!(step(&running, &shared, &conn, &write_lock).unwrap(), Turn::Idle);
@@ -1301,12 +1307,12 @@ mod tests {
     }
 
     /// A store with the tables and an `events` view over the empty events table, which the tests fill directly.
-    fn rig() -> (Connection, Shared, Mutex<()>) {
+    fn rig() -> (Connection, Shared, WriteLock) {
         let conn = Connection::open_in_memory().unwrap();
         let plain = debrief_core::batch::EventSchema::plain();
         conn.execute_batch(&crate::schema::ddl(&plain)).unwrap();
         conn.execute_batch(&crate::schema::events_view(&plain, &[])).unwrap();
-        (conn, test_shared(), Mutex::new(()))
+        (conn, test_shared(), WriteLock::default())
     }
 
     fn add_source(conn: &Connection, id: u32) {
@@ -1370,7 +1376,7 @@ mod tests {
     }
 
     /// Runs turns, each with news, until one is idle; returns how many did work.
-    fn drain(s: &Shared, conn: &Connection, write_lock: &Mutex<()>) -> usize {
+    fn drain(s: &Shared, conn: &Connection, write_lock: &WriteLock) -> usize {
         let running = crate::shutdown::Active::enter().expect("the process is not exiting");
         let mut worked = 0;
         for _ in 0..200 {
@@ -1385,7 +1391,7 @@ mod tests {
     }
 
     /// A source with `events` already catalogued (`ran <name>` per event, ids from 1).
-    fn catalogued(conn: &Connection, s: &Shared, write_lock: &Mutex<()>, source: u32, events: &[&str]) {
+    fn catalogued(conn: &Connection, s: &Shared, write_lock: &WriteLock, source: u32, events: &[&str]) {
         add_source(conn, source);
         for (i, m) in events.iter().enumerate() {
             conn.execute(
@@ -1666,7 +1672,7 @@ mod tests {
             .unwrap();
         let started = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
-        let held = lock(&store.inner.write_lock);
+        let held = store.inner.write_lock.hold();
         let worker = {
             let (store, started, finished) = (store.clone(), started.clone(), finished.clone());
             std::thread::spawn(move || {
@@ -1770,6 +1776,34 @@ mod tests {
             ..Read::default()
         };
         commit_tail(conn, source, None, &read).unwrap();
+    }
+
+    /// Another thread writes when the names are built and only their checkpoint is left. Its end wakes the loop, so the names
+    /// count as built then and not a whole idle wait later.
+    #[test]
+    fn the_end_of_a_write_wakes_the_loop_that_still_has_to_save_the_names() {
+        let (conn, s, write_lock) = rig();
+        assert!(s.gate.take(), "the first look, which finds nothing");
+        s.unsaved.store(true, Ordering::SeqCst);
+        let writing = write_lock.hold();
+        let (waits, saved) = std::thread::scope(|scope| {
+            let (shared, lock_of_writes) = (&s, &write_lock);
+            scope.spawn(move || run(shared, &conn, lock_of_writes));
+            let waits = paddock_testkit::poll_until_within(Duration::from_secs(60), || s.parked.load(Ordering::SeqCst) > 0);
+            // The loop gives this lock back when it waits, so from here on it does.
+            drop(lock(&s.wake.0));
+            let seen = s.changes.get();
+            drop(writing);
+            s.changes
+                .wait_past(seen, Duration::from_millis(MAX_STATUS_WAIT_MS), &AtomicU64::new(0));
+            let saved = !s.unsaved.load(Ordering::SeqCst);
+            s.stop.store(true, Ordering::SeqCst);
+            *lock(&s.wake.0) = true;
+            s.wake.1.notify_all();
+            (waits, saved)
+        });
+        assert!(waits, "the loop tried and waits");
+        assert!(saved, "the loop still sleeps, although nobody writes any more");
     }
 
     /// P3: a status call that asks for news returns when the catalogue commits, not when its wait is over.

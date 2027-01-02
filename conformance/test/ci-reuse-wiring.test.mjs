@@ -10,7 +10,8 @@ import { jobText } from './ci-verdict-reader.test.mjs';
 import { loadWorkflow } from './lib/workflow.mjs';
 
 const text = (w) => readFileSync(join(PADDOCK, '.gitea', 'workflows', w), 'utf8');
-const PUSH_TO_MAIN = "if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}";
+// The run on real Windows after a landing (windows-main.yml) can't reuse the landing's run: that one had no Windows.
+const PUSH_TO_MAIN = "if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.windows != true }}";
 
 /** Why a workflow's plan job does not ask `./dev ci reuse` for a push to main only, or null. */
 export function reuseProblem(workflowText, file) {

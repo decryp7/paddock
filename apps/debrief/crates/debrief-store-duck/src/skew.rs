@@ -15,7 +15,7 @@ use crate::schema::{parquet_from, READY};
 use crate::segments::{Layout, Segment, SegmentWriter, SEGMENTS_DIR};
 use crate::sql::ident;
 use crate::writer::{self, delete_segment, insert_segment, meta_u64, move_blocks, refresh_view, set_meta};
-use crate::{engine, lock, DuckStore};
+use crate::{engine, DuckStore};
 use anyhow::Result;
 use debrief_core::batch::{EventBatch, EventId, EventSchema, BATCH_ROWS};
 use debrief_core::ports::{Bounded, EventsRequest, Query, Skew, StoreError, StoreResult};
@@ -144,7 +144,7 @@ impl DuckStore {
         }
         let inner = &self.inner;
         let conn = inner.conn()?;
-        let _writing = lock(&inner.write_lock);
+        let _writing = inner.write_lock.hold();
         let current = writer::clock_offsets(&conn).map_err(|e| engine(format!("{e:#}")))?;
         let mut shifts: HashMap<u32, i64> = HashMap::new();
         for (path, new) in changes {

@@ -35,6 +35,127 @@ fn graph() -> RepoGraph {
     }
 }
 
+/// What [`without_a_job`] says when ci.yml has a job for the project `pictures` with this `if:`, or none, and the app `y` has this contract.
+/// `pictures` stands in no table of this tool, so only the jobs of ci.yml can say whether one tests it.
+fn untested(no_job: Option<&str>, condition: Option<&str>, contract: Value) -> Vec<String> {
+    let always = condition == Some("always()");
+    let declared = paddock_ci_config::jobs::Declared {
+        projects: [
+            ("plan", vec!["everything"]),
+            ("rust", vec!["crates", "c99"]),
+            ("draw", vec!["pictures"]),
+        ]
+        .into_iter()
+        .filter(|(job, _)| *job != "draw" || always)
+        .map(|(job, projects)| (job.to_string(), projects.iter().map(ToString::to_string).collect()))
+        .collect(),
+        project_ids: ["pictures".to_string()].into(),
+        ..Default::default()
+    };
+    let plain = "    runs-on: ubuntu-latest\n";
+    let draw = condition.map(|c| format!("  draw:\n    if: {c}\n{plain}")).unwrap_or_default();
+    let ci = paddock_ci_config::jobs::model(&format!("jobs:\n  plan:\n{plain}  rust:\n{plain}{draw}"), &declared).unwrap();
+    // Two with a job, two whose reason stands in the table, and the one that is asked about.
+    let projects: Vec<_> = ["crates", "c99", "icons", "ci-image", "pictures"]
+        .map(|id| paddock_repo_graph::model::inputs::ProjectDecl {
+            id: id.into(),
+            folder: id.into(),
+            no_job: no_job.filter(|_| id == "pictures").map(str::to_string),
+        })
+        .into();
+    let mut g = graph();
+    g.configs.insert("y".into(), contract);
+    without_a_job(&projects, &g, &ci)
+}
+
+const WHY: Option<&str> = Some("nobody builds them");
+const ASKS: Option<&str> = Some("needs.plan.outputs.pictures == 'true'");
+
+#[track_caller]
+fn says(got: &[String], start: &str, word: &str) {
+    assert!(got.len() == 1 && got[0].starts_with(start) && got[0].contains(word), "{got:?}");
+}
+
+#[test]
+fn a_project_that_no_job_tests_is_named_unless_it_says_why() {
+    let app = || json!({"cargo": "."});
+    says(&untested(None, None, app()), "the project pictures ", "no_job = ");
+    assert_eq!(untested(WHY, None, app()), Vec::<String>::new());
+    assert_eq!(
+        untested(None, Some("always()"), app()),
+        Vec::<String>::new(),
+        "a job that always runs"
+    );
+}
+
+/// The plan knows all of these, and that alone makes none of them tested: the job can go out of ci.yml, or come into it.
+#[test]
+fn a_project_that_the_plan_knows_is_asked_for_its_job_too() {
+    let project = |id: &str| paddock_repo_graph::model::inputs::ProjectDecl {
+        id: id.into(),
+        folder: id.into(),
+        no_job: None,
+    };
+    let ci = |project: &str| {
+        let declared = paddock_ci_config::jobs::Declared {
+            projects: [("only".to_string(), vec![project.to_string()])].into(),
+            ..Default::default()
+        };
+        paddock_ci_config::jobs::model("jobs:\n  only:\n    runs-on: ubuntu-latest\n", &declared).unwrap()
+    };
+    let none = RepoGraph::default();
+    assert_eq!(without_a_job(&[project("kit")], &none, &ci("kit")), Vec::<String>::new());
+    says(
+        &without_a_job(&[project("kit")], &none, &ci("crates")),
+        "the project kit ",
+        "has no CI job",
+    );
+    assert_eq!(without_a_job(&[project("icons")], &none, &ci("crates")), Vec::<String>::new());
+    says(
+        &without_a_job(&[project("icons")], &none, &ci("icons")),
+        "the project icons ",
+        "so its line of WITHOUT_A_JOB",
+    );
+}
+
+#[test]
+fn a_reason_for_no_job_that_is_no_longer_true_is_named() {
+    for condition in [ASKS, Some("always()")] {
+        says(
+            &untested(WHY, condition, json!({"cargo": "."})),
+            "the project pictures ",
+            "the CI job draw, so its no_job",
+        );
+    }
+}
+
+#[test]
+fn a_job_that_waits_for_an_output_that_the_plan_never_writes_is_named() {
+    let got = untested(None, ASKS, json!({"cargo": "."}));
+    says(&got, "the CI job draw ", "needs.plan.outputs.pictures, which the plan never writes");
+}
+
+#[test]
+fn an_app_that_gives_ci_nothing_to_run_is_named_unless_it_says_why() {
+    for (contract, word) in [
+        (json!({"$comment": "docs only"}), "gives CI nothing to run"),
+        (json!({"checks": [], "noJob": " "}), "gives CI nothing to run"),
+        (json!({"noJob": true}), "gives CI nothing to run"),
+        (json!({"noJob": "docs only", "cargo": "."}), "is not true any more"),
+    ] {
+        says(&untested(WHY, None, contract), "the app y ", word);
+    }
+    for contract in [
+        json!({"workflow": "y.yml"}),
+        json!({"cargo": "."}),
+        json!({"prepare": ["true"]}),
+        json!({"checks": ["true"]}),
+        json!({"noJob": "docs only"}),
+    ] {
+        assert_eq!(untested(WHY, None, contract.clone()), Vec::<String>::new(), "{contract}");
+    }
+}
+
 fn world() -> World {
     let mut decls = BTreeMap::new();
     let mut tests = TestDecl {
@@ -86,15 +207,7 @@ fn lint() -> Vec<String> {
 }
 
 fn legs_of(plan: &Value, g: &RepoGraph) -> Vec<Value> {
-    let legs = matrix(
-        plan,
-        g,
-        MatrixOpts {
-            narrow: false,
-            full_os: false,
-        },
-    )
-    .unwrap();
+    let legs = matrix(plan, g, MatrixOpts::default()).unwrap();
     narrow_app_legs(legs, plan, g).unwrap()
 }
 

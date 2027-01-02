@@ -941,6 +941,35 @@ fn debrief_never_throws_away_why_its_store_did_not_answer() {
     }
 }
 
+/// A folder of Debrief that can't be listed is not taken for an empty one.
+#[test]
+fn debrief_never_takes_a_folder_that_cannot_be_listed_for_an_empty_one() {
+    for body in [
+        "let Ok(entries) = std::fs::read_dir(d) else { return };",
+        "for e in std::fs::read_dir(d)?.flatten() {}",
+        "let e = dir.read_dir().ok();",
+        "let e = paddock_env::list_folder(d, |_| ());",
+        "let e = list_folder(d, |_why| {});",
+        "let e = paddock_env::list_whole_folder(&d).ok();",
+        "let empty = paddock_env::list_whole_folder(&d).is_ok_and(|e| e.is_empty());",
+        "let e = std::fs::read_dir(d).map_or(0, |e| e.count());",
+        "let e = list_whole_folder(&d).unwrap_or_default();",
+        "let e = list_whole_folder(&d).unwrap_or_else(|_| Vec::new());",
+        "let there = list_whole_folder(&d).is_ok();",
+    ] {
+        assert_eq!(in_debrief(body), [2], "{body}");
+    }
+    for body in [
+        "for e in std::fs::read_dir(d)? { e?; }",
+        "let e = list_whole_folder(&d).unwrap_or_else(|why| said(why));",
+        "let n = text.parse().unwrap_or(1);",
+        "let e = paddock_env::list_folder(d, |why| seen.push(why));",
+        "// conformance: dropped-error — only the words of a hint hang on it\nlet e = paddock_env::list_folder(d, |_| ());",
+    ] {
+        assert_eq!(in_debrief(body), [0_usize; 0], "{body}");
+    }
+}
+
 #[test]
 fn debrief_without_the_questions_of_its_store_is_not_measured() {
     let other = "pub trait Query {\n    fn summary(&self) -> Answer;\n}\n";

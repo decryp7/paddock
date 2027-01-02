@@ -144,6 +144,8 @@ fn a_command_that_asks_itself_waits_before_it_starts_cargo() {
         let text = format!("#!/bin/sh\necho \"$DEVKIT_RUN_ROOM $*\" >> '{}'\nexit 1\n", started.display());
         paddock_testkit::exe::write_program(&cargo, text).unwrap();
         let mut c = crate::dev_bin::command();
+        // CI names the build folder itself for Windows; here it is this test's own.
+        let words = words.split(|w| w == "--target-dir").next().unwrap();
         c.args(words)
             .arg("--root")
             .arg(&repo)

@@ -1,0 +1,40 @@
+2027-01-01T21:00:02.9485428Z ::group::Runner Information
+2027-01-01T21:00:02.9485493Z Job: check
+2027-01-01T21:00:02.9485523Z ::group::Operating System
+2027-01-01T21:00:02.9574079Z ::group::Starting job container
+2027-01-01T21:00:03.3927976Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T21:00:03.5306934Z ::group::Getting Git version info
+2027-01-01T21:00:03.5407393Z ::group::Initializing the repository
+2027-01-01T21:00:03.5459277Z ::group::Disabling automatic garbage collection
+2027-01-01T21:00:03.5484782Z ::group::Setting up auth
+2027-01-01T21:00:03.6006567Z ::group::Fetching the repository
+2027-01-01T21:00:10.1098969Z ::group::Determining the checkout info
+2027-01-01T21:00:10.1141046Z ::group::Checking out the ref
+2027-01-01T21:00:11.5158015Z ::group::Removing auth
+2027-01-01T21:00:11.6014404Z ::group::Run ./.gitea/actions/build-jobs
+2027-01-01T21:00:11.6069594Z ::group::Run ./.gitea/actions/dev-tool-cache
+2027-01-01T21:00:11.6122505Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2027-01-01T21:00:11.6595150Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2027-01-01T21:00:12.3841906Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2027-01-01T21:02:11.0378168Z dev: built paddock-dev 8b6a9c44e5af1a54f17e25884e503be62b2a27b3 in 119 s (not downloaded).
+2027-01-01T21:02:11.1502405Z ::group::Run ./.gitea/actions/setup-rust
+2027-01-01T21:02:11.1564689Z ::group::Run set -euo pipefail
+2027-01-01T21:02:11.2549507Z ::group::Run ./.gitea/actions/dev-tool-cache
+2027-01-01T21:02:11.2621232Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2027-01-01T21:02:11.3255905Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2027-01-01T21:02:11.4339588Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2027-01-01T21:02:11.5493796Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2027-01-01T21:02:11.6612696Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2027-01-01T21:02:12.5194329Z ::group::Run ./.gitea/actions/stable-workspace
+2027-01-01T21:02:12.5247301Z ::group::Run [ "${RUNNER_OS:-}" != Linux ] || exit 0
+2027-01-01T21:02:12.5831382Z ::group::Run ./.gitea/actions/build-folder
+2027-01-01T21:02:12.5882222Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2027-01-01T21:02:12.6998578Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2027-01-01T21:02:12.8301668Z ::group::Run node conformance/ci/receive-artifacts.mjs --max-bytes 1000000000 --artifact dyno-signed --sums "$SUMS" --into signed
+2027-01-01T21:02:22.9819556Z ::group::Run ./dev bundle finish --version "$VERSION" --changelog apps/dyno/CHANGELOG.md --packages signed --address "$ADDRESS" \
+2027-01-01T21:02:23.7372292Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2027-01-01T21:02:37.8302526Z ::group::Run set -euo pipefail
+2027-01-01T21:02:37.8721069Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2027-01-01T21:02:40.7102280Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T21:02:40.7104379Z Cleaning up container for job check
+2027-01-01T21:02:41.2915049Z Job succeeded

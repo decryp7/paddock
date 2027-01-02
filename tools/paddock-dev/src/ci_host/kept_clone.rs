@@ -1558,6 +1558,11 @@ mod tests {
             StandIn::new(bin.path(), "git")
                 .when(&Case::new().args_text_contains("--local --list"), list)
                 .when(&Case::new().args_text_contains("rev-parse HEAD"), Actions::new().stdout("c0"))
+                // Nothing to say: the tree is clean.
+                .when(
+                    &Case::new().args_text_contains("status --porcelain --untracked-files=all"),
+                    Actions::new(),
+                )
                 .install()
                 .unwrap();
         };

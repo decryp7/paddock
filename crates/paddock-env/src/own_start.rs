@@ -1,4 +1,4 @@
-//! When this program started, by the system's own record: for [`crate::test_guard`], which tells by it what the running test made.
+//! When this program started, by the system's own record: for `test_own` (and Debrief's `test_guard`), which tells by it what the running test made.
 //! `paddock_proc` reads the start of any process; it stands above this crate, and here the program asks only about itself.
 
 use std::io;

@@ -1479,46 +1479,37 @@ mod tests {
         use super::*;
         use paddock_testkit_start::{wait_exit, wait_ready_or_exit};
 
+        /// The pages of these tests. `/late` is answered once the old page has asked for `/go`, which it does while it waits, whichever
+        /// of the two the server hears first.
         fn serve() -> u16 {
-            use std::io::{Read, Write};
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = l.local_addr().unwrap().port();
-            std::thread::spawn(move || {
-                let mut late = None;
-                for mut s in l.incoming().flatten() {
-                    let mut b = [0u8; 2048];
-                    let n = s.read(&mut b).unwrap_or(0);
-                    let first = String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string();
-                    if first.contains("/late") {
-                        // Answered when the old page asks for `/go`, which it does while it waits.
-                        late = Some(s);
-                        continue;
+            let went = (Mutex::new(false), std::sync::Condvar::new());
+            chromium_driver::pages::serve(move |path| {
+                let (gone, told) = &went;
+                match path {
+                    "/late" => {
+                        drop(told.wait_while(gone.lock().unwrap(), |gone| !*gone).unwrap());
+                        "ok"
                     }
-                    if first.contains("/go") {
-                        if let Some(mut s) = late.take() {
-                            let _ = write!(
-                                s,
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
-                            );
-                        }
+                    "/go" => {
+                        *gone.lock().unwrap() = true;
+                        told.notify_all();
+                        "ok"
                     }
-                    let body = if first.contains("/link") {
-                        // Later than a step waits before it looks at the page for the first time.
-                        "<title>Link</title><body><a href=/late onclick=\"setTimeout(()=>fetch('/go'),1600)\">Late</a></body>"
-                    } else if first.contains("/check") {
-                        // A human check that goes away after three seconds, as if the user had solved it.
-                        "<title>Just a moment</title><body><p id=m>Verify you are human to continue</p><script>setTimeout(()=>{document.title='Done';m.textContent='Welcome. This is the real page.'},3000)</script></body>"
-                    } else {
-                        "<title>Results</title><body><div id=r></div><script>setTimeout(()=>{for(let i=1;i<=3;i++){const a=document.createElement('a');a.href='https://example.org/'+i;a.textContent='Result '+i;r.appendChild(a)}},200)</script></body>"
-                    };
-                    let _ = write!(
-                        s,
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
+                    // Later than a step waits before it looks at the page for the first time.
+                    "/link" => "<title>Link</title><body><a href=/late onclick=\"setTimeout(()=>fetch('/go'),1600)\">Late</a></body>",
+                    // A human check that goes away after three seconds, as if the user had solved it.
+                    "/check" => "<title>Just a moment</title><body><p id=m>Verify you are human to continue</p><script>setTimeout(()=>{document.title='Done';m.textContent='Welcome. This is the real page.'},3000)</script></body>",
+                    _ => "<title>Results</title><body><div id=r></div><script>setTimeout(()=>{for(let i=1;i<=3;i++){const a=document.createElement('a');a.href='https://example.org/'+i;a.textContent='Result '+i;r.appendChild(a)}},200)</script></body>",
                 }
-            });
-            port
+                .into()
+            })
+        }
+
+        #[test]
+        fn the_late_page_is_answered_whichever_request_is_heard_first() {
+            let port = serve();
+            assert!(chromium_driver::pages::ask(port, "/go").unwrap().ends_with("ok"));
+            assert!(chromium_driver::pages::ask(port, "/late").unwrap().ends_with("ok"));
         }
 
         /// The folder throwaway profiles go below, the renderers, a page over them and the cues it sent. The folder is first so
@@ -1611,9 +1602,12 @@ mod tests {
             page.navigate(&url("/link")).expect("navigate");
             let seen = page.snapshot().unwrap();
             let link = seen.elements.iter().find(|e| e.name == "Late").expect("the link");
+            // A browser opens connections in advance and sends nothing on them.
+            let silent = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
             page.click(link).expect("the click ends well");
             let s = renderers.current("main").unwrap();
             assert_eq!(s.page().info().unwrap().url, url("/late").as_str());
+            drop(silent);
             drop(s);
             renderers.kill_all();
         }

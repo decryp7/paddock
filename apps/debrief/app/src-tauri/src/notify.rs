@@ -122,7 +122,7 @@ pub fn notify(app: &App, kind: NotificationKind, seen_in_window: bool, title: &s
 
 #[cfg(not(test))]
 fn show(app: &App, title: &str, body: &str) {
-    if let Err(e) = app.desk().notify(title, body) {
+    if let Err(e) = app.system().notify(title, body) {
         log::warn!("could not show a notification: {e}");
     }
 }

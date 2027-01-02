@@ -1,10 +1,10 @@
 use crate::cancel::CancelToken;
+use crate::caught;
 use crate::error::{JobError, panic_text};
 use crate::model::{JobId, JobKind, JobSnapshot, JobState, Phase};
 use crate::reporter::{Counter, DEFAULT_MIN_INTERVAL_MS, EventSink, Reporter, UncancellableGuard};
 use crate::time::{Clock, SystemClock};
 use std::collections::HashMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -64,8 +64,8 @@ impl JobContext {
         body: impl FnOnce(&JobContext) -> Result<T, JobError>,
     ) -> Result<T, JobError> {
         self.reporter.start();
-        let result = catch_unwind(AssertUnwindSafe(|| body(self)))
-            .unwrap_or_else(|p| Err(JobError::Panicked(panic_text(&*p))));
+        let result =
+            caught(|| body(self)).unwrap_or_else(|p| Err(JobError::Panicked(panic_text(&*p))));
         self.reporter.flush();
         if let Err(JobError::Limit { limit, .. }) = &result {
             // ER-27: the bundle shows which limit stopped which job, with its values.

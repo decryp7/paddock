@@ -123,7 +123,7 @@ fn compaction_leaves_unindexed_segments_for_later() {
     let store = with_garbage(&dir);
     let conn = store.inner.conn().unwrap();
     // The indexer waits for the write lock: nothing is indexed while the test looks.
-    let _writing = lock(&store.inner.write_lock);
+    let _writing = store.inner.write_lock.hold();
     conn.execute_batch("UPDATE segments SET indexed = FALSE").unwrap();
     let files_before = segment_files(&conn);
     assert!(

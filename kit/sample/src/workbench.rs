@@ -6,10 +6,11 @@ use gpui::component::IconName;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::theme::Theme;
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription,
-    Window, div, px,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Subscription, WeakEntity, Window, div, px,
 };
 use paddock_desktop::dock::{self, Area, Content, Dock, Kind, Start, Typed};
+use paddock_desktop::menus::Entry;
 
 /// The panel to write in.
 pub const NOTES: &str = "sample.notes";
@@ -71,6 +72,21 @@ pub fn start(cx: &mut App) {
     dock::start(kinds, cx);
 }
 
+/// The panels that the Window menu is for.
+struct Open(WeakEntity<Dock>);
+
+impl Global for Open {}
+
+/// The lines of the Window menu, once there are panels.
+pub fn commands(cx: &App) -> Vec<Entry> {
+    cx.try_global::<Open>().map(|open| dock::commands(&open.0, cx)).unwrap_or_default()
+}
+
+/// Calls this when there are panels.
+pub fn on_open(act: impl FnMut(&mut App) + 'static, cx: &mut App) {
+    cx.observe_global::<Open>(act).detach();
+}
+
 /// The page with the panels.
 pub struct Workbench {
     dock: Entity<Dock>,
@@ -91,9 +107,9 @@ impl Workbench {
             part(Area::Bottom, 170.0, &[LOG, PROBLEMS], false),
             part(Area::Right, 280.0, &[HINTS], true),
         ];
-        Self {
-            dock: cx.new(|cx| Dock::kept("main", start, window, cx)),
-        }
+        let dock = cx.new(|cx| Dock::kept("main", start, window, cx));
+        cx.set_global(Open(dock.downgrade()));
+        Self { dock }
     }
 
     /// Its panels.
@@ -105,7 +121,7 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
-        let reset = cx.listener(|page, _, window, cx| page.dock.update(cx, |dock, cx| dock.reset(window, cx)));
+        let reset = cx.listener(|page, _, window, cx| page.dock.update(cx, |dock, cx| dock.ask_to_reset(window, cx)));
         column(px(0.0))
             .size_full()
             .bg(t.colors.bg)

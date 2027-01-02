@@ -4,6 +4,99 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### CI makes the page that installed copies of an app read (roadmap 2136)
+
+- Before the first tag of an app, the workflow `tag` makes the release `paddock-<app>-latest` when it isn't there. A person had to do that by hand. One that is there is never changed. When the
+  release bot can't make it, or nobody knows whether it is there, no tag is made, and the message names the next step. Nothing is made before an app asks for its tag.
+
+### The push check searches the finished files for secrets too (roadmap 2170)
+
+- The row `secrets` of a push and of `./dev land` searched only the commits, and CI the finished files as well. A made-up key whose head and end came with two
+  commits stopped a landing on 2 January 2027, after the local row had said ok. Now the row also reads each file whole that the commits changed
+  (`./dev check secrets --changed-files --range <base>..<tip>`), and every file when the rules changed.
+- "Nothing found" says how many files and commits were searched. A range that isn't `<base>..<tip>` is refused with `--changed-files`: a lone commit was both ends, so no file was read.
+- `--tree` with a range reads the files of the range's last commit, and no longer those of the commit that is checked out.
+
+### Single test runs on Linux leave room for a landing (roadmap 2163)
+
+- `./dev ci run-test --os linux` takes its turn before it is sent: at most 4 such runs go at once, in the order of arrival, and none starts while
+  a landing or a run of rule 54 still needs a place on the Linux machine. It says what it waits for, and the wait ends with `--max`. On
+  2 January 2027 six of them held all six places, and a landing waited.
+- The title of such a run names the system (`run-test.yml linux`).
+
+### A single test on CI builds only its own package (roadmap 2167)
+
+- `./dev ci run-test --package <name>` works for tests too, and not only for Clippy. The job then builds only the tests of the named packages; give it again for another one. Without it everything of the
+  workspace is built, as before. One test of Debrief wrote 12.7 GB on the Linux machine, and one of Dyno 26.5 GB.
+- The run and the answer say in their first lines what was built, that features can differ from a landing's build, and that it counts for no landing. A branch whose workflow doesn't know the
+  input yet is refused.
+
+### The package tests and the repair tests write less on Linux (roadmap 2168)
+
+- The program that `paddock-bundle`'s tests pack is linked without symbols on Linux, and the tests of the repair lines link the tool instead of copying it: 2.9 GB instead of 21.8.
+
+### What only warned until 6 January gets its end (roadmap 2156)
+
+- Debrief's `Memory budget` step is red when its test fails. `./dev ci nextest-exit` has no mode any more: 5 for a failed test, 6 for no test, 7 for a build that broke.
+- C174, which only warned about a test that builds its own git repository, is gone. Rule 102 stays.
+- The push check's old look for stuck steps (`PADDOCK_GATE_WATCHDOG`, `step-history.jsonl`) is gone: it only reported. The hang detector of `run` ends a silent step, and behind it
+  stands the row cap.
+- The marker of the test cache names decision 2042 in place of an end date.
+
+### Slow tests, grace periods and endings: a warning becomes an error (roadmap 2156)
+
+- A test that reads the whole graph or tree and doesn't carry the prefix of its class fails.
+- C30 judges only an assertion over a browser's grace period, and a guard under 10 s or from 60 s is an error there. Its warnings about clocks and sleeps are gone,
+  with the list `conformance/c30-allow.json` and the JavaScript reader of such lists (decision 2155). C201 blocks clock reads in the folders it names.
+- An ending of a connection counts only when its rig saw the state it judges; a state that was missed or not seen is the rig's failure. dyno-agent's `client-keeps-writing` is
+  the one new exception, until gRPC replaces it.
+- The scenario `stall` can no longer hang: its clock moves on until the sender has ended, for 30 s at most.
+
+### The CI image has clang 20 (for Debrief's first landing, roadmap 1115)
+
+- Version 6 has clang, lld and llvm 20.1.2 from Ubuntu itself, also as `clang-cl`, `lld-link` and `llvm-rc`. Ubuntu's own choice is 18, and
+  Microsoft's C++ library refuses it (STL1000), so Linux couldn't check Debrief's code for Windows (run 15903).
+- The check at the end of the image's build asks for exactly this version.
+
+### A test run deletes only what the test made itself (roadmap 2158)
+
+- The tool's guard allowed a test run everything below the temp folder, and the temp folder is everybody's. Now the entry of the temp folder in which something lies must have come into being
+  after the test started. A time that can't be read is a refusal.
+- `paddock_env::test_own` is that question for every project: `TestStart::made` names what stands in the way. `own_start` finds out when a program started, on macOS, Linux and Windows.
+- `paddock-testkit`: each program that a test starts gets `PADDOCK_TEST_STARTED`, because it is younger than the folders which the test made for it. Without it, with a moment in the future or one
+  more than 30 minutes old, only the program's own start counts.
+- On macOS a folder that gets an older change time also gets that birth time. So a test that makes its outermost folder look old can no longer delete in it: make what lies in it look old.
+
+### A red night of an app holds only that app's landings (roadmap 2160)
+
+- A red job of an app in the nightly holds the landing of a branch that changes a file under `apps/<app>/` (texts aside), until its fix is recorded with `./dev ci nightly-ack` or a later night is
+  green. Before, it held none. The foundation's red jobs hold every landing, as before. What main changed since the branch left it is not the branch's change. `./dev land`, `./dev ci landing-held` and
+  the push to main ask the same function, and `./dev next` asks it for each cleared branch.
+- A job of an app that was cancelled counts as that app's. Before, it held everybody. Where only cancelled jobs would hold a branch, there is nothing to repair: the night isn't known, and a reason
+  recorded with `./dev ci nightly-ack --unmeasured "<why>" --run <id>` lets the landing go.
+- When an app is red and it is not known what the branch changes, the landing is not allowed, and the message says why.
+
+### The plan is red for a project that nobody tests (roadmap 2076)
+
+- `./dev plan --ci` stops when a `[[project]]` of `docs/repo-graph.toml` has no CI job and doesn't say why (`no_job = "..."`), and when an app's contract gives CI nothing to run and
+  doesn't say why (`"noJob": "..."` in `paddock.ci.json`). Before, the run was green and called complete. A reason that is no longer true is refused too. Whether a job tests a project is read from
+  the jobs of `ci.yml`. `icons` and `ci-image` still have their reasons in `plan_graph.rs`, because main's tool refuses the new key until this has landed.
+  The plan of a push says nothing of it, because main's tool makes that plan and doesn't know a job that the branch adds.
+- What counts as "this app has CI" (a workflow, a Cargo workspace, `prepare` or `checks`) stands in one function, `active_apps::has_ci`. Before, the text that says who tests an app
+  called an app with only `checks` untested.
+
+### The tests of the Windows set-up program belong to the complete run (roadmap 2076)
+
+- `ci.yml` calls `setup-windows-tests.yml` in each run that tests everything on every system and not only one app. So the nightly still has them once, now through its call of `ci.yml`, and the
+  run that a release rests on has them too. A landing, a trial and the weekly run don't. A tag refuses a run without them.
+
+### A stand-in program refuses a call that nobody named (roadmap 2076)
+
+- `paddock-testkit`: a `StandIn` with cases and no default ends with 71 for any other call and says which one it was. Before, it was silent and ended with 0, so a test passed although
+  the program had asked something that the test didn't expect. A default that somebody wrote still holds, an empty one too (`answers(Actions::new())`).
+- `StandIn::otherwise_real` lets the machine's own program answer the rest; `Exec::real` is the same for one case.
+- `StandIn::npm_like` and `StandIn::git_like` are gone. No test used them but their own.
+
 ### A program that has ended counts as ended while the system still lists it (roadmap 2131)
 
 - `paddock_startup::lifecycle::os_probe` asks `paddock_proc` whether the program of the last run still runs, and no longer reads the system's list by itself. So Dyno's agent reports an unclean end
@@ -17,10 +110,23 @@ Conventional Commits; one semver tag for the whole repo.
   It counts for no push and no landing.
 - The arguments stand in one place, `clippy_forms`; the push check and the new command `./dev ci clippy-args` read them there.
 
+### Landings don't wait for real Windows any more (roadmap 2144)
+
+- A landing, a trial and a run by hand without `os_full` have no Windows jobs. Linux reads the code for Windows instead (below). The nightly, a release, a tag and an app's own gates keep every
+  system, and a tag refuses a run without Windows.
+- The nightly gives way to nobody. Before, it tested nothing when a landing was running. Every other schedule still gives way.
+- After each landing `windows-main.yml` tests on real Windows what changed on main since Windows was last green. One run goes at a time, and the newest landing waits for it. A red one holds no
+  landing; `./dev next` shows it, and its page names the landings that it can come from.
+- Gone: the job `dev-tool-prebuild`, the store `paddock-build-ci` (`PADDOCK_DEV_CI_PACKAGES`, `dev-tool-publish.sh --ci-tier`) and rule 104.
+
 ### CI checks our Windows code on Linux too (roadmap 2062)
 
 - `./dev ci windows-files <folder>...` gives a job on CI's Linux machine Microsoft's SDK and C library, so that `cargo xwin clippy` runs there. They lie once on the machine, in a folder named after
   their versions. The first job that needs a version fetches it; a stopped or half fetch is never used, and without files the step is red. They never go into an image, an artifact or a store.
+- The look for dropped errors comes after Clippy and takes its folder, so the crates of others are built once and not twice. In the nightly, a release and a tag Windows reads this code, and Linux
+  only for an app without a Windows job.
+- `./dev ci run <app> hostRustChecks --windows` checks each program of an app alone for Windows, from the one list of its contract; an app's Linux job runs it after Clippy. In run 14340 Clippy was
+  green, and `dyno-platform` alone did not compile for Windows.
 
 ### A full run by day can leave tests out on one system, and says which (roadmap 2074)
 

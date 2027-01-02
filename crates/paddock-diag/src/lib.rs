@@ -36,6 +36,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod codes;
 mod error;
 pub mod export;
 mod json;
@@ -47,15 +48,16 @@ mod personal;
 mod redact;
 mod report;
 mod save;
-mod secrets;
 mod section;
 pub mod window;
 
+pub use codes::kept::NameList;
 pub use error::{DiagError, Result};
 pub use manifest::{
     AppInfo, FileKind, MANIFEST_KIND, MANIFEST_NAME, Manifest, ManifestError, ManifestFile,
     SCHEMA_VERSION,
 };
+pub use paddock_log::{REDACTED, luhn_ok, redact_secrets};
 pub use personal::{Personal, RedactionCounts};
 pub use redact::{MAX_PATTERN_BYTES, MAX_PATTERN_LEN, MAX_PATTERNS, PatternError, Redactor};
 pub use report::{
@@ -67,5 +69,4 @@ pub use save::{
     DiagCommandError, DiagErrorCode, Diagnostics, JOB_KIND, PendingSave, PreviewReply, SaveOutcome,
     SavePicker, Setup,
 };
-pub use secrets::{REDACTED, luhn_ok, redact_secrets};
 pub use section::{Content, Context, Section, SectionFile, SectionOutput, builtin};

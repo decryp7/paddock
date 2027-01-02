@@ -62,12 +62,8 @@ pub const TEST_CACHE_SECRETS: [&str; 2] = [PADDOCK_TEST_CACHE_KEY_ID.name, PADDO
 /// What a step that may hold [`TEST_CACHE_SECRETS`] runs.
 const TEST_CACHE_COMMAND: &str = "ci test-cache";
 
-/// The CI tier's write token (ADR 0126, decision 2): a Gitea repository secret of a bot that can write only the
-/// organisation `paddock-build-ci`. It may be named only in a step that runs the writer in its CI mode, never in a workflow- or
-/// job-level `env:`, another step or an action file ([`ci_publish_strays`]).
+/// The write token of the CI tier, which is gone (ADR 0126's amendment of 2 January 2027): no workflow and no action names it any more.
 pub const CI_PUBLISH_SECRET: &str = "DEV_TOOL_CI_PUBLISH_TOKEN";
-/// What a step that may hold [`CI_PUBLISH_SECRET`] runs.
-const CI_PUBLISH_COMMAND: &str = "dev-tool-publish.sh --ci-tier";
 
 const WORKFLOWS: &str = ".gitea/workflows";
 /// The action that receives the key; the only action file that may name the secrets' inputs.
@@ -341,9 +337,20 @@ pub fn test_cache_strays(text: &str) -> Result<Vec<usize>, String> {
     secret_strays(text, &TEST_CACHE_SECRETS, TEST_CACHE_COMMAND)
 }
 
-/// The lines of `text` (0-based) that name [`CI_PUBLISH_SECRET`] outside a step that runs the writer in its CI mode.
-pub fn ci_publish_strays(text: &str) -> Result<Vec<usize>, String> {
-    secret_strays(text, &[CI_PUBLISH_SECRET], CI_PUBLISH_COMMAND)
+/// The lines of `text` (0-based) that name [`CI_PUBLISH_SECRET`]; a comment is no use of it.
+pub fn ci_publish_strays(text: &str) -> Vec<usize> {
+    let names = |l: &str| !l.trim_start().starts_with('#') && l.contains(CI_PUBLISH_SECRET);
+    text.lines().enumerate().filter(|(_, l)| names(l)).map(|(i, _)| i).collect()
+}
+
+/// The finding of each such line of the file `f`.
+fn ci_publish_findings(f: &str, text: &str) -> Vec<Finding> {
+    let found = |i: usize| {
+        let why = "names DEV_TOOL_CI_PUBLISH_TOKEN, the write token of a store that is gone";
+        let next = "Remove the line: nothing is uploaded there any more (ADR 0126, amendment of 2 January 2027).";
+        Finding::error("C141", RULE, f, i + 1, why, next)
+    };
+    ci_publish_strays(text).into_iter().map(found).collect()
 }
 
 /// The lines of `text` (0-based) that name one of `secrets` outside a step whose text runs `command`.
@@ -495,7 +502,13 @@ impl Check for C141 {
                 ),
                 (
                     ".gitea/actions/setup-rust/action.yml",
-                    "name: setup-rust\nruns:\n  using: composite\n  steps:\n    - name: one\n      env:\n        K: ${{ inputs.sccache-s3-access-key-id }}\n        S: ${{ inputs.sccache-s3-secret-access-key }}\n      run: echo hi\n    - name: leak\n      run: echo \"K=${{ inputs.sccache-s3-secret-access-key }}\" >> \"$GITHUB_ENV\"\n",
+                    "name: setup-rust\nruns:\n  using: composite\n  steps:\n    - name: one\n      env:\n        K: ${{ inputs.sccache-s3-access-key-id }}\n        S: ${{ inputs.sccache-s3-secret-access-key }}\n      run: echo hi\n    - name: leak\n      run: echo \"K=${{ inputs.sccache-s3-secret-access-key }}\" >> \"$GITHUB_ENV\"\n      env:\n        T: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n",
+                ),
+                // The token of the store that is gone: in a workflow, in another action, and above in setup-rust's own file.
+                (".gitea/workflows/old.yml", "env:\n  T: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n"),
+                (
+                    ".gitea/actions/old/action.yml",
+                    "runs:\n  steps:\n    - run: echo ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n",
                 ),
                 // The test cache's key: right in the test-cache step's env, a stray line in a job env and in another step.
                 (
@@ -509,8 +522,11 @@ impl Check for C141 {
             ],
             // The action's second step names the secret input again and writes to $GITHUB_ENV (two findings at its line 10).
             expect: vec![
+                (".gitea/actions/old/action.yml", 3),
                 (".gitea/actions/setup-rust/action.yml", 10),
                 (".gitea/actions/setup-rust/action.yml", 10),
+                (".gitea/actions/setup-rust/action.yml", 13),
+                (".gitea/workflows/old.yml", 2),
                 (".gitea/workflows/tc.yml", 4),
                 (".gitea/workflows/tc.yml", 9),
                 (".gitea/workflows/unwired.yml", 4),
@@ -582,19 +598,7 @@ impl Check for C141 {
                     "Write that part as a block on lines of its own.",
                 )),
             }
-            match ci_publish_strays(&text) {
-                Ok(strays) => findings.extend(strays.into_iter().map(|i| {
-                    Finding::error(
-                        "C141",
-                        RULE,
-                        f,
-                        i + 1,
-                        "names the CI tier's write token outside a step that runs `dev-tool-publish.sh --ci-tier`",
-                        "Remove it here: DEV_TOOL_CI_PUBLISH_TOKEN reaches only the CI-tier publish step, in its own `env:` (ADR 0126, decision 2).",
-                    )
-                })),
-                Err(e) => findings.push(Finding::error("C141", RULE, f, 1, format!("the CI tier's token lines cannot be placed: {e}"), "Write that part as a block on lines of its own.")),
-            }
+            findings.extend(ci_publish_findings(f, &text));
             match test_cache_strays(&text) {
                 Ok(strays) => findings.extend(strays.into_iter().map(|i| {
                     Finding::error(
@@ -609,6 +613,10 @@ impl Check for C141 {
                 Err(e) => findings.push(Finding::error("C141", RULE, f, 1, format!("the test cache's key lines cannot be placed: {e}"), "Write that part as a block on lines of its own.")),
             }
         }
+        let action = |f: &&String| f.starts_with(".gitea/actions/") && f.ends_with(".yml");
+        for f in files.iter().filter(action) {
+            findings.extend(ctx.read(f).iter().flat_map(|text| ci_publish_findings(f, text)));
+        }
         if let Some(text) = ctx.read(ACTION) {
             for (line, message) in action_leaks(&text) {
                 findings.push(Finding::error(
@@ -621,10 +629,7 @@ impl Check for C141 {
                 ));
             }
         }
-        for f in files
-            .iter()
-            .filter(|f| f.starts_with(".gitea/actions/") && f.ends_with(".yml") && f.as_str() != ACTION)
-        {
+        for f in files.iter().filter(action).filter(|f| f.as_str() != ACTION) {
             let Some(text) = ctx.read(f) else { continue };
             for i in stray_lines(&text, &BTreeSet::new()) {
                 findings.push(Finding::error(
@@ -645,16 +650,6 @@ impl Check for C141 {
                         i + 1,
                         "an action names the test cache's key secret",
                         "Remove it: the test cache's key is read in the `env:` of the step that runs `./dev ci test-cache`, never by an action.",
-                    ));
-                }
-                if !l.trim_start().starts_with('#') && l.contains(CI_PUBLISH_SECRET) {
-                    findings.push(Finding::error(
-                        "C141",
-                        RULE,
-                        f,
-                        i + 1,
-                        "an action names the CI tier's write token",
-                        "Remove it: DEV_TOOL_CI_PUBLISH_TOKEN is read in the `env:` of the step that runs `dev-tool-publish.sh --ci-tier`, never by an action.",
                     ));
                 }
             }
@@ -787,32 +782,23 @@ mod tests {
         );
     }
 
-    const CI_OK: &str = "jobs:\n  a:\n    steps:\n      - name: Publish\n        run: bash conformance/ci/dev-tool-publish.sh --ci-tier \"$X\"\n        env:\n          CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n";
+    /// The whole check over its control: the old token in a workflow, in an action and in setup-rust's own file among the rest.
+    #[test]
+    fn the_whole_check_finds_every_line_of_its_control() {
+        assert!(super::super::control_holds(&C141));
+    }
 
     #[test]
-    fn the_ci_tier_token_is_allowed_in_the_ci_publish_step_and_nowhere_else() {
-        assert_eq!(ci_publish_strays(CI_OK).unwrap(), Vec::<usize>::new());
-        // Positive controls (ER-33): a workflow env, a job env, another step, the main mode's step and a `with:` are each found.
-        let job_env = CI_OK.replace("  a:\n", "  a:\n    env:\n      K: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n");
-        assert_eq!(ci_publish_strays(&job_env).unwrap(), vec![3]);
-        let wf_env = format!("env:\n  K: ${{{{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}}}\n{CI_OK}");
-        assert_eq!(ci_publish_strays(&wf_env).unwrap(), vec![1]);
-        let other = CI_OK.replace("dev-tool-publish.sh --ci-tier", "cargo test");
-        assert_eq!(ci_publish_strays(&other).unwrap(), vec![6]);
-        let main_mode = CI_OK.replace("--ci-tier ", "");
+    fn the_token_of_the_store_that_is_gone_is_named_nowhere() {
+        // The step that held it while there was a store, as ci.yml had it until 2 January 2027.
+        let step = "jobs:\n  a:\n    steps:\n      - name: Publish\n        run: bash conformance/ci/dev-tool-publish.sh --ci-tier \"$X\"\n        env:\n          CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n";
+        assert_eq!(ci_publish_strays(step), [6]);
         assert_eq!(
-            ci_publish_strays(&main_mode).unwrap(),
-            vec![6],
-            "the main mode's step never holds the CI token"
+            ci_publish_strays(&format!("env:\n  K: ${{{{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}}}\n{step}")),
+            [1, 8]
         );
-        let with = format!(
-            "{CI_OK}      - uses: ./.gitea/actions/setup-rust\n        with:\n          k: ${{{{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}}}\n"
-        );
-        assert_eq!(ci_publish_strays(&with).unwrap(), vec![9]);
         assert!(
-            ci_publish_strays(&format!("# DEV_TOOL_CI_PUBLISH_TOKEN\n{CI_OK}"))
-                .unwrap()
-                .is_empty(),
+            ci_publish_strays("# DEV_TOOL_CI_PUBLISH_TOKEN\n").is_empty(),
             "a comment is not a use"
         );
     }

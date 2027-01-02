@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -67,7 +67,9 @@ describe('pins', () => {
 
   test('the checks for Windows find their tools, and nothing of Microsoft is fetched (roadmap 2062)', () => {
     const text = dockerfile.replace(/^#.*$/gm, '');
-    assert.match(text, /^ +(?:.* )?clang llvm(?: |$)/m);
+    assert.match(text, /^ +"clang-\$L" "clang-tools-\$L" "lld-\$L" "llvm-\$L" /m);
+    assert.doesNotMatch(text, /^ +(?:.* )?(clang|llvm|lld)(?: |$)/m, 'Ubuntu\'s own choice is 18, and Microsoft\'s C++ library refuses it');
+    assert.ok(Number(arg('LLVM_VERSION').split('.')[0]) >= 19, 'the C++ library of 14.44 wants clang 19 (STL1000)');
     assert.match(text, /rustup target add x86_64-pc-windows-msvc --toolchain "\$\{RUST_VERSION\}"/);
     assert.doesNotMatch(text, /xwin (cache|clippy|build|check)|cargo xwin|microsoft/i);
   });
@@ -97,7 +99,7 @@ describe('pins', () => {
     assert.ok(!/\|\s*(ba)?sh\b/.test(dockerfile.replace(/^#.*$/gm, '')), 'a download piped into a shell');
     const last = dockerfile.lastIndexOf('paddock-ci-verify');
     assert.ok(last > dockerfile.indexOf('COPY verify.sh'), 'verify.sh is copied and then run');
-    for (const e of ['EXPECT_RUST', 'EXPECT_NODE_MAJOR', 'EXPECT_SCCACHE', 'EXPECT_SHELLCHECK', 'EXPECT_CHROME', 'EXPECT_DRAWIO', 'EXPECT_GPUI', 'EXPECT_XWIN']) assert.ok(dockerfile.includes(e), e);
+    for (const e of ['EXPECT_RUST', 'EXPECT_NODE_MAJOR', 'EXPECT_SCCACHE', 'EXPECT_SHELLCHECK', 'EXPECT_CHROME', 'EXPECT_DRAWIO', 'EXPECT_GPUI', 'EXPECT_XWIN', 'EXPECT_LLVM']) assert.ok(dockerfile.includes(e), e);
   });
 });
 
@@ -291,7 +293,7 @@ describe('verify.sh', () => {
     const m = mkdtempSync(join(scratch, 'm-'));
     const bin = join(m, 'bin');
     mkdirSync(bin);
-    for (const real of ['head', 'ls', 'date', 'cat', 'dirname', 'mktemp', 'rm']) {
+    for (const real of ['head', 'ls', 'date', 'cat', 'dirname', 'mktemp', 'rm', 'readlink']) {
       for (const d of ['/usr/bin', '/bin']) if (existsSync(join(d, real))) { symlinkSync(join(d, real), join(bin, real)); break; }
     }
     const put = (name, text) => { writeFileSync(join(bin, name), `#!/bin/bash\n${text}\n`); chmodSync(join(bin, name), 0o755); };
@@ -300,12 +302,20 @@ describe('verify.sh', () => {
       rustfmt: 'echo "rustfmt 1.10.0-stable"', sccache: 'echo "sccache 0.18.0"', shellcheck: 'printf "ShellCheck - tool\\nversion: 0.11.0\\n"', node: 'echo "v24.19.0"', npm: 'echo "11.17.0"', 'xvfb-run': 'true',
       'pkg-config': 'case "$2" in xkbcommon|xkbcommon-x11|xcb|wayland-client|fontconfig) echo 1.0;; *) exit 1;; esac',
       ldconfig: 'for l in libvulkan.so.1 libEGL.so.1 libGL.so.1 libwayland-client.so.0 libfontconfig.so.1; do echo "$l (libc6,x86-64) => /usr/lib/$l"; done',
-      'dbus-daemon': 'true', lsof: 'true', clang: 'echo "Ubuntu clang version 18.1.3"', 'llvm-rc': 'true',
+      'dbus-daemon': 'true', lsof: 'true', clang: 'echo "Ubuntu clang version 20.1.2 (0ubuntu1~24.04.3)"', 'clang-cl': 'echo "Ubuntu clang version 20.1.2 (0ubuntu1~24.04.3)"',
+      'lld-link': 'echo "Ubuntu LLD 20.1.2"', 'llvm-rc': 'true',
       'fc-list': 'echo "Liberation Sans"; echo "Noto Color Emoji"', find: 'exec /usr/bin/find "$@"',
       rustup: 'echo x86_64-pc-windows-msvc; echo x86_64-unknown-linux-gnu',
       ...over.tools,
     };
     for (const [n, t] of Object.entries(tools)) if (t !== null) put(n, t);
+    if (tools['llvm-rc'] !== null) {
+      // As in the image: the plain name is a link to the one version's own folder.
+      const own = join(m, over.llvmRcFrom ?? 'llvm-20', 'bin');
+      mkdirSync(own, { recursive: true });
+      renameSync(join(bin, 'llvm-rc'), join(own, 'llvm-rc'));
+      symlinkSync(join(own, 'llvm-rc'), join(bin, 'llvm-rc'));
+    }
     const drivers = join(m, 'icd.d');
     mkdirSync(drivers);
     if (!over.noDriver) writeFileSync(join(drivers, 'lvp_icd.x86_64.json'), '{}');
@@ -315,7 +325,7 @@ describe('verify.sh', () => {
     chmodSync(chrome, 0o755);
     const env = {
       PATH: bin, TMPDIR: m, VULKAN_DRIVERS: drivers, MICROSOFT_UNDER: m, CHROMIUM_TEST_PATH: chrome,
-      EXPECT_RUST: '1.100.0', EXPECT_NODE_MAJOR: '24', EXPECT_SCCACHE: '0.18.0', EXPECT_GPUI: '1', EXPECT_XWIN: '0.23.1', EXPECT_SHELLCHECK: '0.11.0', EXPECT_CHROME: '156.0.8078.47', ...over.env,
+      EXPECT_RUST: '1.100.0', EXPECT_NODE_MAJOR: '24', EXPECT_SCCACHE: '0.18.0', EXPECT_GPUI: '1', EXPECT_XWIN: '0.23.1', EXPECT_LLVM: '20.1.2', EXPECT_SHELLCHECK: '0.11.0', EXPECT_CHROME: '156.0.8078.47', ...over.env,
     };
     return { m, env, manifest: join(m, 'release') };
   }
@@ -326,7 +336,7 @@ describe('verify.sh', () => {
     const r = run(mc);
     assert.equal(r.code, 0, r.out);
     const text = readFileSync(mc.manifest, 'utf8');
-    for (const s of ['rustc 1.100.0', 'cargo-nextest 0.9.149', 'cargo-hakari 0.9.39', 'cargo-machete: 0.9.2', 'sccache: sccache 0.18.0', 'node: v24.19.0', 'chrome for testing: Google Chrome for Testing 156.0.8078.47', 'draws a page', 'shellcheck: 0.11.0', 'xkbcommon-x11: 1.0', 'cargo-xwin: cargo-xwin-xwin 0.23.1', 'no file of Microsoft']) {
+    for (const s of ['rustc 1.100.0', 'cargo-nextest 0.9.149', 'cargo-hakari 0.9.39', 'cargo-machete: 0.9.2', 'sccache: sccache 0.18.0', 'node: v24.19.0', 'chrome for testing: Google Chrome for Testing 156.0.8078.47', 'draws a page', 'shellcheck: 0.11.0', 'xkbcommon-x11: 1.0', 'cargo-xwin: cargo-xwin-xwin 0.23.1', 'clang-cl: Ubuntu clang version 20.1.2', 'lld-link: Ubuntu LLD 20.1.2', 'llvm-20/bin/llvm-rc', 'no file of Microsoft']) {
       assert.ok(text.includes(s), `${s}\n${text}`);
     }
   });
@@ -372,9 +382,9 @@ describe('verify.sh', () => {
   });
 
   test('what the checks for Windows need is there, and no file of Microsoft is', () => {
-    const r = run(machine({ tools: { clang: null, 'llvm-rc': null, rustup: 'echo x86_64-unknown-linux-gnu' } }));
+    const r = run(machine({ tools: { clang: null, 'clang-cl': null, 'lld-link': null, 'llvm-rc': null, rustup: 'echo x86_64-unknown-linux-gnu' } }));
     assert.equal(r.code, 1);
-    for (const said of [/clang is missing/, /llvm-rc is missing/, /the Rust target x86_64-pc-windows-msvc is missing/]) assert.match(r.out, said);
+    for (const said of [/clang is missing/, /clang-cl is missing/, /lld-link is missing/, /llvm-rc is missing/, /the Rust target x86_64-pc-windows-msvc is missing/]) assert.match(r.out, said);
     assert.match(run(machine({ env: { EXPECT_XWIN: '0.24.0' } })).out, /cargo-xwin is 'cargo-xwin-xwin 0\.23\.1', the image pins 0\.24\.0/);
     // The images can be fetched without a login, and the licence doesn't allow to hand these files on.
     // The real `find` over a folder that holds one of them, as cargo-xwin and Microsoft write their names.
@@ -389,6 +399,23 @@ describe('verify.sh', () => {
     const unread = run(machine({ tools: { find: 'echo "find: /opt: Input/output error" >&2; exit 1' } }));
     assert.equal(unread.code, 1);
     assert.match(unread.out, /whether Microsoft's files are in the image is not known/);
+  });
+
+  // Run 15903: Ubuntu's own clang is 18, and version 5 asked only whether there is one.
+  test('a clang, linker or resource compiler of another version fails', () => {
+    for (const [tool, text, said] of [
+      ['clang', 'echo "Ubuntu clang version 18.1.3 (1ubuntu1)"', /clang is 'Ubuntu clang version 18\.1\.3 \(1ubuntu1\)', the image pins 20\.1\.2/],
+      ['clang-cl', 'echo "Ubuntu clang version 20.1.20"', /clang-cl is 'Ubuntu clang version 20\.1\.20', the image pins 20\.1\.2/],
+      ['lld-link', 'echo "Ubuntu LLD 18.1.3"', /lld-link is 'Ubuntu LLD 18\.1\.3', the image pins 20\.1\.2/],
+    ]) {
+      const r = run(machine({ tools: { [tool]: text } }));
+      assert.equal(r.code, 1, tool);
+      assert.match(r.out, said);
+      assert.equal(r.out.match(/^ {2}- /gm).length, 1, r.out);
+    }
+    const rc = run(machine({ llvmRcFrom: 'llvm-18' }));
+    assert.equal(rc.code, 1);
+    assert.match(rc.out, /llvm-rc is \S+\/llvm-18\/bin\/llvm-rc, the image pins 20\.1\.2/);
   });
 
   test('garage\'s cargo tools off a pin the image sets fail (the arm64 stand-in sets EXPECT_NEXTEST, EXPECT_LLVM_COV, EXPECT_DENY)', () => {

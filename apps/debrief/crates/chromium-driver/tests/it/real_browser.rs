@@ -8,8 +8,6 @@
 use chromium_driver::{find_for_tests as find, Answers, Chromium, LaunchOptions, Profile};
 use paddock_testkit_start::{wait_exit, wait_ready_or_exit};
 use serde_json::json;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::time::Duration;
 
 /// Why a test that found no pinned browser could not measure, and what to do (`paddock_testkit::not_measured!`: the gate reports the run
@@ -55,30 +53,12 @@ fn identity(b: &Chromium) -> paddock_proc::ProcessId {
 const PAGE: &str = "<!doctype html><html><head><title>Rendered</title></head><body><ul id=r></ul>\
 <script>setTimeout(()=>{for(let i=1;i<=3;i++){const l=document.createElement('li');l.textContent='item '+i;r.appendChild(l);}},150)</script></body></html>";
 
-fn serve() -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for s in l.incoming().flatten() {
-            let mut s = s;
-            let mut b = [0u8; 2048];
-            let _ = s.read(&mut b);
-            let _ = write!(
-                s,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
-                PAGE.len()
-            );
-        }
-    });
-    port
-}
-
 #[test]
 fn renders_a_scripted_page_and_leaves_nothing_behind() {
     let Some(exe) = browser_or_skip() else {
         paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
     };
-    let port = serve();
+    let port = chromium_driver::pages::serve(|_| PAGE.into());
     let base = tempfile::tempdir().unwrap();
     let opts = LaunchOptions {
         accent: Some(0x2a7de1),
@@ -124,7 +104,16 @@ fn renders_a_scripted_page_and_leaves_nothing_behind() {
     // The browser closes the way a user would close it, and its throwaway profile goes with it.
 
     // Stop ends the process; the throwaway profile is removed on drop.
-    assert_eq!(b.kill(), paddock_proc::Leftover::Nobody);
+    let mut left = b.kill();
+    if let paddock_proc::Leftover::Programs(ids, _) = &left {
+        let names: Vec<_> = ids.iter().map(|id| (id, paddock_proc::program_name(*id))).collect();
+        eprintln!("still there right after the kill: {names:?}");
+    }
+    // `kill` looks for about a second. On a full machine an ended program stays longer (run 15918); one that got away stays for good.
+    paddock_testkit::wait_until("every program of the stopped browser has ended", || {
+        left = left.clone().again();
+        left == paddock_proc::Leftover::Nobody
+    });
     assert!(!b.is_running());
     wait_exit(browser, "the stopped browser");
     drop(b);

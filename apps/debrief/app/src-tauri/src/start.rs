@@ -3,7 +3,7 @@
 use crate::after_first_paint::AfterFirstPaint;
 use crate::app::{App, Page, Services};
 use crate::app_context::AppContext;
-use crate::desk::{Desk, Opening};
+use crate::desk::{Desk, Opening, System};
 use crate::instance::LaunchArgs;
 use crate::lifecycle::{InstanceScope, Lifecycle};
 use crate::startup_timings::{Mark, StartupTimings};
@@ -27,9 +27,9 @@ pub struct Parts {
 }
 
 /// The app with every service, not yet joined ([`join`]).
-pub fn app(parts: Parts, page: Box<dyn Page>, desk: Box<dyn Desk>) -> App {
+pub fn app(parts: Parts, page: Box<dyn Page>, desk: Desk, system: Box<dyn System>) -> App {
     let (ready, made) = std::sync::mpsc::channel();
-    let app = App::new(page, desk, move |late| {
+    let app = App::new(page, desk, system, move |late| {
         let Parts {
             context,
             state,
@@ -180,7 +180,8 @@ pub fn start(
     context: AppContext,
     updates: Option<crate::updater::Source>,
     page: Box<dyn Page>,
-    desk: Box<dyn Desk>,
+    desk: Desk,
+    system: Box<dyn System>,
 ) -> anyhow::Result<App> {
     let timings = StartupTimings::default();
     // From the process start to here: argument parsing and whatever shows Debrief.
@@ -249,6 +250,7 @@ pub fn start(
         },
         page,
         desk,
+        system,
     );
     let step = |name: &'static str| app.state::<StartupTimings>().step(name);
     // The store worker starts in the background once the main window painted (its start would compete with the
@@ -287,14 +289,15 @@ pub fn start(
     // the tray (then it is the only way back to the window).
     let start_minimized = app.state::<crate::window_prefs::SharedPrefs>().get().start_minimized;
     if start_minimized {
-        app.desk().make_tray();
+        app.system().make_tray();
     } else {
         let handle = app.clone();
-        after_paint.later("tray", move || handle.desk().make_tray());
+        after_paint.later("tray", move || handle.system().make_tray());
     }
     step("tray");
-    let in_tray = starts_hidden(start_minimized, app.desk().has_tray());
-    // Hidden, it is made all the same: the files of the command line and the last session wait in it.
+    let in_tray = starts_hidden(start_minimized, app.system().has_tray());
+    // Hidden, it is made all the same: the files of the command line and the last session wait in it. This order too only waits for the
+    // window's thread. Whoever calls `start` there takes it out of the queue before going on, and gives the kit the window.
     app.desk()
         .open(MAIN, if in_tray { Opening::Hidden } else { Opening::Shown })
         .map_err(|e| anyhow::anyhow!("could not open the main window: {e}"))?;
@@ -424,8 +427,15 @@ mod tests {
             single,
         };
         let context = AppContext::at(Some(dir), None, &launch).unwrap();
-        let screen = Screen::default();
-        let app = start(&launch.paths, context, None, Box::new(screen.clone()), Box::new(screen.clone()));
+        let (screen, desk) = Screen::with_desk();
+        let app = start(
+            &launch.paths,
+            context,
+            None,
+            Box::new(screen.clone()),
+            desk,
+            Box::new(screen.clone()),
+        );
         (app.unwrap(), screen)
     }
 
@@ -462,7 +472,7 @@ mod tests {
         let note = left_behind(&dir.0, &part);
         let (app, _) = started(&dir.0, Vec::new(), false);
         paddock_testkit::wait_until("the unfinished file and its note to go", || {
-            !part.try_exists().unwrap() && !note.try_exists().unwrap()
+            crate::test_support::is_gone(&part) && crate::test_support::is_gone(&note)
         });
         stopped(&app);
     }
@@ -491,7 +501,7 @@ mod tests {
         let (app, _) = started(&dir.0, vec![log_file.clone(), dir.0.join("not-there.log")], false);
         let data = app.state::<AppContext>().data.clone().unwrap();
         assert!(app.desk().look(MAIN).is_some_and(|l| l.visible));
-        assert!(!app.desk().has_tray(), "the tray waits for the first paint");
+        assert!(!app.system().has_tray(), "the tray waits for the first paint");
         let queued = app.state::<Windows>().get(MAIN).unwrap().take_pending();
         assert_eq!(queued, crate::instance::existing(&[log_file]), "only what is there");
         assert_eq!(titles(&app), ["Debrief runs in safe mode"]);
@@ -505,7 +515,7 @@ mod tests {
             .join(crate::lifecycle::MARKER);
         assert!(marker.exists(), "this run is known while it lasts");
         crate::window_manager::painted(&app, MAIN);
-        assert!(paddock_testkit::poll_for(paddock_testkit::HANG_GUARD, || app.desk().has_tray().then_some(())).is_some());
+        assert!(paddock_testkit::poll_for(paddock_testkit::HANG_GUARD, || app.system().has_tray().then_some(())).is_some());
         stopped(&app);
         assert!(!marker.exists(), "a run that ended well leaves no marker");
     }
@@ -522,7 +532,7 @@ mod tests {
         let stored = serde_json::json!({ "version": 1, "sections": { crate::window_prefs::WINDOW_SECTION: { "startMinimized": true } } });
         std::fs::write(config.join("settings.json"), stored.to_string()).unwrap();
         let (app, _) = started(&dir.0, vec![log_file.clone()], false);
-        assert!(app.desk().has_tray(), "the way back to the window");
+        assert!(app.system().has_tray(), "the way back to the window");
         assert_eq!(app.desk().look(MAIN), Some(crate::desk::Look::default()), "there, not seen");
         crate::instance::open_files(&app, Vec::new(), false);
         assert_eq!(app.desk().windows(), [MAIN], "a second launch shows it and opens no other");
@@ -560,7 +570,7 @@ mod tests {
         let offered = app.state::<Lifecycle>().session_path(MAIN).expect("a session to restore");
         let offered = debrief_core::project::ProjectFile::load(&offered).unwrap();
         assert_eq!(offered.store.as_deref().map(std::path::Path::new), Some(store.as_path()));
-        paddock_testkit::wait_until("the store that nobody needs to go", || !left.try_exists().unwrap());
+        paddock_testkit::wait_until("the store that nobody needs to go", || crate::test_support::is_gone(&left));
         assert!(store.join("data.duckdb").try_exists().unwrap());
         stopped(&app);
     }
@@ -570,11 +580,11 @@ mod tests {
     fn windows_that_close_after_the_system_asked_to_end_keep_their_sessions() {
         paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-stops");
-        let (app, _) = started(&dir.0, Vec::new(), true);
+        let (app, screen) = started(&dir.0, Vec::new(), true);
         let data = app.state::<AppContext>().data.clone().unwrap();
         let saved = crate::lifecycle::SessionStore::new(data).save(MAIN, &project(&dir.0)).unwrap();
         stops(&app, 0);
-        crate::window_manager::destroyed(&app, MAIN);
+        screen.gone(&app, MAIN, crate::desk::Gone::Closed);
         stopped(&app);
         assert!(saved.try_exists().unwrap());
     }
@@ -584,9 +594,10 @@ mod tests {
     fn an_end_closes_the_stores_of_the_windows_and_keeps_their_folders() {
         let app = crate::test_support::test_app(None);
         let windows = ["main", "w-2"].map(|label| app.state::<Windows>().get_or_create(label).unwrap());
+        crate::test_support::window(&app, "w-2");
         let folders = windows.each_ref().map(|w| w.engine.store().unwrap().store_dir());
         stops(&app, 0);
-        crate::window_manager::destroyed(&app, "w-2");
+        app.screen().gone(&app, "w-2", crate::desk::Gone::Closed);
         stopped(&app);
         for (window, folder) in windows.iter().zip(folders) {
             assert!(window.engine.opened().is_none(), "{} is closed", window.label());

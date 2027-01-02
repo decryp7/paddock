@@ -1,6 +1,6 @@
 //! A panel: one entity, wherever it is, so what is in it moves along.
 
-use super::drafts::{Fate, Typed, Way, fate};
+use super::drafts::{Drafts, Fate, Typed, Way, fate};
 use super::{Changed, Dock, Place, Sizes, carry};
 use gpui::button::IconButton;
 use gpui::component::IconName;
@@ -209,13 +209,35 @@ pub fn start(kinds: Vec<Kind>, cx: &mut App) {
             PanelInfo::Panel(saved) => saved.clone(),
             _ => Value::Null,
         };
-        let id = saved["id"].as_str().unwrap_or_default();
-        match DockPanel::open(id, &Before::read(&saved), window, cx) {
+        match DockPanel::open_saved(&saved, window, cx) {
             Some(panel) => panel_handle(panel),
             // `rule::keep` has looked at the whole arrangement before.
             None => unreachable!("a saved panel that the program doesn't have was not left out"),
         }
     });
+}
+
+/// What is there while another arrangement comes into an open window: GPUI Kit asks for the panels of a saved one only by what was saved.
+pub(super) struct Live {
+    panels: Vec<Entity<DockPanel>>,
+    drafts: Drafts,
+}
+
+impl Global for Live {}
+
+impl Live {
+    /// During `fill` a saved panel that is open is that one, and another one opens with what was typed in it last.
+    pub(super) fn while_open<R>(
+        panels: Vec<Entity<DockPanel>>,
+        drafts: Drafts,
+        cx: &mut Context<Dock>,
+        fill: impl FnOnce(&mut Context<Dock>) -> R,
+    ) -> R {
+        cx.set_global(Self { panels, drafts });
+        let filled = fill(cx);
+        cx.remove_global::<Self>();
+        filled
+    }
 }
 
 /// The kinds of panels that the program offers.
@@ -253,6 +275,19 @@ pub(super) struct DockPanel {
 }
 
 impl DockPanel {
+    /// Opens a panel as it was saved ([`save`](Self::save)), or gives the one that is open ([`Live`]).
+    pub(super) fn open_saved(saved: &Value, window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
+        let id = saved["id"].as_str().unwrap_or_default();
+        let mut before = Before::read(saved);
+        if let Some(live) = cx.try_global::<Live>() {
+            if let Some(open) = live.panels.iter().find(|panel| panel.read(cx).id == id) {
+                return Some(open.clone());
+            }
+            before.typed = live.drafts.get(id).cloned();
+        }
+        Self::open(id, &before, window, cx)
+    }
+
     /// Opens the panel `id` with what was in it. `None`: the program has no such panel.
     pub(super) fn open(id: &str, before: &Before, window: &mut Window, cx: &mut App) -> Option<Entity<Self>> {
         let (kind, parsed) = kind_of(id, cx)?;

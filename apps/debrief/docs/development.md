@@ -241,7 +241,8 @@ web window; the GPUI version brings its own.
 
 Gitea Actions workflows live in [`.gitea/workflows/`](../.gitea/workflows/):
 
-- **`ci.yml`**, job `app debrief` (Linux and macOS): the checks and tests of a branch, a landing and the nightly. What it runs stands in
+- **`ci.yml`**, job `app debrief`: the checks and tests of a branch and a landing (Linux and macOS), of the run after a landing (Windows,
+  `windows-main.yml`) and of the nightly (all three). What it runs stands in
   [paddock.ci.json](../paddock.ci.json): format, Clippy, the tests, each program built alone, the licences and the third-party notices.
 - **`debrief.yml`** runs daily on Linux and by hand, always the whole of it (schedule table in [docs/ci-schedules.md](../../../docs/ci-schedules.md)):
   1. *rust-test*: the whole suite once more at the app's own thread counts, a look for temp folders left behind, and the memory budget of a release build.

@@ -134,6 +134,8 @@ pub struct Job {
     /// need not wait for the plan job (it reads no plan output) and no scope line expects it, so a run in which it was skipped,
     /// cancelled or never scheduled is complete (ADR 0126, decision 6).
     pub optional: bool,
+    /// The workflow that the job calls (`uses:`). Such a job has no steps of its own: no runner, no log and no result record.
+    pub calls: Option<String>,
     /// The job's last step when it uses the `job-record` action ([`RESULT_RECORD_ACTION`]); `None` when the last step is another one.
     pub result_record: Option<ResultRecord>,
 }
@@ -171,6 +173,13 @@ impl JobModel {
         self.jobs.iter().find(|j| j.id == id)
     }
 }
+
+/// The plan output that switches on [`SETUP_WINDOWS_JOB`]: `true` in a run that tests everything on every system, and not one app only. Its ending lets
+/// every reader of ci.yml take it, also main's tool, which checks a landing and doesn't know this job yet.
+pub const SETUP_WINDOWS_OUTPUT: &str = "setup_windows_legs";
+
+/// The job of ci.yml that tests on Windows what `paddock-setup` refuses, the program that works as an administrator.
+pub const SETUP_WINDOWS_JOB: &str = "setup-windows-tests";
 
 /// The local action that writes a job's result record (user decision 172, 2026-11-29): the last step of every graded job.
 pub const RESULT_RECORD_ACTION: &str = "job-record";
@@ -307,8 +316,8 @@ fn result_record(steps: &[Node]) -> Option<ResultRecord> {
 }
 
 /// Whether the dev tool's cache restore can apply to the job: the `dev-tool-cache` action restores only on a Linux runner (hosts keep the
-/// tool by its hash in the CI home), so a job whose every `runs-on` is a literal that names no Linux runner has nothing to restore, and
-/// a host job that builds the tool itself (`dev-tool-prebuild`) is not asked to. A `runs-on` that reads an expression (a matrix) may be Linux.
+/// tool by its hash in the CI home), so a job whose every `runs-on` is a literal that names no Linux runner has nothing to restore and
+/// is not asked to. A `runs-on` that reads an expression (a matrix) may be Linux.
 fn restore_applies(body: &Node) -> bool {
     let mut runs_on = Vec::new();
     if let Some(r) = body.get("runs-on") {
@@ -591,6 +600,7 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
             projects,
             reports,
             optional: optional(body),
+            calls: body.get_text("uses").map(str::to_string),
             result_record: result_record(steps),
         });
     }

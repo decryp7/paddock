@@ -61,7 +61,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # The paddock-ci image: ./dev (the schedule-skip step) runs there.
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     outputs:
       run: ${{ steps.plan.outputs.run }}
     defaults:
@@ -193,7 +193,7 @@ jobs:
           esac
 
       - name: Benchmarks (quick)
-        run: ../../dev ci step --name "Benchmarks (quick)" --kind test -- cargo bench -p debrief-core --bench engine -- --quick
+        run: ../../dev ci step --name "Benchmarks (quick)" --kind test -- cargo bench --locked -p debrief-core --bench engine -- --quick
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: cache4
@@ -304,14 +304,14 @@ jobs:
         # 0.5 s / 300 MB budgets (DEBRIEF_BENCH_STRICT=1 enforces them once the known misses in ADR 0014 are fixed).
         run: |
           export DEBRIEF_BENCH_DIR="$HOME/.cache/debrief-bench-corpus" DEBRIEF_BENCH_STORE="${RUNNER_TEMP:-/tmp}/debrief-bench-store"
-          ../../dev ci step --name "Import and index at 10M events" --kind test -- cargo nextest run --profile bench --release -p debrief-store-duck --test bench --run-ignored only --no-tests=fail --no-capture
-          ../../dev ci step --name "Reads at 10M events" --kind test -- cargo nextest run --profile bench --release -p debrief-store-duck --test bench_reads --run-ignored only --no-tests=fail --no-capture
+          ../../dev ci step --name "Import and index at 10M events" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-duck --test bench --run-ignored only --no-tests=fail --no-capture
+          ../../dev ci step --name "Reads at 10M events" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-duck --test bench_reads --run-ignored only --no-tests=fail --no-capture
 
       - name: The worker's memory budgets (20 copies of the samples)
         env:
           DEBRIEF_BENCH_COPIES: "20"
         run: |
-          ../../dev ci step --name "The worker's memory budgets" --kind test -- cargo nextest run --profile bench --release -p debrief-store-worker --test it --no-capture worker::
+          ../../dev ci step --name "The worker's memory budgets" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-worker --test it --no-capture worker::
 
       # The programs of the steps above, for `./dev runs log --program`: the last step, always.
       - uses: ./.gitea/actions/job-record

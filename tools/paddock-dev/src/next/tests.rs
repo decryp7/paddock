@@ -320,6 +320,24 @@ fn the_nightly_is_judged_as_the_landing_judges_it() {
     assert_eq!(nightly_of(Hold::NotMeasured("lost".into())), Err("lost".into()));
 }
 
+/// Plan 2160, test 7: Debrief is red in the night. That holds the commit that changes Debrief, and no other; no landing as such is held.
+#[test]
+fn an_apps_red_night_holds_only_the_commits_that_change_it() {
+    let (dir, night) = crate::ci_runs::nightly_hold::tests::debrief_is_red();
+    let w = World {
+        root: dir.path().join("project"),
+        _dir: paddock_testkit::tempdir(),
+    };
+    std::fs::create_dir(&w.root).unwrap();
+    let place = w.place(&YES, Fake::default());
+    place.seen.night.set(Ok(Some(night))).unwrap();
+    assert_eq!(place.nightly(), Fact::Is(Nightly::Clear));
+    assert_eq!(place.night("debrief"), Fact::Is(Nightly::Holds { run: 30, jobs: 1 }));
+    assert_eq!(place.night("foundation"), Fact::Is(Nightly::Clear));
+    assert_eq!(place.night("merged"), Fact::Is(Nightly::Clear));
+    assert!(place.night("gone").not_known().is_some());
+}
+
 #[test]
 fn a_landing_says_its_branches_and_how_it_ended() {
     let w = world();

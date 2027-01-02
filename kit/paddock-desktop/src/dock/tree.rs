@@ -88,13 +88,15 @@ pub(super) struct Anchor {
     pub(super) tabs: Vec<String>,
     pub(super) index: usize,
     pub(super) active: bool,
-    /// When it was alone in its group: the panels of the part beside it, and on which side of that part it was.
+    /// The panels of the part beside its group, and on which side of that part it was.
     pub(super) beside: Vec<String>,
     pub(super) side: Option<Side>,
     /// The sizes of the split it was in, its own included, or the size of its area.
     pub(super) sizes: Vec<f32>,
     /// Its own width. `None` when it was as wide as the middle or as the panels above it.
     pub(super) width: Option<f32>,
+    /// The height of the part below the middle, when it was there.
+    pub(super) height: Option<f32>,
 }
 
 /// Notes where `panel` is. `name` gives a panel's id, as it is saved.
@@ -119,13 +121,13 @@ pub(super) fn anchor(panel: PanelId, dock: &DockArea, arranged: &Arranged, name:
         Area::Right => of(saved.right_dock.as_ref()),
         Area::Bottom => of(saved.bottom_dock.as_ref()),
     };
-    if matches!(anchor.area, Area::Left | Area::Right) {
-        anchor.width = size;
+    match anchor.area {
+        Area::Left | Area::Right => anchor.width = size,
+        Area::Bottom => anchor.height = size,
+        Area::Center => {}
     }
     let Some((neighbour, at, side)) = beside(tree.root(), node) else {
-        if anchor.tabs.is_empty() {
-            anchor.sizes = size.into_iter().collect();
-        }
+        anchor.sizes = size.into_iter().collect();
         return anchor;
     };
     let sizes = root.zip(name(panel)).and_then(|(root, name)| sizes_around(root, &name));
@@ -133,11 +135,9 @@ pub(super) fn anchor(panel: PanelId, dock: &DockArea, arranged: &Arranged, name:
     if matches!(side, Side::Left | Side::Right) {
         anchor.width = sizes.get(at).copied();
     }
-    if anchor.tabs.is_empty() {
-        anchor.beside = names(neighbour);
-        anchor.side = Some(side);
-        anchor.sizes = sizes;
-    }
+    anchor.beside = names(neighbour);
+    anchor.side = Some(side);
+    anchor.sizes = sizes;
     anchor
 }
 

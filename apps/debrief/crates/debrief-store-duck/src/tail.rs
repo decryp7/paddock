@@ -368,7 +368,7 @@ impl Inner {
             window: None,
         };
         let offsets = writer::clock_offsets(conn).map_err(|e| engine(format!("{e:#}")))?;
-        let _writing = lock(&self.write_lock);
+        let _writing = self.write_lock.hold();
         let (first_new, before) = self.id_mark(conn)?;
         let sink = SegmentSink::new(
             conn.try_clone().map_err(engine)?,
@@ -791,7 +791,7 @@ impl Inner {
         let mut why: HashMap<String, String> = HashMap::new();
         let mut unrecognized: Vec<UnrecognizedFile> = unread;
         {
-            let _writing = lock(&self.write_lock);
+            let _writing = self.write_lock.hold();
             let sink = SegmentSink::new(
                 conn.try_clone().map_err(engine)?,
                 &self.dir,
