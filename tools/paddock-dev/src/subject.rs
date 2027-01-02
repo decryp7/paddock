@@ -39,12 +39,8 @@ pub fn working_tree(root: &Path) -> Subject {
     let state = || {
         let head = git.text(&["rev-parse", "HEAD"])?.trim().to_string();
         let mut h = Sha256::new();
-        for args in [
-            &["diff", "--no-ext-diff", "--no-textconv", "HEAD"][..],
-            &["ls-files", "--others", "--exclude-standard"][..],
-        ] {
-            h.update(git.text(args)?);
-        }
+        h.update(git.text(&["diff", "--no-ext-diff", "--no-textconv", "HEAD"])?);
+        h.update(git.listed(&["--others", "--exclude-standard"])?.join("\0"));
         Ok::<_, crate::git::GitError>((head, crate::input_hash::hex(&h.finalize())))
     };
     let not_known = format!("the state of the files in {} is not known", root.display());

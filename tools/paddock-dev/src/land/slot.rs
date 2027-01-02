@@ -288,10 +288,9 @@ pub fn ignored_to_remove(ignored: &[String], provides: &[String]) -> Vec<String>
 
 /// The untracked files of a checkout that are not ignored (one start, NUL separated so a name with a space or a quote is exact).
 fn untracked_in(git: &SlotGit) -> Result<Vec<String>, String> {
-    let text = git
-        .text(&["ls-files", "-z", "--others", "--exclude-standard"])
-        .map_err(|e| format!("git ls-files: {e}"))?;
-    Ok(text.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect())
+    git.git
+        .listed(&["--others", "--exclude-standard"])
+        .map_err(|e| format!("git ls-files: {e}"))
 }
 
 /// Reads a checkout the way [`judge`] needs.
@@ -552,8 +551,8 @@ impl Slot {
         pool::clean_untracked(&|a| git.text(a).map_err(|e| e.to_string()))?;
         write_record(&self.record, &self.rec)?;
         run(&["checkout", "--quiet", "--detach", target])?;
-        let listed = run(&["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])?;
-        let ignored: Vec<String> = listed.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect();
+        let ignored = git.git.listed(&["--others", "--ignored", "--exclude-standard", "--directory"]);
+        let ignored = ignored.map_err(|e| format!("which ignored files are in {} is not known: {e}", self.path.display()))?;
         let mut provides: Vec<String> = Vec::new();
         if let Some(reg) = crate::prerequisites::registry::load(&self.path)? {
             // What a prerequisite provides stays only while its stamp still matches its inputs at the new commit: `worktree ready` then finds it

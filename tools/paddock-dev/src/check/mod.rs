@@ -827,7 +827,7 @@ pub fn run_checks_in_at(
     .with_stage(stage);
     let mut new_files = Vec::new();
     // One question for both lists: `-t` puts a letter and a blank before each path, `?` for a new file.
-    let ask = ["ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard"];
+    let ask = ["-t", "--cached", "--others", "--exclude-standard"];
     let is_work_tree = if tree.is_in_memory() {
         Ok(false)
     } else {
@@ -835,14 +835,14 @@ pub fn run_checks_in_at(
     };
     let listed = match is_work_tree {
         Ok(false) => None,
-        Ok(true) => Some(baseline::git(tree.root(), &ask).map_err(|(asked, why)| format!("{asked}: {}", why.trim()))),
+        Ok(true) => Some(crate::git::Git::new(tree.root()).listed(&ask).map_err(|e| e.to_string())),
         Err(why) => Some(Err(why)),
     };
     let ctx = match listed {
         None => ctx,
         Some(listed) => match listed {
             Ok(out) => {
-                let (new, tracked): (Vec<_>, Vec<_>) = out.split('\0').filter_map(|l| l.split_once(' ')).partition(|(tag, _)| *tag == "?");
+                let (new, tracked): (Vec<_>, Vec<_>) = out.iter().filter_map(|l| l.split_once(' ')).partition(|(tag, _)| *tag == "?");
                 let mut tracked: HashSet<String> = tracked.into_iter().map(|(_, f)| f.to_string()).collect();
                 tracked.extend(scoped.iter().filter(|_| opts.files.is_some()).cloned());
                 // A run over named files has read those, and the others are none of its business.

@@ -1947,11 +1947,8 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
     // (`--no-renames`), so a file moved out of a workspace still plans that workspace and a non-ASCII path is the real one.
     let reader = crate::git::Git::new(root);
     let count = |mb: &str, tip: &str| count_of(reader.text(&["rev-list", "--count", &format!("{mb}..{tip}")]));
-    let names = |args: &[&str]| {
-        reader
-            .paths(args)
-            .map_err(|e| CliError::failure(format!("{e}.")).with_hint("Run it by hand to see why."))
-    };
+    let or_by_hand = |e| CliError::failure(format!("{e}.")).with_hint("Run it by hand to see why.");
+    let names = |args: &[&str]| reader.paths(args).map_err(or_by_hand);
     // Every file a commit of the range touches, also one a later commit changes back: the tree diff alone would miss it, and the
     // commit is still one the push sends.
     let commit_files = |mb: &str, tip: &str| {
@@ -1998,7 +1995,7 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
         if files.is_empty() {
             changed.extend(names(&["diff", "--name-only", "--no-renames", "-z", &mb])?);
             changed.extend(commit_files(&mb, "HEAD")?);
-            changed.extend(names(&["ls-files", "-z", "--others", "--exclude-standard"])?);
+            changed.extend(reader.listed(&["--others", "--exclude-standard"]).map_err(or_by_hand)?);
             // conformance: dropped-error — the row runs, and says what it cannot measure
             moved = reader.moves(&[&mb]).map_or(true, |m| !m.is_empty());
             let dirty = uncommitted(root)?;

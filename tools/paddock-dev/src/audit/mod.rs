@@ -451,25 +451,18 @@ fn report(verdict: &Verdict, mode: Mode, enforce: bool, targets: usize) -> Repor
 
 /// The files that name audit targets: the tracked ones, and with `only` those of this folder, tracked or not.
 fn named(root: &Path, only: Option<&str>) -> Result<Vec<String>, CliError> {
-    let mut cmd = crate::git_env::git();
-    cmd.arg("-C").arg(root).arg("ls-files");
-    if only.is_some() {
-        cmd.args(["--cached", "--others", "--exclude-standard"]);
-    }
-    cmd.args(["--", "*Cargo.lock", "*Cargo.toml", "*deny.toml", "*package-lock.json"]);
-    let out = run_bounded(cmd, Limits::hang_guarded().max_output(1 << 24))
-        .map_err(|e| CliError::failure(format!("git could not list the files: {e}.")))?;
-    if !out.success() {
-        return Err(CliError::failure(format!(
-            "git ls-files failed in {}: {}",
-            root.display(),
-            out.stderr().shown().trim()
-        ))
-        .with_hint("Run it inside the repository, or pass --root."));
-    }
-    let list = out.stdout().text().map_err(|cut| CliError::failure(cut.to_string()))?;
+    let new: &[&str] = if only.is_some() {
+        &["--cached", "--others", "--exclude-standard"]
+    } else {
+        &[]
+    };
+    let which = [new, &["--", "*Cargo.lock", "*Cargo.toml", "*deny.toml", "*package-lock.json"]].concat();
+    let list = crate::git::Git::new(root).listed(&which).map_err(|e| {
+        CliError::failure(format!("The files of {} can't be listed: {e}.", root.display()))
+            .with_hint("Run it inside the repository, or pass --root.")
+    })?;
     let inside = |file: &str| only.is_none_or(|folder| file.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/')));
-    Ok(list.lines().filter(|file| inside(file)).map(str::to_string).collect())
+    Ok(list.into_iter().filter(|file| inside(file)).collect())
 }
 
 /// The merge base of HEAD and a branch, extracted with `git archive` into [`BASE_DIR`]: the manifests, lockfiles, deny.toml, cargo config and
