@@ -10,7 +10,6 @@ use dyno_core::disk::volume::{Volume, VolumeLocation};
 use dyno_core::time::{Timestamp, DAY};
 use gpui::number::Region;
 use jiff::tz::TimeZone;
-use paddock_desktop::state::Trouble;
 use std::collections::HashSet;
 
 /// Rows of one answer; the most that the agent gives.
@@ -202,8 +201,10 @@ fn why<T>(shows: &Shows<T>) -> Option<Stale> {
         Shows::Old(_, at, why) => (why, Some(*at)),
         _ => return None,
     };
-    let (Trouble::Failed(why) | Trouble::Away(why) | Trouble::Never(why)) = why;
-    Some(Stale { why: why.to_string(), at })
+    Some(Stale {
+        why: why.reason().to_string(),
+        at,
+    })
 }
 
 /// Keeps the newest word on a map. False: a newer one is known. Once a new map is done the agent has the earlier one no more.

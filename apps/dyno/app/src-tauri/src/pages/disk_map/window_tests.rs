@@ -137,6 +137,23 @@ fn the_table_finds_a_name(cx: &mut TestAppContext) {
     assert!(map.page.shows("0 of 3,000\u{a0}rows"));
 }
 
+/// Nobody knows when the person chooses a folder. Until then every other page can be used. Without the mark at the question ([`asks_person`]
+/// in commands.rs) the click would wait for the folder for ever.
+#[gpui::test]
+fn a_click_lands_while_a_folder_is_asked_for(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let main = stage.main();
+    main.resize(1100.0, 900.0);
+    main.click("disk-map");
+    stage.until("the page is ready", || main.shows("scan"));
+    main.click("scan");
+    stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
+    main.click("lists");
+    stage.until("the lists are there", || main.shows("What goes online"));
+    assert!(stage.cx.did_prompt_for_paths(), "the question is still open");
+    stage.chooses(|cx| cx.simulate_path_prompt_response(|_| None));
+}
+
 /// The numbers of a map are used again by the next one, for other files.
 #[gpui::test]
 fn a_menu_of_an_earlier_map_does_nothing(cx: &mut TestAppContext) {
@@ -168,8 +185,7 @@ fn it_is_said_that_something_was_copied(cx: &mut TestAppContext) {
     map.page.click("rings").press("down shift-f10").click("Copy size");
     assert!(map.page.shows("copied"));
     assert_eq!(map.cx.read_from_clipboard().and_then(|c| c.text()).unwrap(), "4.31\u{a0}KB");
-    map.cx.executor().advance_clock(std::time::Duration::from_secs(5));
-    map.cx.run_until_parked();
+    gpui::test_support::news::later(&map.cx, std::time::Duration::from_secs(5));
     assert!(!map.page.shows("copied"));
 }
 
@@ -374,7 +390,7 @@ fn a_chosen_folder_is_scanned_by_the_agent_and_drawn(cx: &mut TestAppContext) {
     stage.until("the page is ready", || main.shows("scan"));
     main.click("scan");
     stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
-    stage.cx.simulate_path_prompt_response(|_| Some(vec![disk.clone()]));
+    stage.chooses(|cx| cx.simulate_path_prompt_response(|_| Some(vec![disk.clone()])));
     until_scanned(&stage, &main);
 
     main.click_at(main.bounds("rings").unwrap().center() + gpui::point(gpui::px(70.0), gpui::px(0.0)));
@@ -395,7 +411,7 @@ fn a_chosen_folder_is_scanned_by_the_agent_and_drawn(cx: &mut TestAppContext) {
         main.shows("only-small") && main.shows("search")
     });
     main.click("show-all");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!main.shows("only-small"));
     main.click("as-rings");
     stage.until("the rings are there", || main.shows("rings"));
@@ -403,7 +419,7 @@ fn a_chosen_folder_is_scanned_by_the_agent_and_drawn(cx: &mut TestAppContext) {
     main.click("as-table");
     stage.until("the table is there", || main.shows("search") && !main.shows("rings"));
     main.click("dashboard");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!main.shows("search"));
     main.click("disk-map");
     stage.until("the page is as it was", || main.shows("search") && main.shows("scan-again"));
@@ -444,13 +460,13 @@ fn only_the_map_that_is_shown_is_forgotten(cx: &mut TestAppContext) {
             main.click("pick-volume").click("Choose a folder…");
         }
         stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
-        stage.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
+        stage.chooses(|cx| cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()])));
         stage.until("it is scanned", || {
             main.shows("scan-again") && saved().iter().any(|n| n.contains(name))
         });
     }
     // A map is saved after its scan has ended.
-    let on_disk = || stage.agent.shared().disk.cache().map_or(0, |cache| cache.list().len());
+    let on_disk = || stage.agent.shared().disk.cache().map_or(0, |cache| cache.list().unwrap().len());
     stage.until("both are saved", || on_disk() == 2);
     // Only a map that an earlier agent has saved offers it.
     stage.agent_goes();
@@ -734,7 +750,7 @@ fn scanned_folder(cx: &TestAppContext, disk: &std::path::Path) -> (Stage, Page) 
     stage.until("the page is ready", || main.shows("scan"));
     main.click("scan");
     stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
-    stage.cx.simulate_path_prompt_response(|_| Some(vec![disk.to_path_buf()]));
+    stage.chooses(|cx| cx.simulate_path_prompt_response(|_| Some(vec![disk.to_path_buf()])));
     until_scanned(&stage, &main);
     (stage, main)
 }

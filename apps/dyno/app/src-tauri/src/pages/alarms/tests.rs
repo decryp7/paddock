@@ -325,6 +325,14 @@ fn happens(stage: &Stage, event: AlarmEvent) {
     }
 }
 
+/// The messages about the alarms leave the corner. Until then three of them lie over the lower rows of a small window.
+fn corner_is_free(stage: &Stage) {
+    stage
+        .cx
+        .update(|cx| paddock_desktop::notices::resolve_kind(crate::pages::messages::ALARMS, None, cx));
+    stage.cx.run_until_parked();
+}
+
 fn raise(name: &str, severity: Severity, at: i64) -> AlarmEvent {
     AlarmEvent::Raise {
         rule: format!("alert:{name}"),
@@ -484,6 +492,7 @@ fn a_double_click_on_an_alarm_only_shows_it(cx: &mut TestAppContext) {
     }
     let left = |n: usize| format!("30 open · {n} not acknowledged");
     stage.until("the alarms are there", || main.shows(&left(30)));
+    corner_is_free(&stage);
     main.resize(1280.0, 800.0);
     // A button of the details, and the one in the row itself.
     for (row, button, after) in [("row-6", "details-acknowledge", 29), ("row-0", "acknowledge-30", 28)] {
@@ -566,7 +575,7 @@ fn escape_closes_the_details_and_the_list_has_the_keyboard(cx: &mut TestAppConte
     main.click(MID);
     assert!(main.shows("details-acknowledge") && main.shows("Detail mid"));
     main.click("note").press("escape");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!main.shows("details-acknowledge"));
     main.press("down");
     stage.until("the next row is open", || {
@@ -605,7 +614,7 @@ fn a_note_is_added_and_the_field_is_empty_then(cx: &mut TestAppContext) {
     stage.until("the agent has it", || the(&stage, "low").notes.iter().any(|n| n.text == "Seen it"));
     stage.until("it stands there", || main.shows("Seen it"));
     main.press("enter");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert_eq!(the(&stage, "low").notes.len(), 1, "an empty note is none");
     stage.until("the change is there", || main.shows("Note added"));
     // Another alarm shows only what happened to itself.
@@ -672,8 +681,9 @@ fn a_pushed_change_is_there_once_and_the_newest_stands_first(cx: &mut TestAppCon
     stage.until("there is none", || page.shows("no-history"));
     happens(&stage, raise("mid", Severity::Warning, ago(5)));
     stage.until("it is there", || page.shows("row-0"));
-    stage.cx.executor().advance_clock(std::time::Duration::from_secs(31));
-    stage.cx.run_until_parked();
+    stage.later(std::time::Duration::from_secs(31));
+    // The second answer is in.
+    stage.rests();
     assert!(!page.shows("row-1"));
     let of = |change: &str| [change, "Title mid", "Mid"].map(String::from);
     assert_eq!(says(0), of("Raised"));
@@ -702,9 +712,9 @@ fn an_alarm_whose_news_was_lost_comes_with_the_next_question(cx: &mut TestAppCon
         .try_apply(&core_now.store, raise("mid", Severity::Warning, ago(1)))
         .unwrap();
     drop(core);
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(main.shows("no-alarms"));
-    stage.cx.executor().advance_clock(std::time::Duration::from_secs(31));
+    stage.later(std::time::Duration::from_secs(31));
     stage.until("it is there", || main.shows(LOW));
 }
 
@@ -714,7 +724,7 @@ fn a_muted_rule_without_an_open_alarm_can_be_unmuted(cx: &mut TestAppContext) {
     let (stage, main) = page(cx, "tab-rules");
     let rule = "alert:longHighCpu".to_owned();
     stage.link().call(Request::MuteRule { rule, muted: true }).unwrap();
-    stage.cx.executor().advance_clock(std::time::Duration::from_secs(31));
+    stage.later(std::time::Duration::from_secs(31));
     stage.until("it is listed", || main.shows("unmute-alert:longHighCpu"));
     assert!(main.shows("Long high CPU") && !main.shows("row-0"));
     main.click("unmute-alert:longHighCpu");
@@ -776,7 +786,7 @@ fn a_rule_is_made_changed_turned_off_and_deleted(cx: &mut TestAppContext) {
     dialog(&stage, &main).click("delete");
     stage.until("it is gone", || settings(&stage).custom_alerts.is_empty());
     stage.until("the page knows", || !main.shows("delete-rule-busy"));
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!main.shows("rules-problem"));
 }
 
@@ -876,10 +886,35 @@ fn each_switch_changes_only_its_own_setting(cx: &mut TestAppContext) {
         wanted.revision = settings(&stage).revision;
         assert_eq!(settings(&stage), wanted, "{name}");
         // The switches are off until the page heard that it is saved.
-        stage.cx.run_until_parked();
+        stage.rests();
         stage.until("the page is at rest", || stage.cx.read(crate::pages::told::at_rest));
     }
     assert!(!main.shows("settings-problem"));
+}
+
+/// The page shows the old value until it has read the new one, and an end without an answer leads back, too.
+#[gpui::test]
+fn on_the_rules_only_what_was_clicked_waits(cx: &mut TestAppContext) {
+    let stage = Stage::with_settings(cx, &serde_json::json!({ "customAlerts": [own()] }));
+    let main = shows(&stage, "tab-rules");
+    stage.until("the rules are known", || main.shows("rule-busy"));
+    let all = ["rule-busy", "notifications", "new-listener", "new-host"];
+    let are_on = || all.map(|one| main.is_on(one));
+    assert_eq!(are_on(), [true; 4]);
+    let held = stage.cx.update(crate::data::asked::hold::<Settings>);
+    main.click("rule-busy");
+    assert_eq!(are_on(), [false, true, true, true]);
+    main.click("notifications");
+    assert_eq!(are_on(), [false, false, true, true]);
+    drop(held);
+    stage.until("both can be used again", || are_on() == [true; 4]);
+    let now = settings(&stage);
+    assert!(!now.custom_alerts[0].enabled && !now.notifications);
+    stage.agent_goes();
+    main.click("notifications").click("rule-busy");
+    stage.until("it says why", || main.shows("settings-problem") && main.shows("rules-problem"));
+    stage.next_agent();
+    stage.until("they can be used with the next agent", || are_on() == [true; 4]);
 }
 
 #[gpui::test]
@@ -1228,44 +1263,75 @@ fn there_is_no_form_for_one_rule_too_many(cx: &mut TestAppContext) {
         page.update(cx, |page, cx| page.adds_rule(window, cx))
     });
     command.unwrap();
-    stage.cx.run_until_parked();
+    stage.rests();
     let blocks = stage.cx.read(|cx| paddock_desktop::dialogs::blocking(window.window_id(), cx));
     assert!(blocks.is_none());
 }
 
 /// Two clicks right after each other are two things that the person wants.
 #[gpui::test]
-fn a_second_click_waits_its_turn(cx: &mut TestAppContext) {
+fn each_click_counts_and_a_second_one_on_the_same_waits(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let (page, tab) = alone(&stage, super::active::Active::new);
     three(&stage);
     stage.until("the alarms are there", || page.shows(HIGH));
     let ids = ["low", "mid", "high"].map(|name| the(&stage, name).id);
-    let clicks = |requests: Vec<Request>| {
-        stage.cx.update(|cx| {
-            tab.update(cx, |tab, cx| {
-                for request in requests {
-                    tab.does(request, cx);
-                }
-            });
-        });
-    };
-    let acknowledge = |id| Request::AcknowledgeAlarms { ids: vec![id] };
-    let mute = Request::MuteRule {
-        rule: "alert:high".into(),
-        muted: true,
-    };
-    clicks(vec![acknowledge(ids[0]), acknowledge(ids[1]), mute]);
+    let held = stage.cx.update(crate::data::asked::hold::<asks::Open>);
+    page.click(&format!("acknowledge-{}", ids[0]))
+        .click(&format!("acknowledge-{}", ids[1]));
+    stage
+        .cx
+        .update(|cx| tab.update(cx, |tab, cx| tab.mutes("alert:high".into(), true, cx)));
     stage.until("all three are done", || muted(&stage) == ["alert:high"]);
     let states = ["low", "mid", "high"].map(|name| the(&stage, name).state);
     assert_eq!(states, [AlarmState::Acknowledged, AlarmState::Acknowledged, AlarmState::Active]);
+    stage.until("the alarms are asked for", || held.asked() > 0);
+    let is_on = |what: &str, id: u64| page.is_on(&format!("{what}-{id}"));
+    assert!(!is_on("acknowledge", ids[0]) && !is_on("acknowledge", ids[1]));
+    assert!(is_on("acknowledge", ids[2]) && is_on("shelve", ids[0]), "only what changes is off");
+    page.click_other(HIGH);
+    assert!(!page.is_on("mute") && page.is_on("shelve-hour"), "the menu says it, too");
+    page.press("escape");
+    drop(held);
     stage.until("the page heard it", || page.shows("Muted"));
-    // When one fails, those behind it are not dropped without a word.
+    // A change that fails turns nothing off for good.
     stage.agent_goes();
-    clicks(vec![acknowledge(ids[2]), acknowledge(ids[2])]);
+    page.click(&format!("acknowledge-{}", ids[2]));
     stage.until("it says why", || page.shows("alarms-problem"));
-    let said = stage.cx.read(|cx| tab.read(cx).problem()).unwrap();
-    assert!(said.ends_with("What you clicked after that was not done either."), "{said}");
+    stage.next_agent();
+    stage.until("it can be clicked again", || is_on("acknowledge", ids[2]));
+}
+
+/// Two settings of one alarm are on their way at the same time, in both orders, and a note and the mute of its rule with them.
+#[gpui::test]
+fn quick_changes_of_one_alarm_leave_each_other_alone(cx: &mut TestAppContext) {
+    let (stage, main) = filled(cx);
+    for (name, row, clicks) in [("mid", MID, ["acknowledge", "shelve"]), ("high", HIGH, ["shelve", "acknowledge"])] {
+        let id = the(&stage, name).id;
+        main.click(row).click("note").type_text("Seen it");
+        let held = stage.cx.update(crate::data::asked::hold::<asks::Open>);
+        for what in clicks {
+            main.click(&format!("{what}-{id}"));
+        }
+        main.click("details-mute").click("add-note");
+        let has_all = || {
+            let alarm = the(&stage, name);
+            alarm.state == AlarmState::Acknowledged
+                && alarm.shelved.is_some()
+                && alarm.notes.iter().any(|n| n.text == "Seen it")
+                && muted(&stage).contains(&alarm.rule)
+        };
+        stage.until("the agent has all four", has_all);
+        assert_eq!(the(&stage, name).notes.len(), 1);
+        drop(held);
+        let is_on = || main.shows("details-unshelve") && main.is_on("details-unshelve") && main.shows("Unmute rule");
+        stage.until("the page shows them", is_on);
+        // Taking one back leaves the others.
+        main.click("details-unshelve");
+        stage.until("it is back", || the(&stage, name).shelved.is_none());
+        let alarm = the(&stage, name);
+        assert!(alarm.state == AlarmState::Acknowledged && alarm.notes.len() == 1 && muted(&stage).contains(&alarm.rule));
+    }
 }
 
 /// So many alarms that the agent doesn't answer all of them.
@@ -1350,7 +1416,7 @@ fn a_note_that_was_begun_is_not_lost(cx: &mut TestAppContext) {
     let id = the(&stage, "mid").id;
     main.click(MID).click("note").type_text("Half a note");
     main.click(HIGH).click("note").press("enter");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(the(&stage, "high").notes.is_empty(), "it belongs to the other alarm");
     main.click(MID).click(&format!("acknowledge-{id}"));
     stage.until("it is acknowledged", || the(&stage, "mid").state == AlarmState::Acknowledged);
@@ -1433,6 +1499,7 @@ fn the_list_and_the_details_fit_the_window(cx: &mut TestAppContext) {
         happens(&stage, raise(&format!("n{n}"), Severity::Info, ago(100 - n)));
     }
     stage.until("all of them came", || main.shows("60 open · 60 not acknowledged"));
+    corner_is_free(&stage);
     for (width, height) in [(1920.0, 1080.0), (1280.0, 800.0), (900.0, 600.0)] {
         main.resize(width, height);
         let inside = |name: &str| {
@@ -1454,7 +1521,7 @@ fn the_list_and_the_details_fit_the_window(cx: &mut TestAppContext) {
         );
         assert!(last.top() >= inside("title-alarm").bottom());
         main.press("escape");
-        stage.cx.run_until_parked();
+        stage.rests();
         assert!(!main.shows("close-details"));
         inside("row-59");
         main.click("row-59").press("home").press("escape");

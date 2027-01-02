@@ -519,12 +519,12 @@ fn a_long_hint_goes_on_in_the_next_line(cx: &mut TestAppContext) {
     }
     let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
     let page = Page::new("long", open(&cx, |_| Long).into(), &cx);
-    let name = page.bounds("bars").unwrap().size.height / 4.0;
+    let name = page.whole("bars").size.height / 4.0;
     for (hint, x, y) in [("bar-more", 0.0, -f32::from(name)), ("whole-text", -200.0, f32::from(name))] {
         page.point_at("bars", x, y);
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
-        let place = page.bounds(hint).unwrap_or_else(|| panic!("no {hint}"));
+        let place = page.whole(hint);
         assert!(place.size.width <= px(360.0) && place.size.height > px(60.0), "{hint}: {place:?}");
     }
 }
@@ -561,7 +561,7 @@ fn a_zoom_moves_no_plot_and_the_legend_is_whole(cx: &mut TestAppContext) {
         Data::Lines(vec![Line::new("jpg", every_minute()), Line::new("b", every_minute())]),
     );
     let line = s.cx.read(|cx| Theme::get(cx).text.label.line);
-    assert_eq!(s.page.bounds("chart-line-0").unwrap().size.height, line);
+    assert_eq!(s.page.whole("chart-line-0").size.height, line);
 }
 
 /// Chosen by a click or with Enter, a time stays when the pointer goes, and it is the time of a reading.

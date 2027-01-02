@@ -511,6 +511,7 @@ pub fn apply(look: Look, cx: &mut App) {
         k.radius_lg = t.radius.card;
         k.shadow = false;
         paint(&t, &mut k.colors);
+        crate::editor::surface(&t, k);
     });
     cx.refresh_windows();
 }

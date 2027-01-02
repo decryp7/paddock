@@ -1,7 +1,8 @@
 //! The dialogs that change a list. Each stays open until the agent has saved the change, so nothing that was typed is lost.
 
-use super::{edited, status_of, Status};
+use super::{edited, status_of, Status, ALLOW};
 use crate::commands::Commands;
+use crate::data::changing;
 use crate::data::{self, Asked, Outcome};
 use crate::dialogs::{self, buttons, close, failed, quiet};
 use crate::dto::CommandError;
@@ -84,12 +85,6 @@ pub(super) fn waits<V: Sends, T: 'static>(
     cx.notify();
 }
 
-/// The agent has saved it: the page reads the lists again, and the dialog goes.
-pub(super) fn is_done(read: &Entity<Asked<Status>>, window: &mut Window, cx: &mut App) {
-    read.update(cx, Asked::after_change);
-    window.remove_window();
-}
-
 /// The names of the lists, without the one with this id.
 fn others(read: &Entity<Asked<Status>>, id: &str, cx: &App) -> Vec<String> {
     let lists = answered(read, cx).map(|s| s.lists.as_slice()).unwrap_or_default();
@@ -141,9 +136,10 @@ impl Rename {
             return;
         };
         let id = self.id.clone();
-        let edit = IntelEdit::RenameList { id, name };
+        let edit = IntelEdit::RenameList { id: id.clone(), name };
         let sent = data::act(Request::IntelEdit { edit }, edited, cx);
-        waits(self, sent, |view, _, window, cx| is_done(&view.read, window, cx), window, cx);
+        let sent = changing::sends(&self.read, vec![id.into()], sent, cx);
+        waits(self, sent, |_, _, window, _| window.remove_window(), window, cx);
     }
 }
 
@@ -253,9 +249,14 @@ impl Sends for Text {
 impl Text {
     fn save(&mut self, window: &Window, cx: &mut Context<Self>) {
         let (what, seen, text) = (self.what.clone(), self.seen.clone(), self.field.read(cx).value().to_string());
+        let name = match &what {
+            What::Allow => ALLOW.into(),
+            What::List { id, .. } => id.clone().into(),
+        };
         let sent = data::command(cx, move |commands| save_text(commands, &what, &seen, text));
-        let then = |view: &mut Self, saved, window: &mut Window, cx: &mut Context<Self>| match saved {
-            Saved::Yes => is_done(&view.read, window, cx),
+        let sent = changing::sends(&self.read, vec![name], sent, cx);
+        let then = |view: &mut Self, saved, window: &mut Window, _: &mut Context<Self>| match saved {
+            Saved::Yes => window.remove_window(),
             Saved::ChangedElsewhere(there) => {
                 view.seen = there;
                 view.is_elsewhere = true;
@@ -355,10 +356,12 @@ impl Duplicates {
 
     fn remove(&mut self, seen: DedupePreview, window: &Window, cx: &mut Context<Self>) {
         let id = self.id.clone();
+        let name = id.clone().into();
         let done = data::command(cx, move |commands| remove_seen(commands, id, &seen));
-        let then = |view: &mut Self, other: Option<_>, window: &mut Window, cx: &mut Context<Self>| {
+        let done = changing::sends(&self.read, vec![name], done, cx);
+        let then = |view: &mut Self, other: Option<_>, window: &mut Window, _: &mut Context<Self>| {
             if other.is_none() {
-                return is_done(&view.read, window, cx);
+                return window.remove_window();
             }
             view.found = other;
             view.is_other = true;

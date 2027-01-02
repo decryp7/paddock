@@ -49,7 +49,7 @@ the file, open Dyno once: then the start at login knows the new place. An entry 
 The desktop has to show such icons. KDE does. GNOME needs the extension AppIndicator (package `gnome-shell-extension-appindicator`):
 install it, switch it on, and Dyno's icons appear.
 
-While no icon can be shown, the settings under **Panel icons** say so, Dyno opens its window when you log in, and closing the last window
+While no icon can be shown, the settings under **Panel icons** say so, Dyno opens its window when you log in, and closing the main window
 quits Dyno. A click on the icon opens Dyno's window. Which click opens the menu is decided by the panel.
 
 ## Check that it runs

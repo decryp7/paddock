@@ -1,5 +1,5 @@
 use super::*;
-use gpui::test_support::{self, Page as Window_};
+use gpui::test_support::{self, news, Page as Window_};
 use gpui::theme::{Accent, Look};
 use gpui::TestAppContext;
 use paddock_jobs::FakeClock;
@@ -49,17 +49,33 @@ impl Stage {
     }
 
     fn finding(cx: &TestAppContext, keys: Keys, program: Result<Program, String>) -> Self {
-        let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |_| {});
+        Self::after(cx, keys, program, 0)
+    }
+
+    /// The first `failures` tries end without an answer, as they do when no thread can start, and the person tries it again each time.
+    fn after(cx: &TestAppContext, keys: Keys, program: Result<Program, String>, failures: usize) -> Self {
+        // The answers come from other threads.
+        cx.executor().allow_parking();
+        let cx = test_support::start(cx, Look::new(Accent::MAGENTA), |cx| cx.set_global(news::Gate::default()));
         let (settings, keys) = (Arc::new(MemorySettings::default()), Arc::new(keys));
         let (tell, told) = std::sync::mpsc::channel();
         let (saved, list) = (settings.clone(), keys.clone());
+        let left = Mutex::new(failures);
         cx.update(|cx| {
             let all = settings::open(cx);
             all.register(Arc::new(section())).unwrap();
             settings::start(Arc::new(all), |_| {}, cx);
             start(
-                move || program,
+                move || program.clone(),
                 move |emit| {
+                    let is_last = {
+                        let mut left = left.lock().unwrap();
+                        let was = *left;
+                        *left = was.saturating_sub(1);
+                        was == 0
+                    };
+                    assert!(is_last, "planted: this try gives no answer");
+                    let (saved, list) = (saved.clone(), list.clone());
                     let log = Arc::new(AuditLog::new(10));
                     let asked = McpControl::announcing_sink(log.clone(), emit.clone());
                     let clock = Arc::new(FakeClock::at_wall_ms(1_700_000_000_000));
@@ -80,13 +96,22 @@ impl Stage {
             );
             drop(settings::show_at(SECTION, cx));
         });
-        cx.run_until_parked();
-        let (control, asked) = told.try_recv().unwrap();
+        news::rests(&cx);
         let window = cx.read(|cx| paddock_desktop::windows::get("settings", cx)).unwrap();
         let page = Window_::new("settings", window, &cx);
         // Everything has room, so nothing has to be scrolled to.
         page.resize(1000.0, 1600.0);
-        cx.run_until_parked();
+        news::rests(&cx);
+        for _ in 0..failures {
+            assert!(
+                page.shows("AI access could not start") && !page.shows("ai-waits"),
+                "it says that it could not start"
+            );
+            assert!(told.try_recv().is_err());
+            page.click("ai-again");
+            news::rests(&cx);
+        }
+        let (control, asked) = told.try_recv().unwrap();
         Self {
             cx,
             page,
@@ -99,7 +124,7 @@ impl Stage {
 
     fn click(&self, name: &str) {
         self.page.click(name);
-        self.cx.run_until_parked();
+        news::rests(&self.cx);
     }
 
     /// Makes a key and gives it as the window shows it.
@@ -131,6 +156,34 @@ fn it_is_off_until_the_person_turns_it_on(cx: &mut TestAppContext) {
     stage.click("ai-switch");
     assert!(stage.page.shows("AI access is off"));
     assert!(!stage.control.get().settings.enabled);
+}
+
+/// Without an answer the page would wait for ever, and nobody could do anything about it.
+#[gpui::test]
+fn a_start_without_an_answer_is_told_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let stage = Stage::after(cx, Keys::default(), Ok(Program::at(DYNO)), 2);
+    assert!(stage.page.shows("AI access is off") && !stage.page.shows("ai-failed"));
+    stage.click("ai-switch");
+    assert!(stage.control.get().settings.enabled);
+}
+
+/// It has started then, so the page doesn't say that it hasn't.
+#[gpui::test]
+fn what_cannot_be_read_is_not_called_a_failed_start(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let window = stage.cx.add_window(Page::new);
+    news::rests(&stage.cx);
+    let unread = |page: &mut Page, _: &mut Window, cx: &mut Context<Page>| {
+        (page.seen, page.wrong) = (None, Some("The computer has no room for one more task.".into()));
+        cx.notify();
+    };
+    window.update(&mut stage.cx, unread).unwrap();
+    let page = Window_::new("page", window.into(), &stage.cx);
+    page.resize(1000.0, 1600.0);
+    assert!(page.shows("AI access could not be read") && !page.shows("AI access could not start"));
+    page.click("ai-again");
+    news::rests(&stage.cx);
+    assert!(page.shows("AI access is off"));
 }
 
 /// "Not known" is no "there is none".
@@ -243,11 +296,11 @@ fn a_key_is_revoked_only_after_the_question(cx: &mut TestAppContext) {
     let revoked = || stage.control.get().keys[0].revoked;
     stage.click("ai-key-revoke-1");
     stage.dialog().press("escape");
-    stage.cx.run_until_parked();
+    news::rests(&stage.cx);
     assert!(!revoked());
     stage.click("ai-key-revoke-1");
     stage.dialog().click("Revoke key");
-    stage.cx.run_until_parked();
+    news::rests(&stage.cx);
     assert!(revoked());
     assert!(stage.page.shows("Revoked"));
     assert!(!stage.page.shows("ai-key-revoke-1"));
@@ -272,7 +325,7 @@ fn every_question_is_listed_until_the_list_is_cleared(cx: &mut TestAppContext) {
     assert!(stage.page.shows("table-message"));
     stage.asked.record(asked("power_state", 1_700_000_000_000));
     stage.asked.record(asked("wake", 1_700_000_000_000));
-    stage.cx.run_until_parked();
+    news::rests(&stage.cx);
     assert!(stage.page.shows("row-1") && !stage.page.shows("row-2"));
     stage.click("ai-calls-clear");
     assert!(stage.page.shows("table-message"));

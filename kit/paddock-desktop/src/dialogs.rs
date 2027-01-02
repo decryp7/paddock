@@ -133,6 +133,19 @@ pub fn ask(parent: AnyWindowHandle, question: Question, cx: &mut App) -> Task<Re
     cx.spawn(async move |_| Ok(asked.await?.map(|(id, _)| id)))
 }
 
+/// As [`ask`], with a view of its own in the place of the message. Gives the view with the answer, to read what was entered.
+pub(crate) fn ask_with<V: Render>(
+    parent: AnyWindowHandle,
+    title: SharedString,
+    choices: Vec<Choice>,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<Answer<V>> {
+    open(parent, contract::Kind::Decision, title, cx, |window, cx| {
+        (build(window, cx), Below::Choices(choices))
+    })
+}
+
 /// Asks over `window` when it is open, else over the one that the person works with; when that waits for a dialog, over the dialog. `None`: there
 /// is no window.
 pub(crate) fn ask_on_top(
@@ -230,7 +243,7 @@ pub fn own<V: OwnButtons>(
     cx.spawn(async move |_| closed.await.map(drop))
 }
 
-type Answer<V> = Result<Option<(&'static str, Entity<V>)>, NotAsked>;
+pub(crate) type Answer<V> = Result<Option<(&'static str, Entity<V>)>, NotAsked>;
 
 fn open<V: Render>(
     parent: AnyWindowHandle,
@@ -268,6 +281,7 @@ async fn show<V: Render>(
         windows::open(options, cx, move |window, cx| {
             window.set_window_title(&title);
             cx.default_global::<Waiting>().0.insert(id, Some(window.window_handle()));
+            windows::belongs_to(parent, window, cx);
             keep_above(parent, window, cx);
             let (body, below) = build(window, cx);
             let shown = body.clone().into();

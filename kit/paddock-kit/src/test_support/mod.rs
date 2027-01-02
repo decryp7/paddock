@@ -2,8 +2,10 @@
 
 #[cfg(feature = "leak-detection")]
 pub mod leaks;
+pub mod news;
 mod page;
 pub mod pictures;
+pub mod shown;
 
 pub use image;
 

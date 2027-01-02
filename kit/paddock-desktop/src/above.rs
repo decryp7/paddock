@@ -1,4 +1,4 @@
-//! Something in the status bar that opens a small panel above it.
+//! Something in the status bar that opens a small panel above it, and a button over a list that opens one below it.
 
 use gpui::base::Button as Plain;
 use gpui::base::ElementExt;
@@ -17,6 +17,8 @@ use std::rc::Rc;
 
 /// The panel's width where the window has room for it.
 const WIDTH: Pixels = px(380.0);
+/// The same for a panel below its button.
+const WIDTH_BELOW: Pixels = px(240.0);
 /// A window narrower than this shows short words in its status bar.
 const NARROW: Pixels = px(640.0);
 
@@ -28,6 +30,8 @@ pub(crate) fn is_narrow(window: &Window) -> bool {
 /// Whether the panel is open, and where the keyboard goes.
 pub(crate) struct Above {
     id: &'static str,
+    /// It stands over a list, and the panel opens downwards.
+    below: bool,
     open: Option<Held>,
     button: FocusHandle,
     panel: FocusHandle,
@@ -41,11 +45,20 @@ impl Above {
     pub fn new(id: &'static str, cx: &App) -> Self {
         Self {
             id,
+            below: false,
             open: None,
             button: cx.focus_handle(),
             panel: cx.focus_handle(),
             left: None,
             at: Rc::default(),
+        }
+    }
+
+    /// One whose panel opens below it.
+    pub fn below(id: &'static str, cx: &App) -> Self {
+        Self {
+            below: true,
+            ..Self::new(id, cx)
         }
     }
 
@@ -99,9 +112,16 @@ impl Above {
             .accessibility_label(says)
             .debug_selector(move || id.into())
             .relative()
-            .h(theme.layout.statusbar_height - px(4.0))
-            .px(theme.space.s1)
             .rounded(theme.radius.control)
+            .map(|b| match self.below {
+                true => b
+                    .h(theme.density.button_height)
+                    .px(theme.space.s3)
+                    .border_1()
+                    .border_color(c.border_strong)
+                    .bg(c.surface_2),
+                false => b.h(theme.layout.statusbar_height - px(4.0)).px(theme.space.s1),
+            })
             .when(self.is_open(), |b| b.bg(c.pressed))
             .hover(|s| s.bg(c.hover))
             .track_focus(&self.button)
@@ -117,7 +137,7 @@ impl Above {
                 .debug_selector(move || format!("{id}-panel"))
                 .occlude()
                 .track_focus(&self.panel)
-                .w(WIDTH.min(most.width - theme.space.s2 * 2.0))
+                .w(if self.below { WIDTH_BELOW } else { WIDTH }.min(most.width - theme.space.s2 * 2.0))
                 .max_h((most.height * 0.7).min(px(480.0)))
                 .flex()
                 .flex_col()
@@ -141,9 +161,14 @@ impl Above {
                     }
                 }))
                 .child(inside);
+            let (at, gap) = (self.at.get(), theme.space.s1);
+            let (anchor, place) = match self.below {
+                true => (Anchor::TopRight, point(at.right(), at.bottom() + gap)),
+                false => (Anchor::BottomRight, point(at.right(), at.top() - gap)),
+            };
             let above = anchored()
-                .anchor(Anchor::BottomRight)
-                .position(point(self.at.get().right(), self.at.get().top() - theme.space.s1))
+                .anchor(anchor)
+                .position(place)
                 .snap_to_window_with_margin(theme.space.s2)
                 .child(panel);
             deferred(above).with_priority(1)

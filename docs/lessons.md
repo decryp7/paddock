@@ -6443,3 +6443,19 @@ configuration, where C201 did not look.
 - "It has ended" and "it can't be looked at" are two answers too. Keep a process by its number and its start: Windows gives the number to somebody else a moment later.
 
 **Enforced by:** C201, now also for `connect_timeout` and for curl's and ssh's limits in a text, and `paddock_env::patience`, which holds the one number.
+
+## A window test saw an answer only when the machine was fast (2026-12-31, roadmap 2041; ER-12, ER-21)
+
+**What happened.** Tests of Dyno's windows failed now and then, each time another one. An answer came from another thread; the test ran the window until nothing moved and looked. On
+a fast machine the answer was there by then, on a busy one it wasn't. Each test was repaired by itself, and the next one failed a few days later. Tests that say "nothing
+happens" were worse: they were green because they looked too early. In the same days a picture test stored the picture of another page: its check looked for
+a word that stands in the bar at the left of every page, so it was green on all of them.
+
+**What we learned.**
+- A test that forgets to wait has to fail at every run, not at one in a hundred. So the gate stays shut until the test waits or acts.
+- "Nothing is on its way" has to be counted at the one place where work for a window begins. Silence for a moment says nothing.
+- A question to a person is not on its way: nobody knows when it is answered. It is marked where it is asked.
+- A check has to be seen red. Ask the program which page it shows; no word on it proves that.
+
+**Enforced by:** the gate in `paddock_kit::test_support::news` and `paddock_desktop::beside`; Clippy's ban of `advance_clock` in Dyno; `a_thread_without_a_reason_is_found` and
+`work_for_a_window_goes_through_the_one_door`; `a_picture_of_another_page_is_refused`.

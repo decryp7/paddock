@@ -18,6 +18,7 @@ fn scan() -> SettingsSection {
     let hours = FieldKind::Duration {
         min_ms: 3_600_000,
         max_ms: 86_400_000,
+        zero: None,
     };
     let threads = FieldKind::Int {
         min: 1,

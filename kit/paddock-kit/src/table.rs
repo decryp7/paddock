@@ -1,29 +1,38 @@
 //! A table of any length: 50 million rows scroll like 50. Only the rows in view are made. The rows stay the program's: it says how many there
 //! are, what stands in them and in which order; the table scrolls, selects, copies, folds and lets the person choose the columns.
 
+mod choice;
 mod columns;
+mod mark;
+mod reach;
 mod scroll;
+mod stand;
 
-pub use columns::{Column, Order, PAD, Width, fit};
+pub use choice::{Choice, Part};
+pub use columns::{Column, Order, PAD, Width, fit, side_by_side};
+pub use mark::{Dragged, Mark};
+pub use reach::{Ask, COPY_AT_ONCE, Found, Lines, Origin, To};
 pub use scroll::{Scroll, THUMB};
 
-use crate::button::{Button, Kind, focus_ring};
+use crate::button::{Button, IconButton, Kind, focus_ring};
 use crate::menu::{self, At, Entry};
-use crate::number::Region;
 use crate::press::{Clicks, counts};
 use crate::text::t;
-use crate::theme::{Contrast, TextSize, Theme};
+use crate::theme::{TextSize, Theme};
 use crate::tip::{tip, whole};
+use choice::Hand;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ClickEvent, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, AvailableSpace, Axis, Bounds, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
+    Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas, div, point, px, size,
 };
 use gpui_kit::component::{Icon, IconName, input};
+use reach::{Copying, Going, Said, one_line};
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 
 /// The most rows that are copied at once: about what another program still takes in one piece.
@@ -82,6 +91,44 @@ pub trait Rows: Sized + 'static {
     }
     /// The person opens or folds a row.
     fn toggle(&mut self, _place: u64, _cx: &mut App) {}
+    /// Which of two rows stands first. `None`: not known, because one of them is gone. A program that hasn't all rows here answers by what their
+    /// keys say: else a choice with Shift ends where the loaded rows end.
+    fn order(&self, a: &Self::Key, b: &Self::Key) -> Option<Ordering> {
+        Some(self.place(a)?.cmp(&self.place(b)?))
+    }
+    /// Whether all rows are here. With `false` a row without a key is one that isn't loaded: grey bars stand in its place.
+    fn whole(&self) -> bool {
+        true
+    }
+    /// Other places came into view: the time to load them.
+    fn seen(&mut self, _places: Range<u64>, _cx: &mut Context<Table<Self>>) {}
+    /// Somebody goes to a row that may not be here. `true`: the program brings it with the rows around it, and then calls [`Table::arrive`] with the
+    /// place of the row that the way begins at, or [`Table::miss`]. `false`: what is here is all there is. A newer call takes the place of the one
+    /// before.
+    fn go(&mut self, _to: &To<Self::Key>, _cx: &mut Context<Table<Self>>) -> bool {
+        false
+    }
+    /// Nobody waits for that row any more.
+    fn stop(&mut self, _cx: &mut Context<Table<Self>>) {}
+    /// The texts of chosen rows that are to be copied, when not all rows are here. `None`: the program can't say them. Each answer but the last
+    /// is followed by a question for the rows below it. A program that changes its filter calls [`Table::stop`] first, else rows would be
+    /// copied twice or never.
+    fn lines(&mut self, _ask: Ask<Self::Key>, _cx: &mut Context<Table<Self>>) -> Option<Task<Result<Lines<Self::Key>, SharedString>>> {
+        None
+    }
+    /// A mark that the program gives a row, such as the colour of a rule. See [`Table::marks`].
+    fn mark(&self, _place: u64, _cx: &App) -> Option<Mark> {
+        None
+    }
+    /// What stands at the pointer while a row is dragged to another place. `None`: it can't be dragged. There [`Dragged`] is what is dropped. Over
+    /// the cells of a column with [`Column::selects_text`] a drag selects text instead.
+    fn drag(&self, _place: u64, _cx: &App) -> Option<SharedString> {
+        None
+    }
+    /// What can be done with a row, when it isn't the only one that is chosen.
+    fn menu_of(&self, key: &Self::Key, _choice: &Choice<Self::Key>, cx: &App) -> Vec<Entry> {
+        self.menu(key, cx)
+    }
     /// What can be done with a row. A menu without entries doesn't open. It stays open while the rows change, so an entry keeps the key and
     /// never a place.
     fn menu(&self, _key: &Self::Key, _cx: &App) -> Vec<Entry> {
@@ -92,16 +139,33 @@ pub trait Rows: Sized + 'static {
 /// What the program may want to know.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event<K> {
-    /// Another row has the selection.
+    /// Another row has the selection. It doesn't come for a row that was only taken out of what is chosen.
     Selected(K),
+    /// In a table with [`Table::ranges`]: other rows are chosen. [`Table::choice`] says which.
+    Chosen,
     /// A row was double-clicked, or Enter or Space was pressed on it.
     Opened(K),
     /// Another order was chosen; the rows know it already.
     Sorted(Sort),
     /// Columns were hidden or shown: [`Table::hidden`] says which, to be kept.
     Columns,
+    /// The person wants to be rid of a column that they added ([`Column::removable`]).
+    Remove(&'static str),
+    /// The person wants the chosen rows in a file, because they are too many to copy ([`Table::saves`]).
+    Save,
     /// "Try again" was clicked.
     Retry,
+}
+
+/// How a row is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum How {
+    /// Alone.
+    Only,
+    /// With all rows from where the choice began: Shift.
+    UpTo,
+    /// Into what is chosen or out of it: Ctrl or Cmd.
+    Turn,
 }
 
 /// What a table shows.
@@ -127,18 +191,26 @@ pub struct Table<R: Rows> {
     empty: SharedString,
     row: Option<Pixels>,
     ranges: bool,
+    saves: bool,
+    marks: bool,
     follows: bool,
     following: bool,
-    holds: bool,
     scroll: Scroll,
+    /// It can be wider than its view.
+    sideways: bool,
+    /// The place across: the columns are one piece, as long as they are wide together.
+    across: Scroll,
     /// The selected row goes to the middle as soon as the height of the view is known.
     centres: bool,
-    /// Where the selection began, and the row with the focus.
-    selected: Option<(R::Key, R::Key)>,
+    hand: Hand<R::Key>,
+    going: Option<Going<R::Key>>,
+    copying: Option<Copying>,
     /// Shown below the rows until the next thing the person does.
-    said: Option<SharedString>,
-    /// The pointer's distance from the top of the thumb while it is held.
-    thumb: Option<f64>,
+    said: Option<Said>,
+    /// The places that the program knows to be in view.
+    seen: Range<u64>,
+    /// The thumb that is held, and the pointer's distance from its beginning.
+    thumb: Option<(Axis, f64)>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     menu: menu::Open,
     focus: FocusHandle,
@@ -196,11 +268,20 @@ impl<R: Rows> Table<R> {
             empty: t("table-empty"),
             row: None,
             ranges: false,
+            saves: false,
+            marks: false,
             follows: false,
             following: false,
-            holds: false,
             scroll: Scroll::new(1.0),
-            selected: None,
+            sideways: false,
+            across: Scroll {
+                count: 1,
+                ..Scroll::new(1.0)
+            },
+            hand: Hand::default(),
+            going: None,
+            copying: None,
+            seen: 0..0,
             centres: false,
             said: None,
             thumb: None,
@@ -211,9 +292,22 @@ impl<R: Rows> Table<R> {
         }
     }
 
-    /// Several rows can be selected and copied. For rows that keep their order: others move in and out of what is selected.
+    /// Several rows can be selected and copied: with Shift, with Ctrl or Cmd, and all. For rows that keep their order: others move in and out of
+    /// what is selected.
     pub fn ranges(mut self) -> Self {
         self.ranges = true;
+        self
+    }
+
+    /// Too many rows to copy can go to a file: the table offers it, and [`Event::Save`] comes when the person wants it.
+    pub fn saves(mut self) -> Self {
+        self.saves = true;
+        self
+    }
+
+    /// Room at the left for the marks of the rows ([`Rows::mark`]).
+    pub fn marks(mut self) -> Self {
+        self.marks = true;
         self
     }
 
@@ -223,11 +317,9 @@ impl<R: Rows> Table<R> {
         self
     }
 
-    /// The rows in view stay where they are when others come or go above them. For rows that keep their order, such as the lines of a log: in
-    /// a list that sorts itself again the view would run after one row. At the top new rows come into view, unless the table follows its
-    /// last row.
-    pub fn hold(mut self) -> Self {
-        self.holds = true;
+    /// Every column keeps its width. When they don't all fit, the table scrolls sideways, and none goes away.
+    pub fn sideways(mut self) -> Self {
+        self.sideways = true;
         self
     }
 
@@ -260,17 +352,25 @@ impl<R: Rows> Table<R> {
         self.hidden.as_ref().map(|h| h.iter().copied().collect())
     }
 
+    /// Other columns: the person added one, or took one away. Those that were hidden stay so.
+    pub fn set_columns(&mut self, columns: Vec<Column>, cx: &mut Context<Self>) {
+        self.columns = columns;
+        cx.notify();
+    }
+
     /// The rows.
     pub fn rows(&self) -> &R {
         &self.rows
     }
 
-    /// Changes the rows. A view that follows goes to the last one, one that holds keeps its rows, any other keeps its distance from the top.
+    /// Changes the rows. A view that follows goes to the last one, and one at the top stays there. Any other stays at the rows that are in it
+    /// when others come or go above them. When the rows have another order now, it stays at its place. When none in view is left, it shows the
+    /// nearest row. For both it remembers the 200 rows on each side; when none of those is left, it stays at its place. In a list that isn't
+    /// [whole](Rows::whole) the nearest row is the program's matter, with [`Table::go`]: only it knows which rows there are.
     pub fn change<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut R) -> T) -> T {
-        let held = self.held();
+        let stood = self.stood(None);
         let result = f(&mut self.rows);
-        self.keep(&held);
-        self.settle();
+        self.stand(&stood);
         cx.notify();
         result
     }
@@ -283,14 +383,26 @@ impl<R: Rows> Table<R> {
 
     /// The row with the selection; the last one that was chosen, if there are several.
     pub fn selected(&self) -> Option<&R::Key> {
-        self.selected.as_ref().map(|s| &s.1)
+        self.focused().filter(|key| self.is_chosen(key))
     }
 
-    /// The places of the selected rows, when both ends are among the rows now.
+    /// The row that the person touched last. With Ctrl or Cmd it can be one that they took out.
+    fn focused(&self) -> Option<&R::Key> {
+        self.hand.focus()
+    }
+
+    /// The places of the selected rows, when they are one piece and its ends are among the rows now.
     pub fn range(&self) -> Option<RangeInclusive<u64>> {
-        let (from, to) = self.selected.as_ref()?;
-        let (from, to) = (self.rows.place(from)?, self.rows.place(to)?);
-        Some(from.min(to)..=from.max(to))
+        let choice = self.choice();
+        let ([part], []) = (&choice.parts[..], &choice.without[..]) else {
+            return None;
+        };
+        let (a, b) = match part {
+            Part::All => (0, self.rows.count().checked_sub(1)?),
+            Part::Row(key) => (self.rows.place(key)?, self.rows.place(key)?),
+            Part::Between(a, b) => (self.rows.place(a)?, self.rows.place(b)?),
+        };
+        Some(a.min(b)..=a.max(b))
     }
 
     /// Selects a row and shows it in the middle, or nothing.
@@ -301,7 +413,8 @@ impl<R: Rows> Table<R> {
             self.moved(cx);
             self.centres = self.scroll.view == 0.0;
         }
-        self.selected = key.map(|k| (k.clone(), k));
+        self.stop_going(cx);
+        self.hand = key.map(Hand::one).unwrap_or_default();
         cx.notify();
     }
 
@@ -318,30 +431,11 @@ impl<R: Rows> Table<R> {
 
     /// The height that shows all rows, for a table on a page that scrolls itself.
     pub fn whole_height(&self, cx: &App) -> Pixels {
-        px(HEAD) + self.row_pixels(cx) * self.rows.count().max(1) as f32
+        px(HEAD + self.below()) + self.row_pixels(cx) * self.rows.count().max(1) as f32
     }
 
     fn row_pixels(&self, cx: &App) -> Pixels {
         self.row.unwrap_or(Theme::get(cx).density.row_height)
-    }
-
-    /// The rows in view that are to stay there, with their places.
-    fn held(&self) -> Vec<(u64, R::Key)> {
-        let at_top = self.scroll.top == 0.0 && !self.follows;
-        if !self.holds || self.following || at_top {
-            return Vec::new();
-        }
-        self.scroll
-            .visible()
-            .filter_map(|place| Some((place, self.rows.key(place)?)))
-            .collect()
-    }
-
-    /// Moves the view with the first of these rows that is still there.
-    fn keep(&mut self, held: &[(u64, R::Key)]) {
-        if let Some((before, now)) = held.iter().find_map(|(before, key)| Some((*before, self.rows.place(key)?))) {
-            self.scroll.top += (now as f64 - before as f64) * self.scroll.row;
-        }
     }
 
     /// After the rows or the view changed.
@@ -354,26 +448,102 @@ impl<R: Rows> Table<R> {
     fn moved(&mut self, cx: &mut Context<Self>) {
         self.following = self.follows && self.scroll.at_end();
         self.said = None;
+        self.stop_going(cx);
         cx.notify();
     }
 
-    /// Selects the row at a place, or with `extend` all from where the selection began to it.
-    fn choose(&mut self, place: u64, extend: bool, cx: &mut Context<Self>) {
-        let Some(key) = self.rows.key(place) else { return };
-        let from = self.selected.take().filter(|_| extend && self.ranges).map_or(key.clone(), |s| s.0);
-        self.selected = Some((from, key.clone()));
+    /// Chooses the row at a place: alone, with all from where the choice began, or in or out of what is chosen.
+    fn choose(&mut self, place: u64, how: How, cx: &mut Context<Self>) {
+        let Some(key) = self.rows.key(place) else {
+            let to = To {
+                from: Origin::Place(place),
+                by: 0,
+            };
+            // Without a program that brings it, the way would end here again.
+            if !self.rows.whole() {
+                self.seek(to, how, cx);
+            }
+            return;
+        };
+        self.stop_going(cx);
+        match how {
+            How::UpTo if self.ranges => self.hand.extend(key.clone()),
+            How::Turn => self.hand.turn(key.clone(), &|a, b| self.rows.order(a, b)),
+            _ => self.hand = Hand::one(key.clone()),
+        }
         self.said = None;
-        cx.emit(Event::Selected(key));
+        if self.is_chosen(&key) {
+            cx.emit(Event::Selected(key));
+        }
+        self.chosen(cx);
+    }
+
+    /// After the choice changed.
+    fn chosen(&mut self, cx: &mut Context<Self>) {
+        if self.ranges {
+            cx.emit(Event::Chosen);
+        }
         cx.notify();
+    }
+
+    /// A press on a row. `id` is what the row is known by on the screen.
+    fn press(&mut self, (place, id): (u64, (&'static str, u64)), e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A row that has come under the pointer since the first click is neither chosen nor opened.
+        let row = format!("{} {id:?}", cx.entity_id());
+        if !counts(e, row, window, cx) {
+            return;
+        }
+        self.focus.focus(window, cx);
+        let turns = e.modifiers.secondary(cx) && self.ranges;
+        let how = match e.modifiers.shift {
+            true => How::UpTo,
+            false if turns => How::Turn,
+            false => How::Only,
+        };
+        self.choose(place, how, cx);
+        if let Some(key) = self.rows.key(place).filter(|_| e.click_count == 2 && !turns) {
+            cx.emit(Event::Opened(key));
+        }
     }
 
     fn wheel(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.scroll.top;
-        self.scroll.by(-f64::from(f32::from(e.delta.pixel_delta(window.line_height()).y)));
+        let delta = e.delta.pixel_delta(window.line_height());
+        let (x, y) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
+        // A hand on a trackpad never moves quite straight: only the larger part counts. A mouse has one wheel, and Shift turns it.
+        let is_across = self.sideways && (x.abs() > y.abs() || e.modifiers.shift);
+        let (scroll, by) = match is_across {
+            true => (&mut self.across, if x == 0.0 { y } else { x }),
+            false => (&mut self.scroll, y),
+        };
+        let before = scroll.top;
+        scroll.by(-by);
         // At its end the wheel moves the page around it.
-        if self.scroll.top != before {
+        if scroll.top != before {
             self.moved(cx);
             cx.stop_propagation();
+        }
+    }
+
+    /// Shows the next column whole that is cut off or hidden on this side.
+    fn next_column(&mut self, is_right: bool) {
+        let mut edges = Vec::new();
+        let mut from = 0.0;
+        for (_, width) in self.fitted() {
+            edges.push((from, from + f64::from(width)));
+            from += f64::from(width);
+        }
+        let (left, right) = (self.across.top, self.across.top + self.across.view);
+        if is_right {
+            if let Some((from, to)) = edges.iter().find(|(_, to)| *to > right + 0.5) {
+                // One that is wider than the view begins at its left edge. A second time it goes on to its end.
+                self.across.to(if *from > left + 0.5 {
+                    from.min(to - self.across.view)
+                } else {
+                    to - self.across.view
+                });
+            }
+        } else if let Some((from, _)) = edges.iter().rev().find(|(from, _)| *from < left - 0.5) {
+            self.across.to(*from);
         }
     }
 
@@ -381,35 +551,52 @@ impl<R: Rows> Table<R> {
         if !self.focus.is_focused(window) || self.state != State::Ready || self.rows.count() == 0 {
             return;
         }
-        let last = self.rows.count() - 1;
         let page = ((self.scroll.view / self.scroll.row) as u64).saturating_sub(1).max(1);
-        let now = self.selected().and_then(|k| self.rows.place(k));
+        let now = self.focused().and_then(|k| self.rows.place(k));
         // Without a selection a key counts from what is in view.
         let first = self.scroll.visible().start;
         let branch = now.and_then(|p| self.rows.branch(p));
         let (key, held) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
         let command = held.secondary(cx);
+        let focus = self.focused().cloned();
+        let whole = self.rows.whole();
+        // Steps from the row with the focus, which may be one that isn't here; without one from what is in view.
+        let step = |by: i64, without: u64| match &focus {
+            Some(key) if now.is_some() || !whole => To {
+                from: Origin::Row(key.clone()),
+                by,
+            },
+            _ => To {
+                from: Origin::Place(without),
+                by: 0,
+            },
+        };
+        let page_by = page as i64;
         let to = match (key, now) {
+            ("escape", _) if self.stop(cx) => return cx.stop_propagation(),
             ("c", _) if command => return self.copy(cx),
             ("a", _) if command && self.ranges => {
-                self.selected = self.rows.key(0).zip(self.rows.key(last));
+                self.hand.all();
                 self.said = None;
-                if let Some(key) = self.rows.key(last) {
-                    cx.emit(Event::Selected(key));
-                }
-                return cx.notify();
+                self.stop_going(cx);
+                self.chosen(cx);
+                return cx.stop_propagation();
             }
             _ if command || held.alt => return,
-            ("down", now) => now.map_or(first, |p| p + 1),
-            ("up", now) => now.map_or(first, |p| p.saturating_sub(1)),
-            ("pagedown", now) => now.unwrap_or(first) + page,
-            ("pageup", now) => now.unwrap_or(first).saturating_sub(page),
-            ("home", _) => 0,
-            ("end", _) => last,
-            ("enter" | "space", Some(place)) => {
-                if let Some(key) = self.rows.key(place) {
-                    cx.emit(Event::Opened(key));
-                }
+            ("down", _) => step(1, first),
+            ("up", _) => step(-1, first),
+            ("pagedown", _) => step(page_by, first + page),
+            ("pageup", _) => step(-page_by, first.saturating_sub(page)),
+            ("home" | "end", _) => To {
+                from: if key == "home" { Origin::Start } else { Origin::End },
+                by: 0,
+            },
+            // The row may be one that isn't loaded: its key is enough.
+            ("enter" | "space", _) => {
+                let Some(key) = focus.filter(|_| now.is_some() || !whole) else {
+                    return;
+                };
+                cx.emit(Event::Opened(key));
                 return cx.stop_propagation();
             }
             ("f10", Some(place)) if held.shift => {
@@ -417,68 +604,49 @@ impl<R: Rows> Table<R> {
                 let y = HEAD + self.scroll.y(place + 1);
                 return self.open_row_menu(place, self.bounds.get().origin + point(px(PAD), px(y)), window, cx);
             }
+            ("f10", None) if held.shift && !whole && R::MENU => {
+                let Some(key) = focus else { return };
+                let at = self.bounds.get().origin + point(px(PAD), px(HEAD));
+                return self.open_menu(self.rows.menu_of(&key, &self.choice(), cx), at, window, cx);
+            }
+            ("left" | "right", _) if self.sideways && (held.shift || branch.is_none()) => {
+                self.next_column(key == "right");
+                self.moved(cx);
+                return cx.stop_propagation();
+            }
             ("right", Some(place)) => match branch.and_then(|b| b.open) {
                 Some(false) => return self.fold(place, cx),
-                Some(true) => place + 1,
+                Some(true) => step(1, place + 1),
                 None => return,
             },
             ("left", Some(place)) => match branch {
                 Some(Branch { open: Some(true), .. }) => return self.fold(place, cx),
                 Some(b) if b.level > 0 => match (0..place).rev().find(|p| self.rows.branch(*p).is_some_and(|a| a.level < b.level)) {
-                    Some(parent) => parent,
+                    Some(parent) => To {
+                        from: Origin::Place(parent),
+                        by: 0,
+                    },
                     None => return,
                 },
                 _ => return,
             },
             _ => return,
-        }
-        .min(last);
-        self.choose(to, held.shift, cx);
-        self.scroll.reveal(to);
-        self.moved(cx);
+        };
+        self.seek(to, if held.shift { How::UpTo } else { How::Only }, cx);
         cx.stop_propagation();
     }
 
     fn fold(&mut self, place: u64, cx: &mut Context<Self>) {
+        let stood = self.stood(self.rows.key(place));
         self.rows.toggle(place, cx);
-        self.settle();
+        self.stand(&stood);
         cx.notify();
         cx.stop_propagation();
     }
 
-    /// Copies the selected rows with the columns that are shown, a tab between two cells.
-    fn copy(&mut self, cx: &mut Context<Self>) {
-        // Nobody sees the rows while they load or after a failure.
-        let Some(range) = self.range().filter(|_| self.state == State::Ready) else {
-            return;
-        };
-        let count = range.end() - range.start() + 1;
-        if count > COPY_MOST {
-            let number = |n: u64| Region::get(cx).number(n as f64, 0);
-            let text = t("table-too-many")
-                .replace("{most}", &number(COPY_MOST))
-                .replace("{count}", &number(count));
-            self.said = Some(text.into());
-        } else {
-            let shown = self.fitted();
-            let line = |place| {
-                let cells: Vec<_> = shown.iter().map(|(i, _)| self.text(place, self.columns[*i].id, cx)).collect();
-                cells.join("\t")
-            };
-            cx.write_to_clipboard(ClipboardItem::new_string(range.map(line).collect::<Vec<_>>().join("\n")));
-        }
-        cx.notify();
-        cx.stop_propagation();
-    }
-
-    /// The text of a cell on one line: a line break or a tab in it would tear the row, on the screen and in what is copied.
+    /// The text of a cell, on one line.
     fn text(&self, place: u64, column: &'static str, cx: &App) -> SharedString {
-        let text = self.rows.text(place, column, cx);
-        if text.contains(char::is_control) {
-            text.replace(char::is_control, " ").into()
-        } else {
-            text
-        }
+        one_line(&self.rows.text(place, column, cx))
     }
 
     /// Whether this column is wanted.
@@ -488,8 +656,60 @@ impl<R: Rows> Table<R> {
 
     /// The columns that are shown, with their widths.
     fn fitted(&self) -> Vec<(usize, f32)> {
-        let room = f32::from(self.bounds.get().size.width) - self.more() - BAR - PAD;
-        fit(&self.columns, |c| self.wanted(c), room.max(1.0))
+        let room = f32::from(self.bounds.get().size.width) - self.more() - BAR - self.lead();
+        let (wanted, room) = (|c: &Column| self.wanted(c), room.max(1.0));
+        if self.sideways {
+            side_by_side(&self.columns, wanted, room)
+        } else {
+            fit(&self.columns, wanted, room)
+        }
+    }
+
+    /// The room before the first column.
+    fn lead(&self) -> f32 {
+        if self.marks { PAD + mark::ROOM } else { PAD }
+    }
+
+    /// The height of the scroll bar below the rows, when there is one.
+    fn below(&self) -> f32 {
+        if self.sideways && self.across.most() > 0.0 { BAR } else { 0.0 }
+    }
+
+    /// Which of these columns are in view, those that are cut included, and where the first of them begins in it.
+    fn in_view(&self, shown: &[(usize, f32)]) -> (Range<usize>, f32) {
+        if !self.sideways {
+            return (0..shown.len(), 0.0);
+        }
+        let (left, right) = (self.across.top, self.across.top + self.across.view);
+        let (mut first, mut begins, mut from) = (shown.len(), 0.0, 0.0);
+        for (at, (_, width)) in shown.iter().enumerate() {
+            let to = from + f64::from(*width);
+            if to > left && first > at {
+                (first, begins) = (at, (from - left) as f32);
+            }
+            if to >= right {
+                return (first..at + 1, begins);
+            }
+            from = to;
+        }
+        (first..shown.len(), begins)
+    }
+
+    /// The cells of a row or the titles, in a table that scrolls sideways moved by this much and cut off at its edges.
+    fn row_of(&self, cells: Vec<AnyElement>, begins: f32) -> Vec<AnyElement> {
+        if !self.sideways {
+            return cells;
+        }
+        let all = div().flex().items_center().h_full().ml(px(begins)).children(cells);
+        vec![
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .overflow_hidden()
+                .child(all)
+                .into_any_element(),
+        ]
     }
 
     /// The room at the end of a row for the buttons that open a menu.
@@ -513,10 +733,10 @@ impl<R: Rows> Table<R> {
             return;
         }
         let Some(key) = self.rows.key(place) else { return };
-        if !self.range().is_some_and(|r| r.contains(&place)) {
-            self.choose(place, false, cx);
+        if !self.is_chosen(&key) {
+            self.choose(place, How::Only, cx);
         }
-        self.open_menu(self.rows.menu(&key, cx), at, window, cx);
+        self.open_menu(self.rows.menu_of(&key, &self.choice(), cx), at, window, cx);
     }
 
     fn open_column_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -543,6 +763,8 @@ impl<R: Rows> Table<R> {
     fn sort_by(&mut self, column: &'static str, first: Order, cx: &mut Context<Self>) {
         let order = self.sort.filter(|s| s.column == column).map_or(first, |s| s.order.turned());
         let by = Sort { column, order };
+        // What is copied goes on "below this row", and that means other rows now.
+        self.stop(cx);
         self.sort = Some(by);
         self.said = None;
         self.change(cx, |_| {});
@@ -550,10 +772,26 @@ impl<R: Rows> Table<R> {
         cx.emit(Event::Sorted(by));
     }
 
-    fn drag_thumb(&mut self, y: Pixels, cx: &mut Context<Self>) {
-        if let Some(held) = self.thumb {
-            let y = f32::from(y - self.bounds.get().top()) - HEAD;
-            self.scroll.thumb_to(f64::from(y) - held);
+    /// Where the pointer is on a scroll bar.
+    fn on_bar(&self, axis: Axis, at: Point<Pixels>) -> f64 {
+        let from = self.bounds.get().origin;
+        f64::from(match axis {
+            Axis::Vertical => f32::from(at.y - from.y) - HEAD,
+            Axis::Horizontal => f32::from(at.x - from.x) - self.lead(),
+        })
+    }
+
+    fn along(&mut self, axis: Axis) -> &mut Scroll {
+        match axis {
+            Axis::Vertical => &mut self.scroll,
+            Axis::Horizontal => &mut self.across,
+        }
+    }
+
+    fn drag_thumb(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some((axis, held)) = self.thumb {
+            let to = self.on_bar(axis, at) - held;
+            self.along(axis).thumb_to(to);
             self.moved(cx);
         }
     }
@@ -568,8 +806,28 @@ impl<R: Rows> Table<R> {
         // Another density keeps the same row at the top.
         self.scroll.top *= row / self.scroll.row;
         self.scroll.row = row;
-        self.scroll.view = f64::from((f32::from(bounds.size.height) - HEAD).max(0.0));
+        let (shown, below) = (self.fitted(), self.below());
+        // A wider view or a column less can leave less to scroll.
+        self.across.row = shown.iter().map(|(_, width)| f64::from(*width)).sum();
+        // At least one pixel, as for the widths: without any, no column would be in view.
+        self.across.view = f64::from((f32::from(bounds.size.width) - self.more() - BAR - self.lead()).max(1.0));
+        self.across.to(self.across.top);
+        if self.below() != below {
+            // The page that gives it its whole height asked for that before this was known.
+            let table = cx.weak_entity();
+            window.defer(cx, move |_, cx| crate::if_there(table.update(cx, |_, cx| cx.notify())));
+        }
+        self.scroll.view = f64::from((f32::from(bounds.size.height) - HEAD - self.below()).max(0.0));
         self.settle();
+        let seen = self.scroll.visible();
+        if seen != self.seen {
+            self.seen = seen.clone();
+            // The program may start to load, and that is no matter of drawing.
+            let table = cx.weak_entity();
+            window.defer(cx, move |_, cx| {
+                crate::if_there(table.update(cx, |table, cx| table.rows.seen(seen, cx)));
+            });
+        }
         if self.centres && self.scroll.view > 0.0 {
             self.centres = false;
             if let Some(place) = self.selected().and_then(|key| self.rows.place(key)) {
@@ -577,7 +835,6 @@ impl<R: Rows> Table<R> {
                 self.following = self.follows && self.scroll.at_end();
             }
         }
-        let shown = self.fitted();
         let body = match &self.state {
             State::Ready if self.scroll.count == 0 => self.in_the_middle(self.empty.clone(), None, cx),
             State::Ready => self.draw_rows(&shown, window, cx),
@@ -594,13 +851,18 @@ impl<R: Rows> Table<R> {
             .flex_col()
             .child(self.draw_head(&shown, cx))
             .child(div().relative().flex_1().min_h(px(0.0)).w_full().overflow_hidden().child(body))
+            .children((self.below() > 0.0).then(|| {
+                let bar = self.draw_bar(Axis::Horizontal, cx);
+                div().relative().flex_none().h(px(BAR)).w_full().children(bar)
+            }))
             .into_any_element()
     }
 
-    fn draw_head(&self, shown: &[(usize, f32)], cx: &Context<Self>) -> impl IntoElement + use<R> {
+    fn draw_head(&self, shown: &[(usize, f32)], cx: &mut Context<Self>) -> impl IntoElement + use<R> {
         let theme = Theme::get(cx);
         let c = theme.colors;
-        let titles = shown.iter().map(|(i, width)| {
+        let (seen, begins) = self.in_view(shown);
+        let titles = shown[seen].iter().map(|(i, width)| {
             let column = &self.columns[*i];
             let (id, first) = (column.id, column.sorts);
             let order = self.sort.filter(|s| s.column == id).map(|s| s.order);
@@ -634,8 +896,19 @@ impl<R: Rows> Table<R> {
                         .hover(|s| s.text_color(c.text))
                         .clicks(format!("{order:?}"), sorts)
                 })
+                // Behind the title's own click: what is added last hears a press first.
+                .children(column.removable.then(|| {
+                    let removes = cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(Event::Remove(id)));
+                    let name = t("table-remove").replace("{name}", &column.title);
+                    div()
+                        .flex_none()
+                        .debug_selector(move || format!("remove-{id}"))
+                        .child(IconButton::new("remove", IconName::Close, name).small().on_click(removes))
+                }))
                 .when_some(column.about.clone(), |d, about| d.tooltip(tip(about)))
+                .into_any_element()
         });
+        let titles = self.row_of(titles.collect(), begins);
         let choose = self.columns.iter().any(|c| c.optional).then(|| {
             let opens = cx.listener(|table: &mut Self, e: &ClickEvent, window, cx| table.open_column_menu(e.position(), window, cx));
             more("table-columns", theme)
@@ -650,7 +923,7 @@ impl<R: Rows> Table<R> {
             .items_center()
             .h(px(HEAD))
             .w_full()
-            .pl(px(PAD))
+            .pl(px(self.lead()))
             .pr(px(BAR))
             .bg(c.surface_2)
             // Inside the frame around a table, which doesn't cut its corners.
@@ -660,7 +933,7 @@ impl<R: Rows> Table<R> {
             .text_color(c.text_muted)
             .font_weight(FontWeight::MEDIUM)
             .children(titles)
-            .child(div().flex_1())
+            .when(!self.sideways, |d| d.child(div().flex_1()))
             .children(choose)
             .on_mouse_down(
                 MouseButton::Right,
@@ -669,9 +942,7 @@ impl<R: Rows> Table<R> {
     }
 
     fn draw_rows(&self, shown: &[(usize, f32)], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = *Theme::get(cx);
-        let range = self.range();
-        let head = self.selected().and_then(|k| self.rows.place(k));
+        let head = self.focused().and_then(|k| self.rows.place(k));
         let numbers = self
             .known
             .borrow_mut()
@@ -681,42 +952,24 @@ impl<R: Rows> Table<R> {
             .visible()
             .zip(numbers)
             .map(|(place, number)| {
-                // Without a name it is known by its place only.
-                let id = number.map_or(("place", place), |number| ("row", number));
-                let on = range.as_ref().is_some_and(|r| r.contains(&place));
-                self.draw_row((place, id), on, head == Some(place), shown, window, cx)
+                let on = self.rows.key(place).is_some_and(|key| self.is_chosen(&key));
+                self.draw_row((place, number), on, head == Some(place), shown, window, cx)
             })
             .collect();
-        let said = self.said.clone().map(|said| {
-            text(theme.text.label)
-                .debug_selector(|| "table-said".into())
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .px(px(2.0 * PAD))
-                .py(theme.space.s1)
-                .bg(theme.colors.surface_3)
-                .when(theme.look.contrast == Contrast::More, |d| {
-                    d.border_t_1().border_color(theme.colors.border_strong)
-                })
-                .text_color(theme.colors.text)
-                .child(said)
-        });
         div()
             .id("table-rows")
             .debug_selector(|| "table-rows".into())
             .size_full()
             .on_scroll(cx.listener(Self::wheel))
             .children(rows)
-            .children(said)
-            .children(self.draw_bar(&theme, cx))
+            .children(self.draw_said(cx))
+            .children(self.draw_bar(Axis::Vertical, cx))
             .into_any_element()
     }
 
     fn draw_row(
         &self,
-        (place, id): (u64, (&'static str, u64)),
+        (place, number): (u64, Option<u64>),
         on: bool,
         head: bool,
         shown: &[(usize, f32)],
@@ -725,12 +978,26 @@ impl<R: Rows> Table<R> {
     ) -> AnyElement {
         let theme = *Theme::get(cx);
         let c = theme.colors;
+        // Without a name it is known by its place only.
+        let id = number.map_or(("place", place), |number| ("row", number));
         let branch = self.rows.branch(place);
         let heading = branch.is_some_and(|b| b.heading);
         let row = self.row_pixels(cx);
-        let mut cells = Vec::with_capacity(shown.len());
+        let (seen, begins) = self.in_view(shown);
+        let here = number.is_some() || self.rows.whole();
+        let drag = self.rows.key(place).zip(self.rows.drag(place, cx));
+        let drag = drag.map(|(key, words)| Dragged { key, words });
+        let mut cells = Vec::with_capacity(seen.len());
         for (at, (i, width)) in shown.iter().enumerate() {
+            // A heading stays where it is.
+            if !heading && !seen.contains(&at) {
+                continue;
+            }
             let column = &self.columns[*i];
+            if !here {
+                cells.push(self.bar(place, *i, *width, &theme));
+                continue;
+            }
             let weight = if at == 0 { FontWeight::MEDIUM } else { FontWeight::NORMAL };
             let lead = branch.filter(|_| at == 0);
             let before = lead.map_or(0.0, |b| f32::from(theme.layout.tree_indent) * (b.level + 1) as f32);
@@ -763,16 +1030,22 @@ impl<R: Rows> Table<R> {
                 // The row and the column name what stands in the cell: two cells may draw the same sign, each with its own tooltip.
                 cell(*width, column.number)
                     .id(column.id)
+                    // Each cell and not the row: the window hears of a press on a text only after the row, which would take it for its drag.
+                    .when_some(drag.clone().filter(|_| !column.selects_text), |d, dragged| {
+                        d.on_drag(dragged, |dragged, at, _, cx| dragged.show(at, cx))
+                    })
                     .when(heading, |d| d.w_auto().flex_1().min_w(px(0.0)))
                     .font_weight(weight)
                     .children(sign)
-                    .child(content),
+                    .child(content)
+                    .into_any_element(),
             );
             if heading {
                 break;
             }
         }
-        let more = (R::MENU && !heading).then(|| {
+        let cells = if heading { cells } else { self.row_of(cells, begins) };
+        let more = (R::MENU && !heading && here).then(|| {
             let opens =
                 cx.listener(move |table: &mut Self, e: &ClickEvent, window, cx| table.open_row_menu(place, e.position(), window, cx));
             more("more", &theme)
@@ -781,6 +1054,7 @@ impl<R: Rows> Table<R> {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .clicks("more", opens)
         });
+        let mark = self.rows.mark(place, cx).filter(|_| self.marks && here);
         div()
             .id(id)
             .debug_selector(move || format!("row-{place}"))
@@ -791,13 +1065,15 @@ impl<R: Rows> Table<R> {
             .h(row)
             .flex()
             .items_center()
-            .pl(px(PAD))
+            .pl(px(self.lead()))
             .pr(px(BAR))
             .border_b_1()
             .border_color(c.hairline)
+            .children(mark.as_ref().map(Mark::tint))
             .map(|d| if on { d.bg(theme.accent.tint) } else { d.hover(|s| s.bg(c.hover)) })
+            .children(mark.map(|mark| mark.sign(place, &theme)))
             .children(cells)
-            .when(!heading, |d| d.child(div().flex_1()))
+            .when(!heading && !self.sideways, |d| d.child(div().flex_1()))
             .children(more)
             .when(on, |d| {
                 d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(theme.accent.text))
@@ -805,18 +1081,7 @@ impl<R: Rows> Table<R> {
             .children(head.then(|| focus_ring(&self.focus, px(0.0), window, cx)).flatten())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |table, e: &MouseDownEvent, window, cx| {
-                    // A row that has come under the pointer since the first click is neither chosen nor opened.
-                    let row = format!("{} {id:?}", cx.entity_id());
-                    if !counts(e, row, window, cx) {
-                        return;
-                    }
-                    table.focus.focus(window, cx);
-                    table.choose(place, e.modifiers.shift, cx);
-                    if let Some(key) = table.rows.key(place).filter(|_| e.click_count == 2) {
-                        cx.emit(Event::Opened(key));
-                    }
-                }),
+                cx.listener(move |table, e: &MouseDownEvent, window, cx| table.press((place, id), e, window, cx)),
             )
             .on_mouse_down(
                 MouseButton::Right,
@@ -825,19 +1090,26 @@ impl<R: Rows> Table<R> {
             .into_any_element()
     }
 
+    /// A grey bar where the text of a cell will be.
+    fn bar(&self, place: u64, column: usize, width: f32, theme: &Theme) -> AnyElement {
+        // Not all of one length, so that it doesn't look like a grid.
+        let part = [0.8, 0.55, 0.7][((place % 3) as usize + column) % 3];
+        let bar = div().h(px(8.0)).w(px((width - 2.0 * PAD) * part)).rounded(theme.radius.tag);
+        cell(width, self.columns[column].number)
+            .child(bar.bg(theme.colors.surface_2))
+            .into_any_element()
+    }
+
     /// Grey bars where the rows will be.
     fn draw_loading(&self, shown: &[(usize, f32)], cx: &App) -> AnyElement {
         let theme = Theme::get(cx);
         let row = self.row_pixels(cx);
         let count = (self.scroll.view / self.scroll.row).ceil() as u64;
+        let (seen, begins) = self.in_view(shown);
         let bars = (0..count).map(|place| {
-            let cells = shown.iter().map(|(i, width)| {
-                // Not all of one length, so that it doesn't look like a grid.
-                let part = [0.8, 0.55, 0.7][(place as usize + i) % 3];
-                let bar = div().h(px(8.0)).w(px((width - 2.0 * PAD) * part)).rounded(theme.radius.tag);
-                cell(*width, self.columns[*i].number).child(bar.bg(theme.colors.surface_2))
-            });
-            div().flex().items_center().h(row).pl(px(PAD)).children(cells)
+            let cells = shown[seen.clone()].iter().map(|(i, width)| self.bar(place, *i, *width, theme));
+            let cells = self.row_of(cells.collect(), begins);
+            div().flex().items_center().h(row).pl(px(self.lead())).children(cells)
         });
         div()
             .debug_selector(|| "table-loading".into())
@@ -863,9 +1135,15 @@ impl<R: Rows> Table<R> {
             .into_any_element()
     }
 
-    fn draw_bar(&self, theme: &Theme, cx: &Context<Self>) -> Option<impl IntoElement + use<R>> {
-        let (top, high) = self.scroll.thumb()?;
-        let held = self.thumb.is_some();
+    /// The scroll bar of one direction. It fills the edge of what holds it.
+    fn draw_bar(&self, axis: Axis, cx: &Context<Self>) -> Option<impl IntoElement + use<R>> {
+        let (scroll, name, thumb) = match axis {
+            Axis::Vertical => (&self.scroll, "table-bar", "table-thumb"),
+            Axis::Horizontal => (&self.across, "table-bar-below", "table-thumb-below"),
+        };
+        let (from, long) = scroll.thumb()?;
+        let (from, long) = (px(from as f32), px(long as f32));
+        let held = self.thumb.is_some_and(|(held, _)| held == axis);
         let table = cx.entity();
         // While the thumb is held, the pointer may leave the bar and the window.
         let hold = held.then(|| {
@@ -876,7 +1154,7 @@ impl<R: Rows> Table<R> {
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                         if phase.capture() {
                             table.update(cx, |table, cx| match e.pressed_button {
-                                Some(_) => table.drag_thumb(e.position.y, cx),
+                                Some(_) => table.drag_thumb(e.position, cx),
                                 // The button was let go outside the window.
                                 None => {
                                     table.thumb = None;
@@ -897,43 +1175,40 @@ impl<R: Rows> Table<R> {
             )
             .absolute()
         });
-        let color = if held {
-            theme.colors.text_subtle
-        } else {
-            theme.colors.text_subtle.opacity(0.45)
-        };
+        let quiet = Theme::get(cx).colors.text_subtle;
+        let color = if held { quiet } else { quiet.opacity(0.45) };
+        let mark = div()
+            .debug_selector(move || thumb.into())
+            .absolute()
+            .rounded(px(3.0))
+            .bg(color)
+            .map(|d| match axis {
+                Axis::Vertical => d.left(px(3.0)).right(px(3.0)).top(from).h(long),
+                Axis::Horizontal => d.top(px(3.0)).bottom(px(3.0)).left(from).w(long),
+            });
         Some(
             div()
-                .id("table-bar")
-                .debug_selector(|| "table-bar".into())
+                .id(name)
+                .debug_selector(move || name.into())
                 .absolute()
-                .top_0()
                 .bottom_0()
-                .right_0()
-                .w(px(BAR))
+                .map(|d| match axis {
+                    Axis::Vertical => d.top_0().right_0().w(px(BAR)),
+                    Axis::Horizontal => d.h_full().left(px(self.lead())).w(px(scroll.view as f32)),
+                })
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|table, e: &MouseDownEvent, window, cx| {
+                    cx.listener(move |table, e: &MouseDownEvent, window, cx| {
                         table.focus.focus(window, cx);
-                        let y = f64::from(f32::from(e.position.y - table.bounds.get().top()) - HEAD);
-                        let (top, high) = table.scroll.thumb().unwrap_or_default();
+                        let at = table.on_bar(axis, e.position);
+                        let (from, long) = table.along(axis).thumb().unwrap_or_default();
                         // On the thumb it is held where it was taken; beside it the thumb comes under the pointer.
-                        table.thumb = Some(if (top..top + high).contains(&y) { y - top } else { high / 2.0 });
-                        table.drag_thumb(e.position.y, cx);
+                        table.thumb = Some((axis, if (from..from + long).contains(&at) { at - from } else { long / 2.0 }));
+                        table.drag_thumb(e.position, cx);
                         cx.stop_propagation();
                     }),
                 )
-                .child(
-                    div()
-                        .debug_selector(|| "table-thumb".into())
-                        .absolute()
-                        .left(px(3.0))
-                        .right(px(3.0))
-                        .top(px(top as f32))
-                        .h(px(high as f32))
-                        .rounded(px(3.0))
-                        .bg(color),
-                )
+                .child(mark)
                 .children(hold),
         )
     }
@@ -1002,7 +1277,14 @@ impl<R: Rows> Render for Table<R> {
             .text_color(theme.colors.text)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .on_action(cx.listener(|table, _: &input::Copy, _, cx| table.copy(cx)))
+            .on_action(cx.listener(|table, _: &input::Copy, window, cx| {
+                // A text in a cell that a person selected is what they copy then, and not its row.
+                if table.focus.is_focused(window) {
+                    table.copy(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .child(
                 // The table is made here, where its size is known: which rows are in view depends on it.
                 canvas(

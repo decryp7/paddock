@@ -1,12 +1,8 @@
-//! About and What's New: the running version as the engine knows it (rule 6: the UI never has its own copy), build facts,
-//! the legal texts (third-party notices and licences, compiled into the binary and handed over on request, so none of them
-//! is part of the UI's JavaScript), and the release notes of the running version.
+//! About: the running version as the engine knows it (rule 6: the UI never has its own copy), build facts, the legal texts (third-party
+//! notices and licences, compiled into the binary and handed over on request) and the page that says what is new in the running version.
 
-use crate::notes::{self, WhatsNew, WhatsNewDecision};
-use crate::record::RecordStore;
 use serde::Serialize;
 use std::borrow::Cow;
-use std::sync::Arc;
 
 /// Longest legal document id.
 const MAX_ID: usize = 32;
@@ -26,7 +22,8 @@ pub struct AboutInfo {
     /// The build date (`YYYY-MM-DD`), when the build says.
     pub built: Option<String>,
     pub homepage: Option<String>,
-    pub releases_page: Option<String>,
+    /// The page of the running version's release, as [`release::page`](crate::release::page) gives it. It says what is new.
+    pub release_page: Option<String>,
     /// The legal documents [`About::legal`] serves, in order.
     pub legal: Vec<LegalDocInfo>,
     /// Whether this build can update itself (it has an update key and a release address).
@@ -68,13 +65,11 @@ struct LegalDoc {
 pub struct About {
     info: AboutInfo,
     docs: Vec<LegalDoc>,
-    changelog: Cow<'static, str>,
-    records: Arc<RecordStore>,
 }
 
 impl About {
     /// `version` is the app's package version.
-    pub fn new(app_name: &str, version: &str, records: Arc<RecordStore>) -> About {
+    pub fn new(app_name: &str, version: &str) -> About {
         About {
             info: AboutInfo {
                 app_name: app_name.into(),
@@ -84,13 +79,11 @@ impl About {
                 commit: None,
                 built: None,
                 homepage: None,
-                releases_page: None,
+                release_page: None,
                 legal: Vec::new(),
                 updates_available: false,
             },
             docs: Vec::new(),
-            changelog: Cow::Borrowed(""),
-            records,
         }
     }
 
@@ -111,8 +104,9 @@ impl About {
         self
     }
 
-    pub fn releases_page(mut self, url: &str) -> About {
-        self.info.releases_page = Some(url.into());
+    /// The page of the running version's release. Without one the window offers none.
+    pub fn release_page(mut self, url: Option<String>) -> About {
+        self.info.release_page = url;
         self
     }
 
@@ -155,12 +149,6 @@ impl About {
         Ok(self)
     }
 
-    /// The app's `CHANGELOG.md` (usually `include_str!`), for What's New.
-    pub fn changelog(mut self, text: impl Into<Cow<'static, str>>) -> About {
-        self.changelog = text.into();
-        self
-    }
-
     pub fn info(&self) -> AboutInfo {
         self.info.clone()
     }
@@ -172,26 +160,6 @@ impl About {
             .find(|d| d.id == id)
             .map(|d| d.text.to_string())
             .ok_or_else(|| AboutError::UnknownDocument(short(id)))
-    }
-
-    /// The running version's release notes (none when the changelog has no section for it: never another version's).
-    pub fn whats_new(&self) -> WhatsNew {
-        WhatsNew {
-            version: self.info.version.clone(),
-            release: notes::release_for(&self.changelog, &self.info.version),
-        }
-    }
-
-    /// Decides once per start whether to open What's New, and records the running version as seen (unless it was).
-    pub fn whats_new_on_start(&self) -> WhatsNewDecision {
-        let has_notes = notes::release_for(&self.changelog, &self.info.version).is_some();
-        let version = self.info.version.clone();
-        self.records
-            .note("the release notes are shown again at the next start", |r| {
-                let d = notes::decide(r.whats_new_seen.as_deref(), &version, has_notes);
-                r.whats_new_seen = Some(version.clone());
-                d
-            })
     }
 }
 

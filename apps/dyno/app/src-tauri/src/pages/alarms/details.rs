@@ -1,7 +1,7 @@
 //! One alarm: its times, its notes and what happened to it.
 
 use super::active::lines;
-use super::asks::{changed, hears, Changes, Follows, MOST_OF_ONE};
+use super::asks::{acknowledging, changed, hears, shelving, Changes, Follows, Open, MOST_OF_ONE};
 use super::list::{clock, own_rules, severity, state, SHELVES};
 use super::model::{also, change, value, waits, wrong_note};
 use crate::data::{self, Asked};
@@ -23,7 +23,7 @@ use gpui::{
     ParentElement, Render, SharedString, Styled, Subscription, Window,
 };
 
-/// What the person wants of the tab. The list acts, so that one thing is done at a time.
+/// What the person wants of the tab. The list acts, and says what went wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wants {
     Close,
@@ -44,9 +44,11 @@ pub(super) struct Details {
     /// The alarm is over. The panel is there only because a note is being written.
     is_over: bool,
     settings: Entity<Told<Settings>>,
+    /// It knows what of the alarm is being changed.
+    open: Entity<Asked<Open>>,
     pub(super) focus: FocusHandle,
     _hears: Subscription,
-    _sees: [Subscription; 3],
+    _sees: [Subscription; 4],
 }
 
 impl EventEmitter<Wants> for Details {}
@@ -57,6 +59,7 @@ impl Details {
         let asked = cx.new(Asked::new);
         let changes = cx.new(|cx| Follows::new(asked, Changes(Some(alarm.id)), cx));
         let settings = Told::<Settings>::kept(cx);
+        let open = Asked::<Open>::kept(cx);
         let [came, moved] = hears(&changes, |_, _| {}, cx);
         Self {
             _hears: cx.subscribe_in(&typed, window, |panel, _, event: &InputEvent, window, cx| match event {
@@ -67,8 +70,14 @@ impl Details {
                 InputEvent::PressEnter { .. } => panel.adds(window, cx),
                 _ => {}
             }),
-            _sees: [came, moved, cx.observe(&settings, |_, _, cx| cx.notify())],
+            _sees: [
+                came,
+                moved,
+                cx.observe(&settings, |_, _, cx| cx.notify()),
+                cx.observe(&open, |_, _, cx| cx.notify()),
+            ],
             settings,
+            open,
             is_over: false,
             focus: cx.focus_handle(),
             changes,
@@ -178,28 +187,34 @@ impl Details {
     fn buttons(&self, cx: &Context<Self>) -> Div {
         let (t, alarm) = (Theme::get(cx), &self.alarm);
         let id = alarm.id;
+        let is_off = |name: &str| !self.open.read(cx).is_at_rest(name);
+        let shelves = is_off(&shelving(id));
         let wants = |wants: Wants| cx.listener(move |_, _, _, cx| cx.emit(wants.clone()));
         let part = |words: &'static str| text(t.text.label).text_color(t.colors.text_muted).child(words);
         let acknowledge = Button::new("details-acknowledge", Kind::Ordinary, "Acknowledge")
-            .off(self.is_over || !waits(alarm))
+            .off(self.is_over || !waits(alarm) || is_off(&acknowledging(id)))
             .on_click(wants(Wants::Acknowledge(id)));
-        let shelves = SHELVES.map(|(name, _, label, until)| {
+        let until = SHELVES.map(|(name, _, label, until)| {
             Button::new(SharedString::from(format!("details-{name}")), Kind::Ordinary, label)
-                .off(self.is_over)
+                .off(self.is_over || shelves)
                 .on_click(wants(Wants::Shelve(id, until)))
         });
-        let back = (!self.is_over && alarm.is_shelved(data::standing(cx).time()))
-            .then(|| Button::new("details-unshelve", Kind::Ordinary, "Unshelve").on_click(wants(Wants::Unshelve(id))));
+        let back = (!self.is_over && alarm.is_shelved(data::standing(cx).time())).then(|| {
+            Button::new("details-unshelve", Kind::Ordinary, "Unshelve")
+                .off(shelves)
+                .on_click(wants(Wants::Unshelve(id)))
+        });
         let mute = Button::new(
             "details-mute",
             Kind::Ordinary,
             if alarm.muted { "Unmute rule" } else { "Mute rule" },
         )
+        .off(is_off(&alarm.rule))
         .on_click(wants(Wants::Mute(alarm.rule.clone(), !alarm.muted)));
         let recorder = Button::new("details-recorder", Kind::Quiet, "Open recorder").on_click(|_, _, cx| pages::go("recorder", cx));
         column(t.space.s2)
             .child(row(t.space.s2).flex_wrap().child(acknowledge).child(mute).child(recorder))
-            .child(row(t.space.s2).flex_wrap().child(part("Shelve")).children(shelves).children(back))
+            .child(row(t.space.s2).flex_wrap().child(part("Shelve")).children(until).children(back))
     }
 
     fn notes(&self, cx: &Context<Self>) -> Div {
