@@ -23,6 +23,13 @@ app	debrief	ubuntu-latest	apps/debrief	cargo check --locked --lib --bins -p debr
 app	debrief	ubuntu-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-store-worker
 app	debrief	ubuntu-latest	apps/debrief	node --test scripts/ci/check-temp-leaks.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/libduckdb-env.test.mjs
 app	debrief	ubuntu-latest	apps/debrief	node scripts/ci/scan-fixtures.mjs
+app	debrief	windows-latest	apps/debrief	cargo check --locked --bins -p debrief-plugins
+app	debrief	windows-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-agent
+app	debrief	windows-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-app
+app	debrief	windows-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-cli
+app	debrief	windows-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-collect
+app	debrief	windows-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-monitor
+app	debrief	windows-latest	apps/debrief	cargo check --locked --lib --bins -p debrief-store-worker
 app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-agent
 app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-app
 app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench
