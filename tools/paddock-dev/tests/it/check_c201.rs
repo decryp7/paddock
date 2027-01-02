@@ -165,8 +165,10 @@ fn tree_live_c201_reads_each_area_that_the_repository_lists() {
     let listed: toml::Table = config.parse().unwrap();
     let areas: Vec<&str> = listed["areas"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
     assert!(areas.len() > 20, "the list has no areas: {areas:?}");
-    let gone: Vec<&&str> = areas.iter().filter(|a| !root.join(a).is_dir()).collect();
-    assert!(gone.is_empty(), "no such folder: {gone:?}");
+    for area in &areas {
+        let found = std::fs::metadata(root.join(area)).unwrap_or_else(|e| panic!("the area {area}: {e}"));
+        assert!(found.is_dir(), "the area {area} is no folder");
+    }
     let probe = format!("#[cfg(test)]\nmod tests {{\n{PROBE}}}\n");
     let planted: Vec<String> = areas.iter().map(|a| format!("{a}planted.rs")).collect();
     let mut files: Vec<(&str, &str)> = planted.iter().map(|f| (f.as_str(), probe.as_str())).collect();
