@@ -11,6 +11,7 @@ mod ends;
 mod handover;
 mod locked;
 mod pairs;
+mod rights;
 mod slow;
 
 use paddock_ipc::endpoint::{Stream, pair};

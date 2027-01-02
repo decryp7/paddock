@@ -72,7 +72,7 @@ fn unread(unread: u64, items: u64, size: u32, windows: Windows) -> Seen {
 /// The window follows from the number of streams, and the planted one of 64 KiB doesn't hold even one.
 #[test]
 fn the_windows_hold_for_every_number_of_streams() {
-    for streams in [1, 2, 16, 100, 327, 328, 1000, 10_000] {
+    for streams in [1, 2, 16, 100, 315, 316, 1000, 10_000] {
         let windows = Windows::for_streams(streams);
         assert!(windows.hold(streams), "{streams} streams: {windows:?}");
     }
@@ -81,6 +81,9 @@ fn the_windows_hold_for_every_number_of_streams() {
         connection: 65_535,
     };
     assert!(!small.hold(1));
+    // What a server gets for short requests: room for one small frame of each, and no more.
+    assert_eq!(Windows::for_requests(16), small);
+    assert_eq!(Windows::for_requests(1000).connection, 512_000);
 }
 
 /// Sixteen streams that nobody reads: the server waits, memory holds no more than the windows and a few buffers, and another call is answered.
@@ -96,9 +99,16 @@ fn streams_that_nobody_reads_hold_up_nobody_else() {
 /// The same with the smallest messages, each in a frame of its own: h2 must not take them for an attack.
 #[test]
 fn many_small_messages_that_nobody_reads_dont_end_the_connection() {
-    let seen = unread(15, 100_000, 0, Windows::for_streams(STREAMS));
+    let seen = unread(15, 1_000_000, 0, Windows::for_streams(STREAMS));
+    println!("{} items given away", seen.given);
     assert!(seen.answered);
-    assert_eq!(seen.later, Ok(100_000));
+    // Of each stream at most a window (64 KiB) and a send buffer (400 KiB), with 5 bytes for the smallest message.
+    assert!(
+        seen.given < 15 * (464 << 10) / 5,
+        "{} items given away",
+        seen.given
+    );
+    assert_eq!(seen.later, Ok(1_000_000));
 }
 
 /// The first planted fault: a connection's window as small as one stream's. Small messages that lie unread end the whole connection.

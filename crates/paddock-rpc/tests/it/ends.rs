@@ -3,10 +3,10 @@
 use crate::{Child, runtime};
 use paddock_ipc::Token;
 use paddock_ipc::endpoint::Listener;
-use paddock_rpc::first::hear;
+use paddock_rpc::first::{Way, hear};
 use paddock_rpc::handover::{Both, Conn, End, to_async};
-use paddock_rpc::rpc::{Calls, Echo, Windows};
-use paddock_testkit::HANG_GUARD;
+use paddock_rpc::rpc::{Calls, Echo, Trial, Windows, serve};
+use paddock_testkit::{HANG_GUARD, wait_until};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -14,6 +14,7 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Sleep;
+use tokio_stream::StreamExt;
 use tonic::Status;
 
 /// More than every buffer on the way holds.
@@ -124,4 +125,88 @@ fn a_worker_that_ends_at_once_is_an_error_or_whole_never_a_short_answer() {
             assert!(cfg!(windows), "a socket should have kept the bytes: {e:?}");
         }
     }
+}
+
+/// One connection in this process: the app calls, the other end serves. Gives the calls, and what ends the connection.
+fn here(
+    rt: &tokio::runtime::Runtime,
+    serving: &tokio::runtime::Runtime,
+) -> (Conn, tokio::task::JoinHandle<()>) {
+    let ((accepted, _), opened) = crate::greeted(Way::AppCalls);
+    let _in = serving.enter();
+    let server = Conn::new(to_async(opened, End::Opened).unwrap(), None);
+    let served = serving.spawn(async move {
+        // Aborted by the test: then the connection breaks as if the program had died.
+        drop(serve(server, Trial::default(), 16, std::future::pending()).await);
+    });
+    let _in = rt.enter();
+    (
+        Conn::new(to_async(accepted, End::Accepted).unwrap(), None).0,
+        served,
+    )
+}
+
+/// The other end goes while a stream is being read: the stream ends with an error, every later call too, nothing connects again, and no task
+/// of the app stays.
+#[test]
+fn a_break_ends_the_stream_and_every_later_call_and_leaves_no_task() {
+    let (app, other) = (runtime(), runtime());
+    let (conn, _served) = here(&app, &other);
+    let mut calls = app.block_on(Calls::on(conn)).unwrap();
+    let mut stream = app.block_on(calls.drip(u64::MAX, 1024)).unwrap();
+    assert_eq!(app.block_on(stream.next()).unwrap().unwrap().number, 1);
+    // Takes the server and its connection with it.
+    other.shutdown_timeout(HANG_GUARD);
+    let end = app.block_on(async {
+        loop {
+            match stream.next().await {
+                Some(Ok(_)) => {}
+                end => break end,
+            }
+        }
+    });
+    assert!(
+        matches!(end, Some(Err(_))),
+        "the break looked like a normal end: {end:?}"
+    );
+    for _ in 0..3 {
+        let end = app.block_on(calls.echo(Echo::default())).unwrap_err();
+        println!("a later call: {end:?}");
+    }
+    drop((stream, calls));
+    wait_until("no task of the app is left", || {
+        app.metrics().num_alive_tasks() == 0
+    });
+}
+
+/// The planted fault: a connector that has another connection ready. The later call goes through, and nobody notices the break.
+#[test]
+fn a_connector_that_connects_again_would_hide_the_break() {
+    let (app, other, third) = (runtime(), runtime(), runtime());
+    let (conn, _one) = here(&app, &other);
+    let (spare, _two) = here(&app, &third);
+    let mut calls = app
+        .block_on(Calls::that_connect_again(conn, spare))
+        .unwrap();
+    app.block_on(calls.echo(Echo::default())).unwrap();
+    other.shutdown_timeout(HANG_GUARD);
+    // The call that meets the break may fail; one of the next goes through.
+    let again = app.block_on(async {
+        for _ in 0..3 {
+            if calls.echo(Echo::default()).await.is_ok() {
+                return true;
+            }
+        }
+        false
+    });
+    assert!(again);
+}
+
+/// The planted fault for the count of tasks: one that waits for ever is seen.
+#[test]
+fn a_task_that_stays_would_be_counted() {
+    let app = runtime();
+    drop(app.spawn(std::future::pending::<()>()));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(app.metrics().num_alive_tasks(), 1);
 }

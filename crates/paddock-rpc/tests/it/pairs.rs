@@ -189,8 +189,10 @@ fn two_pairs_crosswise(whose: Whose) -> Result<usize, PairError> {
                 (2, Way::ChildCalls),
                 (1, Way::ChildCalls),
             ] {
-                let mut stream = Stream::connect(&at, HANG_GUARD).unwrap();
                 // With the planted fault the app gives up in between, and there is nobody left to talk to.
+                let Ok(mut stream) = Stream::connect(&at, LIMIT) else {
+                    break;
+                };
                 if say_as(&mut stream, &token, way, [pair; 16]).is_ok() {
                     drop(stream.write_all(&[pair]));
                 }

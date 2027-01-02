@@ -6,5 +6,6 @@
 pub mod first;
 pub mod handover;
 pub mod pair;
+pub mod rights;
 pub mod rpc;
 pub mod work;
