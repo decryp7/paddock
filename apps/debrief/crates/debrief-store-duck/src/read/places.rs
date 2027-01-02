@@ -23,12 +23,14 @@ pub(super) struct Piece {
     rung: usize,
 }
 
-/// The timed events of a question, by the second.
+/// The events of a question: those with a time by the second, and how many have none.
 pub(super) struct Places<'a> {
     conn: &'a Connection,
     kept: Option<Kept>,
     /// What was tallied in memory, in the order of time.
     tallied: Vec<(i64, u64)>,
+    /// Of those, the events without a time.
+    without_time: u64,
 }
 
 impl<'a> Places<'a> {
@@ -38,6 +40,7 @@ impl<'a> Places<'a> {
             conn,
             kept: Some(Kept::all()),
             tallied: Vec::new(),
+            without_time: 0,
         }
     }
 
@@ -49,11 +52,14 @@ impl<'a> Places<'a> {
         };
         let levels = counting::levels(query);
         let mut seconds: BTreeMap<i64, u64> = BTreeMap::new();
+        let mut without_time = 0;
         for tally in tallies {
             let of = counting::lanes_of(&tally, lanes);
-            for row in tally.counted.of_step(STEPS[0]) {
-                if let Some(second) = row.time.filter(|_| levels[usize::from(row.level)] && of.contains_key(&row.writer)) {
-                    *seconds.entry(second).or_default() += row.n;
+            let of_step = tally.counted.rows.iter().filter(|row| row.step == STEPS[0]);
+            for row in of_step.filter(|row| levels[usize::from(row.level)] && of.contains_key(&row.writer)) {
+                match row.time {
+                    Some(second) => *seconds.entry(second).or_default() += row.n,
+                    None => without_time += row.n,
                 }
             }
         }
@@ -61,7 +67,22 @@ impl<'a> Places<'a> {
             conn,
             kept,
             tallied: seconds.into_iter().collect(),
+            without_time,
         }
+    }
+
+    /// How many events have no time.
+    pub fn without_time(&self) -> StoreResult<u64> {
+        let Some(kept) = &self.kept else {
+            return Ok(self.without_time);
+        };
+        let condition = format!("{} AND c.level IN ({})", kept.writers, kept.levels);
+        let sql = minutes::sql(&minutes::Ask::WithoutTime {
+            key: &kept.key,
+            condition: &condition,
+        });
+        let n: u64 = self.conn.query_row(&sql, [], |r| r.get(0)).map_err(engine)?;
+        Ok(self.without_time + n)
     }
 
     /// The pieces of time with events in them that begin in `from .. to`, in the order of time.

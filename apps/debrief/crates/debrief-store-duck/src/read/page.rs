@@ -2,7 +2,7 @@
 
 use super::places::Places;
 use super::walk::{earlier_sql, in_seconds, Asked, Way};
-use super::{count, for_each_batch, minutes, Ctx};
+use super::{count, for_each_batch, Ctx};
 use crate::sql::{order_by, rows_sql, FROM};
 use crate::{engine, Inner};
 use debrief_core::batch::{BatchRow, EventId, SourceId};
@@ -222,23 +222,15 @@ impl Inner {
             // No lane is asked for, so the fields that make one don't matter.
             open.group_by = vec!["@source".into()];
         }
-        let (filter, cq) = self.compile(asked.ctx, &open)?;
+        let cq = asked.ctx.criteria(&open)?;
         let Some(counts) = self.answering(asked.conn, asked.ctx, &open, &cq, None, until)? else {
             return Ok(None);
         };
         let part = counts.part;
         let lanes = super::counting::Lanes::of(asked.conn, asked.ctx, &open, &cq)?;
         let places = Places::of(asked.conn, &open, counts, &lanes);
-        let any = count(asked.conn, &minutes::sql(&minutes::Ask::Untimed))? > 0;
-        let untimed = match any && query.time.is_all() {
-            true => {
-                let asked = Asked {
-                    filter: &filter,
-                    cq: &cq,
-                    ..*asked
-                };
-                self.standing(&asked, "e.ts IS NULL", None)?.total
-            }
+        let untimed = match query.time.is_all() {
+            true => places.without_time()?,
             false => 0,
         };
         Ok(Some(Counted { places, untimed, part }))
@@ -419,6 +411,12 @@ impl Inner {
 
     /// How many events match and fulfil `condition`, and where the sought place stands among them.
     fn standing(&self, asked: &Asked, condition: &str, sought: Option<Earlier>) -> StoreResult<Standing> {
+        let standing = self.look_for_standing(asked, condition, sought)?;
+        self.events_looked_at.fetch_add(standing.total, Ordering::Relaxed);
+        Ok(standing)
+    }
+
+    fn look_for_standing(&self, asked: &Asked, condition: &str, sought: Option<Earlier>) -> StoreResult<Standing> {
         if !asked.filter.exact {
             return self.scan_standing(asked, condition, sought, &mut |_| {});
         }
