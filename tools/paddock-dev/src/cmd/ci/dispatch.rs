@@ -166,7 +166,27 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         // A trial takes its turn in the one shared queue (user decision 390, `dispatch_queue`): a landing and rule 54 go first, two trials
         // run at once, and the wait counts no --max. It comes before the trial ref is pushed, so a trial that never gets its turn leaves
         // nothing on origin.
-        turn = Some(wait_for_turn(&probe_req, branch, &a.server, &a.repo, &token, &mut health)?);
+        let queue = dispatch_queue::Queue::new(dispatch_queue::Line::Trials, dispatch_queue::queue_root()?);
+        let asks = dispatch_queue::Asks {
+            http: &mut CurlHttp,
+            target: &dispatch::Target {
+                server: &a.server,
+                repo: &a.repo,
+                token: &token,
+            },
+            clock: &mut dispatch::system_clock(),
+            limit: dispatch_queue::turn_limit(probe_req.max),
+            interval: probe_req.interval,
+            log: &mut std::io::stderr(),
+            health: Some(&mut health),
+        };
+        turn = Some(dispatch_queue::take_turn(
+            &queue,
+            branch,
+            (&probe_req.workflow, &probe_req.git_ref),
+            asks,
+        )?);
+        eprintln!("dispatch: --max {} counts from here", crate::wait::fmt_duration(probe_req.max));
         begun = crate::wait::begin(max);
         let (g, trial_ref, base) = trial_merge(a, &root, branch, &token)?;
         git_ref = trial_ref.clone();
@@ -299,60 +319,6 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         Ok(dispatch::Dispatched::StillBusy { last }) => Err(CliError::failure(format!("not dispatched: {last}.")).with_hint(
             "Wait for what it names (a run: `./dev wait --ci-run <id> --to-end --max <duration>`), or give a longer --max, then dispatch again.",
         )),
-        Err(e) => {
-            eprintln!("::error::dispatch: {e}");
-            Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."))
-        }
-    }
-}
-
-/// Takes a trial's turn in the queue ([`dispatch_queue`]): joins it, waits for the turn (printing its place and what it waits
-/// behind), and returns the admitted ticket. The wait is bounded by the queue's backstop, not by `--max`.
-fn wait_for_turn(
-    req: &dispatch::Request,
-    branch: &str,
-    server: &str,
-    repo: &str,
-    token: &str,
-    health: &mut crate::health::Health<'_>,
-) -> Result<dispatch_queue::Ticket, CliError> {
-    let hint = "Set PADDOCK_CI_QUEUE_ROOT, or check `./dev places`.";
-    let root = dispatch_queue::queue_root()?;
-    let me = paddock_proc::ProcessId::of(std::process::id())
-        .ok_or_else(|| CliError::failure("this process's start time cannot be read, so it cannot hold a place in the queue."))?;
-    let seq = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_micros() as u64);
-    let queue = dispatch_queue::Queue::new(root);
-    let mut ticket = queue.join(branch, seq, me).map_err(|e| CliError::failure(e).with_hint(hint))?;
-    let mut log = std::io::stderr();
-    let target = dispatch::Target { server, repo, token };
-    let limit = dispatch_queue::turn_limit(req.max);
-    match dispatch_queue::wait_turn(
-        &mut CurlHttp,
-        &target,
-        &queue,
-        &mut ticket,
-        (&req.workflow, &req.git_ref),
-        &mut dispatch::system_clock(),
-        limit,
-        req.interval,
-        &mut log,
-        Some(health),
-    ) {
-        Ok(Ok(waited)) => {
-            eprintln!(
-                "dispatch: {branch} has its turn after {}; --max {} counts from here",
-                crate::wait::fmt_duration(waited),
-                crate::wait::fmt_duration(req.max)
-            );
-            Ok(ticket)
-        }
-        Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
-            Err(CliError::failure(format!("not dispatched: {last}."))
-                .with_hint("The queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --to-end --max <duration>`), then dispatch again."))
-        }
-        Ok(Err(dispatch::Dispatched::Yes { .. })) => unreachable!("wait_turn never sends"),
         Err(e) => {
             eprintln!("::error::dispatch: {e}");
             Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."))

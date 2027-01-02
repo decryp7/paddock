@@ -217,6 +217,7 @@ package.json     the one npm workspace and package-lock.json (conformance)
   while queued**: the wait ends only at its backstop (`TURN_BACKSTOP`, ER-32) and `--max` counts from the dispatch, as `./dev gen check` counts a
   generator's hang guard from its slot. Each trial holds one ticket file under `<lock root>/../ci-dispatch-queue` (`PADDOCK_CI_QUEUE_ROOT`) with a kernel
   lock for its whole life; a ticket whose lock is free belongs to a holder that ended and is removed by the next scan (ER-51). Do not dispatch a trial by a bare API call.
+  `./dev ci run-test` on Linux has a line of its own there (roadmap 2163): at most 4 such runs at once, and none starts while a landing still needs a place on that machine; this wait ends with `--max`.
 - **The foundation phase: minimum CI until the foundation is done (user decisions 431 and 432, 2026-12-16).** One switch, `phase = "foundation"` in
   [docs/ci-rule54.toml](docs/ci-rule54.toml) (read only through `rule54::Register`, with its apps, decision and day; remove the keys to ask the full rule 54 again).
   While it is set: a landing's rule 54 (`ci rule54 --train`, the planner's reach and `--all`) plans only the phase's apps (none since 23 December 2026, when the demos left CI), and the
@@ -370,7 +371,7 @@ package.json     the one npm workspace and package-lock.json (conformance)
   `paddock_testkit::build_cost::charge` stands before the code that looks for or starts the build (a test of another name fails under
   nextest with the new name). Each workspace's `.config/nextest.toml` gives the class its budget from a measured cold build
   (docs/benchmarks.md, "test build cost class"); `tools/paddock-dev/tests/it/build_cost.rs` checks the places and the overrides.
-- **Git fixtures (rule 102).** A test that needs a git repository builds it once per machine with `paddock_testkit::git_fixture::template` and copies it per test with `copy_tree`; a fixture builder with six or more `git` starts per test is a C174 finding (report-only).
+- **Git fixtures (rule 102).** A test that needs a git repository builds it once per machine with `paddock_testkit::git_fixture::template` and copies it per test with `copy_tree`.
 - **A test that cannot look calls `paddock_testkit::not_measured!` (rule 109, build decision 255, 2026-12-04; ER-33).** nextest has no "not measured" state, so a test that
   prints `NOT MEASURED` and returns passes. The macro prints the line and records the test (name, package, reason, next step) in the file named by `PADDOCK_NOT_MEASURED_FILE`
   (`paddock_env::not_measured`, the one format and reader); the push check's `tests <ws>` rows set it, read it after nextest and are

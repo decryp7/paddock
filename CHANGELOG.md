@@ -4,6 +4,49 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The push check searches the finished files for secrets too (roadmap 2170)
+
+- The row `secrets` of a push and of `./dev land` searched only the commits, and CI the finished files as well. A made-up key whose head and end came with two
+  commits stopped a landing on 2 January 2027, after the local row had said ok. Now the row also reads each file whole that the commits changed
+  (`./dev check secrets --changed-files --range <base>..<tip>`), and every file when the rules changed.
+- "Nothing found" says how many files and commits were searched. A range that isn't `<base>..<tip>` is refused with `--changed-files`: a lone commit was both ends, so no file was read.
+- `--tree` with a range reads the files of the range's last commit, and no longer those of the commit that is checked out.
+
+### Single test runs on Linux leave room for a landing (roadmap 2163)
+
+- `./dev ci run-test --os linux` takes its turn before it is sent: at most 4 such runs go at once, in the order of arrival, and none starts while
+  a landing or a run of rule 54 still needs a place on the Linux machine. It says what it waits for, and the wait ends with `--max`. On
+  2 January 2027 six of them held all six places, and a landing waited.
+- The title of such a run names the system (`run-test.yml linux`).
+
+### A single test on CI builds only its own package (roadmap 2167)
+
+- `./dev ci run-test --package <name>` works for tests too, and not only for Clippy. The job then builds only the tests of the named packages; give it again for another one. Without it everything of the
+  workspace is built, as before. One test of Debrief wrote 12.7 GB on the Linux machine, and one of Dyno 26.5 GB.
+- The run and the answer say in their first lines what was built, that features can differ from a landing's build, and that it counts for no landing. A branch whose workflow doesn't know the
+  input yet is refused.
+
+### The package tests and the repair tests write less on Linux (roadmap 2168)
+
+- The program that `paddock-bundle`'s tests pack is linked without symbols on Linux, and the tests of the repair lines link the tool instead of copying it: 2.9 GB instead of 21.8.
+
+### What only warned until 6 January gets its end (roadmap 2156)
+
+- Debrief's `Memory budget` step is red when its test fails. `./dev ci nextest-exit` has no mode any more: 5 for a failed test, 6 for no test, 7 for a build that broke.
+- C174, which only warned about a test that builds its own git repository, is gone. Rule 102 stays.
+- The push check's old look for stuck steps (`PADDOCK_GATE_WATCHDOG`, `step-history.jsonl`) is gone: it only reported. The hang detector of `run` ends a silent step, and behind it
+  stands the row cap.
+- The marker of the test cache names decision 2042 in place of an end date.
+
+### Slow tests, grace periods and endings: a warning becomes an error (roadmap 2156)
+
+- A test that reads the whole graph or tree and doesn't carry the prefix of its class fails.
+- C30 judges only an assertion over a browser's grace period, and a guard under 10 s or from 60 s is an error there. Its warnings about clocks and sleeps are gone,
+  with the list `conformance/c30-allow.json` and the JavaScript reader of such lists (decision 2155). C201 blocks clock reads in the folders it names.
+- An ending of a connection counts only when its rig saw the state it judges; a state that was missed or not seen is the rig's failure. dyno-agent's `client-keeps-writing` is
+  the one new exception, until gRPC replaces it.
+- The scenario `stall` can no longer hang: its clock moves on until the sender has ended, for 30 s at most.
+
 ### The CI image has clang 20 (for Debrief's first landing, roadmap 1115)
 
 - Version 6 has clang, lld and llvm 20.1.2 from Ubuntu itself, also as `clang-cl`, `lld-link` and `llvm-rc`. Ubuntu's own choice is 18, and

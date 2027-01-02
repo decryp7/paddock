@@ -87,6 +87,7 @@ Typical durations are from the last five scheduled runs (Gitea API, 2026-11-06 t
 ran the same jobs).
 
 The Linux runner runs as many jobs at once as its own configuration says (`capacity`); no file here states the number, and each Rust job logs the lane (or that it has none), the cores and the memory it saw.
+`./dev ci run-test` takes at most 4 of these places and lets a landing go first (`SINGLE_CAP` in `tools/paddock-dev/src/ci_runs/dispatch_queue.rs`, measured against 6 places on 2 January 2027).
 
 | Workflow | Cron (UTC) | Local (UTC+8) | OS legs | Typical duration | Linux slots at most |
 | --- | --- | --- | --- | --- | --- |
