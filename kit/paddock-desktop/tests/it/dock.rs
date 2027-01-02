@@ -2153,6 +2153,17 @@ fn what_changed_during_the_drag_is_asked_again(cx: &mut TestAppContext) {
     assert_eq!(b.place(one), Place::Docked);
 }
 
+/// The program gives the panel a window while the person drags it over the dock. It stands in one place only then.
+#[gpui::test]
+fn a_panel_that_got_a_window_during_the_drag_stays_there(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    holds_over(&b, "title-sample.files", "panel-sample.counter", "guide-right");
+    b.act(|dock, window, cx| dock.put("sample.files", Place::PoppedOut, window, cx));
+    b.page.release();
+    assert_eq!(b.place("sample.files"), Place::PoppedOut);
+    assert!(!b.page.shows("panel-sample.files"), "not in the dock as well");
+}
+
 #[gpui::test]
 fn a_title_takes_all_its_tabs_along_and_a_tab_goes_alone(cx: &mut TestAppContext) {
     let b = with_sides(cx, &[(Area::Left, 300.0, &["sample.files", "sample.log", "sample.hints"])]);
