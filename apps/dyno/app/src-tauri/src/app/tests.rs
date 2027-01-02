@@ -8,7 +8,7 @@ use crate::testrig::{FakeLogin, InProcess};
 use crate::tray_hint;
 use dyno_core::protocol::{Reply, Request};
 use dyno_core::time::Timestamp;
-use dyno_core::widgets::popover_values::{Navigate, Page as To};
+use dyno_core::widgets::popover_values::Page as To;
 use gpui::test_support::{self, Page};
 use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, Task, TestAppContext, Window, WindowOptions};
 use paddock_desktop::jobs::JobSnapshot;
@@ -525,7 +525,7 @@ fn after_lost_news_the_jobs_are_asked_for(cx: &mut TestAppContext) {
 fn whoever_is_sent_to_a_page_gets_there(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let shell = stage.shell();
-    shell.navigate(Navigate::Page(To::Alarms));
+    shell.navigate(To::Alarms);
     stage.rests();
     assert!(stage.main().shows("page-alarms"));
     // The way was gone once: the next window begins at the first page.
@@ -533,7 +533,7 @@ fn whoever_is_sent_to_a_page_gets_there(cx: &mut TestAppContext) {
     assert!(stage.show().shows("page-dashboard"));
     // Without a window it waits for the next one.
     stage.main().vanish();
-    shell.navigate(Navigate::Page(To::Disk));
+    shell.navigate(To::Disk);
     stage.rests();
     assert!(stage.show().shows("page-disk-map"));
 }

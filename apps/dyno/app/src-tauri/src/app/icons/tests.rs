@@ -4,13 +4,14 @@ use crate::app::tests::{ends, Stage};
 use crate::tray_hint;
 use dyno_core::health::HealthReport;
 use dyno_core::protocol::{Reply, Request};
-use dyno_core::widgets::popover_values::{Navigate, Page as To};
+use dyno_core::widgets::popover_values::Page as To;
 use gpui::test_support::Page;
 use gpui::theme::Theme;
 use gpui::TestAppContext;
 use paddock_desktop::notices;
 use paddock_desktop::tray::{Event, Place, Rect};
 use paddock_desktop::windows::{self, By, Step};
+use std::cell::Cell;
 use std::time::Duration;
 
 /// The items stand beside each other at the upper edge.
@@ -248,17 +249,34 @@ fn a_button_of_the_popup_leads_to_its_window_and_closes_it(cx: &mut TestAppConte
     stage.main();
     assert_eq!(stage.cx.update(windows::steps), [Step::Asked(by), Step::Ahead(by)]);
     let page = settled(&stage);
-    let ahead = std::cell::Cell::new(0);
     page.click("popup-more").click("Settings…");
     stage.until("the settings are open", || {
         stage.cx.read(|cx| windows::get("settings", cx)).is_some()
     });
     assert!(popup(&stage).is_none());
-    // The main window and the settings, each on its own.
-    stage.until("both windows stand in front", || {
-        ahead.set(ahead.get() + stage.cx.update(windows::steps).iter().filter(|s| **s == Step::Ahead(by)).count());
-        ahead.get() == 2
+}
+
+#[gpui::test]
+fn the_settings_of_the_popup_stand_in_front_of_the_main_window(cx: &mut TestAppContext) {
+    let (stage, by) = (Stage::new(cx), By::Popover);
+    stage.cx.update(|cx| crate::engine_settings::show(None, cx));
+    stage.rests();
+    // Both are open, and the main window stands in front.
+    let window = |name| stage.cx.read(|cx| windows::get(name, cx));
+    let in_front = || stage.cx.read(|cx| cx.active_window());
+    stage.cx.update(|cx| windows::to_front("main", cx));
+    stage.rests();
+    assert_eq!(in_front(), window("main"));
+    let page = settled(&stage);
+    stage.cx.update(windows::steps);
+    page.click("popup-more").click("Settings…");
+    let brought = Cell::new(0);
+    stage.until("both were brought to the front", || {
+        let steps = stage.cx.update(windows::steps);
+        brought.set(brought.get() + steps.iter().filter(|step| **step == Step::Ahead(by)).count());
+        brought.get() == 2
     });
+    assert_eq!(in_front(), window("settings"), "the main window comes first, and then the settings");
 }
 
 /// On a small screen not all widgets fit. The head and the buttons stay, and the keys lead to the last widget and back.
@@ -286,7 +304,7 @@ fn on_a_small_screen_the_popup_scrolls_by_keyboard(cx: &mut TestAppContext) {
 fn the_menu_sends_the_main_window_to_its_page(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     stage.main().vanish();
-    stage.shell().navigate(Navigate::Page(To::Power));
+    stage.shell().navigate(To::Power);
     stage.rests();
     stage.icon.choose("Open Dyno");
     assert!(stage.main().shows("page-power"));

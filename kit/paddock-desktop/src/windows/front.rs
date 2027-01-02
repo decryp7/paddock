@@ -3,7 +3,8 @@
 //! Since macOS 14 a program can only ask to become the active one ("calling this method doesn't guarantee app activation",
 //! <https://developer.apple.com/documentation/appkit/nsapplication/activate()>). A window of a program that isn't active stays behind the window
 //! in which the person works, also one that has just opened. So the window is put in front of the others by itself as well
-//! (`orderFrontRegardless`). It is seen then even when the system refuses; the keyboard may stay where it was.
+//! (`orderFrontRegardless`), also when the system refuses; the keyboard may stay where it was. Whether it is seen then on another desktop, or
+//! beside a program in full screen, is not known.
 //!
 //! Only a person's wish does that. Every other window that opens leaves the person alone.
 
@@ -52,6 +53,8 @@ struct Front {
 impl Global for Front {}
 
 /// Does `step` because a person asked for it. The windows that it shows come to the front, whichever program is the active one.
+///
+/// This holds only until `step` comes back. What it leaves for later, such as a task, has to say it again.
 pub fn for_a_person<R>(by: By, cx: &mut App, step: impl FnOnce(&mut App) -> R) -> R {
     let before = cx.default_global::<Front>().by.replace(by);
     let done = step(cx);
@@ -87,22 +90,18 @@ pub(super) fn activate(by: Option<By>, cx: &mut App) {
 
 /// Puts an open window in front of those of other programs when a person asked for it, and writes a moment later what came of it.
 pub(super) fn ahead(by: Option<By>, window: AnyWindowHandle, cx: &mut App) {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(by) = by {
-        cx.default_global::<Front>().steps.push(Step::Ahead(by));
-    }
     cx.defer(move |cx| {
         cx.spawn(async move |cx| {
             // In a later step, as GPUI gives the window the keyboard in one of its own: that call puts it behind a program that stayed active.
-            if by.is_some() {
+            if let Some(by) = by {
                 // The only failure is that the window closed since.
-                gpui::if_there(window.update(cx, |_, window, _| order(window)));
+                gpui::if_there(window.update(cx, |_, window, cx| order(by, window, cx)));
             }
             // clock: matter — the system answers the question later and doesn't say when; only the log reads this
             cx.background_executor().timer(Duration::from_secs(1)).await;
             let now = window.update(cx, |_, window, cx| {
                 let (active, seen, keys) = (known(is_active(cx)), window.is_visible(), window.is_window_active());
-                format!("the program is active: {active}, the window is seen: {seen}, has the keyboard: {keys}")
+                format!("the program is active: {active}, the system draws the window: {seen}, it has the keyboard: {keys}")
             });
             // It fails only when the window or the program has gone since.
             let now = now.unwrap_or_else(|_| "the window is closed".into());
@@ -133,8 +132,26 @@ fn is_active(cx: &App) -> Option<bool> {
     Some(cx.active_window().is_some())
 }
 
+/// Puts the window in front of those of other programs.
+fn order(by: By, window: &Window, cx: &mut App) {
+    note(by, cx);
+    order_natively(window);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn note(by: By, cx: &mut App) {
+    cx.default_global::<Front>().steps.push(Step::Ahead(by));
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn note(_: By, _: &mut App) {}
+
+/// Windows and the desktops on Linux decide that when GPUI shows or activates the window.
+#[cfg(not(target_os = "macos"))]
+fn order_natively(_: &Window) {}
+
 #[cfg(target_os = "macos")]
-fn order(window: &Window) {
+fn order_natively(window: &Window) {
     let (Some(window), Some(main)) = (super::ns_window(window), objc2::MainThreadMarker::new()) else {
         return;
     };
@@ -147,7 +164,3 @@ fn order(window: &Window) {
     }
     window.orderFrontRegardless();
 }
-
-/// Windows and the desktops on Linux decide that when GPUI shows or activates the window.
-#[cfg(not(target_os = "macos"))]
-fn order(_: &Window) {}
