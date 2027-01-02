@@ -268,17 +268,19 @@ pub fn plan_rows(crates: &[CrateInfo], published: Option<&Published>) -> Vec<Row
 /// One commit's crates: folder name to version and the id of the folder's tree in git (equal ids: equal files).
 pub type CrateTrees = BTreeMap<String, (String, String)>;
 
-/// [`CrateTrees`] from `git ls-tree <commit> crates/` and `git grep '^version = ' <commit> -- 'crates/*/Cargo.toml'` (a manifest's first
+/// [`CrateTrees`] from `git ls-tree -r -t <commit> crates/` and `git grep '^version = ' <commit> -- 'crates/*/Cargo.toml'` (a manifest's first
 /// such line is its package's).
 ///
 /// # Errors
 ///
-/// A line that git does not write this way: what is left out here would count as a crate that was never published.
+/// A line that git does not write this way, and a crate's manifest in which the search found no version: what is left out here would count as a
+/// crate that was never published.
 pub fn crate_trees(ls_tree: &str, versions: &str) -> Result<CrateTrees, String> {
     let folder = |path: &str| path.strip_prefix("crates/").map(str::to_string);
     let trees: BTreeMap<String, String> = ls_tree
         .lines()
         .filter_map(|l| l.split_once('\t'))
+        .filter(|(meta, _)| meta.contains(" tree "))
         .filter_map(|(meta, path)| Some((folder(path)?, meta.split(' ').nth(2)?.to_string())))
         .collect();
     let mut out = CrateTrees::new();
@@ -298,7 +300,16 @@ pub fn crate_trees(ls_tree: &str, versions: &str) -> Result<CrateTrees, String> 
             out.entry(name).or_insert_with(|| (version.to_string(), tree.clone()));
         }
     }
-    Ok(out)
+    let crates = ls_tree
+        .lines()
+        .filter_map(|l| folder(l.split_once('\t')?.1)?.strip_suffix("/Cargo.toml").map(str::to_string));
+    // A manifest further down is a test's.
+    match crates.filter(|c| !c.contains('/')).find(|c| !out.contains_key(c)) {
+        Some(left) => Err(format!(
+            "crates/{left}/Cargo.toml is in git's list, and its search named no `version = \"...\"` in it"
+        )),
+        None => Ok(out),
+    }
 }
 
 /// The crates a run would skip as "already published" although their files are not the published ones: `(row, tag)`. A version is published
