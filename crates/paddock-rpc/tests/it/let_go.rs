@@ -54,16 +54,14 @@ fn told(how: LetGo, writes: bool) -> Told {
         let sends = async {
             let piece = vec![7; 1 << 20];
             let mut first = true;
-            while writes {
-                if write.write(&piece).await.is_err() {
-                    break;
-                }
+            if !writes {
+                say.send(()).unwrap();
+                std::future::pending::<()>().await;
+            }
+            while write.write(&piece).await.is_ok() {
                 if std::mem::take(&mut first) {
                     say.send(()).unwrap();
                 }
-            }
-            if !writes {
-                say.send(()).unwrap();
             }
             std::future::pending::<()>().await;
         };

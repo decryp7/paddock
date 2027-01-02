@@ -66,11 +66,11 @@ impl Child {
         line.trim_end().into()
     }
 
-    /// What it still prints until its end, and its exit code.
+    /// What it still prints until its end, and its exit code: `None` for one that was ended by force (`kill` has waited for it).
     fn rest(mut self) -> (String, Option<i32>) {
         let mut rest = String::new();
         self.output.read_to_string(&mut rest).unwrap();
-        (rest, self.program.wait().unwrap().code())
+        (rest, self.program.wait().and_then(|end| end.code()))
     }
 }
 
