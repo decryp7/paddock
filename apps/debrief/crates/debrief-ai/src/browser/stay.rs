@@ -177,9 +177,9 @@ pub fn judge_page(rules: Option<&ChatBrowser>, moment: Moment, at: Result<&str, 
     match (answer, place.web.filter(|_| place.now == Now::Site)) {
         (Answer::Stays, _) => PageAnswer::Stays(Yes { at: at.to_string() }),
         (Answer::Ask, Some(url)) => PageAnswer::Ask(url),
-        (Answer::Leave, Some(url)) => PageAnswer::Leave(format!("blocked: this chat may not visit {}", url.site().as_str())),
+        // The AI hears these texts, so they don't say which page is open: it may be one that the person went to.
+        (Answer::Leave, Some(_)) => PageAnswer::Leave("blocked: this chat may not visit the page that is open now".into()),
         (Answer::Leave, None) => PageAnswer::Leave("blocked: the address of this page names no site that this chat may visit".into()),
-        // The AI hears this text, so it doesn't say which page the person has open.
         (Answer::Ask | Answer::NotRead, _) => PageAnswer::NotRead("this chat may not read the page that is open now".into()),
     }
 }

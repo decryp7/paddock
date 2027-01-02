@@ -1263,15 +1263,12 @@ mod tests {
         }
     }
 
-    /// A connection to a process that only listens.
-    fn connected(rt: &tokio::runtime::Runtime) -> Peer {
+    /// A connection to a process that only listens, and the process's end of it: the connection is open for as long as that is there.
+    fn connected(rt: &tokio::runtime::Runtime) -> (Peer, tokio::io::DuplexStream) {
         let options = debrief_ipc::peer::PeerOptions::new("a plugin");
-        Peer::start(
-            tokio::io::duplex(1024).0,
-            Arc::new(debrief_ipc::peer::NoCalls),
-            options,
-            rt.handle(),
-        )
+        let (ours, theirs) = tokio::io::duplex(1024);
+        let peer = Peer::start(ours, Arc::new(debrief_ipc::peer::NoCalls), options, rt.handle());
+        (peer, theirs)
     }
 
     /// Jobs shows no task of a process that ended, or of a call that is over, at the moment when the task began.
@@ -1283,7 +1280,7 @@ mod tests {
             (WorkFor::NoCall, true, &["started", "over"]),
             (WorkFor::Call(1), false, &["started", "over"]),
         ] {
-            let peer = connected(&rt);
+            let (peer, _process) = connected(&rt);
             if closed {
                 peer.close();
             }
@@ -1306,7 +1303,7 @@ mod tests {
     /// Call 1 runs in a process, and Debrief's own code panics while it does `work` for it.
     fn panics_in(work: impl Fn(&HostServices, &Peer, WorkFor)) -> (HostServices, Peer) {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let (services, peer) = (HostServices::default(), connected(&rt));
+        let (services, (peer, _process)) = (HostServices::default(), connected(&rt));
         let begun = lock(&services.needs).begins(&peer, || Ok::<_, IpcError>((1, ())));
         assert_eq!(begun.unwrap(), Some(()));
         let work = std::panic::AssertUnwindSafe(|| work(&services, &peer, WorkFor::Call(1)));

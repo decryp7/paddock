@@ -143,7 +143,9 @@ pub fn answer(stream: &mut CallStream, mut working: Working, every: Duration, ca
 ///
 /// Each look is judged by itself. Added up since the last work, the same share would ask the more of a program the longer it was quiet: a
 /// moment of work after four minutes would no longer count.
-// MEASURE
+///
+/// Measured on 2 January 2027 on Linux: the threads beside a query of the store's worker used 60 ms in 30 seconds, 20 ms at most in one
+/// look of a second (test `the_threads_beside_a_query_use_less_than_what_counts_as_work`). Windows and macOS: not measured yet.
 pub fn moved(before: Progress, now: Progress, passed: Duration) -> bool {
     const TICKING: u32 = 100;
     const TWO_STEPS: Duration = Duration::from_millis(40);

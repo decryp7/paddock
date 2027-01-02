@@ -132,10 +132,11 @@ impl ChromiumPage {
         }
     }
 
-    /// Goes to `url` and reads the page there.
-    pub fn opened(&self, url: &WebUrl) -> Result<PageCapture, BrowserError> {
-        self.navigate(url)?;
-        self.capture()
+    /// The person opens `url`, and the page there is read.
+    pub fn opened_by_the_person(window: WindowBrowser, url: &WebUrl) -> Result<PageCapture, BrowserError> {
+        let page = ChromiumPage::of_user(window);
+        page.navigate(url)?;
+        page.capture()
     }
 
     fn session(&self) -> Result<Arc<Session>, BrowserError> {
@@ -1292,7 +1293,7 @@ mod tests {
             let r = rig(Mode::Obey, 1);
             let (_, pid) = research_step(&r);
             let link = WebUrl::parse("https://docs.example.org/suggested").unwrap();
-            let read = page_with(&r, Lease::default()).opened(&link).expect("it opens and is read");
+            let read = ChromiumPage::opened_by_the_person(window(&r.renderers, Lease::default()), &link).expect("it opens and is read");
             assert_eq!(read.url, link.as_str());
             assert_eq!(r.renderers.current("main").unwrap().pid(), Some(pid), "the same browser");
             r.renderers.kill_all();

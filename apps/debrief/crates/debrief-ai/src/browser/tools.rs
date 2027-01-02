@@ -411,7 +411,7 @@ impl<'a> BrowserTools<'a> {
         };
         self.log(&AgentAction::Read, Some(url.site().to_string()), outcome, 0);
         match decision {
-            Decision::Deny => return Err(BrowserError::AskFirst(url)),
+            Decision::Deny => return Err(BrowserError::Denied),
             Decision::AllowSite => self.env.control.allow_site(url.site()),
             Decision::Allow => self.env.control.let_stay(&url),
         }
@@ -533,7 +533,7 @@ impl<'a> BrowserTools<'a> {
         let page = match (page, name) {
             (Ok(p), _) => p,
             (Err(e), "browser_click" | "browser_type") => return ToolOutcome::err(e.to_string()),
-            (Err(e @ BrowserError::AskFirst(_)), "browser_scroll") => return ToolOutcome::err(e.to_string()),
+            (Err(e @ (BrowserError::AskFirst(_) | BrowserError::Denied)), "browser_scroll") => return ToolOutcome::err(e.to_string()),
             (Err(_), _) => DomSnapshot::blank(),
         };
         self.saw(&page);

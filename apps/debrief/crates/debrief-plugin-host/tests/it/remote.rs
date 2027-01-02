@@ -544,6 +544,24 @@ fn a_process_that_did_not_stop_ends_with_its_background_work() {
     assert!(asked(&r, "pid", false).0.is_ok(), "a fresh one answers");
 }
 
+/// The same when the background work ends by itself and no call is running: nobody else would end the process.
+#[test]
+fn a_process_that_did_not_stop_ends_when_its_background_work_ends_by_itself() {
+    let b = endless();
+    let r = registry(&b);
+    let process = ProcessId::of(pid(&r) as u32).expect("the plugin's process runs");
+    let data = tempfile::tempdir().unwrap();
+    let ctx = ToolCtx::new(Some(data.path().to_path_buf()), Arc::new(NoTasks));
+    assert_eq!(
+        r.tools().invoke("fake.tool", "background-until", json!({}), &ctx),
+        Ok(json!("started"))
+    );
+    assert_eq!(asked(&r, "hang", true).0, Err(ToolError::Cancelled));
+    assert_eq!(process.presence(), Presence::Running);
+    std::fs::write(data.path().join("ends"), "").unwrap();
+    paddock_testkit::wait_until("the process has ended", || process.presence() == Presence::Gone);
+}
+
 /// A call doesn't stop after its Cancel, while another one in the same process is about to begin a recording. Nothing is said to be over that
 /// goes on, the recording is not lost, and the process ends with it.
 #[test]

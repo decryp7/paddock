@@ -102,7 +102,7 @@ pub(crate) fn hold_for_tests(what: &str) {
     let Ok(how) = std::fs::read_to_string(&order) else {
         return; // No test asks for it.
     };
-    if let Err(e) = std::fs::write(folder.join(format!("{what}-held")), what) {
+    if let Err(e) = paddock_env::write_atomic(&folder.join(format!("{what}-held")), what.as_bytes(), false) {
         log::warn!("the test hook can't say that it holds: {e}");
     }
     if how != "computes" {

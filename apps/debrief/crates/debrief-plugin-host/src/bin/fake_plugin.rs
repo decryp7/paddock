@@ -224,6 +224,18 @@ fn hang() -> ! {
     }
 }
 
+/// Does `then`, outside any call, as soon as the data folder has a file `name`.
+fn once_there(ctx: &ToolCtx, name: &str, then: impl FnOnce() + Send + 'static) -> Result<()> {
+    let file = ctx.data_dir().ok_or_else(|| anyhow::anyhow!("no data folder"))?.join(name);
+    std::thread::Builder::new().spawn(move || {
+        while !file.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        then();
+    })?;
+    Ok(())
+}
+
 struct FakeTool;
 
 impl Tool for FakeTool {
@@ -243,6 +255,10 @@ impl Tool for FakeTool {
             .op(OpSpec::new("admin-steps", "Reports progress in the elevated process").elevated())
             .op(OpSpec::new("background", "Reports background work that goes on"))
             .op(OpSpec::new("background-ends", "Ends that work"))
+            .op(OpSpec::new(
+                "background-until",
+                "Reports background work that ends by itself when a file is there",
+            ))
             .op(OpSpec::new("records-later", "Waits for goes-on, and then begins background work"))
             .op(OpSpec::new("goes-on", "Lets records-later go on"))
             .op(OpSpec::new("admin-network", "Whether the elevated process may use the network").elevated())
@@ -305,6 +321,12 @@ impl Tool for FakeTool {
                 ctx.task_finished("recording");
                 Ok(json!("ended"))
             }
+            "background-until" => {
+                ctx.task_started(task("recording"));
+                let ends = ctx.clone();
+                once_there(ctx, "ends", move || ends.task_finished("recording"))?;
+                Ok(json!("started"))
+            }
             "records-later" => {
                 ctx.task_progress("later", Some(0.5));
                 while !GO.load(Ordering::SeqCst) {
@@ -319,14 +341,8 @@ impl Tool for FakeTool {
             }
             "admin-network" => Ok(json!(std::net::UdpSocket::bind("127.0.0.1:0").is_ok())),
             "admin-dies" => {
-                let end = ctx.data_dir().ok_or_else(|| anyhow::anyhow!("no data folder"))?.join("dies");
                 ctx.task_started(task("recording"));
-                std::thread::spawn(move || {
-                    while !end.exists() {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                    }
-                    std::process::exit(7);
-                });
+                once_there(ctx, "dies", || std::process::exit(7))?;
                 Ok(json!("started"))
             }
             "collects" => {
