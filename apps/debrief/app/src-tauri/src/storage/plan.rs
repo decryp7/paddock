@@ -334,7 +334,11 @@ fn sessions(f: &Folders) -> Category {
         Ok(found) => {
             c.partial = found.len() > MAX_ITEMS;
             let items = found.iter().take(MAX_ITEMS).cloned();
-            c.items = items.map(|(folder, stays)| Item::path(folder).protected(stays)).collect();
+            c.items = items
+                .map(|(folder, stays)| {
+                    Item::path(folder).protected(stays.filter(|_| !crate::lifecycle::sessions::planted("saved_work_goes_only_by_itself")))
+                })
+                .collect();
         }
         Err(unread) => c.clearable = c.clearable.and(Err(unread.to_string())),
     }

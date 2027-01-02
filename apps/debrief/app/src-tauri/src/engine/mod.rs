@@ -450,7 +450,12 @@ impl Engine {
         let store = loop {
             match self.host.open(dir, &profile) {
                 Ok(store) => break store,
-                Err(StoreError::Locked(_)) if again()? => {}
+                Err(StoreError::Locked(_))
+                    if crate::lifecycle::sessions::planted("a_cancelled_wait_for_a_locked") && !again().unwrap_or(false) =>
+                {
+                    return Err(CmdError::new(ErrorCode::Busy, "locked"))
+                }
+                Err(StoreError::Locked(_)) if !crate::lifecycle::sessions::planted("a_locked_store_is_tried_again") && again()? => {}
                 Err(e) => return Err(unavailable(&e)),
             }
         };

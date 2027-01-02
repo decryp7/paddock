@@ -857,7 +857,9 @@ pub(crate) fn open_project_file_in_job(
         None => (true, None),
         Some(dir) => match paddock_env::there(dir.symlink_metadata()) {
             paddock_env::There::No => (true, None),
-            _ if from == ReadFrom::Files => (false, None),
+            _ if from == ReadFrom::Files || crate::lifecycle::sessions::planted("a_store_that_cannot_be_opened_is_replaced") => {
+                (false, None)
+            }
             paddock_env::There::Yes(_) => (false, Some(dir)),
             paddock_env::There::NotKnown(e) => {
                 return Err(CmdError::new(

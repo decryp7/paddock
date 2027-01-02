@@ -242,6 +242,7 @@ impl Lifecycle {
         let Some(own) = &self.sessions else { return Ok(Vec::new()) };
         let window = |number| match restores.sessions.get(&number) {
             Some(At::Of(label)) => Some(label.clone()),
+            Some(At::Opening(label)) if super::sessions::planted("a_store_that_two_sessions_name") => Some(label.clone()),
             Some(At::Last | At::Listed(_) | At::Opening(_)) | None => None,
         };
         let ours = own.numbers()?.into_iter().map(|number| (own.file(number), window(number)));

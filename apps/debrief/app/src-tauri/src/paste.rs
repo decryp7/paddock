@@ -43,7 +43,9 @@ pub async fn paste_log(app: App, state: CurrentWindow, op: OpId, text: String, n
         // Debrief's own file: opened without a grant check, like the files of an unpacked bundle.
         let paths = vec![file.to_string_lossy().into_owned()];
         // From here on the text is on the disk, and Retry opens it there.
-        ctx.retry_with(crate::workspace_commands::opens_again(&paths));
+        if !crate::lifecycle::sessions::planted("pasted_text_opens_like_a_file") {
+            ctx.retry_with(crate::workspace_commands::opens_again(&paths));
+        }
         let summary = crate::workspace_commands::open_in_job(&handle, &win, ctx, &flag, paths, false)?;
         domain_event("source.pasted", op.as_deref(), &[]);
         Ok(crate::jobs::Done::new(summary).with_result(crate::jobs::JobResult::workspace()))
