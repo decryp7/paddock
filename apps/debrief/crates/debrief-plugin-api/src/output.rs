@@ -10,7 +10,7 @@
 //! An [`OutputFile`] dropped without [`OutputFile::finish`] is discarded: nothing is left at its name.
 
 pub use crate::protocol::SavedOutput;
-use crate::protocol::{check_output_name, HostRequest, OutputEnd, MAX_OUTPUT_BYTES, OUTPUT_CHUNK, OUTPUT_ROOT};
+use crate::protocol::{check_output_name, HostRequest, OutputEnd, WorkFor, MAX_OUTPUT_BYTES, OUTPUT_CHUNK, OUTPUT_ROOT};
 use anyhow::{anyhow, bail, Context, Result};
 use debrief_ipc::peer::{code, encode_reply, CallCtx};
 use debrief_ipc::{IpcError, Peer, RemoteError};
@@ -199,6 +199,7 @@ impl Outputs for HostOutputs {
         let (tx, rx) = sync_channel(QUEUE);
         lock(&s.slots).insert(id, Slot::Waiting(rx));
         let req = HostRequest::SaveOutput {
+            work: WorkFor::now(&self.peer),
             tool: self.tool.clone(),
             stream: id,
             folder: folder.into(),

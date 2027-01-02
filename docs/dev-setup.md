@@ -488,6 +488,11 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
   through the real sccache. Native C stays cached on macOS and Linux; only the cross C compiles are not. Written by `./dev sccache env`
   only (a gate with no shim turns the wrapper off and says so). Policy: `local_sccache::shim_text`; measured: docs/benchmarks.md.
 
+- **Clippy for Windows on CI's Linux machine (roadmap 2062).** Here `cargo xwin` fetches Microsoft's SDK and C library into your own cache. In CI a job calls `./dev ci windows-files <folder>`
+  first and gives the folder to `cargo xwin` as `XWIN_CACHE_DIR`, one folder for each that runs at the same time. The files lie once on the machine, in `/sccache/xwin/<versions>/`, and the first
+  job that needs a version fetches it. A new version is one number in `tools/paddock-dev/src/ci_windows_files.rs`, and for cargo-xwin also the one in `ci-image/Dockerfile`. When
+  Microsoft's server gave nothing, the step is red: rerun the job.
+
 ## Folders tools make (owner records)
 
 A folder a tool creates for an agent (a cargo or cargo-xwin target folder, a test scratch folder, a VM run folder) gets an
@@ -565,7 +570,7 @@ Esc is silence until the next turn ends normally. An open question or permission
     file. Nothing outside the worktree and its build folder is written (HOME and the primary checkout are never touched).
 
   Without it the real store worker test (`health::commands::tests::build_a_real_store_worker_...`) reports `NOT MEASURED` on stderr
-  with this command as the next step and passes; with `DEBRIEF_REQUIRE_STORE_WORKER=1` (set in debrief.yml's two test jobs) a missing
+  with this command as the next step and passes; with `DEBRIEF_REQUIRE_STORE_WORKER=1` (set by Debrief's legs of ci.yml and by debrief.yml) a missing
   libduckdb fails it and a missing worker is built by the test, as before (ER-33).
 - **One integration-test binary per crate:** `tests/it/main.rs` declares one module per test file (`mod pool;` for
   `tests/it/pool.rs`), shared helpers in `tests/it/common/` or `tests/it/support/`. Linking one binary per file cost more

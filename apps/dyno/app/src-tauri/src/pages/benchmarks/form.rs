@@ -298,7 +298,9 @@ impl Benchmarks {
     fn consent(&self, cx: &Context<Self>) -> Option<Div> {
         let t = *Theme::get(cx);
         let (_, question) = self.asks_first.as_ref()?;
-        let yes = Button::new("on-battery", Kind::Main, "Run on battery").on_click(cx.listener(|page, _, _, cx| page.run_on_battery(cx)));
+        let yes = Button::new("on-battery", Kind::Main, "Run on battery")
+            .off(!self.has_settled(cx))
+            .on_click(cx.listener(|page, _, _, cx| page.run_on_battery(cx)));
         let no = Button::new("not-on-battery", Kind::Ordinary, "Don't run").on_click(cx.listener(|page, _, _, cx| {
             page.asks_first = None;
             cx.notify();

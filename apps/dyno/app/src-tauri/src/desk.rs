@@ -1,14 +1,16 @@
 //! The system's dialogs and the main window, for work that runs on a thread of its own: each wish goes to the window's thread, and the one
 //! who wished waits.
 
+use crate::engine_settings;
 use crate::front::{Desk, SaveAs};
+use dyno_core::widgets::popover_values::SettingsSection;
 use futures::channel::mpsc::{unbounded, UnboundedSender};
 use futures::channel::oneshot;
 use futures::future::{select, Either, FutureExt, Shared};
 use futures::StreamExt;
 use gpui::{App, Task};
 use paddock_desktop::dialogs::{self, Question};
-use paddock_desktop::windows::Showing;
+use paddock_desktop::windows::{self, By, Showing};
 use paddock_desktop::{browser, save};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -115,7 +117,23 @@ impl Desk for Windows {
     fn show_main(&self) {
         let main = self.main;
         // Nobody listens only when the program ends.
-        let _ = self.wishes.unbounded_send(Box::new(move |cx| drop(main(cx))));
+        let _ = self
+            .wishes
+            .unbounded_send(Box::new(move |cx| drop(windows::for_a_person(By::Popover, cx, main))));
+    }
+
+    fn show_settings(&self, section: SettingsSection) {
+        let main = self.main;
+        // Nobody listens only when the program ends.
+        let _ = self.wishes.unbounded_send(Box::new(move |cx| {
+            let shows = windows::for_a_person(By::Popover, cx, main);
+            cx.spawn(async move |cx| {
+                // The settings come after it, so that they stand in front. They open also without it; the log has the reason then.
+                let _ = shows.await;
+                cx.update(|cx| windows::for_a_person(By::Popover, cx, |cx| engine_settings::show(Some(section), cx)));
+            })
+            .detach();
+        }));
     }
 
     fn tell_error(&self, title: &str, text: &str) {

@@ -107,6 +107,10 @@ fn graph_docs_mark_only_the_link_check() {
     assert_eq!(d["docs"], true);
     let c = run(&["apps/pitwall/CHANGELOG.md"]);
     assert!(list(&c["apps"]).contains(&"pitwall"));
+    // Pitwall compiles its changelog in. Dyno doesn't, so a word in Dyno's builds nothing of it.
+    let dyno = run(&[&format!("apps/{}/CHANGELOG.md", "dyno")]);
+    assert!(!list(&dyno["apps"]).contains(&"dyno"), "{}", dyno["why"]);
+    assert_eq!(dyno["docs"], true);
     let rules = run(&["docs/rules.md"]);
     assert_eq!(
         (rules["conformance"].clone(), rules["tools"].clone(), rules["docs"].clone()),
@@ -242,6 +246,7 @@ fn ci_yml_wires_the_plan_job_outputs_and_the_commits_job_asks_for_its_range() {
         .into_iter()
         .map(|(k, _)| k)
         .chain(paddock_dev::plan_graph::OUTPUTS.iter().map(|k| k.to_string()))
+        .chain([paddock_dev::plan_whole_tree::WHOLE_OUTPUT.to_string()])
         .collect();
     let declared: Vec<(String, String)> = declared
         .captures_iter(plan_job)
@@ -319,7 +324,6 @@ fn since_outputs() -> Vec<String> {
         reruns,
         not_rerun: 0,
         everything: None,
-        full_ran: false,
         expected: Default::default(),
     };
     plan.ci_outputs(&[], &mut |_| {}).into_iter().map(|(k, _)| k).collect()
@@ -561,74 +565,6 @@ fn whole_test_steps_name_commands_of_their_own_phase_after_the_tests() {
         assert!(!lines[tests + 1..].iter().any(|l| l.starts_with("cd crates")));
     }
     assert!(seen >= 1, "a Whole step was read");
-}
-
-/// A rerun of a debrief.yml run's failures (its `since_run` input): the planner can split the file into jobs and read their
-/// names and needs, every job but the plan and the schedule-only one asks `rerun_jobs` for itself, the plan job
-/// declares every output the planner writes, and the steps the planner narrows are the file's.
-#[test]
-fn debrief_yml_takes_a_rerun_of_its_failures() {
-    use paddock_dev::plan_since::{APP_WORKFLOWS, TEST_STEPS, job_needs, name_templates};
-    let text = std::fs::read_to_string(root().join(".gitea/workflows/debrief.yml"))
-        .unwrap()
-        .replace("\r\n", "\n");
-    let wf = paddock_dev::plan_gitea::workflow_jobs(&text).expect("debrief.yml splits into jobs (no YAML-anchor look-alikes)");
-    let templates = name_templates(&text);
-    let needs = job_needs(&text).unwrap();
-    let app = APP_WORKFLOWS.iter().find(|a| a.file == "debrief.yml").unwrap();
-    for (key, body) in &wf.jobs {
-        assert!(templates.iter().any(|(k, _)| k == key), "{key} has a name");
-        // The page's job makes the page of a rerun too; workflow_steps.rs holds its `if`.
-        if ["plan", "run-page"].contains(&key.as_str()) || app.never_manual.contains(&key.as_str()) {
-            continue;
-        }
-        let gate = format!("contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"{key}\"]'), '{key}')");
-        let cond = body
-            .lines()
-            .find(|l| l.starts_with("    if: "))
-            .unwrap_or_else(|| panic!("job {key} has no if"));
-        assert!(cond.contains(&gate), "job {key}: its if asks rerun_jobs ({gate})");
-        assert!(
-            needs.iter().any(|(k, n)| k == key && n.iter().any(|x| x == "plan")),
-            "job {key} needs the plan"
-        );
-    }
-    // Not `full_changes`: it names the browser job of older runs (plan_since::APP_WORKFLOWS).
-    for k in app.never_manual {
-        assert!(
-            wf.jobs.iter().any(|(j, _)| j == k),
-            "APP_WORKFLOWS names {k}, which debrief.yml does not have"
-        );
-    }
-    let plan = &wf.jobs.iter().find(|(k, _)| k == "plan").unwrap().1;
-    for out in ["rerun_jobs", "rust_test_filter", "rust_test_macos_filter"] {
-        assert!(
-            plan.contains(&format!("      {out}: ${{{{ steps.plan.outputs.{out} }}}}")),
-            "plan output {out}"
-        );
-    }
-    assert!(plan.contains("PLAN_SINCE_RUN: ${{ github.event.inputs.since_run }}"));
-    // The mode line a rerun reads (plan_since::read_full) prints the `full` output's own expression.
-    let full = plan
-        .lines()
-        .find_map(|l| l.strip_prefix("      full: "))
-        .expect("the plan job's full output");
-    assert!(
-        plan.contains(&format!("          PLAN_MODE_FULL: {full}\n")),
-        "PLAN_MODE_FULL is the full output's expression"
-    );
-    assert!(plan.contains(&format!("echo \"{}$PLAN_MODE_FULL\"", paddock_dev::plan_since::MODE_LINE)));
-    for (w, job, steps, ..) in TEST_STEPS.iter().filter(|t| t.0 == "debrief.yml") {
-        let body = &wf.jobs.iter().find(|(k, _)| k == job).unwrap_or_else(|| panic!("{w} {job}")).1;
-        for s in *steps {
-            assert!(body.contains(&format!("- name: {s}\n")), "{job} has the step {s}");
-        }
-        let output = format!("needs.plan.outputs.{}_filter", job.replace('-', "_"));
-        assert!(
-            body.contains(&format!("RERUN_FILTER: ${{{{ {output} }}}}")),
-            "{job} passes its filter"
-        );
-    }
 }
 
 /// Every scheduled workflow asks whether a train is in CI before it runs anything (the schedule-skip action, or the plan
@@ -1331,4 +1267,96 @@ fn tree_every_named_whole_tree_walker_is_a_test_that_exists() {
             "{name}: no #[test] fn {test} in tests/it/{module}.rs; fix WALKERS (plan_whole_tree)"
         );
     }
+}
+
+/// CI makes an app's licence list only when its entry `notices-<app>` in `docs/generators.toml` is due (roadmap 2065), so a file that the list is made
+/// from and the entry doesn't know would leave a stale list unseen until the night. For each app with a `notices` block: every `Cargo.toml` its
+/// programs are built from, the lock file, what the block names, the accepted licences, the script with what it imports, and the step itself.
+#[test]
+fn tree_every_file_a_licence_list_is_made_from_makes_its_entry_due() {
+    use paddock_dev::generators;
+    let reg = generators::load(&root()).unwrap_or_else(|e| panic!("{e:?}"));
+    let history = GitHistory::new(root());
+    let mut with = build_world(&root(), &history, graph(), None).unwrap().into_world();
+    generators::graph::with_generators(&mut with, &reg);
+    let tracked = paddock_repo_graph::History::tracked_files(&history).unwrap();
+    let modules = modules_behind("conformance/bin/paddock-notices.mjs");
+    assert!(modules.len() >= 5, "the generator and what it imports: {modules:?}");
+    let (mut apps, mut manifests, mut missing) = (0, 0, Vec::new());
+    for (app, contract) in graph().configs.iter().filter(|(_, c)| c.get("notices").is_some()) {
+        apps += 1;
+        let id = paddock_dev::plan_notices::entry_of(app);
+        let base = format!("apps/{app}");
+        let listed = |key: &str| -> Vec<String> {
+            let of = contract["notices"][key].as_array().into_iter().flatten().filter_map(Value::as_str);
+            of.map(|f| format!("{base}/{f}")).collect()
+        };
+        // The crates behind the programs, through every path dependency.
+        let mut open: Vec<String> = listed("manifests");
+        assert!(!open.is_empty(), "{app}: its notices block names no manifest");
+        let mut crates = std::collections::BTreeSet::new();
+        open.iter_mut().for_each(|m| *m = m.trim_end_matches("/Cargo.toml").to_string());
+        while let Some(dir) = open.pop() {
+            let node = graph().cargo.get(&dir).unwrap_or_else(|| panic!("{app}: no crate in {dir}"));
+            if crates.insert(dir) {
+                open.extend(node.deps.iter().cloned());
+            }
+        }
+        let workspaces = crates.iter().map(|d| graph().cargo.get(d).unwrap().workspace.clone());
+        let folders: std::collections::BTreeSet<String> = crates.iter().cloned().chain(workspaces).collect();
+        manifests += folders.len();
+        let mut files: Vec<String> = folders.iter().map(|d| format!("{d}/Cargo.toml")).collect();
+        files.extend(listed("components").into_iter().chain(listed("rustJson")));
+        let own_about = contract["notices"]["about"].as_str().unwrap_or("about.toml");
+        files.push(format!("{base}/{own_about}"));
+        files.extend(
+            [
+                "templates/repo/about.toml",
+                "rust-toolchain.toml",
+                ".gitea/actions/app-gates/action.yml",
+                "scripts/notices.sh",
+            ]
+            .map(str::to_string),
+        );
+        files.extend([format!("{base}/Cargo.lock"), format!("{base}/paddock.ci.json")]);
+        files.extend(modules.iter().cloned());
+        // No app has these two today: an npm part, whose list comes from the lock, and copies of other people's crates with their licence texts.
+        if contract["notices"].get("npm").is_some() {
+            files.push("package-lock.json".into());
+        }
+        files.extend(tracked.iter().filter(|f| f.starts_with(&format!("{base}/vendor/"))).cloned());
+        for f in files {
+            let due = generators::graph::due(&with, &reg, std::slice::from_ref(&f));
+            if !due.iter().any(|d| d.id == id) {
+                missing.push(format!("{id}: {f}"));
+            }
+        }
+    }
+    assert!(apps >= 3 && manifests > 30, "looked at {apps} apps and {manifests} manifests");
+    assert!(
+        missing.is_empty(),
+        "docs/generators.toml: these files change the licence list and don't make its entry due; add them to its `paths`:\n{}",
+        missing.join("\n")
+    );
+}
+
+/// `file` and every module of the repository that it imports, by the relative paths behind `from`.
+fn modules_behind(file: &str) -> std::collections::BTreeSet<String> {
+    let (mut found, mut open) = (std::collections::BTreeSet::new(), vec![file.to_string()]);
+    while let Some(f) = open.pop() {
+        if !found.insert(f.clone()) {
+            continue;
+        }
+        let text = std::fs::read_to_string(root().join(&f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+        for line in text.lines().filter(|l| l.starts_with("import ") || l.starts_with("export ")) {
+            let Some(from) = line.rsplit_once(" from '").and_then(|(_, rest)| rest.split('\'').next()) else {
+                continue;
+            };
+            if from.starts_with('.') {
+                let folder = f.rsplit_once('/').map_or("", |(d, _)| d);
+                open.push(paddock_repo_graph::join_normalized(folder, from).unwrap_or_else(|| panic!("{f} imports {from}")));
+            }
+        }
+    }
+    found
 }

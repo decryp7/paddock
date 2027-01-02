@@ -2,6 +2,7 @@
 
 use super::parts::{column, row, said};
 use super::trouble;
+use crate::data::changing::{Changes, Changing};
 use crate::data::{self, Answer, Asker, Live, News, Outcome};
 use dyno_core::power::schedule::WakesView;
 use dyno_core::power::PowerView;
@@ -55,6 +56,7 @@ pub(crate) struct Told<T> {
     asks: Option<Task<()>>,
     /// Some was sent while the answer was on its way. Nobody can tell which of the two is newer, so it is asked once more.
     crossed: bool,
+    changing: Changing,
     _news: Subscription,
 }
 
@@ -92,6 +94,22 @@ pub(crate) fn at_rest(cx: &App) -> bool {
         && rests::<WakesView>(cx)
 }
 
+impl<T: Sent> Changes for Told<T>
+where
+    News: EventEmitter<Answer<T>>,
+{
+    fn changing(&mut self) -> &mut Changing {
+        &mut self.changing
+    }
+
+    fn after_change(&mut self, cx: &mut Context<Self>) -> bool {
+        // An answer that is on its way may be from before the change: then it is asked once more.
+        self.crossed = self.asks.is_some();
+        self.asks_quietly(cx);
+        true
+    }
+}
+
 impl<T: Sent> Told<T>
 where
     News: EventEmitter<Answer<T>>,
@@ -109,6 +127,7 @@ where
                 asker: Asker::new(cx, Self::asks),
                 asks: None,
                 crossed: false,
+                changing: Changing::default(),
                 _news: data::news::<T, Self>(cx, |told, news, cx| {
                     told.crossed = told.asks.is_some();
                     told.came(news, cx);
@@ -119,6 +138,11 @@ where
         });
         cx.set_global(Kept(new.clone()));
         new
+    }
+
+    /// Whether the page shows what came of the person's last change of this, see [`Changing::is_at_rest`].
+    pub fn is_at_rest(&self, name: &str) -> bool {
+        self.changing.is_at_rest(name)
     }
 
     fn asks(&mut self, cx: &mut Context<Self>) {
@@ -137,14 +161,22 @@ where
     fn begins(&mut self, cx: &mut Context<Self>) {
         self.crossed = false;
         let answer = self.asker.ask(T::ASKS, T::of, cx);
+        #[cfg(test)]
+        let held = crate::data::asked::held::<T>(cx);
         self.asks = Some(cx.spawn(async move |told, cx| {
             let answer = answer.await;
+            #[cfg(test)]
+            if let Some(held) = held {
+                // conformance: dropped-error — dropped is let go, too
+                let _ = held.await;
+            }
             // conformance: dropped-error — the program ends
             let _ = told.update(cx, |told: &mut Self, cx| {
                 told.asks = None;
                 if told.crossed {
                     told.asks_quietly(cx);
                 } else {
+                    told.changing.was_read();
                     told.came(answer, cx);
                 }
             });

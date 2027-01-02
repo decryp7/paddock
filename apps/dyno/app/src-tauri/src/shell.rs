@@ -19,7 +19,7 @@ use dyno_core::alerts::Alert;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Reply, Request};
 use dyno_core::settings::Settings;
 use dyno_core::time::Timestamp;
-use dyno_core::widgets::popover_values::{Navigate, PopoverState, PopoverSurfaceValues};
+use dyno_core::widgets::popover_values::{Page, PopoverState, PopoverSurfaceValues};
 use dyno_core::widgets::{DynoSurface, MenuBarItem, SurfaceView};
 use dyno_core::widgets::{MetricReading, ReadingQuery};
 use paddock_widgets::Placement;
@@ -80,7 +80,7 @@ pub fn alarm_notice(alarm: &dyno_core::alarms::Alarm) -> paddock_health::notify:
     use paddock_health::notify::centre::{NewNotice, NoticeScope};
     let mut notice = NewNotice::new(
         format!("dy.alarm.{}", alarm.key),
-        "dy.alarm",
+        crate::pages::messages::ALARMS,
         notice_severity(alarm.severity),
         alarm.title.clone(),
         NoticeScope::App,
@@ -117,9 +117,15 @@ pub(crate) const STOP_COUNTDOWN: &str = "dy.power.stop-countdown";
 /// A message about the countdown to sleep or shut down. It is critical, so neither quiet hours nor other messages hold it back.
 fn countdown_notice(cause: String, title: &str, text: String) -> paddock_health::notify::centre::NewNotice {
     use paddock_health::notify::centre::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity};
-    NewNotice::new(cause, "dy.power", NoticeSeverity::Critical, title, NoticeScope::App)
-        .body(text)
-        .primary(NoticeAction::new(STOP_COUNTDOWN))
+    NewNotice::new(
+        cause,
+        crate::pages::messages::POWER,
+        NoticeSeverity::Critical,
+        title,
+        NoticeScope::App,
+    )
+    .body(text)
+    .primary(NoticeAction::new(STOP_COUNTDOWN))
 }
 
 /// So long after it, a planned action that was not carried out is still told.
@@ -143,7 +149,14 @@ fn not_carried_out(
         .map(|(title, run)| {
             let cause = format!("dy.power.not-done.{}", run.at.millis());
             let title = format!("{title} was not carried out");
-            NewNotice::new(cause, "dy.power", NoticeSeverity::Warning, title, NoticeScope::App).body(run.words)
+            NewNotice::new(
+                cause,
+                crate::pages::messages::POWER,
+                NoticeSeverity::Warning,
+                title,
+                NoticeScope::App,
+            )
+            .body(run.words)
         })
         .collect()
 }
@@ -168,7 +181,14 @@ const MENU_CAUSE: &str = "dy.tray-menu.failed";
 /// The person chose this in the tray menu, and nothing happened.
 fn menu_failed(title: &str, why: &str) -> paddock_health::notify::centre::NewNotice {
     use paddock_health::notify::centre::{NewNotice, NoticeScope, NoticeSeverity};
-    NewNotice::new(MENU_CAUSE, "dy.tray-menu", NoticeSeverity::Error, title, NoticeScope::App).body(why.to_string())
+    NewNotice::new(
+        MENU_CAUSE,
+        crate::pages::messages::ICON_MENU,
+        NoticeSeverity::Error,
+        title,
+        NoticeScope::App,
+    )
+    .body(why.to_string())
 }
 
 const NOT_CONNECTED: &str = "Dyno is not connected to its agent. Try again in a moment.";
@@ -255,14 +275,14 @@ pub struct Shell {
     last_live_at: std::sync::atomic::AtomicU64,
     /// The one place that judges whether what the agent sends is current, on `clock`.
     pulse: Mutex<Pulse>,
-    /// A test holds the agent's own readings back.
+    /// A test holds the agent back: none of its readings comes, and its news of an alarm, a job or the drives makes no wish for the popup.
     #[cfg(test)]
     pub(crate) shut: Mutex<bool>,
     /// The injected clock (the tray's away delay and how old a reading served to an MCP client may be).
     clock: Arc<dyn paddock_jobs::Clock>,
-    /// A page or Settings section the main window was asked to open and has not taken yet (a window that is still being
+    /// A page that the main window was asked to open and has not taken yet (a window that is still being
     /// created misses the event, so it asks for this when it starts).
-    navigation: Mutex<Option<Navigate>>,
+    navigation: Mutex<Option<Page>>,
     /// Connection to first live update, for the login-start log.
     first_data: crate::first_data::FirstData,
     /// The open alarms that name a metric, by alarm id: a tray item whose metric an alarm rule covers shows its alert exactly
@@ -476,6 +496,7 @@ impl Shell {
         logging::info(&format!("from the tray menu: {what}"));
         let asks = Arc::new(Mutex::new(Some(say)));
         let left = asks.clone();
+        // thread: the answer is a message, which goes through the bridge.
         let started = background::run("dyno-tray-menu", move || {
             let answer = link.call(request);
             let Some(say) = lock(&asks).take() else { return };
@@ -518,7 +539,7 @@ impl Shell {
         };
         let device = match action {
             crate::wol_menu::Action::Manage => {
-                self.navigate(Navigate::Page(dyno_core::widgets::popover_values::Page::Power));
+                self.navigate(Page::Power);
                 return;
             }
             crate::wol_menu::Action::Wake(device) => device,
@@ -780,9 +801,9 @@ impl Shell {
         dyno_core::widgets::read_all(queries, lock(&self.last_live).as_ref())
     }
 
-    /// Asks the main window to open a page or a Settings section. It is kept until the window takes it
+    /// Asks the main window to open a page. It is kept until the window takes it
     /// ([`Shell::take_navigation`]), because a window that is being made does not see it; no other window is told.
-    pub fn navigate(&self, to: Navigate) {
+    pub fn navigate(&self, to: Page) {
         *lock(&self.navigation) = Some(to);
         self.front.tell(Push::Navigate(to));
     }
@@ -883,6 +904,7 @@ impl Shell {
             // Without a link nothing is lost: the next connection reads them.
             if let (Some(link), Some(me)) = (lock(&self.agent).clone(), self.me.upgrade()) {
                 // Only what doesn't start is written here. The thread may have ended by now, and said itself that it has to come again.
+                // thread: it is for the tray.
                 if !background::run("dyno-alarms", move || me.read_alarms(&*link)) {
                     self.alarms_due.store(true, Ordering::SeqCst);
                 }
@@ -903,13 +925,29 @@ impl Shell {
     }
 
     /// The navigation waiting for the main window, once.
-    pub fn take_navigation(&self) -> Option<Navigate> {
+    pub fn take_navigation(&self) -> Option<Page> {
         lock(&self.navigation).take()
     }
 
     /// Something the popup's slow widgets show may have changed: they are asked for again on the next tick.
     pub fn popover_changed(&self) {
         lock(&self.popover).force_refresh();
+    }
+
+    /// News of the agent about something that the popup's slow widgets show. The log names the first that came since they were asked for.
+    fn popover_hears_of(&self, what: &str) {
+        // Held until the wish is there, so none comes after a test shut it.
+        #[cfg(test)]
+        let is_shut = lock(&self.shut);
+        #[cfg(test)]
+        if *is_shut {
+            logging::info(&format!("held back by the test: news of {what} for the popup"));
+            return;
+        }
+        if !self.popover_refresh_wanted() {
+            logging::debug(&format!("the popup is asked for again: news of {what}"));
+        }
+        self.popover_changed();
     }
 
     /// Sends the popup its values, only while it is visible.
@@ -946,6 +984,7 @@ impl Shell {
             lock(&self.popover).force_refresh();
             return;
         }
+        // thread: what it brings goes through the bridge.
         let started = background::run("dyno-popover", move || {
             let answer = popover_values(&*link, ask.ids.clone());
             match answer {
@@ -980,6 +1019,7 @@ impl Shell {
         }
         let Some(link) = lock(&self.agent).clone() else { return };
         let Some(me) = self.me.upgrade() else { return };
+        // thread: it is for the popup, and goes through the bridge.
         background::run("dyno-layout", move || {
             let view = ask_for(&*link, Request::WidgetLayout { surface }, |reply| match reply {
                 Reply::WidgetLayout(view) => Some(*view),
@@ -1118,7 +1158,7 @@ impl Sink for Shell {
             let level = if on { OsLevel::All } else { OsLevel::Off };
             self.front.post(alarm_notice(&change.alarm).system(level));
         }
-        self.popover_changed();
+        self.popover_hears_of("an alarm");
         self.front.tell(Push::Alarm(Box::new(change)));
     }
 
@@ -1133,6 +1173,7 @@ impl Sink for Shell {
         };
         let front = self.front.clone();
         // On its own thread: this runs on the link's push thread, which a request would wait on.
+        // thread: what it brings goes through the bridge.
         let started = background::run("dyno-events-resync", move || {
             if alarms {
                 me.read_alarms(&*link);
@@ -1204,13 +1245,13 @@ impl Sink for Shell {
     }
 
     fn job(&self, status: paddock_jobs::wire::WireSnapshot) {
-        self.popover_changed();
+        self.popover_hears_of("a job");
         // The shell's job event: its Jobs view, status item and notices read `paddock://jobs`.
         self.front.tell(Push::Job(Box::new(paddock_jobs::JobSnapshot::from(status))));
     }
 
     fn disk_volumes(&self, volumes: dyno_core::process::ListOrReason<dyno_core::disk::volume::Volume>) {
-        self.popover_changed();
+        self.popover_hears_of("the drives");
         self.front.tell(Push::DiskVolumes(volumes));
     }
 

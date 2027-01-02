@@ -4,6 +4,7 @@
 
 use super::pace::{RateLimiter, StepBudget, DEFAULT_ACTIONS_PER_MINUTE, DEFAULT_STEP_LIMIT};
 use super::policy::Grants;
+use super::stay::{decide, Allowed, Answer, Moment, Place, Stayed, Who};
 use super::url::{Site, WebUrl};
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -43,6 +44,8 @@ struct State {
     expected_load: Option<String>,
     /// The expected load may be redirected once to another site (a search engine's own redirect to a result).
     redirect_once: bool,
+    /// The page where the chat was last let stay; none until it looked at a page or took a step.
+    stayed: Option<Place>,
 }
 
 #[derive(Debug)]
@@ -80,6 +83,7 @@ impl ChatBrowser {
                 seen: VecDeque::new(),
                 expected_load: None,
                 redirect_once: false,
+                stayed: None,
             }),
         }
     }
@@ -107,6 +111,7 @@ impl ChatBrowser {
             s.budget.reset(limits.step_limit);
             s.rate = RateLimiter::new(limits.actions_per_minute);
             s.continued = false;
+            s.stayed = None;
             self.stopped.store(false, Ordering::Relaxed);
         }
         self.agent.store(on, Ordering::Relaxed);
@@ -117,6 +122,7 @@ impl ChatBrowser {
         self.agent.store(false, Ordering::Relaxed);
         self.stopped.store(true, Ordering::Relaxed);
         self.clear_expected_load();
+        self.lock().redirect_once = false;
     }
 
     /// Agent actions may run now (agent mode is on and Stop was not pressed).
@@ -187,37 +193,60 @@ impl ChatBrowser {
         self.lock().seen.iter().any(|a| a == url.as_str())
     }
 
-    /// The agent's current action may load `url` (approved, or on an allowed site).
+    /// The agent's current action may load `url` (approved, or on an allowed site). A redirect that an earlier load waited for ends.
     pub fn expect_load(&self, url: &WebUrl) {
-        self.lock().expected_load = Some(url.as_str().to_string());
-    }
-
-    /// Like [`Self::expect_load`], and the load may then go on to one other address the site redirects it to,
-    /// whatever its site: research opens a result the engine links only through its own redirect (the result's
-    /// address is the engine's to give). One navigation, never a chain.
-    pub fn expect_redirect(&self, url: &WebUrl) {
         let mut s = self.lock();
-        s.expected_load = Some(url.as_str().to_string());
-        s.redirect_once = true;
-    }
-
-    pub fn clear_expected_load(&self) {
-        let mut s = self.lock();
-        s.expected_load = None;
+        s.expected_load = Some(Place::of(Ok(url.as_str())).key);
         s.redirect_once = false;
     }
 
-    /// The browser window asks before every navigation: while agent mode drives, only allowed sites and the
-    /// address an approved action loads. The user's own browsing is never restricted here.
-    pub fn allows_navigation(&self, url: &WebUrl) -> bool {
-        if !self.may_act() {
-            return true;
-        }
+    /// Like [`Self::expect_load`], and the load may then go on to one other address the site redirects it to, whatever its site: research
+    /// opens a result the engine links only through its own redirect (the result's address is the engine's to give). One navigation, never
+    /// a chain. The engine may send the page on after the step has ended, so this lasts until that page is there, the next load or Stop.
+    pub fn expect_redirect(&self, url: &WebUrl) {
+        self.expect_load(url);
+        self.lock().redirect_once = true;
+    }
+
+    /// The action has ended.
+    pub fn clear_expected_load(&self) {
+        self.lock().expected_load = None;
+    }
+
+    /// The person lets the chat use this one page, which came without a step of the chat.
+    pub fn let_stay(&self, url: &WebUrl) {
+        self.lock().stayed = Some(Place::of(Ok(url.as_str())));
+    }
+
+    /// Judges the page at `place` ([`super::stay::judge_page`]), and notes where the chat is let stay.
+    pub(super) fn judge(&self, moment: Moment, place: &Place) -> Answer {
+        let who = match (self.may_act(), self.read_along()) {
+            (true, _) => Who::Chat,
+            (false, true) => Who::ReadsAlong,
+            (false, false) => Who::Neither,
+        };
         let mut s = self.lock();
-        if s.grants.allows(&url.site()) || s.expected_load.as_deref() == Some(url.as_str()) {
-            return true;
+        let stayed = match &s.stayed {
+            None => Stayed::Nowhere,
+            Some(last) if last.key == place.key => Stayed::Same,
+            Some(last) => match (&last.web, &place.web) {
+                (Some(last), Some(now)) if last.site() == now.site() => Stayed::SameSite,
+                _ => Stayed::Elsewhere,
+            },
+        };
+        let allowed = match &place.web {
+            None => Allowed::Nothing,
+            Some(url) if s.grants.allows(&url.site()) => Allowed::ThisSite,
+            Some(_) if s.expected_load.as_ref() == Some(&place.key) => Allowed::ThisPage,
+            Some(_) if s.redirect_once && stayed != Stayed::Same => Allowed::Redirect,
+            Some(_) => Allowed::Nothing,
+        };
+        let answer = decide(who, moment, place.now, allowed, stayed);
+        if (who, answer) == (Who::Chat, Answer::Stays) {
+            s.redirect_once &= allowed != Allowed::Redirect;
+            s.stayed = Some(place.clone());
         }
-        std::mem::take(&mut s.redirect_once)
+        answer
     }
 
     pub fn status(&self) -> ChatBrowserStatus {
@@ -278,46 +307,30 @@ mod tests {
     }
 
     #[test]
-    fn navigation_while_the_agent_drives_is_limited_to_allowed_and_approved_addresses() {
+    fn a_step_of_the_agent_ends_on_allowed_and_approved_addresses() {
+        let stays = |c: &ChatBrowser, url: &WebUrl| c.judge(Moment::After, &Place::of(Ok(url.as_str()))) == Answer::Stays;
+        let url = |text: &str| WebUrl::parse(text).unwrap();
+        let (docs, other) = (url("https://learn.microsoft.com/a"), url("https://learn.microsoft.com/b"));
+        let evil = url("https://evil.example/collect");
         let c = ChatBrowser::new(AgentLimits::default());
-        let docs = WebUrl::parse("https://learn.microsoft.com/a").unwrap();
-        let evil = WebUrl::parse("https://evil.example/collect").unwrap();
-        assert!(c.allows_navigation(&evil), "the user browses freely");
+        assert!(stays(&c, &evil), "the user browses freely");
         c.set_agent(true, AgentLimits::default());
-        assert!(!c.allows_navigation(&docs));
+        assert!(!stays(&c, &docs));
         c.expect_load(&docs);
-        assert!(c.allows_navigation(&docs) && !c.allows_navigation(&evil));
+        assert!(!stays(&c, &evil) && stays(&c, &docs));
         c.clear_expected_load();
-        assert!(!c.allows_navigation(&docs));
+        assert!(!stays(&c, &other) && stays(&c, &docs), "it was let stay there");
         c.allow_site(docs.site());
-        assert!(c.allows_navigation(&WebUrl::parse("https://learn.microsoft.com/b").unwrap()));
+        assert!(stays(&c, &other));
         assert_eq!(c.status().sites, vec![docs.site()]);
         assert!(c.grants().allows(&docs.site()));
         c.stop();
-        assert!(c.allows_navigation(&evil), "after Stop the user is in control again");
-    }
-
-    #[test]
-    fn an_expected_redirect_may_go_to_one_other_site_once() {
-        let c = ChatBrowser::new(AgentLimits::default());
+        assert!(stays(&c, &evil), "after Stop the user is in control again");
         c.set_agent(true, AgentLimits::default());
-        let goto = WebUrl::parse("https://www.search.example/goto?url=CAESAbc1").unwrap();
-        let result = WebUrl::parse("https://learn.example.org/a").unwrap();
-        let next = WebUrl::parse("https://tracker.example/b").unwrap();
-        c.expect_redirect(&goto);
-        assert!(c.allows_navigation(&goto), "the redirect itself");
-        assert!(c.allows_navigation(&goto), "...without using up the hop");
-        assert!(c.allows_navigation(&result), "the site it redirects to");
-        assert!(!c.allows_navigation(&next), "one hop, never a chain");
-        c.expect_redirect(&goto);
-        c.clear_expected_load();
-        assert!(!c.allows_navigation(&result));
-        c.expect_redirect(&goto);
+        c.expect_redirect(&docs);
         c.stop();
         c.set_agent(true, AgentLimits::default());
-        assert!(!c.allows_navigation(&result), "Stop ends it");
-        c.expect_load(&goto);
-        assert!(!c.allows_navigation(&result), "a plain expected load is never redirected elsewhere");
+        assert!(!stays(&c, &evil), "Stop ends a redirect");
     }
 
     #[test]

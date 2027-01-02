@@ -241,6 +241,7 @@ pub struct IconButton {
     id: ElementId,
     icon: IconName,
     name: SharedString,
+    small: bool,
     chosen: bool,
     off: bool,
     on_click: Option<OnClick>,
@@ -253,10 +254,17 @@ impl IconButton {
             id: id.into(),
             icon,
             name: name.into(),
+            small: false,
             chosen: false,
             off: false,
             on_click: None,
         }
+    }
+
+    /// As big as GPUI Kit's own smallest buttons, for a place beside them.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
     }
 
     /// Whether what it shows is shown now.
@@ -294,7 +302,7 @@ impl RenderOnce for IconButton {
             .accessibility_label(name.clone())
             .disabled(self.off)
             .flex_none()
-            .size(px(24.0))
+            .map(|b| if self.small { b.size_5() } else { b.size(px(24.0)) })
             .rounded(t.radius.control)
             .bg(face.fill)
             .text_color(face.text)
@@ -309,7 +317,7 @@ impl RenderOnce for IconButton {
                 b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .clicks(format!("{name} {}", self.chosen), f)
             })
-            .child(Icon::new(self.icon).size(px(16.0)))
+            .child(Icon::new(self.icon).map(|i| if self.small { i.size_3() } else { i.size(px(16.0)) }))
             .children(ring)
             .tooltip(tip(name))
     }

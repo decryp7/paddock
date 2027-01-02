@@ -9,7 +9,7 @@ use super::clip;
 use super::control::ChatBrowser;
 use super::engines::SearchSettings;
 use super::leak::{self, Exit, LeakReport, Segment};
-use super::policy::{judge, AgentAction, Ask, Leaks, ScrollDirection, Verdict};
+use super::policy::{judge, AgentAction, Ask, AskKind, Leaks, ScrollDirection, Verdict};
 use super::port::{ActionEntry, ActionLog, ActionOutcome, AgentApprover, ApprovalRequest, BrowserError, Decision, PageDriver, PageReader};
 use super::research::{clamp_results, Researcher};
 use super::snapshot::{DomSnapshot, HandOff};
@@ -385,12 +385,45 @@ impl<'a> BrowserTools<'a> {
         }
     }
 
+    /// Looks at the page. One that the chat didn't open is looked at when the user says yes, for this page or its site.
+    fn look<T>(&mut self, take: impl Fn(&dyn PageReader) -> Result<T, BrowserError>) -> Result<T, BrowserError> {
+        let url = match take(self.env.reader) {
+            Err(BrowserError::AskFirst(url)) => url,
+            looked => return looked,
+        };
+        let ask = Ask {
+            kind: AskKind::ReadPage,
+            site: Some(url.site()),
+            url: Some(url.as_str().to_string()),
+            element: None,
+            text: None,
+            submit: false,
+            can_allow_site: true,
+        };
+        let leaks = Leaks {
+            url: self.url_leaks(url.as_str()),
+            ..Leaks::default()
+        };
+        let decision = self.ask(ask, &leaks);
+        let outcome = match decision {
+            Decision::Deny => ActionOutcome::Denied,
+            Decision::AllowSite | Decision::Allow => ActionOutcome::Approved,
+        };
+        self.log(&AgentAction::Read, Some(url.site().to_string()), outcome, 0);
+        match decision {
+            Decision::Deny => return Err(BrowserError::Denied),
+            Decision::AllowSite => self.env.control.allow_site(url.site()),
+            Decision::Allow => self.env.control.let_stay(&url),
+        }
+        take(self.env.reader)
+    }
+
     fn read(&mut self) -> ToolOutcome {
         let agent = self.env.control.may_act();
         if !agent && !self.env.control.read_along() {
             return ToolOutcome::err("reading the browser is off in this chat");
         }
-        let page = match self.env.reader.capture() {
+        let page = match self.look(|r| r.capture()) {
             Ok(p) => p,
             Err(e) => return ToolOutcome::err(e.to_string()),
         };
@@ -491,9 +524,16 @@ impl<'a> BrowserTools<'a> {
             return ToolOutcome::err(stopped);
         }
         // Clicking and typing need the page's elements; going somewhere works from any page.
-        let page = match (self.env.reader.snapshot(), name) {
+        let uses_page = matches!(name, "browser_click" | "browser_type" | "browser_scroll");
+        // A page that the chat leaves needs no question to the user.
+        let page = match uses_page {
+            true => self.look(|r| r.snapshot()),
+            false => self.env.reader.snapshot(),
+        };
+        let page = match (page, name) {
             (Ok(p), _) => p,
             (Err(e), "browser_click" | "browser_type") => return ToolOutcome::err(e.to_string()),
+            (Err(e @ (BrowserError::AskFirst(_) | BrowserError::Denied)), "browser_scroll") => return ToolOutcome::err(e.to_string()),
             (Err(_), _) => DomSnapshot::blank(),
         };
         self.saw(&page);

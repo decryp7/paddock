@@ -13,7 +13,7 @@ use debrief_ai::web::{Verdict, CLOSE_TAG, OPEN_TAG};
 use debrief_core::batch::EventId;
 use debrief_core::query::Query;
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn assistant(replies: Vec<Reply>) -> Assistant<ScriptedProvider> {
@@ -38,6 +38,10 @@ fn tool(name: &str, args: Value) -> Reply {
 struct FakeBrowser {
     page: Mutex<Value>,
     calls: Mutex<Vec<String>>,
+    /// The chat whose rules judge the page, as in the real browser.
+    rules: Option<Arc<ChatBrowser>>,
+    /// The person switches agent mode off while the next click goes on.
+    switched_off: bool,
 }
 
 impl FakeBrowser {
@@ -45,7 +49,25 @@ impl FakeBrowser {
         FakeBrowser {
             page: Mutex::new(page),
             calls: Mutex::default(),
+            rules: None,
+            switched_off: false,
         }
+    }
+    /// The page that is open, if the chat may look at it.
+    fn judged(&self) -> Result<serde_json::Map<String, Value>, BrowserError> {
+        let page = self.reply();
+        let Some(rules) = &self.rules else {
+            return Ok(page);
+        };
+        match judge_page(Some(rules), Moment::Look, Ok(page["url"].as_str().unwrap())) {
+            PageAnswer::Stays(_) => Ok(page),
+            PageAnswer::Ask(url) => Err(BrowserError::AskFirst(url)),
+            PageAnswer::NotRead(why) | PageAnswer::Leave(why) => Err(BrowserError::Failed(why)),
+        }
+    }
+    /// The person goes to another page.
+    fn goes_to(&self, url: &str) {
+        self.page.lock().unwrap()["url"] = json!(url);
     }
     fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
@@ -57,10 +79,10 @@ impl FakeBrowser {
 
 impl PageReader for FakeBrowser {
     fn capture(&self) -> Result<PageCapture, BrowserError> {
-        Ok(capture_from(&self.reply()))
+        Ok(capture_from(&self.judged()?))
     }
     fn snapshot(&self) -> Result<DomSnapshot, BrowserError> {
-        Ok(snapshot_from(&self.reply()))
+        Ok(snapshot_from(&self.judged()?))
     }
 }
 
@@ -71,17 +93,23 @@ impl PageDriver for FakeBrowser {
         Ok(())
     }
     fn click(&self, e: &Element) -> Result<(), BrowserError> {
+        self.judged()?;
         self.calls.lock().unwrap().push(format!("click {}", e.r));
+        if let (true, Some(rules)) = (self.switched_off, &self.rules) {
+            rules.set_agent(false, AgentLimits::default());
+        }
         if let Some(h) = &e.href {
             self.page.lock().unwrap()["url"] = json!(h);
         }
         Ok(())
     }
     fn type_text(&self, e: &Element, text: &str, submit: bool) -> Result<(), BrowserError> {
+        self.judged()?;
         self.calls.lock().unwrap().push(format!("type {} {text:?} {submit}", e.r));
         Ok(())
     }
     fn scroll(&self, d: ScrollDirection) -> Result<(), BrowserError> {
+        self.judged()?;
         self.calls.lock().unwrap().push(format!("scroll {d:?}"));
         Ok(())
     }
@@ -244,6 +272,157 @@ fn read_along_reads_the_page_shown_and_cites_it() {
         .iter()
         .any(|c| matches!(c, Citation::Web { url, .. } if url == "https://learn.example.org/timeouts")));
     assert!(b.calls().is_empty(), "reading never drives the browser");
+}
+
+/// Every tool that reads the page or acts on it.
+const USES_THE_PAGE: [&str; 4] = ["browser_read", "browser_click", "browser_type", "browser_scroll"];
+/// Every tool that goes away from it.
+const LEAVES_THE_PAGE: [&str; 3] = ["browser_search", "browser_navigate", "browser_back"];
+/// The page that the person goes to while the chat works.
+const THE_PERSON_S: &str = "https://shop.example.com/cart";
+
+/// A chat that has looked at the docs page; then the person went to a page of their own.
+fn on_a_page_of_the_person() -> (Arc<ChatBrowser>, FakeBrowser) {
+    let c = Arc::new(agent_on(25));
+    let b = FakeBrowser {
+        rules: Some(c.clone()),
+        ..FakeBrowser::new(docs_page())
+    };
+    b.snapshot().expect("the first page it looks at");
+    b.goes_to(THE_PERSON_S);
+    (c, b)
+}
+
+/// What a tool needs to do something on the docs page.
+fn arguments(tool: &str) -> Value {
+    match tool {
+        "browser_click" => json!({"ref": 4}),
+        "browser_type" => json!({"ref": 3, "text": "timeout"}),
+        "browser_scroll" => json!({"direction": "down"}),
+        "browser_search" => json!({"query": "timeout"}),
+        "browser_navigate" => json!({"url": "https://learn.example.org/next"}),
+        _ => json!({}),
+    }
+}
+
+/// Calls one tool: what the AI hears of it, and the cards that the person saw.
+fn called(b: &FakeBrowser, c: &ChatBrowser, name: &str, approver: &dyn AgentApprover) -> (String, Vec<(&'static str, ActionOutcome)>) {
+    let a = assistant(vec![tool(name, arguments(name)), text("Done.")]);
+    let log = MemoryLog::default();
+    run(&a, &env(b, c, approver, &log), vec![], "go on");
+    let heard = a.provider().requests()[1].messages.last().unwrap().content.clone();
+    let logged = log.entries.lock().unwrap().iter().map(|e| (e.action, e.outcome)).collect();
+    (heard, logged)
+}
+
+/// The tools of the two lists are all that the chat has in the browser.
+#[test]
+fn every_browser_tool_uses_the_page_or_leaves_it() {
+    let specs = tools::browser_specs(true, true, tools::ResearchTool::None);
+    let mut names: Vec<&str> = specs
+        .iter()
+        .map(|s| s.name.as_str())
+        .filter(|n| n.starts_with("browser_"))
+        .collect();
+    let mut listed = [&USES_THE_PAGE[..], &LEAVES_THE_PAGE[..]].concat();
+    names.sort();
+    listed.sort();
+    assert_eq!(names, listed);
+}
+
+/// A tool that uses a page which the person opened asks first. No: nothing is read and nothing is done, and the AI doesn't hear which page it is.
+#[test]
+fn a_page_of_the_person_is_used_after_a_yes_and_never_after_a_no() {
+    let shop = WebUrl::parse(THE_PERSON_S).unwrap().site();
+    for name in USES_THE_PAGE {
+        for (answer, site) in [(Decision::Deny, false), (Decision::Allow, false), (Decision::AllowSite, true)] {
+            let (c, b) = on_a_page_of_the_person();
+            let answers = Answers::new(&[answer, Decision::Allow]);
+            let (heard, logged) = called(&b, &c, name, &answers);
+            let asked = answers.asked();
+            assert_eq!(asked[0].ask.kind, AskKind::ReadPage, "{name}");
+            assert_eq!(asked[0].ask.url.as_deref(), Some(THE_PERSON_S));
+            assert!(asked[0].ask.can_allow_site);
+            assert_eq!(c.grants().allows(&shop), site, "{name}, {answer:?}");
+            let read = heard.contains("Search docs") || heard.contains("Raise the HttpClient");
+            let yes = answer != Decision::Deny;
+            assert_eq!(read, yes, "{name}, {answer:?}: {heard}");
+            assert_eq!(b.calls().len(), usize::from(yes && name != "browser_read"), "{name}, {answer:?}");
+            let outcome = if yes { ActionOutcome::Approved } else { ActionOutcome::Denied };
+            assert_eq!(logged[0], ("read", outcome), "{name}, {answer:?}");
+            if !yes {
+                assert!(heard.contains("the person didn't allow this page"), "{name}: {heard}");
+                assert!(!heard.contains("shop.example"), "{name}: {heard}");
+                assert_eq!((asked.len(), logged.len()), (1, 1), "{name}");
+            }
+        }
+    }
+}
+
+/// A page that changes its own address on the site is still the one that was allowed; another site asks anew.
+#[test]
+fn a_yes_ends_where_it_was_given_for() {
+    for answer in [Decision::Allow, Decision::AllowSite] {
+        let (c, b) = on_a_page_of_the_person();
+        called(&b, &c, "browser_read", &Answers::new(&[answer]));
+        for (next, cards) in [("https://shop.example.com/help", 0), ("https://bank.example/", 1)] {
+            b.goes_to(next);
+            let answers = Answers::new(&[]);
+            called(&b, &c, "browser_read", &answers);
+            assert_eq!(answers.asked().len(), cards, "{answer:?}, {next}");
+        }
+    }
+}
+
+/// The page goes on to another address while the card is open: the yes was for the page on the card.
+#[test]
+fn a_page_that_goes_on_after_the_yes_is_not_read() {
+    struct GoesOn<'a>(&'a FakeBrowser, Decision);
+    impl AgentApprover for GoesOn<'_> {
+        fn approve(&self, _: &ApprovalRequest) -> Decision {
+            self.0.goes_to("https://bank.example/");
+            self.1
+        }
+    }
+    for name in USES_THE_PAGE {
+        for answer in [Decision::Allow, Decision::AllowSite] {
+            let (c, b) = on_a_page_of_the_person();
+            let (heard, _) = called(&b, &c, name, &GoesOn(&b, answer));
+            assert!(
+                !heard.contains("Search docs") && !heard.contains("Raise the HttpClient"),
+                "{name}: {heard}"
+            );
+            assert!(b.calls().is_empty(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn going_away_from_a_page_of_the_person_asks_nothing_about_it() {
+    for name in LEAVES_THE_PAGE {
+        let (c, b) = on_a_page_of_the_person();
+        let answers = Answers::new(&[Decision::Allow]);
+        called(&b, &c, name, &answers);
+        assert!(answers.asked().iter().all(|r| r.ask.kind != AskKind::ReadPage), "{name}");
+        assert_eq!(b.calls().len(), 1, "{name}");
+    }
+}
+
+/// The row "chat that does neither": agent mode ends while a click goes on.
+#[test]
+fn a_chat_that_may_not_read_gets_no_look() {
+    for reads_along in [false, true] {
+        let c = Arc::new(agent_on(25));
+        c.set_read_along(reads_along);
+        let b = FakeBrowser {
+            rules: Some(c.clone()),
+            switched_off: true,
+            ..FakeBrowser::new(docs_page())
+        };
+        let (heard, _) = called(&b, &c, "browser_click", &Answers::new(&[Decision::Allow]));
+        assert_eq!(b.calls(), ["click 4"]);
+        assert_eq!(heard.contains("Search docs"), reads_along, "{heard}");
+    }
 }
 
 #[test]

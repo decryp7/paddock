@@ -102,7 +102,12 @@ pub enum FieldKind {
     /// An absolute path, or empty for "not set"; `dir` asks for a folder.
     Path { dir: bool },
     /// A time span, stored as milliseconds.
-    Duration { min_ms: u64, max_ms: u64 },
+    Duration {
+        min_ms: u64,
+        max_ms: u64,
+        /// What 0 means when that has a name of its own, such as "No pause". Only for a field that takes 0.
+        zero: Option<String>,
+    },
     /// A size, stored as bytes.
     Size { min_bytes: u64, max_bytes: u64 },
     /// A list of text items.
@@ -325,8 +330,18 @@ fn check_kind(kind: &FieldKind) -> Result<(), SchemaError> {
             }
             Ok(())
         }
-        FieldKind::Duration { min_ms, max_ms } if min_ms > max_ms => {
+        FieldKind::Duration { min_ms, max_ms, .. } if min_ms > max_ms => {
             fail("needs min_ms <= max_ms".into())
+        }
+        FieldKind::Duration {
+            min_ms,
+            zero: Some(name),
+            ..
+        } => {
+            if *min_ms > 0 {
+                return fail("0 has a name, but the field doesn't take 0".into());
+            }
+            check_len("name of 0", name, MAX_LABEL_LEN, true)
         }
         FieldKind::Size {
             min_bytes,
@@ -537,12 +552,25 @@ mod tests {
             problem(
                 FieldKind::Duration {
                     min_ms: 2,
-                    max_ms: 1
+                    max_ms: 1,
+                    zero: None,
                 },
                 json!(1)
             )
             .contains("min_ms")
         );
+        for (min_ms, name, why) in [
+            (1, "No pause", "doesn't take 0"),
+            (0, " ", "name of 0 is empty"),
+        ] {
+            let zero = Some(name.to_owned());
+            let kind = FieldKind::Duration {
+                min_ms,
+                max_ms: 9,
+                zero,
+            };
+            assert!(problem(kind, json!(1)).contains(why), "{why}");
+        }
         assert!(
             problem(
                 FieldKind::Size {

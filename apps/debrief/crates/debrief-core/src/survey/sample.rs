@@ -110,19 +110,31 @@ pub(super) fn collect<S: SurveyStore + ?Sized>(
     let mut accs: Vec<GroupAcc> = by_key.into_values().collect();
     accs.sort_by(|a, b| b.events.cmp(&a.events).then(a.name.cmp(&b.name)));
     let mut out = Sampled::default();
-    if accs.len() > limits.groups {
+    let found = accs.len();
+    if found > limits.groups {
         accs.truncate(limits.groups);
         out.truncated = true;
+        let left = found - accs.len();
+        log::info!(Groups = found as u64; "The survey looks at the {} largest groups of logs: {left} are not looked at", accs.len());
     }
     control.begin(SurveyStage::Sampling, accs.len());
+    // No group is read any more. That some are left out from the start says nothing about the others.
+    let mut stopped = false;
     for acc in accs {
         control.check()?;
         let index = out.groups.len();
         let remaining = limits.total.saturating_sub(out.events.len());
-        if remaining == 0 || started.elapsed() > limits.time {
+        if !stopped && (remaining == 0 || started.elapsed() > limits.time) {
+            stopped = true;
             out.truncated = true;
+            log::info!(
+                Groups = found as u64, Events = out.events.len() as u64, ElapsedMs = started.elapsed().as_millis() as u64;
+                "The survey stopped reading at its {}: {} groups of logs are not looked at",
+                if remaining == 0 { "number of events" } else { "time limit" },
+                found - index
+            );
         }
-        let want = if out.truncated { 0 } else { limits.per_group.min(remaining) };
+        let want = if stopped { 0 } else { limits.per_group.min(remaining) };
         let before = out.events.len();
         let files = acc.files.len();
         if want > 0 {

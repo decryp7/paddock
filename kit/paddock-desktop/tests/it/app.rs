@@ -12,7 +12,7 @@ use paddock_desktop::menus::{self, Entry, Menu};
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, SharedOsSettings};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Memory, QUIT_ID, TrayView, item};
-use paddock_desktop::windows::{self, Showing};
+use paddock_desktop::windows::{self, By, Showing, Step};
 use paddock_desktop::{safe_mode, settings};
 use paddock_env::{AppDirs, AppId, MapVars, Os};
 use serde_json::json;
@@ -42,7 +42,7 @@ const LIGHT: Seen = Seen {
     contrast: Contrast::More,
 };
 
-struct Framed;
+pub(crate) struct Framed;
 
 impl Render for Framed {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -81,14 +81,14 @@ pub(crate) fn dirs(home: &Path) -> (AppId, AppDirs) {
     (app, dirs)
 }
 
-type Heard = Rc<RefCell<Vec<Open>>>;
+pub(crate) type Heard = Rc<RefCell<Vec<Open>>>;
 
 /// The running program. It shows its main window whenever it is asked to open something.
 fn run(cx: &TestAppContext, program: Program) -> (TestAppContext, Heard) {
     run_with(cx, program, |_| Ok(None))
 }
 
-fn run_with(
+pub(crate) fn run_with(
     cx: &TestAppContext,
     program: Program,
     begin: impl FnOnce(&mut App) -> gpui::Result<Option<Showing>> + 'static,
@@ -110,7 +110,7 @@ fn run_with(
     (cx, heard)
 }
 
-fn start_messages(cx: &mut App) {
+pub(crate) fn start_messages(cx: &mut App) {
     let messages = notices::Program {
         show: Box::new(|_| {}),
         actions: vec![],
@@ -196,10 +196,14 @@ fn what_macos_asks_a_running_program_to_open_is_opened_and_the_rest_is_told(cx: 
     });
     let (heard, (tell, told)) = (Heard::default(), futures::channel::mpsc::unbounded());
     let hear = heard.clone();
-    cx.spawn(async move |cx| app::open_urls(told, SPEC, move |open, _| hear.borrow_mut().push(open), &cx).await)
-        .detach();
+    let open = move |open, cx: &mut App| {
+        hear.borrow_mut().push(open);
+        windows::to_front("main", cx);
+    };
+    cx.spawn(async move |cx| app::open_urls(told, SPEC, open, &cx).await).detach();
     tell.unbounded_send(vec![there, gone, "kit-test://show/7".into()]).unwrap();
     cx.run_until_parked();
+    assert_eq!(cx.update(windows::steps), [Step::Asked(By::Link), Step::Ahead(By::Link)]);
     let main = page("main", &cx).unwrap();
     main.resize(900.0, 700.0);
     assert!(main.shows("“gone.md” can't be opened"));
@@ -217,9 +221,12 @@ fn a_main_window_that_vanished_opens_again_with_a_second_start(cx: &mut TestAppC
     let main = cx.read(|cx| windows::get("main", cx)).unwrap();
     Page::new("main", main, &cx).vanish();
     assert!(cx.read(|cx| windows::get("main", cx)).is_none());
+    cx.update(windows::steps);
     assert!(begin(&[], home.path()).unwrap().is_none());
     cx.run_until_parked();
     assert!(cx.read(|cx| windows::get("main", cx)).is_some());
+    let by = By::SecondStart;
+    assert_eq!(cx.update(windows::steps), [Step::Asked(by), Step::Ahead(by)]);
 }
 
 #[gpui::test]
@@ -275,7 +282,7 @@ impl Render for Titled {
     }
 }
 
-fn page(name: &str, cx: &TestAppContext) -> Option<Page> {
+pub(crate) fn page(name: &str, cx: &TestAppContext) -> Option<Page> {
     cx.run_until_parked();
     let window = cx.read(|cx| windows::get(name, cx))?;
     Some(Page::new(name, window, cx))
@@ -480,6 +487,7 @@ fn safe_mode_is_not_offered_after_a_crash_in_it(cx: &mut TestAppContext) {
 fn a_running_program_starts_again_in_safe_mode_and_back(cx: &mut TestAppContext) {
     let home = paddock_testkit::tempdir();
     let mut given: Vec<String> = Vec::new();
+    let mut folders = Vec::new();
     for (mode, label) in [
         (Mode::Normal, "Restart in safe mode"),
         (Mode::Safe, "Restart as usual"),
@@ -488,6 +496,7 @@ fn a_running_program_starts_again_in_safe_mode_and_back(cx: &mut TestAppContext)
         let args: Vec<&str> = given.iter().map(String::as_str).collect();
         let (cx, _) = run(cx, begin(&args, home.path()).unwrap().unwrap());
         assert_eq!(cx.read(|cx| Program::get(cx).unwrap().mode()), mode);
+        folders.push(cx.read(|cx| Program::get(cx).unwrap().state_folder().to_owned()));
         cx.update(|cx| {
             show(cx);
             let again = safe_mode::command(cx).keys("Mod+R");
@@ -521,6 +530,7 @@ fn a_running_program_starts_again_in_safe_mode_and_back(cx: &mut TestAppContext)
         given = args.into_iter().map(|a| a.into_string().unwrap()).collect();
         cx.quit();
     }
+    assert!(folders[0] == folders[2] && folders[0] != folders[1], "{folders:?}");
 }
 
 /// What a restart is told to start. On Linux it is the program's own file, as it was called at the start; elsewhere the system knows it.
@@ -615,11 +625,11 @@ fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
             // Whatever the program stores went through the shared time.
             let late = cx.clone().update(windows::not_stored);
             match hangs {
-                "last work" => assert!(!late.contains(&"running mark"), "{case}: {late:?}"),
+                "last work" => assert!(!late.iter().any(|name| name == "running mark"), "{case}: {late:?}"),
                 // Where the person quits, the files are waited for before, with a question of their own.
                 "files" if !by_the_system => assert!(late.is_empty(), "{case}: {late:?}"),
                 // What comes after it may have got no time.
-                _ => assert_eq!(late.first(), Some(&hangs), "{case}: {late:?}"),
+                _ => assert_eq!(late.first().map(|name| name.as_str()), Some(hangs), "{case}: {late:?}"),
             }
             let next = begin(&[], home.path()).unwrap().unwrap();
             if hangs == "running mark" {
@@ -691,6 +701,54 @@ fn a_program_in_safe_mode_leaves_the_layout_and_the_settings_alone(cx: &mut Test
         for file in ["workbench-layout.json", "settings.json"] {
             assert_eq!(config.join(file).exists(), keeps, "{args:?} {file}");
         }
+    }
+}
+
+/// The file of the settings may be the reason for the trouble. So the program begins with its own, except for what the person switched off.
+#[gpui::test]
+fn what_is_switched_off_stays_off_in_safe_mode(cx: &mut TestAppContext) {
+    use paddock_desktop::settings::store::{FieldKind, SectionOwner, SettingField, SettingsSection};
+    let damaged = "{ no settings";
+    let chosen = json!({"autoLook": false, "extra": true, "size": 9});
+    let first = json!({"autoLook": true, "extra": false, "size": 5});
+    let off = json!({"autoLook": false, "extra": false, "size": 5});
+    for (text, wanted) in [(None, off), (Some(damaged), first)] {
+        let home = paddock_testkit::tempdir();
+        let program = begin(&["--safe-mode"], home.path()).unwrap().unwrap();
+        let file = program.dirs.config().join("settings.json");
+        let section = Arc::new(
+            SettingsSection::new("sample.look", "Look", SectionOwner::App)
+                .field(SettingField::new("autoLook", "Look by itself", FieldKind::Bool, true))
+                .field(SettingField::new("extra", "More", FieldKind::Bool, false))
+                .field(SettingField::new(
+                    "size",
+                    "Size",
+                    FieldKind::Duration {
+                        min_ms: 1,
+                        max_ms: 9,
+                        zero: None,
+                    },
+                    5,
+                )),
+        );
+        let before = settings::store::Settings::open(&file);
+        before.register(section.clone()).unwrap();
+        before.set("sample.look", &chosen).unwrap();
+        drop(before);
+        if let Some(text) = text {
+            std::fs::write(&file, text).unwrap();
+        }
+        let was = std::fs::read(&file).unwrap();
+        let (cx, _) = run_with(cx, program, move |cx| {
+            let all = settings::open(cx);
+            all.register(section)?;
+            settings::start(Arc::new(all), |_| {}, cx);
+            Ok(None)
+        });
+        let now = cx.read(|cx| settings::get(cx).unwrap().values("sample.look").unwrap().to_json());
+        assert_eq!(now, wanted, "{text:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), was, "the file stays as it is");
+        cx.quit();
     }
 }
 

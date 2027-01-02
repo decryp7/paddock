@@ -1,0 +1,28 @@
+2027-01-01T22:07:15.1243092Z ::group::Runner Information
+2027-01-01T22:07:15.1243148Z Job: run-page
+2027-01-01T22:07:15.1243178Z ::group::Inputs
+2027-01-01T22:07:15.1243233Z ::group::Operating System
+2027-01-01T22:07:15.1306397Z ::group::Starting job container
+2027-01-01T22:07:19.5518188Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T22:07:19.6495437Z ::group::Getting Git version info
+2027-01-01T22:07:19.6575637Z ::group::Initializing the repository
+2027-01-01T22:07:19.6613888Z ::group::Disabling automatic garbage collection
+2027-01-01T22:07:19.6627232Z ::group::Setting up auth
+2027-01-01T22:07:19.6993502Z ::group::Fetching the repository
+2027-01-01T22:07:19.9921507Z ::group::Determining the checkout info
+2027-01-01T22:07:19.9924843Z ::group::Setting up sparse checkout
+2027-01-01T22:07:19.9948611Z ::group::Checking out the ref
+2027-01-01T22:07:22.9120813Z ::group::Removing auth
+2027-01-01T22:07:22.9865254Z ::group::Run ./.gitea/actions/run-page
+2027-01-01T22:07:22.9921703Z ::group::Run ./.gitea/actions/dev-tool-cache
+2027-01-01T22:07:22.9974315Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2027-01-01T22:07:23.0460738Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2027-01-01T22:07:23.3516697Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "a3257dec1dfcf5fd66c3fceb3c7e529da78cabbf"
+2027-01-01T22:07:23.4387036Z ::group::Run actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+2027-01-01T22:07:23.5958115Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "" ""
+2027-01-01T22:08:39.1170974Z dev: built paddock-dev a3257dec1dfcf5fd66c3fceb3c7e529da78cabbf in 75 s (not downloaded).
+2027-01-01T22:08:39.1421129Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "miss" "true" "" "" ""
+2027-01-01T22:08:39.2036466Z ::group::Run cd "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2027-01-01T22:08:40.9676121Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T22:08:40.9676716Z Cleaning up container for job run page
+2027-01-01T22:08:41.6570853Z Job succeeded

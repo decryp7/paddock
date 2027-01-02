@@ -516,6 +516,12 @@ impl Running {
         for program in self.system_programs.end(TOOLS_FINISH_WITHIN) {
             log::warn!(Program = program.as_str(); "Agent left a program of the system running, which had not finished");
         }
+        // The next agent opens this file as soon as the folder is free. Whoever still holds the shared part (a helper call left behind, a
+        // listing) doesn't keep it open.
+        set_stop_waiting_on("the saved disk maps");
+        if let Some(saved) = &self.shared.cache {
+            saved.close();
+        }
         drop(self.instance);
         set_stop_waiting_on("");
         log::info!(

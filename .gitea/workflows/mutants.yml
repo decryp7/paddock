@@ -81,7 +81,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     timeout-minutes: 40
     outputs:
       run: ${{ steps.plan.outputs.run }}
@@ -90,8 +90,6 @@ jobs:
       selected: ${{ steps.plan.outputs.selected }}
       slices: ${{ steps.plan.outputs.slices }}
       base: ${{ steps.base.outputs.base }}
-    env:
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
       # The whole history: the base is a commit of main's past.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -99,6 +97,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
@@ -176,7 +176,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     # Every shard starts when the runners have capacity (user decision 652: no number of shards at once); each shard
     # yields at its start while a landing is queued or running. A shard is about SHARD_TARGET mutants, at most MAX_PER_SHARD.
     timeout-minutes: 75
@@ -185,7 +185,6 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     env:
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       # Root in the Linux container: Chromium needs the opt-in to start without its sandbox, as in ci.yml's crates job. Without it every
       # real-browser test of paddock-chromium failed the unmutated tree, so no mutant of `crates` was measured (run 9400, shard 0/12).
       PADDOCK_BROWSER_NO_SANDBOX: "1"
@@ -195,6 +194,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
@@ -248,10 +249,8 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     timeout-minutes: 15
-    env:
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
       - name: Nothing planned
         if: ${{ needs.plan.outputs.base == '' }}
@@ -279,6 +278,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         if: ${{ needs.plan.outputs.run == 'true' }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}

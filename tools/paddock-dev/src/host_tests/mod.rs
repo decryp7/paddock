@@ -20,7 +20,10 @@
 //!   // a package or prefix, or only some modules of a host package (`modules`)
 //!   "skip": [{"name": "paddock-service", "modules": ["scenarios::"], "reason": "pure logic"}],
 //!   // os.skip of one host (also needs the user): tested on this host only
-//!   "only": [{"os": "macos-latest", "name": "pre_push::", "reason": "a tool of the dev Mac"}]
+//!   "only": [{"os": "macos-latest", "name": "pre_push::", "reason": "a tool of the dev Mac"}],
+//!   // also needs the user: a full run that is not the scheduled nightly tests on this host what a landing tests there, and `add`.
+//!   // Without it a full run tests everything there
+//!   "fullRun": {"os": "windows-latest", "add": ["runs::"], "reason": "the other tests are about no system"}
 //! }
 //! ```
 //!
@@ -49,6 +52,22 @@ pub struct HostTests {
     pub modules: Vec<String>,
     /// Per host runner: more packages (a plain name) or prefixes (ending in `::`).
     pub only: BTreeMap<String, Vec<String>>,
+    /// The host runner that tests only a part in a full run by day, and what it tests besides a landing's.
+    pub full_run: Option<(String, Vec<String>)>,
+}
+
+/// What one host leg of a full run tested when it left something out ([`Exceptions::full_run`]). The scope line names it, and the check
+/// before a tag compares it with what the run's own commit allows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartOnHost {
+    /// The job of ci.yml.
+    pub job: String,
+    /// The runner.
+    pub os: String,
+    /// The nextest filterset of what it tested: exact, where a name in `left_out` may have a part that was tested.
+    pub tested: String,
+    /// The groups that it left out, for whoever reads the line ([`HostTests::left_out`]).
+    pub left_out: Vec<String>,
 }
 
 /// What one host leg runs: the packages to build and test (`-p`, empty: the workspace's) and the nextest filterset (empty: none).
@@ -182,6 +201,34 @@ impl HostTests {
         self.scope_with(self.only.get(os).map(Vec::as_slice).unwrap_or(&[]))
     }
 
+    /// What a full run that is not the scheduled nightly tests on the runner of `fullRun`, as the placement of that runner alone: a
+    /// landing's tests there and the groups that come back. `None`: a full run tests everything.
+    pub fn in_full_run(&self) -> Option<(&str, HostTests)> {
+        let (os, more) = self.full_run.as_ref()?;
+        let mut only = self.only.get(os).cloned().unwrap_or_default();
+        only.extend(more.iter().cloned());
+        let part = HostTests {
+            only: BTreeMap::from([(os.clone(), only)]),
+            full_run: None,
+            ..self.clone()
+        };
+        Some((os, part))
+    }
+
+    /// The groups of a one-crate workspace that `os` leaves out, in order: each module that no tested prefix covers. One below another that is
+    /// left out whole isn't named again.
+    pub fn left_out(&self, os: &str, derived: &Derived) -> Vec<String> {
+        let tested = self.module_prefixes(os);
+        let out: Vec<&String> = (derived.known_modules.iter())
+            .filter(|m| !tested.iter().any(|t| m.starts_with(t)))
+            .collect();
+        let whole = |m: &str| !tested.iter().any(|t| t.starts_with(m));
+        out.iter()
+            .filter(|m| !out.iter().any(|up| up != *m && m.starts_with(up.as_str()) && whole(up)))
+            .map(|m| m.to_string())
+            .collect()
+    }
+
     /// The packages and filterset of the code that behaves differently per OS, without any one host's own `only` entries: what a
     /// run on one more system has to test (user, 2026-11-25).
     pub fn common_scope(&self) -> HostScope {
@@ -285,6 +332,48 @@ pub struct Exceptions {
     pub skip: Vec<Exception>,
     /// os.skip of one host: needs the user.
     pub only: Vec<Exception>,
+    /// The host that tests only a part in a full run by day: needs the user.
+    pub full_run: Option<FullRun>,
+}
+
+/// `hostTests.fullRun`: a full run that is not the scheduled nightly (before a tag, for a tag, by hand) tests on `os` what a landing tests
+/// there, and `add`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FullRun {
+    /// The host runner.
+    pub os: String,
+    /// The test-name prefixes that it tests besides, sorted.
+    pub add: Vec<String>,
+    /// Why (at least [`MIN_REASON`] characters).
+    pub reason: String,
+}
+
+fn full_run(v: &Value, at: &str) -> Result<FullRun, String> {
+    let Some(o) = v.as_object() else {
+        return Err(format!("{at} must be an object {{os, add, reason}}"));
+    };
+    if let Some(k) = o.keys().find(|k| !["os", "add", "reason"].contains(&k.as_str())) {
+        return Err(format!("{at}: unknown `{k}` (known: os, add, reason)"));
+    }
+    let os = o.get("os").and_then(Value::as_str).filter(|s| HOST_OSES.contains(s));
+    let Some(os) = os else {
+        return Err(format!("{at}: `os` must be one of {}", HOST_OSES.join(", ")));
+    };
+    let mut add = strings(o.get("add").unwrap_or(&Value::Null), &format!("{at}.add"))?;
+    if let Some(bad) = add.iter().find(|p| !prefix_ok(p)) {
+        return Err(format!("{at}.add: `{bad}` must be a test-name prefix ending in `::`"));
+    }
+    add.sort();
+    add.dedup();
+    let reason = o.get("reason").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if reason.chars().count() < MIN_REASON {
+        return Err(format!("{at} needs a `reason` of at least {MIN_REASON} characters"));
+    }
+    Ok(FullRun {
+        os: os.to_string(),
+        add,
+        reason: reason.to_string(),
+    })
 }
 
 fn entries(v: &Value, at: &str, key: &str) -> Result<Vec<Exception>, String> {
@@ -367,9 +456,10 @@ impl Exceptions {
                 "add" => out.add = entries(val, &at, "add")?,
                 "skip" => out.skip = entries(val, &at, "skip")?,
                 "only" => out.only = entries(val, &at, "only")?,
+                "fullRun" => out.full_run = Some(full_run(val, &at)?),
                 other => {
                     return Err(format!(
-                        "{what}: unknown `hostTests.{other}` (the placement is derived from the code; known: add, skip, only)"
+                        "{what}: unknown `hostTests.{other}` (the placement is derived from the code; known: add, skip, only, fullRun)"
                     ));
                 }
             }
@@ -453,7 +543,16 @@ pub fn read(contract: &Value, what: &str, derived: &Derived) -> Result<Option<Ho
     if empty {
         return Ok(None);
     }
-    HostTests::parse(&json!({ "hostTests": resolved }), what)
+    let mut host = HostTests::parse(&json!({ "hostTests": resolved }), what)?;
+    if let (Some(h), Some(f)) = (&mut host, ex.full_run) {
+        if !h.packages.is_empty() {
+            return Err(format!(
+                "{what}: `hostTests.fullRun` is for a workspace of one crate, whose tests are chosen by test-name prefix"
+            ));
+        }
+        h.full_run = Some((f.os, f.add));
+    }
+    Ok(host)
 }
 
 /// `a` and `b` as one nextest filterset that needs both (`(a) & (b)`); either may be empty.
@@ -520,6 +619,72 @@ mod tests {
             let e = HostTests::parse(&json!({ "hostTests": bad }), "x.json").unwrap_err();
             assert!(e.contains(why) && e.starts_with("x.json"), "{bad}: {e}");
         }
+    }
+
+    /// The workspace of one crate that the tests of `fullRun` read, and what its code marks.
+    fn by_day(full_run: Value) -> Result<(HostTests, Derived), String> {
+        let derived = Derived {
+            modules: ["git::", "proc::tree::"].map(String::from).into(),
+            known_modules: [
+                "git::",
+                "proc::",
+                "proc::tree::",
+                "pure::",
+                "pure::a::",
+                "runs::",
+                "runs::list::",
+                "zip::",
+            ]
+            .map(String::from)
+            .into(),
+            ..Default::default()
+        };
+        let only = json!([{"os": "windows-latest", "name": "zip::", "reason": "a control for one host"}]);
+        let contract = json!({"hostTests": {"only": only, "fullRun": full_run}});
+        Ok((read(&contract, "x.json", &derived)?.unwrap(), derived))
+    }
+
+    #[test]
+    fn a_full_run_by_day_tests_a_landings_part_and_the_groups_that_come_back() {
+        let (host, derived) = by_day(json!({"os": "windows-latest", "add": ["runs::"], "reason": "no system in them"})).unwrap();
+        assert_eq!(
+            host.module_prefixes("windows-latest"),
+            ["git::", "proc::tree::", "zip::"],
+            "a landing"
+        );
+        let (os, part) = host.in_full_run().unwrap();
+        assert_eq!(os, "windows-latest");
+        assert_eq!(part.module_prefixes(os), ["git::", "proc::tree::", "runs::", "zip::"]);
+        // What stays out, each group once: `proc::` itself has a part that is tested, `pure::` is out whole.
+        assert_eq!(part.left_out(os, &derived), ["proc::", "pure::"]);
+        // Control: without the field there is no such part.
+        assert!(parse(json!({"modules": ["git::"]})).in_full_run().is_none());
+    }
+
+    #[test]
+    fn a_full_run_entry_with_a_fault_is_refused() {
+        let good = json!({"os": "windows-latest", "add": ["runs::"], "reason": "no system in them"});
+        for (field, value, why) in [
+            ("os", json!("ubuntu-latest"), "`os` must be one of"),
+            ("os", Value::Null, "`os` must be one of"),
+            ("add", json!(["runs"]), "ending in `::`"),
+            ("add", json!("runs::"), "array of strings"),
+            ("reason", json!("no"), "needs a `reason`"),
+            ("adds", json!([]), "unknown `adds`"),
+        ] {
+            let mut bad = good.clone();
+            bad[field] = value;
+            let e = by_day(bad.clone()).unwrap_err();
+            assert!(e.contains(why) && e.contains("fullRun"), "{bad}: {e}");
+        }
+        // A workspace of several packages has no groups by test name.
+        let packages = Derived {
+            packages: ["a".to_string()].into(),
+            known_packages: ["a".to_string()].into(),
+            ..Default::default()
+        };
+        let e = read(&json!({"hostTests": {"fullRun": good}}), "x.json", &packages).unwrap_err();
+        assert!(e.contains("a workspace of one crate"), "{e}");
     }
 
     #[test]

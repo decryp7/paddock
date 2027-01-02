@@ -4,7 +4,7 @@ Sighter finds UI elements by sight: a recorder, a labelling and training studio,
 query. The stack follows the Paddock family: a Rust core and a window in GPUI. **No product code exists
 yet**; the design is `docs/proposal.md` (open questions pending). Read it and `docs/suite-lessons.md` before building.
 
-<!-- paddock:block rules rev=5ce6180d -->
+<!-- paddock:block rules rev=e143b236 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -54,7 +54,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     Hooks and gates are never bypassed: no `--no-verify`, `-n`, `LEFTHOOK=0` or `LEFTHOOK_EXCLUDE`; fix the failure or stop and report (ER-39; the rule `no-hook-bypass` of `.agent-commands.toml` refuses these for agents; 2026-11-12). Generated files (SVGs, lockfiles, synced copies) are regenerated from their source, never hand-edited, and CI checks they match (ER-40). Checks run on every change that could bring in their class, not only when their own files change; conformance runs on every change: CI plans its job for every change (`conformance always runs` in `./dev plan`), and the push gate runs the conformance row and the conformance tests on every push (ER-41; user, 2026-11-14).
 9. **Releases only from a tag in CI**, never from a local machine; a local build for the user to try is fine but is never
    published. Never tag a `[skip ci]` commit.
-    A tag or landing counts only a complete CI run on that exact commit, not a skipped run, a failed-only rerun or an in-place retry; `./dev ci verdict` is the one reader (ER-15; 2026-11-12). One retry is accepted: a job whose first attempt is a proven lost report, i.e. the attempt's own step records all say success, its own log has no `Failure - `/`Job failed` line and ends with the container clean-up, yet the job was marked failed (the runner's final report was lost); the reader reads that proof from the attempt and prints one `::notice::` line per job, and a failing, cancelled or missing step or an unreadable log still blocks (user decision 137, 2026-11-28). A job that failed with its log missing, or with its log and the server's step records both showing every step passed (runs 9502 and 9501: the work finished, the result or log was lost) is read through its own result record, the artifact `job-record-<job>-a<attempt>` that the `job-record` action (the last step of every graded job of ci.yml) uploads: a record whose job status and every recorded step are success counts as a proven lost report (one `::notice::` line; for the deciding run and a trial as well as for an earlier attempt), a record with a failing step is red, a record that is missing, expired or unreadable stays not measured, and a log that shows a failure is never overridden by a record (user decision 172, 2026-11-29; `ci_runs/job_record.rs`).
+    A tag or landing counts only a complete CI run on that exact commit, not a skipped run, a failed-only rerun or an in-place retry; `./dev ci verdict` is the one reader (ER-15; 2026-11-12). One retry is accepted: a job whose first attempt is a proven lost report, i.e. the attempt's own step records all say success, its own log has no `Failure - `/`Job failed` line and ends with the container clean-up, yet the job was marked failed (the runner's final report was lost); the reader reads that proof from the attempt and prints one `::notice::` line per job, and a failing, cancelled or missing step or an unreadable log still blocks (user decision 137, 2026-11-28). A job that failed with its log missing, or with its log and the server's step records both showing every step passed (runs 9502 and 9501: the work finished, the result or log was lost) is read through its own result record, the artifact `job-record-<job>-a<attempt>` that the `job-record` action (the last step of every graded job of ci.yml) uploads: a record whose job status and every recorded step are success counts as a proven lost report (one `::notice::` line; for the deciding run and a trial as well as for an earlier attempt), a record with a failing step is red, a record that is missing, expired or unreadable stays not measured, and a log that shows a failure is never overridden by a record (user decision 172, 2026-11-29; `ci_runs/job_record.rs`). Exception since 1 January 2027: on Windows the developer tool's tests without a sign of a system run only in the scheduled nightly (`hostTests.fullRun`, amendment to ADR 0080). A run without them still counts for a tag.
 
 121. **Finish before you start** (user, 2026-12-17 and 2026-12-22; decisions 546, 547, 709, 909, 928 and 929; ER-1, ER-56). One item building, one in review,
     one landing; only planning runs ahead. Several agents may share the item: their side branches merge into its branch and never land
@@ -268,7 +268,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     the failed tests before it. Use "rerun failed jobs" on the same commit (`POST /api/v1/repos/{owner}/{repo}/actions/runs/{run}/rerun-failed-jobs`) only after
     a proven infrastructure fault, never to turn a red test green (ER-10, ER-12). Nothing lands without a complete green run on the final tree (ER-8); that run
     catches anything a fix broke elsewhere. A run by hand with `since_run` = the failed run's id repeats only what failed (`./dev plan --since-run
-    <id>` shows the plan; a full `debrief.yml` run's failures also need `bundles: true`); it never counts for a landing.
+    <id>` shows the plan; only `ci.yml` takes it, every other workflow starts again whole); it never counts for a landing.
     *Why:* CI runners are the scarcest resource, and every wasted run delays a release.
     (j) Every merge into a branch that lands runs at merge time the checks that fail only on combined code (workspace-hack, publish dry run, conformance), not first in the full run (ER-8; 2026-11-12).
     (k) A test that fails and then passes on its one retry (FLAKY) blocks the landing only when the landed change touches the test
@@ -867,6 +867,17 @@ line by line): a time compared as `now > until`, one in a program's arguments wi
 `Instant::now().checked_add(..)`, a pause times a count of tries, a constant handed to a function of our own (it says why where it stands), and whether the reason is a good one. It replaces
 the time limits of about 100 program calls and answers a class that came back again and again (ER-12): a busy machine turned "slow" into "failed". Status: proposed (roadmap 1807, decision of
 27 December 2026; roadmap 1855).
+
+139. **A window test goes through the kit's gate, and never waits by a count, a pause or a clock that it moves by itself** (ER-12). What another
+thread brings to a window stands at a gate, and only the test lets it in (`gpui::test_support::news`). (a) A test that looks before it has waited sees the old state
+at every run, on every machine; it waits with `until`. (b) A step that acts, such as a click, first lets in everything that is on its way. What is to be seen
+meanwhile stands in `news::meanwhile`, beside the answer that the test holds back. (c) Before a test says that something does NOT happen, it
+calls `rests()`. (d) In a program's tests the clock moves only with `later` or `until_later`; the kit's own tests of its parts still move it by hand. (e) In the program, work on another thread brings something to a window only through
+`paddock_desktop::beside`, and a question to a person stands in `asks_person`; any other thread says on the line before why it is none of that, `// thread: <why>`. (f) A
+picture test names the page that it means (`Meant::Page`), and the program says which one it shows; a window without a list of pages is named by a part of it (`Meant::Part`). *Why:* Dyno's window tests failed now and then, each
+time at another place, because an answer came a moment later than the test thought ([lessons.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/lessons.md#a-window-test-saw-an-answer-only-when-the-machine-was-fast-2026-12-31-roadmap-2041-er-12-er-21)).
+Check: Clippy refuses `advance_clock` in Dyno (`apps/dyno/clippy.toml`), and its test `work_for_a_window_goes_through_the_one_door` finds a thread without a reason; each app takes
+both when its windows move to the kit. Review reads (b), (c) and (f). Status: proposed (roadmap 2041, decision of 1 January 2027).
 <!-- /paddock:block rules -->
 
 ## Sighter-specific rules

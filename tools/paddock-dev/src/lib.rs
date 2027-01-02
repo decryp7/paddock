@@ -74,6 +74,7 @@ pub mod ci_server;
 pub mod ci_setup_rust;
 pub mod ci_setup_windows;
 pub mod ci_tool;
+pub mod clippy_forms;
 pub mod cmd;
 pub mod cmd_scan;
 pub mod completion;
@@ -129,6 +130,7 @@ pub mod plan_cargo_lock;
 pub mod plan_ci;
 pub mod plan_cmd;
 pub mod plan_gitea;
+pub mod plan_notices;
 pub mod plan_repo;
 pub mod plan_since;
 pub mod plan_whole_tree;
@@ -172,6 +174,7 @@ pub mod worktree;
 // The modules written as `<name>.rs` beside a `<name>/` folder of submodules (no mod.rs): a `#[path]` file would look for its submodules
 // beside it, so these are declared here, plainly.
 pub mod bundle;
+pub mod ci_windows_files;
 pub mod debrief_test_setup;
 pub mod deps_cache;
 pub mod health;

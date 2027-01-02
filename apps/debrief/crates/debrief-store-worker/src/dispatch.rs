@@ -36,9 +36,6 @@ macro_rules! worker_dispatch {
     (@plain $trait:ident call $m:ident ($($t:ty)?) $s:ident $b:ident $cx:ident) => {
         reply(&$trait::$m($s $(, &body::<$t>($b)?)?)?)
     };
-    (@plain $trait:ident long $m:ident ($($t:ty)?) $s:ident $b:ident $cx:ident) => {
-        reply(&$trait::$m($s $(, &body::<$t>($b)?)?)?)
-    };
     (@plain $trait:ident analysis $m:ident ($($t:ty)?) $s:ident $b:ident $cx:ident) => {
         reply(&controlled($cx.probe, $cx.items, || $trait::$m($s $(, &body::<$t>($b)?)?))?)
     };

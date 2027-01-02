@@ -120,7 +120,7 @@ fn an_item_moves_with_a_button_and_with_the_keys(cx: &mut TestAppContext) {
     page.press("down");
     page.press("alt-up");
     page.click_off(&up);
-    stage.cx.run_until_parked();
+    stage.rests();
     assert_eq!(revision(), seen);
 }
 
@@ -470,8 +470,7 @@ fn the_fields_of_a_row_have_room_in_a_narrow_window(cx: &mut TestAppContext) {
 fn the_popup_is_shown_below_its_list(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
     let page = list::<Popup>(&stage);
-    stage.until("its values are there", || {
-        stage.later(Duration::from_secs(1));
+    stage.until_later(Duration::from_secs(1), "its values are there", || {
         page.shows("half-CPU") && !page.shows("disk-space-waits") && !page.shows("active-alarms-waits")
     });
     let place = |name: &str| page.bounds(name).unwrap();
@@ -482,8 +481,7 @@ fn the_popup_is_shown_below_its_list(cx: &mut TestAppContext) {
     page.click("up-cpu-memory");
     stage.until("it follows the list", || tops()[2] < tops()[1]);
     page.click("add-network");
-    stage.until("the new one has values", || {
-        stage.later(Duration::from_secs(1));
+    stage.until_later(Duration::from_secs(1), "the new one has values", || {
         page.shows("popup-network") && !page.shows("network-waits")
     });
     assert!(!stage.shell().popover_wants_values());
@@ -556,7 +554,7 @@ fn no_more_than_the_catalogue_allows(cx: &mut TestAppContext) {
     stage.until("it is full", || page.shows("items-full"));
     page.resize(900.0, 9000.0);
     page.click_off("add-ring");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert_eq!(names::<MenuBar>(&stage).len(), most);
     assert!(!page.shows("items-trouble"), "the button is off");
 }
@@ -571,7 +569,7 @@ fn nothing_can_be_changed_while_the_agent_is_away(cx: &mut TestAppContext) {
     tell(&stage, Push::Agent(AgentStatus::new(AgentState::Restarting, None)));
     assert!(page.shows(&format!("item-{}", ids[0])) && !page.shows(&field));
     page.click_off(&format!("remove-{}", ids[0]));
-    stage.cx.run_until_parked();
+    stage.rests();
     assert_eq!(names::<MenuBar>(&stage), ids);
 }
 

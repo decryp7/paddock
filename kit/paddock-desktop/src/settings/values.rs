@@ -3,24 +3,14 @@
 
 use gpui::SharedString;
 use gpui::text::t;
-use paddock_settings::{FieldKind, SettingField, format_bytes, format_ms, validate_field};
+use paddock_settings::{FieldKind, SettingField, validate_field};
 use serde_json::Value;
 
-const TIMES: [(u64, &str); 3] = [(3_600_000, "h"), (60_000, "min"), (1000, "s")];
-const SIZES: [(u64, &str); 3] = [(1 << 30, "GB"), (1 << 20, "MB"), (1 << 10, "KB")];
-
-/// The unit a number is typed in, and how many of the stored ones it is: for times and sizes the largest that both limits are whole in.
+/// The unit a number is typed in, and how many of the stored ones it is.
 pub(super) fn unit(kind: &FieldKind) -> Option<(u64, SharedString)> {
-    let largest = |units: [(u64, &'static str); 3], least: u64, most: u64, smallest: &'static str| {
-        let fits = |size: u64| least >= size && least.is_multiple_of(size) && most.is_multiple_of(size);
-        let (size, name) = units.into_iter().find(|(size, _)| fits(*size)).unwrap_or((1, smallest));
-        (size, SharedString::from(name))
-    };
     match kind {
-        FieldKind::Duration { min_ms, max_ms } => Some(largest(TIMES, *min_ms, *max_ms, "ms")),
-        FieldKind::Size { min_bytes, max_bytes } => Some(largest(SIZES, *min_bytes, *max_bytes, "bytes")),
         FieldKind::Int { unit, .. } | FieldKind::Float { unit, .. } => Some((1, unit.clone()?.into())),
-        _ => None,
+        _ => kind.measure().map(|measure| (measure.size, measure.name.into())),
     }
 }
 
@@ -76,11 +66,13 @@ pub(super) fn same(field: &SettingField, a: &Value, b: &Value) -> bool {
 
 /// The value in words, such as "Off" or "1 h".
 pub fn words(kind: &FieldKind, value: &Value) -> SharedString {
+    if let (Some(measure), Some(n)) = (kind.measure(), value.as_u64()) {
+        let zero = kind.zero().filter(|_| n == 0);
+        return zero.map_or_else(|| measure.amount(n).into(), |name| name.to_owned().into());
+    }
     match (kind, value) {
         (_, Value::Bool(true)) => t("settings-on"),
         (_, Value::Bool(false)) => t("settings-off"),
-        (FieldKind::Duration { .. }, v) if v.is_u64() => format_ms(v.as_u64().unwrap_or_default()).into(),
-        (FieldKind::Size { .. }, v) if v.is_u64() => format_bytes(v.as_u64().unwrap_or_default()).into(),
         (FieldKind::Enum { options }, Value::String(v)) => {
             let known = options.iter().find(|o| o.value == *v);
             known.map_or(v, |o| &o.label).into()
@@ -95,16 +87,34 @@ pub fn words(kind: &FieldKind, value: &Value) -> SharedString {
     }
 }
 
-/// What the field takes, such as "1 min to 24 h".
+/// What the field takes, such as "1 min to 24 h", and what 0 means there.
 pub(super) fn limits(kind: &FieldKind) -> Option<String> {
+    let limits = range(kind)?;
+    Some(match kind.zero() {
+        Some(name) => t("settings-zero").replace("{limits}", &limits).replace("{name}", name),
+        None => limits,
+    })
+}
+
+fn range(kind: &FieldKind) -> Option<String> {
     let to = |least: String, most: String| Some(t("settings-from-to").replace("{least}", &least).replace("{most}", &most));
     let count = |text: SharedString, most: &usize| Some(text.replace("{most}", &most.to_string()));
     let with = |unit: &Option<String>| unit.as_ref().map_or(String::new(), |u| format!(" {u}"));
     match kind {
         FieldKind::Int { min, max, unit, .. } => to(min.to_string(), format!("{max}{}", with(unit))),
         FieldKind::Float { min, max, unit, .. } => to(min.to_string(), format!("{max}{}", with(unit))),
-        FieldKind::Duration { min_ms, max_ms } => to(format_ms(*min_ms), format_ms(*max_ms)),
-        FieldKind::Size { min_bytes, max_bytes } => to(format_bytes(*min_bytes), format_bytes(*max_bytes)),
+        FieldKind::Duration {
+            min_ms: least,
+            max_ms: most,
+            ..
+        }
+        | FieldKind::Size {
+            min_bytes: least,
+            max_bytes: most,
+        } => {
+            let measure = kind.measure()?;
+            to(measure.amount(*least), measure.amount(*most))
+        }
         FieldKind::Text { max_len, .. } => count(t("settings-most-characters"), max_len),
         FieldKind::StringList { max_items } => count(t("settings-most-lines"), max_items),
         FieldKind::Bool | FieldKind::Enum { .. } | FieldKind::Path { .. } => None,
@@ -116,7 +126,7 @@ pub(super) fn text_of(section: &str, field: &SettingField) -> String {
     let more = match &field.kind {
         FieldKind::Enum { options } => options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(" "),
         FieldKind::Int { unit, .. } | FieldKind::Float { unit, .. } => unit.clone().unwrap_or_default(),
-        _ => String::new(),
+        other => other.zero().unwrap_or_default().to_owned(),
     };
     format!("{} {} {} {more} {section}", field.label, field.description, field.key)
 }
@@ -171,6 +181,7 @@ mod tests {
     const HOURS: FieldKind = FieldKind::Duration {
         min_ms: 3_600_000,
         max_ms: 86_400_000,
+        zero: None,
     };
     const SIZE: FieldKind = FieldKind::Size {
         min_bytes: 1 << 20,
@@ -193,9 +204,17 @@ mod tests {
         }
     }
 
+    fn pause(max_ms: u64, zero: Option<&str>) -> FieldKind {
+        FieldKind::Duration {
+            min_ms: 0,
+            max_ms,
+            zero: zero.map(Into::into),
+        }
+    }
+
     #[test]
     fn a_value_is_typed_in_its_unit_and_read_back() {
-        let milliseconds = FieldKind::Duration { min_ms: 0, max_ms: 1500 };
+        let [milliseconds, seconds] = [1500, 30_000].map(|max_ms| pause(max_ms, None));
         for (kind, value, text) in [
             (int(None), json!(7), "7"),
             (NUMBER, json!(1.5), "1.5"),
@@ -203,6 +222,8 @@ mod tests {
             (HOURS, json!(5_400_000), "1.5"),
             (HOURS, json!(252_000), "0.07"),
             (milliseconds, json!(250), "250"),
+            (seconds.clone(), json!(0), "0"),
+            (seconds, json!(250), "0.25"),
             (SIZE, json!(10 << 20), "10"),
             (LIST, json!(["a b", "c"]), "a b\nc"),
             (LIST, json!([]), ""),
@@ -240,6 +261,9 @@ mod tests {
             (SIZE, json!(10 << 20), "10 MB"),
             (int(None), json!(7), "7"),
             (HOURS, json!(5_400_000), "90 min"),
+            (pause(30_000, None), json!(0), "0 s"),
+            (pause(30_000, Some("No pause")), json!(0), "No pause"),
+            (pause(30_000, Some("No pause")), json!(2000), "2 s"),
             (choice.clone(), json!("a"), "First"),
             (choice, json!("gone"), "gone"),
             (LIST, json!(["a", "b"]), "a, b"),
@@ -251,6 +275,8 @@ mod tests {
         }
         let limits = |kind| limits(&kind).unwrap_or_default();
         assert_eq!(limits(HOURS), "1 h to 24 h");
+        assert_eq!(limits(pause(30_000, None)), "0 s to 30 s");
+        assert_eq!(limits(pause(30_000, Some("No pause"))), "0 s to 30 s; 0 means “No pause”");
         assert_eq!(limits(int(Some("lines"))), "1 to 10 lines");
         assert_eq!(limits(LIST), "at most 3, one per line");
         assert_eq!(limits(SIZE), "1 MB to 1 GB");

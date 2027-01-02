@@ -28,8 +28,18 @@ fn kit_open_window(cx: &mut App) {
 }
 
 #[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn activate(cx: &App) {
+    cx.activate(true);
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
 fn show_system_notification(cx: &App, notification: gpui::SystemNotification) {
     cx.show_system_notification(notification);
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn advance_clock(cx: &gpui::BackgroundExecutor) {
+    cx.advance_clock(std::time::Duration::ZERO);
 }
 
 #[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]

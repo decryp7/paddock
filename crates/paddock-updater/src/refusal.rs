@@ -251,8 +251,8 @@ impl Refusal {
                 Deb | Rpm => logged(
                     "The system's package program did not install the update.",
                     Next::new(
-                        &[Step::Again, Step::Releases],
-                        "Read the reason there. If the disk is full, free some space and click {again}. Otherwise download the new version from the releases page, and install it by hand.",
+                        &[Step::Again, Step::Page],
+                        "Read the reason there. If the disk is full, free some space and click {again}. Otherwise download the new version, and install it by hand.",
                     ),
                 ),
             },

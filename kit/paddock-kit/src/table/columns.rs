@@ -1,6 +1,8 @@
 //! Which columns of a table are shown, and how wide.
 
 use gpui::SharedString;
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
 
 /// The free room at each side of a cell's content, in pixels.
 pub const PAD: f32 = 6.0;
@@ -56,6 +58,8 @@ pub struct Column {
     pub(super) from: f32,
     pub(super) optional: bool,
     pub(super) off: bool,
+    pub(super) removable: bool,
+    pub(super) selects_text: bool,
 }
 
 impl Column {
@@ -71,7 +75,27 @@ impl Column {
             from: 0.0,
             optional: true,
             off: false,
+            removable: false,
+            selects_text: false,
         }
+    }
+
+    /// A column for a name that only the data knows, such as a property of an event. The name is kept as long as the program runs: for columns that
+    /// a person adds one by one, never for each name that comes along.
+    pub fn named(name: &str, title: impl Into<SharedString>) -> Self {
+        Self::new(kept(name), title)
+    }
+
+    /// It has a button that takes it away: [`super::Event::Remove`].
+    pub fn removable(mut self) -> Self {
+        self.removable = true;
+        self
+    }
+
+    /// Its cells hold text that a person can select ([`crate::select::selectable`]): a drag there selects it, and doesn't take the row along.
+    pub fn selects_text(mut self) -> Self {
+        self.selects_text = true;
+        self
     }
 
     /// How wide it is.
@@ -126,6 +150,19 @@ impl Column {
     }
 }
 
+/// One name for the whole run of the program, however often it is asked for.
+fn kept(name: &str) -> &'static str {
+    static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    // A thread that stopped in here left whole names.
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = names.get(name) {
+        return known;
+    }
+    let new: &'static str = Box::leak(name.into());
+    names.insert(new);
+    new
+}
+
 /// The columns that fit into `room`, by their place, with their widths. `chosen` says whether the person wants an optional one. The
 /// optional ones that don't fit go, from the right.
 pub fn fit(columns: &[Column], chosen: impl Fn(&Column) -> bool, room: f32) -> Vec<(usize, f32)> {
@@ -173,4 +210,16 @@ pub fn fit(columns: &[Column], chosen: impl Fn(&Column) -> bool, room: f32) -> V
             return widths;
         }
     }
+}
+
+/// The columns of a table that scrolls sideways, with their widths. None goes away: when they need more than `room`, each has its own width and
+/// the table is wider than its view. Else they share the room as in [`fit`].
+pub fn side_by_side(columns: &[Column], chosen: impl Fn(&Column) -> bool, room: f32) -> Vec<(usize, f32)> {
+    let all: Vec<Column> = columns.iter().map(|c| c.clone().from_width(0.0)).collect();
+    let shown = all.iter().enumerate().filter(|(_, c)| !c.optional || chosen(c));
+    let widths: Vec<(usize, f32)> = shown.map(|(i, c)| (i, c.least(f32::INFINITY))).collect();
+    if widths.iter().map(|w| w.1).sum::<f32>() > room {
+        return widths;
+    }
+    fit(&all, chosen, room)
 }

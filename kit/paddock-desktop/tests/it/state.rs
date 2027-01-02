@@ -9,7 +9,7 @@ use gpui::{
 };
 use jiff::civil::date;
 use paddock_desktop::frame::{Frame, window_options};
-use paddock_desktop::state::{Instead, Reading, Trouble};
+use paddock_desktop::state::{Instead, Reading, Said, Trouble, Ways};
 use paddock_desktop::windows;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -21,6 +21,8 @@ struct Reports {
     /// The page has a button of its own for a trouble.
     helps: bool,
     helped: bool,
+    /// The answer takes so long that the page lets the person stop it.
+    stops: bool,
     /// There is no such page yet.
     later: Option<&'static str>,
     /// A button stands under what is read, which is as high as it needs to be.
@@ -32,6 +34,10 @@ impl Render for Reports {
         let again = cx.listener(|page: &mut Self, _: &_, _, cx| {
             page.tries += 1;
             page.read.asks();
+            cx.notify();
+        });
+        let stop = cx.listener(|page: &mut Self, _: &_, _, cx| {
+            page.read.troubled(Said::new("You stopped it", "").again("Run it again").into());
             cx.notify();
         });
         let help = self
@@ -47,7 +53,11 @@ impl Render for Reports {
                 }));
                 Instead::away("page", "Comes later", why).button(button).into_any_element()
             }
-            None => self.read.draw("page", again, help, value, cx),
+            None => {
+                let ways = Ways::again(again).step(help);
+                let ways = if self.stops { ways.cancel(stop) } else { ways };
+                self.read.draw("page", ways, value, cx)
+            }
         };
         let below = self.under.then(|| Button::new("below", Kind::Ordinary, "Below"));
         let place = if self.under { div().flex_none() } else { div().size_full() };
@@ -98,7 +108,7 @@ impl Seen {
 
 /// Which of the parts are in sight.
 fn parts(page: &Page) -> Vec<&'static str> {
-    let all = ["page", "page-waiting", "page-above", "value", "page-again", "help"];
+    let all = ["page", "page-waiting", "page-above", "value", "page-again", "page-cancel", "help"];
     all.into_iter().filter(|name| page.shows(name)).collect()
 }
 
@@ -286,4 +296,98 @@ fn a_higher_value_waits_for_the_release(cx: &mut TestAppContext) {
     assert_eq!(app.page.bounds("below"), Some(before));
     app.page.release();
     assert!(app.page.bounds("below").unwrap().top() > before.top(), "it has its room now");
+}
+
+/// Every state of a page: what is in sight, and the words on the button that asks again.
+#[gpui::test]
+fn each_state_has_its_words_and_its_ways(cx: &mut TestAppContext) {
+    let at = date(2027, 1, 2).at(14, 28, 0, 0);
+    let stopped = || Trouble::from(Said::new("You stopped it", "").again("Try again"));
+    let gone = || Trouble::from(Said::new("The logs have changed since then", "").again("Run it again"));
+    let damaged = || Trouble::from(Said::fault("The store is damaged", "Open the log files again."));
+    type Change = Box<dyn Fn(&mut Reading<&'static str>)>;
+    let old = |why: Trouble, asks: fn(&mut Reading<&'static str>)| -> Change {
+        Box::new(move |r| {
+            r.came("42", at);
+            r.troubled(why.clone());
+            asks(r);
+        })
+    };
+    let rows: Vec<(&str, Change, &[&str], Option<&str>)> = vec![
+        ("waiting", Box::new(|r| r.asks()), &["page", "page-waiting", "page-cancel"], None),
+        (
+            "read again",
+            Box::new(move |r| {
+                r.came("42", at);
+                r.asks();
+            }),
+            &["page-above", "value", "page-cancel"],
+            None,
+        ),
+        (
+            "more is read",
+            Box::new(move |r| {
+                r.came("42", at);
+                r.asks_more();
+            }),
+            &["value", "page-cancel"],
+            None,
+        ),
+        (
+            "stopped",
+            Box::new(move |r| r.troubled(stopped())),
+            &["page", "page-again", "help"],
+            Some("Try again"),
+        ),
+        (
+            "stopped, with an older value",
+            old(stopped(), |_| {}),
+            &["page-above", "value", "page-again", "help"],
+            Some("Try again"),
+        ),
+        (
+            "gone",
+            old(gone(), |_| {}),
+            &["page-above", "value", "page-again", "help"],
+            Some("Run it again"),
+        ),
+        (
+            "gone, and read again",
+            old(gone(), Reading::asks),
+            &["page-above", "value", "page-again", "page-cancel", "help"],
+            Some("It is being read"),
+        ),
+        ("damaged", Box::new(move |r| r.troubled(damaged())), &["page", "help"], None),
+        (
+            "damaged, with an older value",
+            old(damaged(), |_| {}),
+            &["page-above", "value", "help"],
+            None,
+        ),
+    ];
+    for (name, change, seen, again) in rows {
+        let app = Seen::new(cx);
+        app.change(|page| {
+            (page.helps, page.stops) = (true, true);
+            change(&mut page.read);
+        });
+        assert_eq!(parts(&app.page), seen, "{name}");
+        for words in ["Try again", "Run it again", "It is being read"] {
+            let is_there = app.page.shows("page-again") && app.page.shows(words);
+            assert_eq!(is_there, again == Some(words), "{name}: {words}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_person_stops_what_takes_long_and_runs_it_again(cx: &mut TestAppContext) {
+    let app = Seen::new(cx);
+    app.change(|page| {
+        page.stops = true;
+        page.read.asks();
+    });
+    app.page.click("page-cancel");
+    assert_eq!(parts(&app.page), ["page", "page-again"]);
+    app.page.click("Run it again");
+    assert_eq!((app.tries(), parts(&app.page)), (1, vec!["page", "page-again", "page-cancel"]));
 }

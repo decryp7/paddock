@@ -32,8 +32,6 @@ pub const MAX_NAMES: usize = 24;
 pub const MAX_FIELDS: usize = 8;
 /// Most aliases of each kind of one entry that are read.
 pub const MAX_ALIASES: usize = 16;
-/// Most matches one search returns.
-pub const MAX_MATCHES: usize = 50;
 /// Most options in a clarifying question.
 pub const MAX_OPTIONS: usize = 3;
 /// Scores closer than this, for the same way, are a true tie.
@@ -340,7 +338,8 @@ impl Catalogue {
         &self.vocab
     }
 
-    /// The entries the words refer to, best first, at most `limit` (1 to [`MAX_MATCHES`]). An empty query matches nothing.
+    /// The entries the words refer to, best first, at most `limit`, and one for a limit of 0. An empty query matches
+    /// nothing. Who has to say how many there are asks for as many as there are entries.
     pub fn search(&self, text: &str, limit: usize) -> Search {
         self.run(text, limit, true)
     }
@@ -379,7 +378,7 @@ impl Catalogue {
                 .then(b.1.cmp(&a.1))
                 .then_with(|| a.0.id.cmp(&b.0.id))
         });
-        found.truncate(limit.clamp(1, MAX_MATCHES));
+        found.truncate(limit.max(1));
         let matches: Vec<Match> = found.into_iter().map(|m| m.0).collect();
         let clarify = self.clarification(&matches, text);
         Search { matches, clarify }

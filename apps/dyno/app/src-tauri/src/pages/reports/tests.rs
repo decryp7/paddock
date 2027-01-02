@@ -177,7 +177,7 @@ fn a_slow_answer_does_not_take_the_place_of_the_chosen_week(cx: &mut TestAppCont
     choose(4);
     stage.cx.run_until_parked();
     assert!(main.shows("Export…") && asks(&stage));
-    main.click_off("export");
+    stage.meanwhile(&holds, || main.click_off("export"));
     assert!(!main.shows("Markdown…"), "what is there is of another week");
     drop(holds);
     stage.until("the week is read", || !asks(&stage));
@@ -208,7 +208,7 @@ fn the_week_is_saved_only_where_the_person_says(cx: &mut TestAppContext) {
     assert!(main.shows("Saving…"));
     main.click_off("export");
     assert!(!main.shows("Markdown…"), "one after the other");
-    stage.cx.simulate_new_path_selection(|_| None);
+    stage.chooses(|cx| cx.simulate_new_path_selection(|_| None));
     stage.until("nothing was saved", || main.shows("Export…"));
     assert!(!main.shows("file-saved") && !main.shows("file-refused"));
 
@@ -217,7 +217,7 @@ fn the_week_is_saved_only_where_the_person_says(cx: &mut TestAppContext) {
         let wanted = tmp.path().join(name);
         main.click("export").click(format);
         stage.until("the system is asked again", || stage.cx.did_prompt_for_new_path());
-        stage.cx.simulate_new_path_selection(|_| Some(wanted.clone()));
+        stage.chooses(|cx| cx.simulate_new_path_selection(|_| Some(wanted.clone())));
         stage.until("it is said where it is", || main.shows("file-saved"));
         assert!(std::fs::read_to_string(&wanted).unwrap().contains(has), "{name}");
     }
@@ -227,7 +227,7 @@ fn the_week_is_saved_only_where_the_person_says(cx: &mut TestAppContext) {
     let earlier = tmp.path().join("earlier.md");
     main.click("export").click("Markdown…");
     stage.until("the system is asked again", || stage.cx.did_prompt_for_new_path());
-    stage.cx.simulate_new_path_selection(|_| Some(earlier.clone()));
+    stage.chooses(|cx| cx.simulate_new_path_selection(|_| Some(earlier.clone())));
     stage.until("it is there", || main.shows("Export…") && earlier.exists());
     let days = |name| {
         let text = std::fs::read_to_string(tmp.path().join(name)).unwrap();
@@ -238,7 +238,7 @@ fn the_week_is_saved_only_where_the_person_says(cx: &mut TestAppContext) {
     main.click("export").click("Markdown…");
     stage.until("the system is asked again", || stage.cx.did_prompt_for_new_path());
     let nowhere = tmp.path().join("no-folder").join("week.md");
-    stage.cx.simulate_new_path_selection(|_| Some(nowhere));
+    stage.chooses(|cx| cx.simulate_new_path_selection(|_| Some(nowhere)));
     stage.until("it is said why not", || main.shows("file-refused"));
     let names: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names.len(), 3, "nothing else is written: {names:?}");

@@ -193,7 +193,8 @@ fn a_value_that_is_not_read_any_more_says_so(cx: &mut TestAppContext) {
     stage.until("its value came", || main.shows("5\u{a0}B"));
     assert!(!main.shows("counters-values-above"));
     stage.link().quit();
-    stage.cx.executor().advance_clock(Duration::from_secs(3));
+    // The page leaves a reading out while an earlier one is on its way, so the clock moves only when that one is in.
+    stage.later(Duration::from_secs(3));
     stage.until("the page says that the value is old", || main.shows("counters-values-above"));
     assert!(main.shows("5\u{a0}B"));
 }
@@ -207,11 +208,7 @@ fn a_counter_that_can_not_be_read_says_why(cx: &mut TestAppContext) {
     stage.until("its value came", || main.shows("5\u{a0}B"));
     stage.agent.fake.counters.set(Vec::new());
     let why = "Free: \\Memory\\Free is not available on this computer (it may have been removed or renamed).";
-    // A question about the past may still be on its way, and then this time is left out.
-    stage.until("the reason stands at its sign", || {
-        stage.cx.executor().advance_clock(Duration::from_secs(3));
-        main.shows(why)
-    });
+    stage.until_later(Duration::from_secs(3), "the reason stands at its sign", || main.shows(why));
     assert!(!main.shows("5\u{a0}B"));
 }
 
@@ -224,7 +221,7 @@ fn a_search_finds_a_counter_by_its_name(cx: &mut TestAppContext) {
     let look = |words: &str| {
         main.click("counter-search");
         main.press("secondary-a").type_text(words);
-        stage.cx.executor().advance_clock(Duration::from_millis(250));
+        stage.later(Duration::from_millis(250));
     };
     look("used");
     stage.until("it is found", || main.shows("1\u{a0}match") && main.shows("Used"));
@@ -237,7 +234,7 @@ fn a_search_finds_a_counter_by_its_name(cx: &mut TestAppContext) {
     stage.until("nothing is found", || main.shows("no-counter"));
     // Without words the objects are there again.
     main.click("clear-search");
-    stage.cx.executor().advance_clock(Duration::from_millis(250));
+    stage.later(Duration::from_millis(250));
     stage.until("the objects are back", || main.shows("open Memory"));
     assert!(!main.shows("no-counter"));
 }
@@ -253,14 +250,14 @@ fn a_list_that_fails_can_be_asked_again(cx: &mut TestAppContext) {
     stage.until("the page offers to try again", || main.shows("counter-all-again"));
     assert!(!main.shows("open Memory"));
     main.click("counter-search").type_text("used");
-    stage.cx.executor().advance_clock(Duration::from_millis(250));
+    stage.later(Duration::from_millis(250));
     stage.until("the search says it too", || main.shows("counter-found-again"));
     assert!(!main.shows("no-counter"), "a search that failed found not nothing");
     stage.agent.fake.counters.fail_catalog(None);
     main.click("counter-found-again");
     stage.until("it is found", || main.shows("1\u{a0}match"));
     main.click("clear-search");
-    stage.cx.executor().advance_clock(Duration::from_millis(250));
+    stage.later(Duration::from_millis(250));
     main.click("counter-all-again");
     stage.until("the objects came", || main.shows("open Memory"));
 }
@@ -524,16 +521,12 @@ fn a_page_that_was_left_reads_nothing(cx: &mut TestAppContext) {
     let reads = || stage.agent.fake.counters.reads();
     // Some seconds go by for the windows, and the agent has the time to answer.
     let goes_by = || {
-        stage.cx.executor().advance_clock(Duration::from_secs(2));
-        stage.cx.run_until_parked();
+        stage.later(Duration::from_secs(2));
         commands.ask(Request::Settings).unwrap();
-        stage.cx.run_until_parked();
+        stage.rests();
     };
     let before = reads();
-    stage.until("it is read again and again", || {
-        goes_by();
-        reads() >= before + 3
-    });
+    stage.until_later(Duration::from_secs(2), "it is read again and again", || reads() >= before + 3);
     main.click("lifespan");
     let before = reads();
     for _ in 0..30 {

@@ -1,8 +1,9 @@
-//! `load_manifests` against plugins binaries that misbehave: one that never answers is stopped at the bound, one that
+//! `load_manifests` against plugins binaries that misbehave: one that stands still is ended, one that
 //! writes past the cap is stopped there, one that crashes or prints garbage is reported. How fast it returns on an exit is
 //! the start-up benchmark's job (apps/debrief/docs/performance.md, 2026-11-15), not a test's.
 
 use debrief_plugin_host::builtins::{load_manifests, load_manifests_within};
+use paddock_proc::Limits;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ const FAKE: &str = env!("CARGO_BIN_EXE_debrief-plugin-host-fake");
 /// `paddock_env::program_file::place`: a hard link to the binary already built and run (a fresh copy is a new program to Windows
 /// Defender's first-run scan), a copy on macOS (a removed hard link of a starting program gets its siblings killed there: rule
 /// 112) and where links are not possible.
-fn fake_as(mode: &str) -> (tempfile::TempDir, PathBuf) {
+pub(crate) fn fake_as(mode: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let exe = dir
         .path()
@@ -27,10 +28,10 @@ fn the_fake_describes_itself() {
 }
 
 #[test]
-fn plugins_that_never_describe_themselves_are_stopped_at_the_bound() {
+fn plugins_that_stand_still_instead_of_describing_themselves_are_ended() {
     let (_dir, hang) = fake_as("hang");
-    let err = load_manifests_within(&hang, Duration::from_secs(1)).unwrap_err();
-    assert_eq!(err, "the plugins did not describe themselves in time");
+    let err = load_manifests_within(&hang, Limits::hang_guarded().stall(Duration::from_secs(1))).unwrap_err();
+    assert_eq!(err, "the plugins stood still while they described themselves, and were ended");
     // Precondition (ER-33): the fake ran far enough to say who it was, so "gone" below means it was stopped.
     // Read as a record (rule 53, C128): a pid handed on since the fake ended reads as ended, never as the fake.
     let fake = paddock_testkit_start::recorded::look_pid_file(&hang.with_extension("pid"))
@@ -41,9 +42,9 @@ fn plugins_that_never_describe_themselves_are_stopped_at_the_bound() {
 
 #[test]
 fn plugins_that_write_past_the_cap_are_stopped_there() {
-    // The fake writes 5 MiB and then never exits: only the cap can end the run before the bound.
+    // The fake writes 5 MiB and then never exits: only the cap ends the run so soon.
     let (_dir, huge) = fake_as("huge");
-    let err = load_manifests_within(&huge, Duration::from_secs(30)).unwrap_err();
+    let err = load_manifests(&huge).unwrap_err();
     assert_eq!(err, "the plugins wrote more than 4 MiB");
 }
 

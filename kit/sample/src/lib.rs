@@ -9,6 +9,7 @@ mod board;
 mod card;
 mod charts;
 pub mod commands;
+mod editor;
 pub mod health;
 mod icons;
 pub mod notices;
@@ -23,6 +24,7 @@ pub mod workbench;
 
 pub use board::Overview;
 pub use charts::{Charts, READINGS};
+pub use editor::Editor;
 pub use page::Page;
 pub use shell::Main;
 pub use tables::{EVENTS, Tables};
@@ -70,6 +72,7 @@ pub fn start(
     layout::start(cx);
     workbench::start(cx);
     tray::start(cx, icon);
+    shell::start_closing(cx);
     let toaster = toaster(cx);
     notices::start(toaster, cx);
     about::start(cx)?;
@@ -84,9 +87,7 @@ pub fn start(
     if Program::starts_hidden(cx) {
         return Ok(None);
     }
-    let main = show(cx);
-    drop(paddock_desktop::about::news_after_update(cx));
-    Ok(Some(main))
+    Ok(Some(show(cx)))
 }
 
 /// Shows what a later start or the system asks for.

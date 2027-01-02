@@ -186,7 +186,7 @@ fn g13_the_lessons_file_selects_its_readers_as_code() {
 #[test]
 fn p1b_a_project_folder_beats_the_docs_rules_and_prose_in_it_is_docs_for_that_project() {
     let w = world();
-    // A changelog is compiled in (`include_str!` in dyno's lib.rs): the declared changelog input reaches its owner as code.
+    // This repository declares its changelogs, as for an app that compiles its own in: the input reaches its owner as code.
     let cl = run(&w, &["apps/dyno/CHANGELOG.md"], &none);
     assert_eq!(ids(&cl), ["app:dyno"]);
     assert_eq!(cl.nodes["app:dyno"].reach, Reach::Code);
