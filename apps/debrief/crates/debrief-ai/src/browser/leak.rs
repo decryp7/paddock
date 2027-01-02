@@ -2,18 +2,14 @@
 //! with the names and sentences that the logs know.
 
 use crate::access::StoreRef;
-use crate::web::{in_logs, names_in, read, NamesInText, RULES};
+use crate::web::{in_logs, names_in, read, NamesInText};
 pub use crate::web::{Exit, LeakReport, Segment};
 
 /// Reads `text` against the loaded logs.
 pub fn check_store(store: StoreRef<'_>, text: &str, exit: Exit) -> LeakReport {
-    read(
-        text,
-        exit,
-        &store.with(|s| names_in(s, text)),
-        &|run| store.with(|s| in_logs(s, run)),
-        RULES,
-    )
+    read(text, exit, &store.with(|s| names_in(s, text)), &|run| {
+        store.with(|s| in_logs(s, run))
+    })
 }
 
 /// Reads an address that stands on a page which this chat has loaded: it is the web's own text, and only a name that the logs know stays.

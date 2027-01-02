@@ -12,7 +12,7 @@ mod untrusted;
 pub use hosts::{is_loopback_host, is_private_host};
 #[cfg(test)]
 pub(crate) use leaving::guard;
-pub use leaving::{read, Exit, Harmless, LeakReport, Rules, Segment, Verdict, RULES};
+pub use leaving::{read, Exit, Harmless, LeakReport, Segment, Verdict};
 pub use privacy::{compose_query, public_type_name, redact, redact_text, QueryIntent, SafeQuery, MAX_QUERY_CHARS};
 pub use terms::{find_name, in_logs, names_in, InLogs, NamesInText};
 pub use untrusted::{quote_untrusted, CLOSE_TAG, OPEN_TAG, UNTRUSTED_REMINDER};
