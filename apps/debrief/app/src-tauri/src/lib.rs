@@ -95,6 +95,7 @@ pub mod tray;
 pub mod updater;
 pub mod video;
 pub mod watched;
+pub mod window;
 pub mod window_capture;
 pub mod window_manager;
 pub mod window_prefs;
@@ -667,7 +668,15 @@ pub(crate) mod test_support {
         debrief_core::guard::Budgets::unlimited()
     }
 
-    fn made(profile_dir: Option<PathBuf>, safe_mode: bool, change: impl FnOnce(&mut start::Parts)) -> App {
+    /// Without a desk of its own, the test's screen does the orders.
+    fn made_for(desk: Option<crate::desk::Desk>) -> (test_window::Screen, crate::desk::Desk) {
+        match desk {
+            Some(desk) => (test_window::Screen::default(), desk),
+            None => test_window::Screen::with_desk(),
+        }
+    }
+
+    fn made(profile_dir: Option<PathBuf>, safe_mode: bool, desk: Option<crate::desk::Desk>, change: impl FnOnce(&mut start::Parts)) -> App {
         // No store thread outlives the test (CI 6734 and 7997): they are stopped and joined when the test thread ends.
         debrief_store_duck::stop_store_threads_when_this_thread_ends();
         activity::install_test_logger();
@@ -714,7 +723,7 @@ pub(crate) mod test_support {
             ai: std::sync::Arc::new(ai::core::AiCore::new(None, safe_mode, ai::core::AiDeps { pitwall: None })),
         };
         change(&mut parts);
-        let (screen, desk) = test_window::Screen::with_desk();
+        let (screen, desk) = made_for(desk);
         let app = start::app(parts, Box::new(screen.clone()), desk, Box::new(screen.clone()));
         app.probe(screen, clock);
         start::join(&app);
@@ -736,12 +745,17 @@ pub(crate) mod test_support {
 
     /// An app like the real one, without windows on its screen.
     pub fn test_app(profile_dir: Option<PathBuf>) -> App {
-        made(profile_dir, false, |_| {})
+        made(profile_dir, false, None, |_| {})
     }
 
     /// Like [`test_app`], with parts of the test's own.
     pub fn test_app_with(profile_dir: Option<PathBuf>, change: impl FnOnce(&mut start::Parts)) -> App {
-        made(profile_dir, false, change)
+        made(profile_dir, false, None, change)
+    }
+
+    /// Like [`test_app`], with the orders going to the windows behind `desk`.
+    pub fn test_app_on(desk: crate::desk::Desk) -> App {
+        made(None, false, Some(desk), |_| {})
     }
 
     pub fn test_app_with_commands(profile_dir: Option<PathBuf>) -> App {
@@ -750,7 +764,7 @@ pub(crate) mod test_support {
 
     /// Like [`test_app`], in safe mode (no plugins).
     pub fn test_app_safe_mode() -> App {
-        made(None, true, |_| {})
+        made(None, true, None, |_| {})
     }
 
     /// The main window's state (as a command would get it).

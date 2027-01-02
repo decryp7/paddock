@@ -49,6 +49,8 @@ paddock-jobs = { path = "../../../../crates/paddock-jobs" }
 debrief-ipc = { path = "../../crates/debrief-ipc" }
 # The store worker's client (ADR 0014): every window's store over the worker; links no database.
 debrief-store-client = { path = "../../crates/debrief-store-client" }
+# What comes from other threads to the one of the windows.
+futures = "0.3"
 # The pages' own logic, and the kit that draws the window.
 debrief-view = { path = "../../crates/debrief-view" }
 paddock-desktop = { path = "../../../../kit/paddock-desktop" }
@@ -80,6 +82,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 # The names of panels, as the kit reads them, and the kit's windows in memory.
 paddock-panels = { path = "../../../../crates/paddock-panels" }
 paddock-kit = { path = "../../../../kit/paddock-kit", features = ["test-support"] }
+paddock-desktop = { path = "../../../../kit/paddock-desktop", features = ["test-support"] }
 paddock-limits = { path = "../../../../crates/paddock-limits" }
 debrief-store-client = { path = "../../crates/debrief-store-client", features = ["test-support"] }
 debrief-image = { path = "../../crates/debrief-image", features = ["test-support"] }
