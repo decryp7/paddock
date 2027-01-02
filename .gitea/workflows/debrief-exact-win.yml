@@ -20,7 +20,7 @@
 # On the Windows machine it uses no administrator rights and writes no registry, and installs nothing: Rust for 32 bits comes into the job's own temp
 # folder, which the runner deletes at the end. Microsoft's linker and libraries are on that machine and not on the Linux one, so the library is
 # really linked there. What stays on it, in the account's AppData and elsewhere:
-# - from .NET Framework one information entry in the event log for each start with a profiler (the user's yes of 2 January 2027 to well over 100);
+# - from .NET Framework one information entry in the event log for each start with a profiler. The user says yes to their number before a run;
 # - from .NET Framework most likely two small usage files, Sample.exe.log below CLR_v4.0 (64 bits) and CLR_v4.0_32 in AppData/Local/Microsoft.
 #   Microsoft doesn't document them. Others found one for each program name and width, however often the program runs;
 # - what every job leaves there: the slot's kept build folder and clone, and entries in the compile cache.
@@ -32,6 +32,11 @@
 # - For a fault that nobody planted, the test switches off Windows' windows and reports for the programs that it starts (SetErrorMode). That
 #   doesn't cover what .NET itself reports before it stops with a fault of its own.
 # A red test is not run again here (--retries 0), so no start comes twice.
+#
+# The small run (input `only`: small_methods) repeats one group, because run 15658 showed two faults in that test itself. On each of the three
+# runtimes it compiles the sample twice and starts each once without the library: the sample says how it runs, and when that isn't what the test
+# relies on, above all when it lacks the mark "don't optimise", nothing is started with the library there. Then 12 starts with the library follow.
+# So .NET Framework leaves 24 entries at most, 12 for each width and none for .NET 10, and the limit is 24. No other group and no unit test runs.
 name: debrief-exact-win
 run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
@@ -40,6 +45,10 @@ on:
     inputs:
       dispatch_id:
         description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+      only:
+        description: "small_methods: that group alone, at most 24 entries in the event log. all: every group, at most 150. Nothing else runs."
         required: false
         default: ""
       windows:
@@ -55,6 +64,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  ONLY: ${{ github.event.inputs.only }}
   # Each step keeps what its programs wrote, as in run-test.yml.
   DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   # The checks inside .NET, one group after the other. The Linux job runs it too: without .NET it starts nothing there, and it shows that the
@@ -64,8 +74,14 @@ env:
     run="$PADDOCK_JOB_TEMP/exact-run"
     mkdir "$run" || exit 1
     date -u +%Y-%m-%dT%H:%M:%S.000Z > "$run/since" || exit 1
-    # The user's yes is for well over 100 entries; about 140 are planned.
-    export DEBRIEF_EXACT_RUN="$run" DEBRIEF_EXACT_ENTRIES=150
+    # How many entries the event log may get: about 140 are planned for all groups, and 12 for each width of .NET Framework for the small run.
+    case "$ONLY" in
+      all) entries=150 ;;
+      small_methods) entries=24 ;;
+      *) echo "::error::NOT MEASURED: the input only says \"$ONLY\". Next: say small_methods or all"; exit 6 ;;
+    esac
+    echo "only: $ONLY; at most $entries entries"
+    export DEBRIEF_EXACT_RUN="$run" DEBRIEF_EXACT_ENTRIES="$entries"
     group() {
       echo "== $1"
       ../../dev ci step --name "$1" --kind test $LOOK -- cargo nextest run --locked -p debrief-exact --profile ci --retries 0 --no-fail-fast --success-output immediate $OPTIONS -E "$2"
@@ -84,19 +100,23 @@ env:
         echo "::error::$on: \"$1\" is red or could not look"
       done
     }
-    part "the first group" 'test(/::basic::/)'
-    # Only a red first group ends a runtime. Later a wrong number must not take the other answers away, above all "values" with 32 bits.
-    for on in $red_on; do
-      echo "::error::$on ends here: nothing more is started on it"
-      runtimes=" $runtimes "
-      runtimes="${runtimes/ $on / }"
-    done
-    part "the other groups" 'not test(/::(basic|cost|values|refusals)::/)'
-    part "what a call costs" 'test(/::cost::/)'
-    # These two come last of all. If one of them leaves an error in the event log against our expectation, the answers of all
-    # groups before it are there: in the first a hook damages values on purpose, and in the second the library refuses on purpose.
-    part "values" 'test(/::values::/)'
-    part "refusals" 'test(/::refusals::/)'
+    if [ "$ONLY" != all ]; then
+      part "only $ONLY" "test(/::$ONLY::/)"
+    else
+      part "the first group" 'test(/::basic::/)'
+      # Only a red first group ends a runtime. Later a wrong number must not take the other answers away, above all "values" with 32 bits.
+      for on in $red_on; do
+        echo "::error::$on ends here: nothing more is started on it"
+        runtimes=" $runtimes "
+        runtimes="${runtimes/ $on / }"
+      done
+      part "the other groups" 'not test(/::(basic|cost|values|refusals)::/)'
+      part "what a call costs" 'test(/::cost::/)'
+      # These two come last of all. If one of them leaves an error in the event log against our expectation, the answers of all
+      # groups before it are there: in the first a hook damages values on purpose, and in the second the library refuses on purpose.
+      part "values" 'test(/::values::/)'
+      part "refusals" 'test(/::refusals::/)'
+    fi
     if [ -e "$run/stopped.txt" ]; then
       red=1
       echo "::error::the whole run ended early: $(cat "$run/stopped.txt")"
@@ -106,7 +126,7 @@ env:
       exit 6
     fi
     # Last, because they say nothing about the run: one of them being red must not stop it.
-    group "The library's unit tests" 'kind(lib)' || red=1
+    [ "$ONLY" != all ] || group "The library's unit tests" 'kind(lib)' || red=1
     echo "STARTS with .NET Framework in all: $(cat "$run/entries" 2>/dev/null | wc -l)"
     exit $red
 
@@ -321,7 +341,7 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
           DEBRIEF_DOTNET: 'C:\Program Files\dotnet\dotnet.exe'
           LOOK: --must-look
-          OPTIONS: --release
+          OPTIONS: --release --no-tests=fail
         run: |
           # no launcher: each build and test inside COUNT (at the top of this file) goes through `./dev ci step` itself
           bash -c "$COUNT"
