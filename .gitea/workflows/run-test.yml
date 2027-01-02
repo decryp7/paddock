@@ -420,6 +420,18 @@ jobs:
           # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
           env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci step --name "Tests" --kind test ${rights[@]+"${rights[@]}"} -- ${wrap[@]+"${wrap[@]}"} cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
+      # To measure only: the line of debrief.yml, after the release build that stands before it there.
+      - name: Profile budgets
+        if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          ../../dev ci step --name "Build of the memory budget" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-store-duck --test analysis_memory --no-run || exit 1
+          echo "measured: the other release build is there at $(date -u +%T)"
+          ../../dev ci step --name "Profile budgets" --kind test -- cargo nextest run --locked --profile bench --release -p debrief-profile --test it --no-tests=fail --no-capture perf:: || exit 1
+          echo "measured: the profile budgets are through at $(date -u +%T)"
+
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
       # is forbidden here, C-test ci-actions), so the report is looked for there and in the build folder's `nextest/ci`;
