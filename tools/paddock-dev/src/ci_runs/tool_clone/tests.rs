@@ -1,6 +1,8 @@
 //! The clone against a real git in temporary repositories (a bare origin and a clone of it). No server, no network (ER-14).
 
 use super::*;
+use crate::git_played::recorded::{self, Piece};
+use crate::git_played::{Bad, MockStart, Plan, Played};
 use paddock_testkit::path::abs;
 use std::collections::BTreeMap;
 
@@ -125,6 +127,94 @@ fn a_push_that_fails_on_its_way_is_done_when_the_server_has_the_commit() {
     receives("f() { exit 1; }; f");
     let why = g.push(&[], &head, "refs/heads/not-taken").unwrap_err();
     assert!(why.contains("the server has nothing at refs/heads/not-taken"), "{why}");
+}
+
+/// A push that nobody prepared an answer for starts no real git.
+#[test]
+#[should_panic(expected = "nobody prepared an answer")]
+fn a_push_is_played_too() {
+    let w = tempfile::tempdir().unwrap();
+    let _played = Played::new(MockStart::new());
+    let push = || ToolClone::for_clone(w.path().into(), "x").push(&[], "abc", "refs/heads/x");
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(push)).unwrap_err();
+}
+
+/// One push of a commit that the server doesn't have.
+struct Pushed {
+    tmp: tempfile::TempDir,
+    head: String,
+    /// The server of the test can be asked.
+    real: bool,
+}
+
+impl Pushed {
+    /// `real`: with its two repositories; else only the folder in which the clone would be.
+    fn new(real: bool) -> Pushed {
+        let tmp = tempfile::tempdir().unwrap();
+        if !real {
+            std::fs::create_dir(tmp.path().join("clone")).unwrap();
+            return Pushed {
+                tmp,
+                head: "ab".repeat(20),
+                real,
+            };
+        }
+        let made = paddock_testkit::git_fixture::template("tool-clone-push", "a bare origin with main, and a clone of it", |dir, _| {
+            let w = Repos::new();
+            paddock_testkit::git_fixture::copy_tree(&w.origin, &dir.join("origin.git"));
+            paddock_testkit::git_fixture::copy_tree(&w.clone, &dir.join("clone"));
+        });
+        paddock_testkit::git_fixture::copy_tree(&made, tmp.path());
+        let clone = tmp.path().join("clone");
+        git(
+            &clone,
+            &["remote", "set-url", "origin", tmp.path().join("origin.git").to_str().unwrap()],
+        );
+        let head = git(&clone, &["rev-parse", "HEAD"]);
+        Pushed { tmp, head, real }
+    }
+
+    fn on_the_server(&self) -> bool {
+        let refs = git(&self.tmp.path().join("origin.git"), &["for-each-ref", "refs/heads/trial/x"]);
+        refs.starts_with(&self.head)
+    }
+}
+
+/// What a push says after each bad end.
+fn push_piece(test: fn(&Piece<'_, Pushed>)) {
+    test(&Piece {
+        file: "push",
+        new: &Pushed::new,
+        folders: &|p| {
+            vec![
+                (p.tmp.path().join("clone"), "<clone>"),
+                (p.tmp.path().join("origin.git"), "<origin>"),
+            ]
+        },
+        work: &|p| {
+            let g = ToolClone::for_clone(p.tmp.path().join("clone"), "<origin>");
+            g.push(&[], &p.head, "refs/heads/trial/x").err().unwrap_or("pushed".into())
+        },
+        judge: &|plan, p, said| {
+            let wanted = match plan.map(|Plan { how, and_all_after, .. }| (how, and_all_after)) {
+                None | Some((Bad::Cut | Bad::Warns | Bad::DoneAndLost, false)) => "pushed",
+                Some((_, false)) => "the server has nothing at refs/heads/trial/x now",
+                Some((_, true)) => "whether the server took it is not known",
+            };
+            assert!(said.contains(wanted), "{plan:?}: {said}");
+            assert!(!p.real || said != "pushed" || p.on_the_server(), "{plan:?}: it isn't there");
+        },
+    });
+}
+
+#[test]
+fn a_push_is_never_called_done_or_failed_without_knowing() {
+    push_piece(recorded::replayed);
+}
+
+#[test]
+fn real_a_push_is_never_called_done_or_failed_without_knowing() {
+    push_piece(recorded::real);
 }
 
 #[test]

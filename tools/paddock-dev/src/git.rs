@@ -6,7 +6,7 @@
 use crate::git_ask;
 use paddock_ci_config::settings::PADDOCK_PREPUSH_STATE;
 use paddock_env::{There, there};
-use paddock_proc::{Limits, run_bounded};
+use paddock_proc::Limits;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -375,6 +375,22 @@ impl<'a> Git<'a> {
         f(reader)
     }
 
+    fn walk(&self, spec: &str) -> Result<Option<Vec<paddock_git::Entry>>, paddock_git::GitError> {
+        let read = || self.with_objects(|r| r.walk(spec));
+        #[cfg(test)]
+        return crate::git_played::objects::object(&self.root, &["walk", spec], read);
+        #[cfg(not(test))]
+        read()
+    }
+
+    fn info(&self, spec: &str) -> Result<Option<paddock_git::Info>, paddock_git::GitError> {
+        let read = || self.with_objects(|r| r.info(spec));
+        #[cfg(test)]
+        return crate::git_played::objects::object(&self.root, &["info", spec], read);
+        #[cfg(not(test))]
+        read()
+    }
+
     /// The same reader with another output cap (a read longer than it is an error, never a cut answer).
     pub fn with_max_output(mut self, bytes: usize) -> Git<'a> {
         self.max_output = bytes;
@@ -521,24 +537,13 @@ impl<'a> Git<'a> {
             args: args.join(" "),
             stderr: why,
         };
-        let real = || {
-            let beside = self.beside_the_checkout(args)?;
-            let from = beside.as_ref().map_or(args.to_vec(), |(_, place)| {
-                place.iter().map(String::as_str).chain(args.iter().copied()).collect()
-            });
-            let cmd = self.command_for(&from, &parent);
-            let limits = Limits::hang_guarded().max_output(self.max_output);
-            let ran = match input.clone() {
-                Some(input) => paddock_proc::run_bounded_with_input(cmd, input, limits),
-                None => run_bounded(cmd, limits),
-            };
-            ran.map_err(|e| format!("could not run: {e}"))
-        };
-        #[cfg(test)]
-        let ran = crate::git_played::answer(args, &self.root, input.as_deref(), &real).unwrap_or_else(real);
-        #[cfg(not(test))]
-        let ran = real();
-        let out = ran.map_err(fail)?;
+        let beside = self.beside_the_checkout(args).map_err(fail)?;
+        let from = beside.as_ref().map_or(args.to_vec(), |(_, place)| {
+            place.iter().map(String::as_str).chain(args.iter().copied()).collect()
+        });
+        let limits = Limits::hang_guarded().max_output(self.max_output);
+        let ran = crate::git_env::run(|| self.command_for(&from, &parent), input, limits, &|_| {});
+        let out = ran.map_err(|e| fail(format!("could not run: {e}")))?;
         if let Some(why) = out.unfinished() {
             return Err(fail(why.to_string()));
         }
@@ -835,7 +840,7 @@ impl<'a> Git<'a> {
         }
         let spec = format!("{rev}^{{tree}}");
         // conformance: dropped-error — the caller then asks git itself, which says why when it can't either
-        let entries = self.with_objects(|r| r.walk(&spec)).ok()??;
+        let entries = self.walk(&spec).ok()??;
         let map: Listing = std::rc::Rc::new(entries.into_iter().map(|e| (e.path, (e.mode, e.oid))).collect());
         if is_full_id(rev) {
             self.walks.borrow_mut().insert(rev.to_string(), map.clone());
@@ -959,7 +964,7 @@ impl<'a> Git<'a> {
             Some(m) => Ok(m.iter().map(|(p, (_, oid))| (p.clone(), oid.clone())).collect()),
             None => {
                 let spec = format!("{rev}^{{tree}}");
-                match self.with_objects(|r| r.walk(&spec)) {
+                match self.walk(&spec) {
                     Ok(_) => Err(format!("git ls-tree -r {rev}: no such revision")),
                     Err(e) => Err(format!("git ls-tree -r {rev}: {e}")),
                 }
@@ -970,15 +975,19 @@ impl<'a> Git<'a> {
     /// Whether `rev` names a commit this clone has.
     pub fn has_commit(&self, rev: &str) -> Result<bool, String> {
         let spec = format!("{rev}^{{commit}}");
-        self.with_objects(|r| r.info(&spec))
+        self.info(&spec)
             .map(|i| i.is_some_and(|i| i.kind == paddock_git::Kind::Commit))
             .map_err(|e| format!("git cat-file -e {spec}: {e}"))
     }
 
     /// The bytes of `path` at `rev` (a commit or tree), `None` when the revision has no such file.
     pub fn file_at(&self, rev: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
-        self.with_objects(|r| r.file_at(rev, path))
-            .map_err(|e| format!("git cat-file blob {rev}:{path}: {e}"))
+        let read = || self.with_objects(|r| r.file_at(rev, path));
+        #[cfg(test)]
+        let said = crate::git_played::objects::object(&self.root, &["file_at", rev, path], read);
+        #[cfg(not(test))]
+        let said = read();
+        said.map_err(|e| format!("git cat-file blob {rev}:{path}: {e}"))
     }
 
     /// The file as UTF-8 text (read once per path for a full object id; a ref can move, so a ref name reads again); a file that is

@@ -281,6 +281,11 @@ fn run_input_noting(
 ) -> std::io::Result<paddock_proc::Output> {
     let out = paddock_proc::run_bounded_with_input_noting(cmd, bytes.to_vec(), limits.max_output(MAX_REPLY).stop_on_cap(), on_start)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
+    ended(out)
+}
+
+/// A run that ended by itself, or why there is no answer.
+fn ended(out: paddock_proc::Output) -> std::io::Result<paddock_proc::Output> {
     match out.outcome {
         paddock_proc::Outcome::Exited(_) => Ok(out),
         paddock_proc::Outcome::OutputCap => Err(std::io::Error::other(format!("it wrote more than {} MiB", MAX_REPLY >> 20))),
@@ -311,14 +316,28 @@ impl Exec for Real {
     fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, CliError> {
         // What the program or the system said, and no cause of our own beside it: this place can't know one.
         let fail = |why: String| CliError::failure(format!("{program} {}: {why}", args.first().unwrap_or(&"")));
-        let mut cmd = crate::git_env::program(program);
-        cmd.args(args).current_dir(cwd);
+        let make = || {
+            let mut cmd = crate::git_env::program(program);
+            cmd.args(args).current_dir(cwd);
+            cmd
+        };
+        let limits = Limits::hang_guarded();
         let out = match stdin {
-            None => run_bounded(cmd, Limits::hang_guarded()).map_err(|e| fail(e.to_string()))?,
-            Some(bytes) => run_input(cmd, bytes, Limits::hang_guarded()).map_err(|e| fail(e.to_string()))?,
+            stdin if program == "git" => {
+                let limits = limits.max_output(MAX_REPLY).stop_on_cap();
+                let out = crate::git_env::run(make, stdin.map(<[u8]>::to_vec), limits, &|_| {}).map_err(|e| fail(e.to_string()))?;
+                ended(out).map_err(|e| fail(e.to_string()))?
+            }
+            None => run_bounded(make(), limits).map_err(|e| fail(e.to_string()))?,
+            Some(bytes) => run_input(make(), bytes, limits).map_err(|e| fail(e.to_string()))?,
         };
         if !out.success() {
             return Err(fail(out.stderr().shown().trim().to_string()));
+        }
+        if program == "git"
+            && let Some(words) = crate::git::left_out(args, &out.stderr().shown())
+        {
+            return Err(fail(words));
         }
         out.stdout().text().map_err(|cut| fail(cut.to_string()))
     }

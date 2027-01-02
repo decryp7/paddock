@@ -1,0 +1,50 @@
+What git answered, written by a test (src/git_played/recorded.rs). Nobody edits it by hand.
+git version 2.98.0
+system macos
+
+whole
+with ["-c core.quotePath=false","-c core.fsmonitor=false","-c log.showSignature=false","-c core.hooksPath=/dev/null","-c core.safecrlf=false","-c safe.directory=<root>","GIT_CONFIG_GLOBAL=/dev/null","GIT_CONFIG_NOSYSTEM=1","GIT_CONFIG_SYSTEM=/dev/null"]
+in "<root>"
+git ["tag","--list","v[0-9]*","--sort=version:refname"]
+out "v0.9.0\n"
+out "v0.10.0\n"
+end 0
+in "<root>"
+git ["ls-tree","-r","-t","HEAD","crates/"]
+out "040000 tree 0101010101010101010101010101010101010101\tcrates\n"
+out "100644 blob 0202020202020202020202020202020202020202\tcrates/Cargo.toml\n"
+out "040000 tree 0303030303030303030303030303030303030303\tcrates/a\n"
+out "100644 blob 0404040404040404040404040404040404040404\tcrates/a/Cargo.toml\n"
+out "100644 blob 0505050505050505050505050505050505050505\tcrates/a/lib.rs\n"
+end 0
+in "<root>"
+git ["grep","-e","^version = ","-e","^\\[workspace","HEAD","--","crates/Cargo.toml","crates/*/Cargo.toml"]
+out "HEAD:crates/Cargo.toml:[workspace]\n"
+out "HEAD:crates/a/Cargo.toml:version = \"1.0.0\"\n"
+end 0
+in "<root>"
+git ["ls-tree","-r","-t","v0.9.0","crates/"]
+out "040000 tree 0606060606060606060606060606060606060606\tcrates\n"
+out "100644 blob 0202020202020202020202020202020202020202\tcrates/Cargo.toml\n"
+out "040000 tree 0707070707070707070707070707070707070707\tcrates/a\n"
+out "100644 blob 0404040404040404040404040404040404040404\tcrates/a/Cargo.toml\n"
+out "100644 blob 0808080808080808080808080808080808080808\tcrates/a/lib.rs\n"
+end 0
+in "<root>"
+git ["grep","-e","^version = ","-e","^\\[workspace","v0.9.0","--","crates/Cargo.toml","crates/*/Cargo.toml"]
+out "v0.9.0:crates/Cargo.toml:[workspace]\n"
+out "v0.9.0:crates/a/Cargo.toml:version = \"1.0.0\"\n"
+end 0
+in "<root>"
+git ["ls-tree","-r","-t","v0.10.0","crates/"]
+out "040000 tree 0101010101010101010101010101010101010101\tcrates\n"
+out "100644 blob 0202020202020202020202020202020202020202\tcrates/Cargo.toml\n"
+out "040000 tree 0303030303030303030303030303030303030303\tcrates/a\n"
+out "100644 blob 0404040404040404040404040404040404040404\tcrates/a/Cargo.toml\n"
+out "100644 blob 0505050505050505050505050505050505050505\tcrates/a/lib.rs\n"
+end 0
+in "<root>"
+git ["grep","-e","^version = ","-e","^\\[workspace","v0.10.0","--","crates/Cargo.toml","crates/*/Cargo.toml"]
+out "v0.10.0:crates/Cargo.toml:[workspace]\n"
+out "v0.10.0:crates/a/Cargo.toml:version = \"1.0.0\"\n"
+end 0

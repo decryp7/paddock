@@ -325,11 +325,10 @@ impl ToolCall {
         };
         paddock_cli::note(log, &format!("run: {}{set}", self.display()));
         let started = Instant::now();
-        let cmd = self.command(parent);
         let ran = match &self.output {
-            Output::Capture => self.run_captured(cmd),
-            Output::Stream => self.run_to(cmd, Sink::Inherit, None),
-            Output::File(p) => self.run_to(cmd, Sink::File(p.clone()), Some(p)),
+            Output::Capture => self.run_captured(parent),
+            Output::Stream => self.run_to(self.command(parent), Sink::Inherit, None),
+            Output::File(p) => self.run_to(self.command(parent), Sink::File(p.clone()), Some(p)),
         }
         .map_err(|e| self.masked(&e))?;
         paddock_cli::note(
@@ -344,9 +343,12 @@ impl ToolCall {
     }
 
     /// The program with its arguments, folder and environment ([`ToolCall::child_env`]), for a caller that starts it another way.
+    #[cfg_attr(test, track_caller)]
     pub fn command(&self, parent: &HashMap<String, String>) -> std::process::Command {
         let mut cmd = command(&self.program);
         if self.program == "git" {
+            #[cfg(test)]
+            crate::git_played::refuse_a_way_past();
             cmd.args(crate::git_env::plain_args());
         }
         cmd.args(&self.args);
@@ -394,7 +396,7 @@ impl ToolCall {
         }
     }
 
-    fn run_captured(&self, cmd: std::process::Command) -> Result<Ran, String> {
+    fn run_captured(&self, parent: &HashMap<String, String>) -> Result<Ran, String> {
         let _runs = self.held.as_ref().map(|h| h.runs());
         let note = |id: Option<paddock_proc::ProcessId>| {
             if let Some(h) = &self.held {
@@ -406,8 +408,9 @@ impl ToolCall {
             None => self.limits,
         };
         let out = match &self.input {
-            Some(bytes) => run_bounded_with_input_noting(cmd, bytes.clone(), limits, &note),
-            None => run_bounded_noting(cmd, limits, &note),
+            input if self.program == "git" => crate::git_env::run(|| self.command(parent), input.clone(), limits, &note),
+            Some(bytes) => run_bounded_with_input_noting(self.command(parent), bytes.clone(), limits, &note),
+            None => run_bounded_noting(self.command(parent), limits, &note),
         }
         .map_err(|e| self.not_started(e))?;
         // Windows ends a program with an exit code, so its end and its text would look like its own.

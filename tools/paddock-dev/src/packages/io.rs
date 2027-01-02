@@ -154,52 +154,77 @@ pub fn unbumped_crates(
 mod tests {
     use super::super::rules::{ALREADY_PUBLISHED, Row};
     use super::*;
+    use crate::git_played::recorded::{self, Piece};
     use crate::git_played::{MockStart, Order, Played};
     use paddock_proc::{Outcome, Output};
     use std::cell::Cell;
     use std::rc::Rc;
 
-    /// What git 2.98.0 wrote on 2 January 2027 for a repository with one crate: `a` came up with v0.9.0, and its file changed after that.
-    fn recorded(words: &[String]) -> String {
-        let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        let known = |commit: &str| ["HEAD", "v0.9.0", "v0.10.0"].contains(&commit);
-        match words[..] {
-            ["tag", "--list", "v[0-9]*", "--sort=version:refname"] => "v0.9.0\nv0.10.0\n".into(),
-            ["ls-tree", "-r", "-t", commit, "crates/"] if known(commit) => {
-                let (all, a, lib) = if commit == "v0.9.0" {
-                    (
-                        "ee1811af942f0fec4ea0d6147c6fbeb9ed450708",
-                        "ff7be448b0dcb20f4277ecc1e86fe98c0834ca6b",
-                        "018ddd73fdc6f649b9c16730d279ebe43b0649e4",
-                    )
-                } else {
-                    (
-                        "0fab7c38ad6ae7eaeece78ab984233b279eee3c4",
-                        "9447b8267eed3a9de6381c29d67438ff956536c0",
-                        "dc4e0b5bee3cd6033ef3e8a38ee333f6ae3e27de",
-                    )
-                };
-                format!(
-                    "040000 tree {all}\tcrates\n\
-                     100644 blob bdaba83374898ab3f40bddc2397fd13e02ce5352\tcrates/Cargo.toml\n\
-                     040000 tree {a}\tcrates/a\n\
-                     100644 blob 62e0a2cc0adc118392e4855d5a94c2568129eeba\tcrates/a/Cargo.toml\n\
-                     100644 blob {lib}\tcrates/a/lib.rs\n"
-                )
-            }
-            [
-                "grep",
-                "-e",
-                "^version = ",
-                "-e",
-                "^\\[workspace",
-                commit,
-                "--",
-                "crates/Cargo.toml",
-                "crates/*/Cargo.toml",
-            ] if known(commit) => format!("{commit}:crates/Cargo.toml:[workspace]\n{commit}:crates/a/Cargo.toml:version = \"1.0.0\"\n"),
-            _ => panic!("nobody recorded git {words:?}"),
+    fn row() -> Row {
+        Row {
+            name: "a".into(),
+            version: "1.0.0".into(),
+            action: "skip",
+            reason: ALREADY_PUBLISHED.into(),
         }
+    }
+
+    /// A repository with one crate: `a` came up with v0.9.0, and its file changed after that.
+    fn repository(dir: &Path, _: &Path) {
+        let git = |args: &[&str]| {
+            let out = crate::git_env::git()
+                .args(["-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(dir.join("crates/a")).unwrap();
+        std::fs::write(dir.join("crates/Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::write(dir.join("crates/a/Cargo.toml"), "version = \"1.0.0\"\n").unwrap();
+        for (text, tag) in [("one\n", "v0.9.0"), ("two\n", "v0.10.0")] {
+            std::fs::write(dir.join("crates/a/lib.rs"), text).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-q", "-m", tag]);
+            git(&["tag", tag]);
+        }
+    }
+
+    /// No planned end of any call is "no crate changed" or "no tag to compare with".
+    fn unbumped_piece(test: fn(&Piece<'_, std::path::PathBuf>)) {
+        // Only read, so every run may have the same one.
+        let made = paddock_testkit::git_fixture::template("unbumped-crates", "one crate with two tags", repository);
+        test(&Piece {
+            file: "unbumped",
+            new: &|_| made.clone(),
+            folders: &|root| vec![(root.clone(), "<root>")],
+            work: &|root| format!("{:?}", unbumped_crates(&mut RealProcs, root, &[row()])),
+            judge: &|plan, _, said| match plan {
+                None => assert!(said.starts_with("Ok(Some([(Row") && said.contains("\"v0.9.0\""), "{said}"),
+                Some(_) => assert!(said.starts_with("Err("), "{plan:?}: {said}"),
+            },
+        });
+    }
+
+    #[test]
+    fn no_bad_end_of_git_hides_a_changed_crate() {
+        unbumped_piece(recorded::replayed);
+    }
+
+    #[test]
+    fn real_no_bad_end_of_git_hides_a_changed_crate() {
+        unbumped_piece(recorded::real);
+    }
+
+    /// What the real git answered to exactly these words.
+    fn recorded(words: &[String]) -> String {
+        let calls = recorded::load("unbumped").whole;
+        let call = calls.into_iter().find(|c| c.order.words == words);
+        call.and_then(|c| c.said)
+            .unwrap_or_else(|| panic!("nobody recorded git {words:?}"))
+            .out
     }
 
     /// How a call ends, given its words.
@@ -221,34 +246,17 @@ mod tests {
             }
         });
         let _played = Played::new(git);
-        let row = Row {
-            name: "a".into(),
-            version: "1.0.0".into(),
-            action: "skip",
-            reason: ALREADY_PUBLISHED.into(),
-        };
-        let found = unbumped_crates(&mut RealProcs, Path::new("no such folder"), &[row]);
+        let found = unbumped_crates(&mut RealProcs, Path::new("no such folder"), &[row()]);
         (found, calls.get())
     }
 
-    /// A bad answer of git is never "no crate changed" and never "no tag to compare with".
+    /// Two answers that git gives by itself: a search without a hit, and one that left a file out.
     #[test]
-    fn no_bad_answer_of_git_hides_a_changed_crate() {
+    fn a_search_that_finds_less_hides_no_changed_crate() {
         let (found, calls) = asked(None, |_| unreachable!());
         let found = found.unwrap().unwrap();
         assert_eq!((found.len(), found[0].1.as_str(), calls), (1, "v0.9.0", 7));
-        let ends: [(&str, Ending); 7] = [
-            ("does not start", |_| Err("could not run: no such program".into())),
-            ("hangs", |_| Ok(Output::fake(Outcome::TimedOut, "", ""))),
-            ("is cut", |w| Ok(Output::fake(Outcome::fake_exit(0), &recorded(w), "").cut_stdout())),
-            ("says 128 with words", |_| {
-                Ok(Output::fake(
-                    Outcome::fake_exit(128),
-                    "",
-                    "fatal: unable to resolve revision: v0.9.0\n",
-                ))
-            }),
-            ("says 128 without a word", |_| Ok(Output::fake(Outcome::fake_exit(128), "", ""))),
+        let ends: [(&str, Ending); 2] = [
             ("finds nothing", |_| Ok(Output::fake(Outcome::fake_exit(1), "", ""))),
             // Recorded of `git grep` with the object of the manifest taken away.
             ("leaves a file out", |w| {

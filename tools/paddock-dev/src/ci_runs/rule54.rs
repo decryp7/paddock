@@ -1351,13 +1351,16 @@ fn usage(msg: impl Into<String>) -> CliError {
 pub fn tip_of(root: &std::path::Path, train: &str) -> Result<String, String> {
     if let Some(branch) = train.strip_prefix("origin/") {
         let spec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-        let mut cmd = crate::git_env::git();
-        cmd.arg("-C")
-            .arg(root)
-            .args(["fetch", "--quiet", "--no-tags", "origin", &spec])
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GCM_INTERACTIVE", "never");
-        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded())
+        let make = || {
+            let mut cmd = crate::git_env::git();
+            cmd.arg("-C")
+                .arg(root)
+                .args(["fetch", "--quiet", "--no-tags", "origin", &spec])
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GCM_INTERACTIVE", "never");
+            cmd
+        };
+        let out = crate::git_env::run(make, None, paddock_proc::Limits::hang_guarded(), &|_| {})
             .map_err(|e| format!("git fetch of {branch} could not run: {e}"))?;
         if !out.success() {
             return Err(format!("git fetch origin {branch} failed: {}", out.stderr().shown().trim()));

@@ -7,6 +7,7 @@
 //! first; so does the environment handed to the gates. They do not restrict the child (ER-47): they only point it somewhere.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use paddock_proc::{Limits, RunError};
 use std::collections::HashMap;
 use std::process::Command;
 
@@ -49,14 +50,41 @@ pub fn never_given() -> impl Iterator<Item = &'static str> {
 ///
 /// Two others start git and are told none of this: the planner's reader (`paddock_repo_graph::GitHistory`), which asks for names only and
 /// without renames, and `run` (`crates/paddock-run`: `program.rs`, `rules/copy.rs`, `rules/status.rs`).
+#[cfg_attr(test, track_caller)]
 pub fn git() -> Command {
+    #[cfg(test)]
+    crate::git_played::refuse_a_way_past();
     let mut cmd = paddock_proc::command("git");
     remove_from(&mut cmd);
     cmd.envs(NEVER_WAITS).args(plain_args());
     cmd
 }
 
+/// Runs the git that `make` builds, with `input` as its standard input, and tells `on_start` who it is ([`paddock_proc::run_bounded_noting`]).
+///
+/// It is the one place where a test can play git (`git_played`): what goes to git is read from the finished command, so nobody can tell
+/// it something else. Git is built inside `make`, because [`git`] refuses outside of it while a test plays one.
+///
+/// # Errors
+/// Git could not be started or waited for.
+pub fn run(
+    make: impl FnOnce() -> Command,
+    input: Option<Vec<u8>>,
+    limits: Limits,
+    on_start: &dyn Fn(Option<paddock_proc::ProcessId>),
+) -> Result<paddock_proc::Output, RunError> {
+    let real = |cmd: Command| match input.clone() {
+        Some(input) => paddock_proc::run_bounded_with_input_noting(cmd, input, limits, on_start),
+        None => paddock_proc::run_bounded_noting(cmd, limits, on_start),
+    };
+    #[cfg(test)]
+    return crate::git_played::run(make, input.as_deref(), real);
+    #[cfg(not(test))]
+    real(make())
+}
+
 /// `program` as a child: [`git`] for git, any other as it is. For the places that start whatever program they are given.
+#[cfg_attr(test, track_caller)]
 pub fn program(program: &str) -> Command {
     if program == "git" { git() } else { paddock_proc::command(program) }
 }

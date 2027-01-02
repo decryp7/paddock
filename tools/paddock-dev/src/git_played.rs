@@ -1,23 +1,85 @@
-//! A git that a test plays. Every git that [`crate::git::Git`] starts on the test's own thread ends here, while the test holds a [`Played`].
+//! A git that a test plays. Every git that [`crate::git_env::run`] starts on the test's own thread ends here, while the test holds a [`Played`].
 //! What is played is only the start of the program: the words to git and our reading of its answer are the real ones.
-//! On another thread the real git starts, and so it does for code that starts git without [`crate::git::Git`]: nothing says so yet.
 //!
-//! [`watch`] is the other way round: the real git answers, and one call, or every call from one on, ends badly.
+//! Who starts git past that function is refused meanwhile, with the place. **Two starts of the real git are not seen:** those on another
+//! thread, because what is played belongs to the test's own, and those of the crates that have their own start (`GitHistory` of
+//! `paddock-repo-graph`, and `paddock-run`). A played test must not reach them.
+//!
+//! [`watch`] is the other way round: the real git answers, and one call, or every call from one on, ends badly. [`recorded`] writes down
+//! what git answered there and plays it again.
 //!
 //! The mock belongs to the test. The thread knows it only by a weak reference, so mockall never ends a test program while a thread ends.
 
-use paddock_proc::{Outcome, Output};
-use std::cell::RefCell;
+pub(crate) mod objects;
+pub(crate) mod recorded;
+
+use paddock_proc::{Outcome, Output, RunError};
+use recorded::{Call, Names};
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::{Rc, Weak};
 
 /// What a start of git consists of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Order {
-    /// The words that our code gives; the settings of every git of ours come in front of them later.
-    pub words: Vec<String>,
+    /// The folder git works in, or the checkout whose git folder it is told.
     pub folder: PathBuf,
+    /// What git is told beside the command: its options in front of it and its variables. What every git of ours is told
+    /// ([`crate::git_env::git`]) is left out; a git without it has a word here that says so.
+    pub settings: Vec<String>,
+    /// The command and its words.
+    pub words: Vec<String>,
     pub input: Option<Vec<u8>>,
+}
+
+impl Order {
+    /// What `cmd` tells git.
+    fn of(cmd: &Command, input: Option<&[u8]>) -> Order {
+        let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
+        let all: Vec<String> = cmd.get_args().map(text).collect();
+        let plain: Vec<&str> = crate::git_env::plain_args().collect();
+        let mut settings = Vec::new();
+        let own = match all.get(..plain.len()) {
+            Some(first) if first == plain => &all[plain.len()..],
+            _ => {
+                settings.push("without what every git of ours is told".to_string());
+                &all[..]
+            }
+        };
+        let mut folder = cmd.get_current_dir().unwrap_or(Path::new("")).to_path_buf();
+        let mut words = own.iter();
+        while let Some(word) = words.as_slice().first() {
+            match word.as_str() {
+                "-C" => folder.push(words.nth(1).expect("-C has a folder")),
+                "-c" => settings.push(format!("-c {}", words.nth(1).expect("-c has a setting"))),
+                _ if word.starts_with("--git-dir=") => {
+                    // For a command that works beside the checkout: the checkout is what it asks about.
+                    let git_dir = Path::new(&word["--git-dir=".len()..]);
+                    folder = git_dir.parent().unwrap_or(Path::new("")).to_path_buf();
+                    settings.push("--git-dir".into());
+                    words.next();
+                }
+                _ => break,
+            }
+        }
+        for (name, value) in cmd.get_envs() {
+            let (name, Some(value)) = (text(name), value.map(text)) else {
+                continue;
+            };
+            if name.starts_with("GIT_") && !crate::git_env::NEVER_WAITS.contains(&(name.as_str(), value.as_str())) {
+                let value = if value == "NUL" { "/dev/null" } else { &value };
+                settings.push(format!("{name}={value}"));
+            }
+        }
+        Order {
+            folder,
+            settings,
+            words: words.cloned().collect(),
+            input: input.map(<[u8]>::to_vec),
+        }
+    }
 }
 
 /// The one place where a git is started.
@@ -31,10 +93,14 @@ struct Stage {
     git: RefCell<MockStart>,
     /// Orders that got no answer. A panic of the mock may be caught by our own code; this list stays.
     unprepared: RefCell<Vec<Order>>,
+    /// Starts past the one function, kept for the same reason.
+    past: RefCell<Vec<String>>,
 }
 
 thread_local! {
     static NOW: RefCell<Weak<Stage>> = const { RefCell::new(Weak::new()) };
+    /// How many [`Aside`] there are.
+    static ASIDE: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Holds the played git. At its end the test is red when an order had no answer, or when an expected one did not come.
@@ -45,6 +111,7 @@ impl Played {
         let stage = Rc::new(Stage {
             git: RefCell::new(git),
             unprepared: RefCell::default(),
+            past: RefCell::default(),
         });
         NOW.with_borrow_mut(|now| {
             assert!(now.upgrade().is_none(), "this thread plays a git already");
@@ -63,6 +130,8 @@ impl Drop for Played {
         }
         let open = self.0.unprepared.take();
         assert!(open.is_empty(), "nobody prepared an answer for {open:?}");
+        let past = self.0.past.take();
+        assert!(past.is_empty(), "{past:?}");
         self.0.git.borrow_mut().checkpoint();
     }
 }
@@ -104,7 +173,7 @@ impl Bad {
     fn end(self, folder: &Path, real: &dyn Fn() -> Result<Output, String>) -> Result<Output, String> {
         let said = |code, err| Ok(Output::fake(Outcome::fake_exit(code), "", err));
         match self {
-            Bad::NotStarted => Err("could not run: no such program".into()),
+            Bad::NotStarted => Err("no such program".into()),
             Bad::Hangs => Ok(Output::fake(Outcome::TimedOut, "", "")),
             Bad::Signal => Ok(Output::fake(killed(), "", "")),
             Bad::Cut => real().map(Output::cut_stdout),
@@ -144,6 +213,14 @@ pub(crate) struct Plan {
 struct Watch {
     plan: Option<Plan>,
     seen: Vec<String>,
+    /// The made-up names of a run that is written down or played again.
+    names: Option<Names>,
+    /// The calls that are played again. `None`: the real git answers.
+    recorded: Option<VecDeque<Call>>,
+    /// The calls that came, when they have [`Watch::names`].
+    calls: Vec<Call>,
+    /// What can't be: a start past the one function, a call that the recording doesn't have. Our own code may catch the panic.
+    wrong: Vec<String>,
 }
 
 thread_local! {
@@ -154,50 +231,159 @@ thread_local! {
 ///
 /// It is red when the planned call never came: then nothing was tried.
 pub(crate) fn watch<T>(plan: Option<Plan>, work: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let watch = Watch { plan, ..Watch::default() };
+    let (done, watched) = watch_by(watch, work);
+    (done, watched.seen)
+}
+
+fn watch_by<T>(watch: Watch, work: impl FnOnce() -> T) -> (T, Watch) {
     struct End;
     impl Drop for End {
         fn drop(&mut self) {
             WATCHED.set(None);
         }
     }
-    WATCHED.set(Some(Watch { plan, seen: Vec::new() }));
+    let plan = watch.plan;
+    WATCHED.set(Some(watch));
     let _end = End;
     let done = work();
-    let seen = WATCHED.with_borrow_mut(Option::take).expect("somebody else ended the watch").seen;
+    let watched = WATCHED.with_borrow_mut(Option::take).expect("somebody else ended the watch");
+    assert!(watched.wrong.is_empty(), "{:?}", watched.wrong);
+    let seen = &watched.seen;
     if let Some(p) = plan {
         assert!(seen.len() > p.at, "call {} never came, only {seen:?}", p.at);
     }
-    (done, seen)
+    if let Some(left) = watched.recorded.as_ref().filter(|left| !left.is_empty()) {
+        panic!("these recorded calls never came: {left:?}");
+    }
+    (done, watched)
 }
 
-/// The played answer to a git with `words` in `folder`; `real` starts the real one. `None`: this thread plays no git.
-pub(crate) fn answer(
-    words: &[&str],
-    folder: &Path,
-    input: Option<&[u8]>,
-    real: &dyn Fn() -> Result<Output, String>,
-) -> Option<Result<Output, String>> {
-    let watched = WATCHED.with_borrow_mut(|w| {
-        w.as_mut().map(|w| {
-            let number = w.seen.len();
-            let name = folder.file_name().unwrap_or_default().to_string_lossy();
-            w.seen.push(format!("{name}: {}", words.join(" ")));
-            w.plan.filter(|p| number == p.at || p.and_all_after && number > p.at)
-        })
-    });
-    if let Some(plan) = watched {
-        return Some(plan.map_or_else(real, |p| p.how.end(folder, real)));
+impl Watch {
+    /// The next call: what is planned for it, and its recorded answer when it is played again.
+    fn next(&mut self, order: &Order) -> Result<(Option<Plan>, Option<Output>), String> {
+        let number = self.seen.len();
+        let name = order.folder.file_name().unwrap_or_default().to_string_lossy();
+        self.seen.push(format!("{name}: {}", order.words.join(" ")));
+        let plan = self.plan.filter(|p| number == p.at || p.and_all_after && number > p.at);
+        let Some(recorded) = &mut self.recorded else {
+            return Ok((plan, None));
+        };
+        let names = self.names.as_mut().expect("a recorded run has names");
+        let made = names.order(order);
+        let call = recorded
+            .pop_front()
+            .filter(|call| call.order == made)
+            .ok_or_else(|| format!("nobody recorded call {number}: {made:?}"))?;
+        match call.said {
+            Some(said) => Ok((plan, Some(names.said_here(&said).output()))),
+            None if plan.is_some() => Ok((plan, None)),
+            None => Err(format!("call {number} has no recorded answer: {made:?}")),
+        }
     }
-    let stage = NOW.with_borrow(Weak::upgrade)?;
-    let order = Order {
-        words: words.iter().map(|w| w.to_string()).collect(),
-        folder: folder.to_path_buf(),
-        input: input.map(<[u8]>::to_vec),
-    };
+
+    fn replays(&self) -> bool {
+        self.recorded.is_some()
+    }
+}
+
+fn busy() -> bool {
+    WATCHED.with_borrow(Option::is_some) || NOW.with_borrow(Weak::upgrade).is_some()
+}
+
+/// While it lives, git may be started on this thread although it is played.
+struct Aside;
+
+impl Aside {
+    fn step() -> Aside {
+        ASIDE.set(ASIDE.get() + 1);
+        Aside
+    }
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        ASIDE.set(ASIDE.get() - 1);
+    }
+}
+
+/// Runs `f` with the real git.
+fn aside<T>(f: impl FnOnce() -> T) -> T {
+    let _aside = Aside::step();
+    f()
+}
+
+/// Refuses a git that is not started by [`crate::git_env::run`] while this thread plays or watches git.
+#[track_caller]
+pub(crate) fn refuse_a_way_past() {
+    if ASIDE.get() > 0 || !busy() {
+        return;
+    }
+    let at = std::panic::Location::caller();
+    let why = format!("git is started past `git_env::run` while a test plays it, at {at}");
+    WATCHED.with_borrow_mut(|w| {
+        if let Some(w) = w {
+            w.wrong.push(why.clone());
+        }
+    });
+    if let Some(stage) = NOW.with_borrow(Weak::upgrade) {
+        stage.past.borrow_mut().push(why.clone());
+    }
+    panic!("{why}");
+}
+
+/// The git that `make` builds: played when this thread plays one, else what `start` does with it.
+pub(crate) fn run(
+    make: impl FnOnce() -> Command,
+    input: Option<&[u8]>,
+    start: impl Fn(Command) -> Result<Output, RunError>,
+) -> Result<Output, RunError> {
+    let cmd = aside(make);
+    if ASIDE.get() > 0 || !busy() {
+        return start(cmd);
+    }
+    let order = Order::of(&cmd, input);
+    let cmd = RefCell::new(Some(cmd));
+    let real = || start(cmd.take().expect("one call starts git once")).map_err(|e| e.to_string());
+    answer(&order, &real).map_err(|why| RunError::Spawn("git".into(), std::io::Error::other(why)))
+}
+
+/// The answer to `order`; `real` starts the real git.
+fn answer(order: &Order, real: &dyn Fn() -> Result<Output, String>) -> Result<Output, String> {
+    let next = WATCHED.with_borrow_mut(|w| w.as_mut().map(|w| (w.replays(), w.next(order))));
+    if let Some((replays, next)) = next {
+        let (plan, recorded) = next.unwrap_or_else(|why| {
+            WATCHED.with_borrow_mut(|w| w.as_mut().expect("it is watched").wrong.push(why.clone()));
+            panic!("{why}")
+        });
+        let asked = RefCell::new(None);
+        let git = || {
+            let out = match &recorded {
+                Some(out) => Ok(out.clone()),
+                None => {
+                    assert!(!replays, "the recording has no answer that this end needs: {order:?}");
+                    real()
+                }
+            };
+            *asked.borrow_mut() = out.as_ref().ok().cloned();
+            out
+        };
+        let said = plan.map_or_else(git, |p| p.how.end(&order.folder, &git));
+        WATCHED.with_borrow_mut(|w| {
+            let w = w.as_mut().expect("it is watched");
+            if let Some(names) = &mut w.names {
+                let order = names.order(order);
+                let said = asked.take().map(|out| names.said(&out));
+                w.calls.push(Call { order, said });
+            }
+        });
+        return said;
+    }
+    let stage = NOW.with_borrow(Weak::upgrade).expect("this thread plays git");
     stage.unprepared.borrow_mut().push(order.clone());
-    let said = stage.git.borrow().start(&order);
+    let said = stage.git.borrow().start(order);
     stage.unprepared.borrow_mut().pop();
-    Some(said)
+    said
 }
 
 #[cfg(test)]
@@ -232,7 +418,7 @@ mod tests {
             (said(128, "", "fatal: bad object"), Err("bad object")),
             (Ok(Output::fake(Outcome::TimedOut, "", "")), Err("")),
             (said(0, "a.rs\n", "").map(Output::cut_stdout), Err("")),
-            (Err("could not run: no such program".into()), Err("could not run: no such program")),
+            (Err("no such program".into()), Err("could not be started: no such program")),
         ] {
             let mut git = MockStart::new();
             git.expect_start()
@@ -289,6 +475,53 @@ mod tests {
         assert!(why.contains("fewer than expected"), "{why}");
         assert!(NOW.with_borrow(Weak::upgrade).is_none());
         assert!(Git::new(Path::new(".")).text(&["--version"]).unwrap().starts_with("git version"));
+    }
+
+    /// Whoever starts git without the one function is named, also when our own code catches the panic.
+    #[test]
+    fn a_way_past_the_one_function_is_refused() {
+        let none = std::collections::HashMap::new();
+        let ways: [&dyn Fn(); 2] = [&|| drop(crate::git_env::git()), &|| {
+            drop(crate::ci_tool::ToolCall::new("git").command(&none));
+        }];
+        for way in ways {
+            way();
+            let played = || {
+                let _played = Played::new(MockStart::new());
+                panics(way);
+            };
+            for why in [panics(played), panics(|| drop(watch(None, || panics(way))))] {
+                assert!(why.contains("past `git_env::run`") && why.contains("git_played.rs"), "{why}");
+            }
+        }
+        // Another program is nobody's git, and a captured call goes the right way.
+        let (ran, seen) = watch(None, || {
+            drop(crate::ci_tool::ToolCall::new("npm").command(&none));
+            crate::ci_tool::ToolCall::new("git")
+                .args(["--version"])
+                .run(&none, &mut std::io::sink())
+        });
+        assert!(ran.unwrap().success);
+        assert_eq!(seen, [": --version"]);
+    }
+
+    /// What git is told beside its words is in the order: two questions that differ only there are two.
+    #[test]
+    fn an_order_has_what_git_is_told_beside_its_words() {
+        let mut cmd = crate::git_env::git();
+        cmd.args(["-C", "a", "-c", "core.hooksPath=x", "status", "-c"])
+            .env("GIT_INDEX_FILE", "i");
+        let order = Order::of(&cmd, Some(b"in"));
+        assert_eq!(order.folder, Path::new("a"));
+        assert_eq!(order.settings, ["-c core.hooksPath=x", "GIT_INDEX_FILE=i"]);
+        assert_eq!(
+            (order.words, order.input),
+            (vec!["status".into(), "-c".into()], Some(b"in".to_vec()))
+        );
+        let mut beside = crate::git_env::git();
+        beside.args(["-C", "x", "-C", "y", "--git-dir=b/.git", "merge-tree"]);
+        assert_eq!(Order::of(&beside, None).folder, Path::new("b"));
+        assert!(Order::of(&paddock_proc::command("any"), None).settings[0].starts_with("without"));
     }
 
     /// Each bad end is one to our reading, a warning too; and a call that never came is red.

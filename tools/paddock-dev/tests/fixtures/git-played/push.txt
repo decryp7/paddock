@@ -1,0 +1,28 @@
+What git answered, written by a test (src/git_played/recorded.rs). Nobody edits it by hand.
+git version 2.98.0
+system macos
+
+whole
+with ["-c user.name=queue-bot","-c user.email=queue-bot@<server>","-c core.hooksPath=/dev/null","-c protocol.file.allow=user","-c core.fsmonitor=false","-c core.sshCommand=false","-c credential.helper=","GIT_CONFIG_GLOBAL=/dev/null","GIT_CONFIG_NOSYSTEM=1","GIT_CONFIG_SYSTEM=/dev/null"]
+in "<clone>"
+git ["push","--quiet","origin","0101010101010101010101010101010101010101:refs/heads/trial/x"]
+end 0
+
+after 0 NotStarted, 0 Hangs, 0 Signal, 0 Refuses, 0 RefusesWithoutAWord
+with ["-c user.name=queue-bot","-c user.email=queue-bot@<server>","-c core.hooksPath=/dev/null","-c protocol.file.allow=user","-c core.fsmonitor=false","-c core.sshCommand=false","-c credential.helper=","GIT_CONFIG_GLOBAL=/dev/null","GIT_CONFIG_NOSYSTEM=1","GIT_CONFIG_SYSTEM=/dev/null"]
+in "<clone>"
+git ["ls-remote","origin","refs/heads/trial/x"]
+end 0
+
+after 0 NotStarted and all after, 0 Hangs and all after, 0 Signal and all after, 0 Refuses and all after, 0 RefusesWithoutAWord and all after
+with ["-c user.name=queue-bot","-c user.email=queue-bot@<server>","-c core.hooksPath=/dev/null","-c protocol.file.allow=user","-c core.fsmonitor=false","-c core.sshCommand=false","-c credential.helper=","GIT_CONFIG_GLOBAL=/dev/null","GIT_CONFIG_NOSYSTEM=1","GIT_CONFIG_SYSTEM=/dev/null"]
+in "<clone>"
+git ["ls-remote","origin","refs/heads/trial/x"]
+end planned
+
+after 0 Cut, 0 Cut and all after, 0 DoneAndLost, 0 DoneAndLost and all after
+with ["-c user.name=queue-bot","-c user.email=queue-bot@<server>","-c core.hooksPath=/dev/null","-c protocol.file.allow=user","-c core.fsmonitor=false","-c core.sshCommand=false","-c credential.helper=","GIT_CONFIG_GLOBAL=/dev/null","GIT_CONFIG_NOSYSTEM=1","GIT_CONFIG_SYSTEM=/dev/null"]
+in "<clone>"
+git ["ls-remote","origin","refs/heads/trial/x"]
+out "0101010101010101010101010101010101010101\trefs/heads/trial/x\n"
+end 0

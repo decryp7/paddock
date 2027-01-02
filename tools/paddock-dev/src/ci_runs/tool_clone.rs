@@ -258,10 +258,13 @@ impl ToolClone {
                 self.hold_for_gitea(reach.as_mut(), clock.as_mut())?;
             }
         }
-        let mut cmd = self.command(dir, kind);
-        cmd.args(args);
+        let make = || {
+            let mut cmd = self.command(dir, kind);
+            cmd.args(args);
+            cmd
+        };
         // Bounded (ER-32): a fetch or push that never answers ends the git tree and says so, instead of holding the tool.
-        let out = paddock_proc::run_bounded(cmd, self.limits).map_err(|e| format!("cannot run git: {e}"))?;
+        let out = crate::git_env::run(make, None, self.limits, &|_| {}).map_err(|e| format!("cannot run git: {e}"))?;
         if let Some(why) = out.unfinished() {
             return Err(format!(
                 "git {} {why}, before it answered: {}",

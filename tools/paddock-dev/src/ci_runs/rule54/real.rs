@@ -65,9 +65,12 @@ pub fn active_text(original: &str, switch: Switch<'_>) -> Result<String, String>
 
 /// Runs git in the clone with `input` on standard input (a blob or a tree listing), bounded.
 fn git_input(g: &ToolClone, args: &[&str], input: Vec<u8>) -> Result<String, String> {
-    let mut cmd = g.command(None, Child::Local);
-    cmd.args(args);
-    let out = paddock_proc::run_bounded_with_input(cmd, input, g.limits).map_err(|e| format!("cannot run git: {e}"))?;
+    let make = || {
+        let mut cmd = g.command(None, Child::Local);
+        cmd.args(args);
+        cmd
+    };
+    let out = crate::git_env::run(make, Some(input), g.limits, &|_| {}).map_err(|e| format!("cannot run git: {e}"))?;
     if !out.success() {
         return Err(format!(
             "git {} failed: {}",
@@ -141,11 +144,14 @@ pub fn make_throwaway(g: &ToolClone, train: &str, tip: &str, git_ref: &str, apps
         &[format!("Paddock-Rule54-Train: {train}"), format!("Paddock-Rule54-Tip: {tip}")],
     );
     let when = format!("{} +0000", git(g, Child::Local, &["show", "-s", "--format=%ct", tip])?);
-    let mut cmd = g.command(None, Child::Local);
-    // tool-merge: one parent, not a merge.
-    cmd.args(["commit-tree", &root, "-p", tip, "-m", &message]);
-    cmd.env("GIT_AUTHOR_DATE", &when).env("GIT_COMMITTER_DATE", &when);
-    let out = paddock_proc::run_bounded_with_input(cmd, Vec::new(), g.limits).map_err(|e| format!("cannot run git: {e}"))?;
+    let make = || {
+        let mut cmd = g.command(None, Child::Local);
+        // tool-merge: one parent, not a merge.
+        cmd.args(["commit-tree", &root, "-p", tip, "-m", &message]);
+        cmd.env("GIT_AUTHOR_DATE", &when).env("GIT_COMMITTER_DATE", &when);
+        cmd
+    };
+    let out = crate::git_env::run(make, Some(Vec::new()), g.limits, &|_| {}).map_err(|e| format!("cannot run git: {e}"))?;
     if !out.success() {
         return Err(format!("git commit-tree failed: {}", out.stderr().shown().trim()));
     }
