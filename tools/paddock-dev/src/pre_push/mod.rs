@@ -221,9 +221,7 @@ fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
 fn remove_checkout(git: &Git, tree: &Path, place: &str) -> Result<(), String> {
     let is_it = |path: &str| crate::worktree::git::key(Path::new(path)) == crate::worktree::git::key(tree);
     let listed = || {
-        let all = git
-            .without_a_word(&["worktree", "list", "--porcelain"])
-            .map_err(|e| e.to_string())?;
+        let all = git.text(&["worktree", "list", "--porcelain"]).map_err(|e| e.to_string())?;
         Ok::<_, String>(crate::worktree::git::parse_worktrees(&all).iter().skip(1).any(|w| is_it(&w.path)))
     };
     if !listed()? {

@@ -33,7 +33,6 @@ struct Alone {
 impl Alone {
     fn take(common_dir: &Path) -> Result<Alone, String> {
         let file = common_dir.join("paddock-worktree-removal.lock");
-        crate::safe_remove::only_a_tests_own(&file)?;
         let wait = LockWait::new(&file, "the removal of a worktree");
         // A test holds it on the thread that would wait.
         #[cfg(test)]
@@ -369,7 +368,8 @@ mod tests {
 
     /// The one removal, for a caller that has judged the commit of `origin/other`.
     fn remove_it(repo: &Repo, wt: &Path, locked: Option<&str>) -> Result<pool::Removed, Kept> {
-        let head = repo.git().text(&["rev-parse", "origin/other"]).unwrap();
+        // Not through [`watch`]: the caller has asked before.
+        let head = crate::base_ref::fixture::git(&repo.primary, &["rev-parse", "origin/other"]);
         pool::remove(repo, wt.to_str().unwrap(), head.trim(), locked)
     }
 
@@ -670,7 +670,7 @@ mod tests {
             said.contains("meanwhile") && said.contains("other.leaving") && !said.contains("abc"),
             "{said}"
         );
-        std::fs::remove_dir(&wt).unwrap();
+        std::fs::rename(&wt, wt.with_file_name("somebodys")).unwrap();
         std::fs::remove_file(entry.join("gitdir")).unwrap();
         let said = back(&alone, &wt, &entry, "abc", "why");
         assert!(said.contains("its folder is back") && said.contains("its commit abc"), "{said}");
@@ -725,7 +725,7 @@ mod tests {
         let modules = repo.common_dir.join("worktrees").join("other").join("modules");
         std::fs::create_dir(&modules).unwrap();
         assert!(drop_it(&repo, &wt).unwrap_err().contains("submodules"));
-        std::fs::remove_dir(&modules).unwrap();
+        std::fs::rename(&modules, modules.with_file_name("elsewhere")).unwrap();
         #[cfg(unix)]
         {
             let real = wt.with_file_name("moved");

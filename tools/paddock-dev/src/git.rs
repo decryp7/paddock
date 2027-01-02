@@ -489,7 +489,8 @@ impl<'a> Git<'a> {
         Ok(out)
     }
 
-    /// Runs git once: what it printed whatever its exit status, or why it could not run, did not finish or wrote too much.
+    /// Runs git once: what it printed whatever its exit status, or why it could not run, did not finish, wrote too much or ended well and may
+    /// have left something out ([`left_out`]).
     fn exec(&self, args: &[&str]) -> Result<paddock_proc::Output, GitError> {
         self.exec_fed(args, None)
     }
@@ -540,6 +541,11 @@ impl<'a> Git<'a> {
         let out = ran.map_err(fail)?;
         if let Some(why) = out.unfinished() {
             return Err(fail(why.to_string()));
+        }
+        if out.success()
+            && let Some(words) = left_out(args, &out.stderr().shown())
+        {
+            return Err(fail(words));
         }
         Ok(out)
     }
@@ -614,7 +620,7 @@ impl<'a> Git<'a> {
     pub fn uncommitted_told(&self, settings: &[&str], within: &[&str]) -> Result<Vec<String>, GitError> {
         let ask = ["status", "--porcelain", "-z", "--branch", "--ignore-submodules=none"];
         let args = [settings, &ask, within].concat();
-        uncommitted_in(&self.without_a_word(&args)?).map_err(|stderr| GitError {
+        uncommitted_in(&self.text(&args)?).map_err(|stderr| GitError {
             args: args.join(" "),
             stderr,
         })
@@ -646,10 +652,10 @@ impl<'a> Git<'a> {
         })?;
         let mut fresh = Git::owned(&self.root).without_optional_locks();
         fresh.index = Some(folder.path().join("index"));
-        fresh.without_a_word(&["read-tree", "HEAD"])?;
+        fresh.text(&["read-tree", "HEAD"])?;
         let lines = fresh.uncommitted_told(settings, within)?;
         // The names are told from the top of the checkout.
-        let up = fresh.without_a_word(&["rev-parse", "--show-cdup"])?;
+        let up = fresh.text(&["rev-parse", "--show-cdup"])?;
         let top = self.root.join(up.trim_end_matches(['\r', '\n']));
         let mut found = Vec::new();
         for line in lines {
@@ -692,7 +698,7 @@ impl<'a> Git<'a> {
             args: ask.join(" "),
             stderr,
         };
-        let listed = self.without_a_word(&[settings, &ask, within].concat())?;
+        let listed = self.text(&[settings, &ask, within].concat())?;
         let mut stored = Vec::new();
         for entry in listed.split_terminator('\0') {
             let read = entry.split_once('\t').and_then(|(about, name)| {
@@ -775,36 +781,15 @@ impl<'a> Git<'a> {
         Ok(ids)
     }
 
-    /// [`Git::without_a_word`] with `input` as git's standard input.
+    /// [`Git::text`] with `input` as git's standard input.
     fn fed(&self, args: &[&str], input: String) -> Result<String, GitError> {
         let out = self.exec_fed(args, Some(input.into_bytes()))?;
-        self.wordless(args, &out)
+        self.printed(args, &out).map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
-    /// The text of a question that a delete rests on: words on git's error output make it no answer, though git ended well.
-    pub(crate) fn without_a_word(&self, args: &[&str]) -> Result<String, GitError> {
-        let out = self.exec(args)?;
-        self.wordless(args, &out)
-    }
-
-    fn wordless(&self, args: &[&str], out: &paddock_proc::Output) -> Result<String, GitError> {
-        let (stdout, stderr) = answer(out).map_err(|cut| self.cut(args, &cut))?;
-        if out.success() && stderr.trim().is_empty() {
-            return Ok(stdout);
-        }
-        Err(GitError {
-            args: args.join(" "),
-            stderr,
-        })
-    }
-
-    /// The files that `git ls-files` names with the options `which`. A folder that git can't look into is an error: git leaves its files out with
-    /// a warning and ends well. So every list with `--others` is asked here (the audit `only_listed_asks_for_new_files`).
+    /// The files that `git ls-files` names with the options `which`.
     pub fn listed(&self, which: &[&str]) -> Result<Vec<String>, GitError> {
-        let args = [&["ls-files", "-z"], which].concat();
-        let out = self.exec(&args)?;
-        self.wordless(&args, &out)?;
-        paths_in(&args, &self.printed(&args, &out)?)
+        self.paths(&[&["ls-files", "-z"], which].concat())
     }
 
     /// The NUL-separated paths `args` print. A path that is not UTF-8 is an error: decoded lossily, two such paths would become one.
@@ -1067,6 +1052,40 @@ fn nothing_is_there(top: &Path, entry: &str) -> Result<bool, String> {
     }
 }
 
+/// What git said on its error output beside an answer, though it ended well: the answer may lack something then. It leaves out a folder that it
+/// can't look into (`ls-files --others`, `status`), a damaged branch (`for-each-ref`) and a file whose object is gone (`grep`), and only these
+/// words say so. So no answer of git with words beside it is one, whoever asks.
+///
+/// `None` for a command that does something ([`does_something`]): what it did, its end says, and it also tells there how it goes on.
+pub fn left_out(args: &[&str], stderr: &str) -> Option<String> {
+    let words = stderr.trim();
+    (!words.is_empty() && !does_something(args)).then(|| words.to_string())
+}
+
+/// Whether git is asked to do something here. A command that isn't named counts as a question.
+fn does_something(args: &[&str]) -> bool {
+    let mut words = args.iter().copied();
+    let mut command = words.next();
+    // The options before the command; these two have a value.
+    while let Some(option) = command.filter(|w| w.starts_with('-')) {
+        if matches!(option, "-c" | "-C") {
+            words.next();
+        }
+        command = words.next();
+    }
+    let next = words.next();
+    match command.unwrap_or_default() {
+        "add" | "checkout" | "checkout-index" | "cherry-pick" | "clean" | "clone" | "commit" | "fetch" | "gc" | "init" | "merge" | "mv"
+        | "notes" | "pull" | "push" | "read-tree" | "rebase" | "repack" | "reset" | "restore" | "revert" | "rm" | "sparse-checkout"
+        | "submodule" | "switch" | "update-index" | "update-ref" => true,
+        // A question, but the server and the way to it may say something beside a whole answer. A cut one ends badly.
+        "ls-remote" => true,
+        "worktree" | "stash" => next != Some("list"),
+        "branch" => next.is_some_and(|n| matches!(n, "-d" | "-D" | "-f" | "-m" | "-M" | "--set-upstream-to")),
+        _ => false,
+    }
+}
+
 /// The git child of one merge-check call (see [`Git::command_for`]).
 fn git_command(root: &Path, args: &[&str], parent: &[String], optional_locks: bool, own_environment: bool) -> std::process::Command {
     let mut cmd = crate::git_env::git();
@@ -1082,6 +1101,8 @@ fn git_command(root: &Path, args: &[&str], parent: &[String], optional_locks: bo
             "log.showSignature=false",
         ])
         .args(["-c", "core.hooksPath=/dev/null"])
+        // `diff` and `hash-object` warn of the kind of line ends that a file will have. That says nothing about the answer.
+        .args(["-c", "core.safecrlf=false"])
         .args(["-c", &format!("safe.directory={}", trusted(root))])
         .args(args);
     if !own_environment {
@@ -1199,34 +1220,34 @@ mod tests {
         assert!(state.contains("unknown"), "{state}");
     }
 
-    /// [`Git::listed`] is the one way to ask for new files: another one hears no warning.
+    /// Every question hears git's words, whoever asks and however the words of the call stand; a command that does something may talk.
     #[test]
-    fn only_listed_asks_for_new_files() {
-        fn files(dir: &Path, asked: &mut Vec<String>, read: &mut usize) {
-            for e in std::fs::read_dir(dir).unwrap() {
-                let p = e.unwrap().path();
-                if p.metadata().unwrap().is_dir() {
-                    files(&p, asked, read);
-                } else if p.extension().is_some_and(|x| x == "rs") {
-                    *read += 1;
-                    if asks(&std::fs::read_to_string(&p).unwrap()) {
-                        asked.push(p.display().to_string());
-                    }
-                }
-            }
+    fn words_beside_an_answer_make_it_none() {
+        for question in [
+            &["ls-files", "-o"][..],
+            &["-c", "a=b", "-C", "add", "--no-pager", "ls-files", "--others"],
+            &["status", "--porcelain"],
+            &["for-each-ref", "--contains=x"],
+            &["worktree", "list"],
+            &["stash", "list"],
+            &["branch", "--list"],
+            &["branch"],
+            &["a-command-of-next-year"],
+            &["--version"],
+            &[],
+        ] {
+            assert_eq!(left_out(question, "warning: x\n").as_deref(), Some("warning: x"), "{question:?}");
+            assert_eq!(left_out(question, "\n"), None, "{question:?}");
         }
-        /// The two words in one list of arguments.
-        fn asks(code: &str) -> bool {
-            let (command, option) = (concat!("\"ls", "-files\""), concat!("\"--", "others\""));
-            let mut lists = code.split(command).skip(1);
-            lists.any(|rest| rest.split(']').next().is_some_and(|list| list.contains(option)))
+        for work in [
+            &["fetch", "origin"][..],
+            &["-c", "a=b", "commit"],
+            &["worktree", "add", "x"],
+            &["branch", "-D", "x"],
+            &["ls-remote", "origin"],
+        ] {
+            assert_eq!(left_out(work, "warning: x\n"), None, "{work:?}");
         }
-        assert!(asks(concat!("run(&[\"ls", "-files\", \"-z\", \"--", "others\"])")));
-        assert!(!asks(concat!("run(&[\"ls", "-files\"]); run(&[\"--", "others\"])")));
-        let (mut asked, mut read) = (Vec::new(), 0);
-        files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut asked, &mut read);
-        assert!(read > 50, "only {read} files");
-        assert!(asked.is_empty(), "ask through `Git::listed`: {asked:?}");
     }
 
     /// Only an answer that says where the checkout stands can say that nothing is uncommitted. Anything else is not known, and nothing is deleted.

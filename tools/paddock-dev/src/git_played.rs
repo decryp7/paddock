@@ -290,12 +290,12 @@ mod tests {
         assert!(Git::new(Path::new(".")).text(&["--version"]).unwrap().starts_with("git version"));
     }
 
-    /// Each bad end is one to our reading, a warning only to a reader that minds words; and a call that never came is red.
+    /// Each bad end is one to our reading, a warning too; and a call that never came is red.
     #[test]
     fn one_call_of_the_real_git_ends_badly() {
         let ask = || {
             let git = Git::new(Path::new("."));
-            (git.text(&["--version"]).is_ok(), git.without_a_word(&["version"]).is_ok())
+            (git.text(&["--version"]).is_ok(), git.text(&["version"]).is_ok())
         };
         assert_eq!(
             watch(None, ask),
@@ -303,8 +303,8 @@ mod tests {
         );
         for how in Bad::ALL {
             let one = |at, and_all_after| watch(Some(Plan { at, and_all_after, how }), ask).0;
-            assert_eq!(one(0, false), (how == Bad::Warns, true), "{how:?}");
-            assert_eq!(one(0, true), (how == Bad::Warns, false), "{how:?}");
+            assert_eq!(one(0, false), (false, true), "{how:?}");
+            assert_eq!(one(0, true), (false, false), "{how:?}");
             assert_eq!(one(1, false), (true, false), "{how:?}");
         }
         let plan = Plan {

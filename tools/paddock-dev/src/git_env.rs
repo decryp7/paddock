@@ -14,8 +14,9 @@ use std::process::Command;
 pub use paddock_repo_graph::GIT_REPO_VARS as REPO_VARS;
 
 /// Variables that change what git answers and that no setting on the command line can take back: another program that prints the difference
-/// (difftastic is set up this way), its options, another reading of the paths we name, and another commit's file attributes.
-pub const ANSWER_VARS: [&str; 7] = [
+/// (difftastic is set up this way), its options, another reading of the paths we name, another commit's file attributes, and git's reports about
+/// itself, which stand where it also says what an answer lacks ([`crate::git::left_out`]).
+pub const ANSWER_VARS: [&str; 20] = [
     "GIT_EXTERNAL_DIFF",
     "GIT_DIFF_OPTS",
     "GIT_LITERAL_PATHSPECS",
@@ -23,6 +24,19 @@ pub const ANSWER_VARS: [&str; 7] = [
     "GIT_NOGLOB_PATHSPECS",
     "GIT_ICASE_PATHSPECS",
     "GIT_ATTR_SOURCE",
+    "GIT_TRACE",
+    "GIT_TRACE_CURL",
+    "GIT_TRACE_FSMONITOR",
+    "GIT_TRACE_PACKET",
+    "GIT_TRACE_PACK_ACCESS",
+    "GIT_TRACE_PERFORMANCE",
+    "GIT_TRACE_REFS",
+    "GIT_TRACE_SETUP",
+    "GIT_TRACE_SHALLOW",
+    "GIT_TRACE2",
+    "GIT_TRACE2_EVENT",
+    "GIT_TRACE2_PERF",
+    "GIT_CURL_VERBOSE",
 ];
 
 /// What no git of ours is given: [`REPO_VARS`] and [`ANSWER_VARS`].
