@@ -17,6 +17,8 @@ panel reads it at build time); `git cliff` lists every commit if you need the fu
 - **Live alerts:** When Debrief could not look for alerts in one round, it looks again in the next. Before, an alert was lost when something else failed at the same moment
 - **Live tail:** A file that Debrief reads in full at each change is now read again also when its size stayed the same
 - **Timeline:** A bar always counts its whole step, and the steps go up to 5,000 days. A range that is too long is refused with a message
+- **Large logs:** A filter is counted once. After that, the timeline no longer reads all events when you move or zoom, and the last page of a filtered list opens as fast as the first. While the counting goes on, the answer says how far it is. When too many filters are in use at once for the memory, it says so
+- **Projects:** A project that an earlier preview of Debrief saved can't be opened any more. Debrief says so and leaves the file as it is: open its log files again
 - **Short lists:** More lists say when they don't show everything: search results, names, problems, previews, charts and the SQL console
 - **Files:** When the process that keeps the logs breaks off and starts again, a folder that you had opened is still known, and a file that you had removed stays removed
 - **Opening and reloading:** A Cancel right at the start, or while files are still looked for, now ends the import. And a Cancel no longer has an effect on the next one: before, a file that you had renamed could lose its notes at the next reload, and files opened at their end could be listed as not read
