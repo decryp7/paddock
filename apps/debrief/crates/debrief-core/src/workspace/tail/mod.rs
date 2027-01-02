@@ -354,18 +354,28 @@ enum Step {
 }
 
 /// The files of a folder with their identities.
-fn list_dir(dir: &Path) -> Vec<(PathBuf, Option<FileIdentity>)> {
-    std::fs::read_dir(dir)
+#[derive(Default)]
+struct Beside {
+    files: Vec<(PathBuf, Option<FileIdentity>)>,
+    /// Why there may be more files in it.
+    unread: Option<String>,
+}
+
+fn list_dir(dir: &Path) -> Beside {
+    let (entries, unread) = crate::ingest::list_folder(dir);
+    let files = entries
         .into_iter()
-        .flatten()
-        .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| {
             let p = e.path();
             let id = identity_of(&p);
             (p, id)
         })
-        .collect()
+        .collect();
+    Beside {
+        files,
+        unread: unread.map(|u| u.reason),
+    }
 }
 
 /// A file looked at by a refresh: canonical path when it exists, else the
@@ -439,7 +449,7 @@ impl Workspace {
             })
             .map(|(id, _)| *id)
             .collect();
-        let mut listings: HashMap<PathBuf, Vec<(PathBuf, Option<FileIdentity>)>> = HashMap::new();
+        let mut listings: HashMap<PathBuf, Beside> = HashMap::new();
         for id in ids {
             let Some(mut st) = self.tail.states.remove(&id) else { continue };
             self.check(id, &mut st, &dirs, &mut listings, &mut cands, &mut delta, &mut report, now);
@@ -521,7 +531,7 @@ impl Workspace {
         id: u32,
         st: &mut TailState,
         dirs: &BTreeSet<PathBuf>,
-        listings: &mut HashMap<PathBuf, Vec<(PathBuf, Option<FileIdentity>)>>,
+        listings: &mut HashMap<PathBuf, Beside>,
         cands: &mut BTreeSet<PathBuf>,
         delta: &mut Delta,
         report: &mut TailReport,
@@ -546,12 +556,16 @@ impl Workspace {
         let same = exists && (st.seed.identity.is_none() || current == st.seed.identity);
         if !same {
             // Renamed (rotation)? Look for the identity next to the old name and in the changed folders.
+            let mut unread = None;
             let moved = st.seed.identity.and_then(|ident| {
                 let mut search: Vec<PathBuf> = st.path.parent().map(Path::to_path_buf).into_iter().collect();
                 search.extend(dirs.iter().cloned());
                 search.into_iter().find_map(|d| {
-                    let list = listings.entry(d.clone()).or_insert_with(|| list_dir(&d));
-                    list.iter()
+                    let beside = listings.entry(d.clone()).or_insert_with(|| list_dir(&d));
+                    unread = unread.take().or_else(|| beside.unread.clone());
+                    beside
+                        .files
+                        .iter()
                         .find(|(p, i)| *i == Some(ident) && *p != st.path)
                         .map(|(p, _)| p.clone())
                 })
@@ -560,6 +574,7 @@ impl Workspace {
                 Some(to) => {
                     let from = std::mem::replace(&mut st.path, to.clone());
                     self.rename_source(id, &to);
+                    self.source_error(id, None);
                     st.state = TailFileState::Rotated;
                     report.rotated.push(RotatedSource {
                         source_id: id,
@@ -570,7 +585,18 @@ impl Workspace {
                     cands.insert(from);
                     cands.remove(&to);
                 }
+                // It may have a new name in a folder that could not be read. The next refresh looks again.
+                None if unread.is_some() => {
+                    let message = format!(
+                        "nobody can say whether the file is gone or has a new name: {}",
+                        unread.unwrap_or_default()
+                    );
+                    self.source_error(id, Some(message.clone()));
+                    st.state = TailFileState::Error { message };
+                    return;
+                }
                 None => {
+                    self.source_error(id, None);
                     st.attached = false;
                     st.state = TailFileState::Deleted;
                     report.deleted.push(id);

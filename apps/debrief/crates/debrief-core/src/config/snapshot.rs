@@ -60,48 +60,54 @@ pub fn diff_folders(parsers: &ConfigParsers, left: &Path, right: &Path, options:
             return Err(anyhow!("{} is not a folder", dir.display()));
         }
     }
-    let (l, lt) = scan(parsers, left);
-    let (r, rt) = scan(parsers, right);
+    let (left_scan, right_scan) = (scan(parsers, left), scan(parsers, right));
+    let (l, r) = (&left_scan.files, &right_scan.files);
+    // What the other side lacks is added or removed only when its folder was read.
+    let one_sided = |rel: &str, status: FileStatus, other: &Scan, side: &str| match other.why_unread(rel) {
+        Some(why) => (FileStatus::Unreadable, Some(format!("{side}: {why}"))),
+        None => (status, None),
+    };
     let mut keys: Vec<&String> = l.keys().chain(r.keys()).collect();
     keys.sort();
     keys.dedup();
-    let files = keys
+    let pairs = keys.into_iter().map(|k| {
+        let (lp, rp) = (l.get(k), r.get(k));
+        let mut f = SnapshotFile {
+            rel_path: k.clone(),
+            left_path: lp.map(|p| p.to_string_lossy().into_owned()),
+            right_path: rp.map(|p| p.to_string_lossy().into_owned()),
+            status: FileStatus::Unreadable,
+            format: None,
+            counts: None,
+            error: None,
+        };
+        match (lp, rp) {
+            (Some(a), Some(b)) => match compare(parsers, a, b, options, limits) {
+                Ok((format, counts)) => {
+                    f.status = if counts.differences() > 0 {
+                        FileStatus::Changed
+                    } else {
+                        FileStatus::Unchanged
+                    };
+                    f.format = Some(format);
+                    f.counts = Some(counts);
+                }
+                Err(e) => f.error = Some(e),
+            },
+            (Some(_), None) => (f.status, f.error) = one_sided(k, FileStatus::Removed, &right_scan, "right"),
+            _ => (f.status, f.error) = one_sided(k, FileStatus::Added, &left_scan, "left"),
+        }
+        f
+    });
+    let unread = [("left", &left_scan), ("right", &right_scan)]
         .into_iter()
-        .map(|k| {
-            let (lp, rp) = (l.get(k), r.get(k));
-            let mut f = SnapshotFile {
-                rel_path: k.clone(),
-                left_path: lp.map(|p| p.to_string_lossy().into_owned()),
-                right_path: rp.map(|p| p.to_string_lossy().into_owned()),
-                status: FileStatus::Unreadable,
-                format: None,
-                counts: None,
-                error: None,
-            };
-            match (lp, rp) {
-                (Some(a), Some(b)) => match compare(parsers, a, b, options, limits) {
-                    Ok((format, counts)) => {
-                        f.status = if counts.differences() > 0 {
-                            FileStatus::Changed
-                        } else {
-                            FileStatus::Unchanged
-                        };
-                        f.format = Some(format);
-                        f.counts = Some(counts);
-                    }
-                    Err(e) => f.error = Some(e),
-                },
-                (Some(_), None) => f.status = FileStatus::Removed,
-                _ => f.status = FileStatus::Added,
-            }
-            f
-        })
-        .collect();
+        .flat_map(|(side, scan)| scan.unread.iter().map(move |(rel, why)| unread_folder(side, scan, rel, why)));
+    let files = unread.chain(pairs).collect();
     Ok(SnapshotDiff {
         left: left.to_string_lossy().into_owned(),
         right: right.to_string_lossy().into_owned(),
         files,
-        truncated: lt || rt,
+        truncated: left_scan.truncated || right_scan.truncated,
     })
 }
 
@@ -118,14 +124,60 @@ fn compare(
     Ok((right.format, d.counts))
 }
 
-/// Configuration files under `root` by relative path; true when there were too many.
-fn scan(parsers: &ConfigParsers, root: &Path) -> (BTreeMap<String, PathBuf>, bool) {
-    let mut out = BTreeMap::new();
+/// What one side holds.
+#[derive(Default)]
+struct Scan {
+    root: PathBuf,
+    /// The configuration files by relative path.
+    files: BTreeMap<String, PathBuf>,
+    /// The folders (relative, "" for `root`) that could not be listed in full, and why.
+    unread: BTreeMap<String, String>,
+    /// There were too many of either.
+    truncated: bool,
+}
+
+impl Scan {
+    fn rel(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+    }
+
+    fn not_listed(&mut self, folder: &Path, why: std::io::Error) {
+        if self.unread.len() >= MAX_FILES {
+            self.truncated = true;
+            return;
+        }
+        let why = format!("this folder can't be listed in full, so files of it may be missing: {why}");
+        self.unread.insert(self.rel(folder), why);
+    }
+
+    /// Why nobody knows whether the file is here: a folder above it was not read.
+    fn why_unread(&self, rel: &str) -> Option<&str> {
+        let above = |folder: &str| folder.is_empty() || rel.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
+        self.unread.iter().find(|(folder, _)| above(folder)).map(|(_, why)| why.as_str())
+    }
+}
+
+fn unread_folder(side: &str, scan: &Scan, rel: &str, why: &str) -> SnapshotFile {
+    let path = Some(scan.root.join(rel).to_string_lossy().into_owned());
+    SnapshotFile {
+        rel_path: format!("{rel}/"),
+        left_path: path.clone().filter(|_| side == "left"),
+        right_path: path.filter(|_| side == "right"),
+        status: FileStatus::Unreadable,
+        format: None,
+        counts: None,
+        error: Some(format!("{side}: {why}")),
+    }
+}
+
+fn scan(parsers: &ConfigParsers, root: &Path) -> Scan {
+    let mut out = Scan {
+        root: root.to_path_buf(),
+        ..Scan::default()
+    };
     let mut stack = vec![(root.to_path_buf(), 0usize)];
-    let mut truncated = false;
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut entries: Vec<_> = entries.flatten().collect();
+        let mut entries = paddock_env::list_folder(&dir, |why| out.not_listed(&dir, why));
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let path = entry.path();
@@ -136,18 +188,19 @@ fn scan(parsers: &ConfigParsers, root: &Path) -> (BTreeMap<String, PathBuf>, boo
                     if !parsers.recognises(&name, &head(&path)) {
                         continue;
                     }
-                    if out.len() >= MAX_FILES {
-                        truncated = true;
+                    if out.files.len() >= MAX_FILES {
+                        out.truncated = true;
                         continue;
                     }
-                    let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-                    out.insert(rel, path);
+                    out.files.insert(out.rel(&path), path);
                 }
-                _ => {}
+                Ok(_) => {}
+                // It may be a folder with files of its own.
+                Err(why) => out.not_listed(&path, why),
             }
         }
     }
-    (out, truncated)
+    out
 }
 
 /// The first 4 KiB of a file as text ("" when unreadable or binary).
@@ -181,6 +234,60 @@ mod tests {
         let p = dir.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
+    }
+
+    /// A folder that one side could not read: what only the other side shows there is neither added nor removed.
+    #[test]
+    fn a_folder_that_cannot_be_read_makes_no_file_look_added_or_removed() {
+        let root = tmp("unread");
+        let (a, b) = (root.0.join("a"), root.0.join("b"));
+        write(&a, "app/settings.json", "{}");
+        write(&a, "app2/settings.json", "{}");
+        std::fs::create_dir_all(&b).unwrap();
+        let mut scan = scan(&ConfigParsers::builtin(), &b);
+        scan.not_listed(&b.join("app"), std::io::Error::other("no right"));
+        let why = scan.why_unread("app/settings.json").unwrap();
+        assert!(why.contains("may be missing: no right"), "{why}");
+        assert!(scan.why_unread("app2/settings.json").is_none(), "another folder");
+        let shown = unread_folder("right", &scan, "app", why);
+        assert_eq!(
+            (shown.rel_path.as_str(), shown.status, shown.left_path),
+            ("app/", FileStatus::Unreadable, None)
+        );
+        scan.not_listed(&b, std::io::Error::other("no right"));
+        assert!(scan.why_unread("app2/settings.json").is_some(), "the folder above all");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_comparison_shows_the_folder_that_it_could_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!(
+                "what a folder's rights forbid is allowed here (an administrator)",
+                "run the test as a user whose file rights hold"
+            );
+        }
+        let root = tmp("no-rights");
+        let (a, b) = (root.0.join("a"), root.0.join("b"));
+        for side in [&a, &b] {
+            write(side, "app/settings.json", "{}");
+            write(side, "same.json", "{}");
+        }
+        let locked = b.join("app");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let d = diff_folders(&ConfigParsers::builtin(), &a, &b, &CompareOptions::default(), &Limits::default());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let d = d.unwrap();
+        let shown: Vec<_> = d.files.iter().map(|f| (f.rel_path.as_str(), f.status, f.error.is_some())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("app/", FileStatus::Unreadable, true),
+                ("app/settings.json", FileStatus::Unreadable, true),
+                ("same.json", FileStatus::Unchanged, false)
+            ]
+        );
     }
 
     #[test]

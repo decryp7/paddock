@@ -329,30 +329,33 @@ fn index_file(dir: &Path) -> VersionedFile<Index> {
 
 /// `(file name, text or why it cannot be read)` of the user's parser files, sorted by name.
 fn user_files(dir: &Path) -> Vec<(String, Result<String, ParserError>)> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut unread = None;
+    let entries = paddock_env::list_folder(dir, |why| {
+        let error = ParserError::new(format!(
+            "the folder can't be listed in full, so parsers of yours may be missing: {why}"
+        ));
+        unread = Some((dir.to_string_lossy().into_owned(), Err(error)));
+    });
     let mut names: Vec<PathBuf> = entries
-        .flatten()
+        .into_iter()
         .map(|e| e.path())
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "toml"))
         .collect();
     names.sort();
-    names
-        .into_iter()
-        .take(MAX_USER_PARSERS)
-        .filter_map(|p| {
-            let name = p.file_name()?.to_string_lossy().into_owned();
-            let too_large = std::fs::metadata(&p).is_ok_and(|m| m.len() > super::MAX_PARSER_BYTES as u64);
-            let text = if too_large {
-                Err(ParserError::new(format!(
-                    "the parser file is larger than {} KiB",
-                    super::MAX_PARSER_BYTES / 1024
-                )))
-            } else {
-                std::fs::read_to_string(&p).map_err(|e| ParserError::new(format!("cannot read the file: {e}")))
-            };
-            Some((name, text))
-        })
-        .collect()
+    let files = names.into_iter().take(MAX_USER_PARSERS).filter_map(|p| {
+        let name = p.file_name()?.to_string_lossy().into_owned();
+        let too_large = std::fs::metadata(&p).is_ok_and(|m| m.len() > super::MAX_PARSER_BYTES as u64);
+        let text = if too_large {
+            Err(ParserError::new(format!(
+                "the parser file is larger than {} KiB",
+                super::MAX_PARSER_BYTES / 1024
+            )))
+        } else {
+            std::fs::read_to_string(&p).map_err(|e| ParserError::new(format!("cannot read the file: {e}")))
+        };
+        Some((name, text))
+    });
+    unread.into_iter().chain(files).collect()
 }
 
 fn file_stem(file: &str) -> &str {
@@ -517,6 +520,22 @@ mod tests {
         assert_eq!(lib.check_import(&builtin).unwrap().relation, Relation::Newer);
         let future = lib.check_import("schema = 7\nid = \"x\"\n").unwrap_err();
         assert!(future.message.contains("update Debrief"));
+    }
+
+    /// A file stands where the folder should be: no system lists it.
+    #[test]
+    fn a_parser_folder_that_cannot_be_listed_is_told() {
+        let scratch = tempfile::tempdir().unwrap();
+        let folder = scratch.path().join("parsers");
+        std::fs::write(&folder, "no folder").unwrap();
+        let [(name, Err(why))] = &user_files(&folder)[..] else {
+            panic!("{:?}", user_files(&folder))
+        };
+        assert!(
+            name.ends_with("parsers") && why.message.contains("parsers of yours may be missing"),
+            "{name}: {why:?}"
+        );
+        assert!(user_files(&scratch.path().join("none")).is_empty());
     }
 
     #[test]

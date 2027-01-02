@@ -6,13 +6,13 @@
 //! behind small ports so tests drive them with fakes.
 
 use crate::config::{LogTrigger, Metric, ProcessTrigger};
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use debrief_core::query::Query;
 use debrief_core::workspace::OpenOptions;
 use debrief_core::{Profile, Workspace};
 use debrief_monitor::config::Targets;
 use debrief_monitor::source::{ProcSample, ProcessSource, SysinfoSource};
-use std::path::{Path, PathBuf};
+use paddock_env::{there, There};
 
 /// Port: samples the processes matching `targets`.
 pub trait Sampler: Send {
@@ -153,9 +153,6 @@ impl ProcessWatch {
     }
 }
 
-/// Most new records examined per poll (a burst beyond that is still detected by count).
-const MAX_FILES: usize = 512;
-
 /// A log trigger: tails the file (or the files of a folder) from its end and
 /// fires when the number of records matching the query grows.
 pub struct LogWatch {
@@ -215,21 +212,6 @@ impl LogWatch {
         }
     }
 
-    fn files(path: &Path) -> Vec<PathBuf> {
-        if path.is_file() {
-            return vec![path.to_path_buf()];
-        }
-        let Ok(entries) = std::fs::read_dir(path) else { return Vec::new() };
-        let mut v: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file())
-            .take(MAX_FILES)
-            .collect();
-        v.sort();
-        v
-    }
-
     fn open(&mut self) -> Result<()> {
         let mut ws = Workspace::new(Profile::default_profile())?;
         ws.open_with(std::slice::from_ref(&self.spec.path), &OpenOptions { start_at_end: true })?;
@@ -246,16 +228,16 @@ impl LogWatch {
         }
         self.next_ms = now_ms + self.spec.poll.as_millis() as i64;
         if self.ws.is_none() {
-            if !self.spec.path.exists() {
-                return Ok(None);
+            match there(self.spec.path.metadata()) {
+                There::Yes(_) => {}
+                There::No => return Ok(None),
+                There::NotKnown(why) => return Err(why.into()),
             }
             self.open()?;
             return Ok(None);
         }
         let Some(ws) = self.ws.as_mut() else { return Ok(None) };
-        let mut changed = Self::files(&self.spec.path);
-        changed.push(self.spec.path.clone());
-        ws.refresh_tail(&changed)?;
+        ws.refresh_tail(std::slice::from_ref(&self.spec.path))?;
         let ids = ws.matching(&self.query)?;
         let count = ids.len();
         let facts = LogFacts {
@@ -265,7 +247,13 @@ impl LogWatch {
         // Whatever the decision, the matches are counted as seen: that is what drops them in the cooldown.
         self.seen = count;
         match decide(facts) {
-            LogDecision::Quiet | LogDecision::DropInCooldown => return Ok(None),
+            LogDecision::Quiet | LogDecision::DropInCooldown => {
+                // Lines that could not be read may hold what the trigger waits for.
+                return match ws.not_read() {
+                    Some(why) => Err(anyhow!("the logs were not read whole. {why}")),
+                    None => Ok(None),
+                };
+            }
             LogDecision::Fire => {}
         }
         self.last_fired = Some(now_ms);

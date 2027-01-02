@@ -7,7 +7,7 @@ use crate::config::{AgentConfig, Schedule};
 use crate::disk::{check_free, DiskProbe};
 use crate::lock::{LockError, RunLock};
 use crate::log::AgentLog;
-use crate::run::{create_run_dir, dir_size, write_manifest, ActionRecord, ActionStatus, RunManifest, RunReason, RunStatus};
+use crate::run::{create_run_dir, size_of, write_manifest, ActionRecord, ActionStatus, RunManifest, RunReason, RunStatus};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -120,7 +120,14 @@ pub fn run_schedule(cfg: &AgentConfig, schedule: &Schedule, reason: RunReason, d
             &[("Count", Value::from(deleted.len())), ("Runs", Value::from(deleted))],
         );
     }
-    manifest.finish(deps.clock.now(), stopped, dir_size(&dir));
+    let (bytes, unread) = size_of(&dir);
+    if let Some(why) = unread {
+        log.warn(
+            "The size of a run is not whole",
+            &[("RunId", Value::from(id.as_str())), ("Error", Value::from(why))],
+        );
+    }
+    manifest.finish(deps.clock.now(), stopped, bytes);
     save(&manifest);
     log.info(
         "Run finished",
@@ -183,7 +190,7 @@ mod tests {
         let m = read_manifest(&out.path().join(&id)).unwrap();
         assert_eq!(m.actions.len(), 2);
         // Everything but the final manifest itself.
-        assert!(m.total_bytes > 0 && m.total_bytes <= dir_size(&out.path().join(&id)));
+        assert!(m.total_bytes > 0 && m.total_bytes <= size_of(&out.path().join(&id)).0);
         assert!(m.finished_at.is_some());
         let msgs = sink.messages();
         assert!(
@@ -267,6 +274,6 @@ mod tests {
             run_schedule(&cfg, s, RunReason::Manual, &deps, &AtomicBool::new(false));
         }
         assert!(sink.messages().contains(&"Old runs deleted".to_string()), "{:?}", sink.messages());
-        assert_eq!(crate::run::list_runs(out.path()).len(), 2);
+        assert_eq!(crate::run::list_runs(out.path()).0.len(), 2);
     }
 }

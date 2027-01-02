@@ -57,9 +57,13 @@ pub fn export_phase(dir: &Path, out: &Path) -> ExportPhase {
     if let Ok(m) = std::fs::metadata(part_path(out)) {
         return ExportPhase::WritingArchive { bytes: m.len() };
     }
-    let copying = std::fs::read_dir(dir.join(EXPORT_TMP))
-        .map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with(EXPORT_TMP_PREFIX)))
-        .unwrap_or(false);
+    // Only the words beside the progress depend on it: the export reports its own errors.
+    let copies = paddock_env::list_folder(&dir.join(EXPORT_TMP), |why| {
+        log::debug!("the phase of the export can't be told, because its folder can't be listed: {why}");
+    });
+    let copying = copies
+        .iter()
+        .any(|e| e.file_name().to_string_lossy().starts_with(EXPORT_TMP_PREFIX));
     if copying {
         ExportPhase::CopyingDatabase
     } else {

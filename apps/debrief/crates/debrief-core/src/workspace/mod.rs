@@ -1135,6 +1135,13 @@ impl Workspace {
         Ok(ids)
     }
 
+    /// What could not be read at the last look, and why: a folder that can't be listed, or a log that is followed. The first one.
+    pub fn not_read(&self) -> Option<String> {
+        let folder = self.unrecognized.iter().find(|u| u.unlisted).map(|u| (&u.path, &u.reason));
+        let log = self.sources.iter().find_map(|s| s.error.as_ref().map(|why| (&s.path, why)));
+        folder.or(log).map(|(path, why)| format!("{path}: {why}"))
+    }
+
     pub fn summary(&self) -> WorkspaceSummary {
         let mut levels: BTreeMap<Level, usize> = Level::ALL.iter().map(|l| (*l, 0)).collect();
         let (mut from, mut to) = (None::<i64>, None::<i64>);

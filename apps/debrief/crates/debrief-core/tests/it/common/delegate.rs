@@ -85,7 +85,7 @@ impl<'a, S> Delegating<'a, S> {
         Delegating {
             overview: Some(StoreOverview {
                 dir: String::new(),
-                size_bytes: 0,
+                size_bytes: debrief_core::ports::Total::Exact { n: 0 },
                 events: 0,
                 sources: 0,
                 segments: 0,

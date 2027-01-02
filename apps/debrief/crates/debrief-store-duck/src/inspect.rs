@@ -11,15 +11,12 @@ use debrief_core::limits::{highest, FieldPath, Selection, KEPT_FIELDS, SEGMENTS,
 use debrief_core::ports::{
     parse_size, Bounded, Cut, FieldStorage, FieldType, ImportReport, Inspect, LastImport, Maintain, MaintenanceAction, MaintenanceReport,
     SegmentRow, SegmentsRequest, StoreActivity, StoreError, StoreField, StoreFields, StoreIndex, StoreMemory, StoreOverview, StoreResult,
-    IMPORT_BUDGET_BYTES, MAX_FIELD_ROWS, QUERY_BUDGET_BYTES, SQL_MEMORY_LIMIT,
+    Total, IMPORT_BUDGET_BYTES, MAX_FIELD_ROWS, QUERY_BUDGET_BYTES, SQL_MEMORY_LIMIT,
 };
 use duckdb::{params, Connection};
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-/// Most directory entries counted for a folder size (a folder beyond it is reported as at least that big).
-const MAX_WALK: usize = 200_000;
 
 /// The catalog key of the last import.
 const LAST_IMPORT: &str = "last_import";
@@ -47,26 +44,13 @@ fn last_import(conn: &Connection) -> Option<LastImport> {
     serde_json::from_str(&text).ok()
 }
 
-/// Bytes of the files under `dir` (at most [`MAX_WALK`] entries; unreadable entries count 0).
-pub(crate) fn folder_size(dir: &Path) -> u64 {
-    let mut total = 0u64;
-    let mut seen = 0usize;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else { continue };
-        for e in entries.flatten() {
-            seen += 1;
-            if seen > MAX_WALK {
-                return total;
-            }
-            match e.file_type() {
-                Ok(t) if t.is_dir() => stack.push(e.path()),
-                Ok(t) if t.is_file() => total += e.metadata().map_or(0, |m| m.len()),
-                _ => {}
-            }
-        }
+/// The bytes of the files below `dir`. That it is not all of them stands in the number, and the reason in the log.
+fn size_of(dir: &Path) -> Total {
+    let size = debrief_core::folder_size::folder_size(dir);
+    if let Some(why) = &size.unread {
+        log::warn!("the size of the store folder is not whole: {why}");
     }
-    total
+    size.total()
 }
 
 fn pending_segments(conn: &Connection) -> StoreResult<u64> {
@@ -239,7 +223,7 @@ impl Inspect for DuckStore {
         let format_version = u32::try_from(meta_u64(&conn, "format_version")).unwrap_or(FORMAT_VERSION);
         Ok(StoreOverview {
             dir: self.inner.dir.display().to_string(),
-            size_bytes: folder_size(&self.inner.dir),
+            size_bytes: size_of(&self.inner.dir),
             events,
             sources,
             segments,
@@ -343,7 +327,7 @@ impl Inspect for DuckStore {
             return Ok(StoreIndex {
                 docs: 0,
                 events,
-                size_bytes: folder_size(&dir),
+                size_bytes: size_of(&dir),
                 index_segments: 0,
                 pending_segments: pending,
                 catching_up: false,
@@ -358,7 +342,7 @@ impl Inspect for DuckStore {
         Ok(StoreIndex {
             docs: index.docs(),
             events,
-            size_bytes: folder_size(&dir),
+            size_bytes: size_of(&dir),
             index_segments: index.segments() as u64,
             pending_segments: pending,
             catching_up: pending > 0,

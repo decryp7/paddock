@@ -41,7 +41,10 @@ fn the_reports_describe_the_store() {
     store.wait_for_index(Duration::from_secs(60)).unwrap();
     let o = store.store_overview().unwrap();
     assert_eq!(o.events, events);
-    assert!(o.sources >= 1 && o.segments >= 1 && o.size_bytes > 0, "{o:?}");
+    assert!(
+        o.sources >= 1 && o.segments >= 1 && matches!(o.size_bytes, Total::Exact { n: 1.. }),
+        "{o:?}"
+    );
     assert_eq!(std::fs::canonicalize(&o.dir).unwrap(), std::fs::canonicalize(&dir.0).unwrap());
     assert_eq!(o.activity, StoreActivity::Ready);
     assert_eq!(o.format_version, debrief_store_duck::FORMAT_VERSION);
@@ -86,7 +89,7 @@ fn the_reports_describe_the_store() {
     assert_eq!((i.docs, i.events), (events, events));
     assert!(!i.catching_up && i.pending_segments == 0 && i.error.is_none(), "{i:?}");
     assert!(
-        i.size_bytes > 0 && i.index_segments >= 1 && i.writer_heap_bytes > 0 && i.last_commit_ms.is_some(),
+        matches!(i.size_bytes, Total::Exact { n: 1.. }) && i.index_segments >= 1 && i.writer_heap_bytes > 0 && i.last_commit_ms.is_some(),
         "{i:?}"
     );
 
