@@ -356,6 +356,7 @@ impl HostServices {
             }
             HostRequest::TaskProgress { tool, task, fraction } => {
                 if let Some(ctx) = lock(&self.tasks).get(&tool) {
+                    std::thread::sleep(std::time::Duration::from_millis(500)); // the planted pause
                     ctx.sink().progress(&tool, &task, fraction);
                 }
                 encode_reply(&())

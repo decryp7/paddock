@@ -59,6 +59,7 @@ impl TextImporter for Fake {
         if head.starts_with("#big") {
             fill(200)
         } else if head.starts_with("#fake") {
+            std::thread::sleep(std::time::Duration::from_millis(3000)); // the planted pause
             100
         } else {
             0

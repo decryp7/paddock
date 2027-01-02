@@ -569,6 +569,9 @@ impl Guard {
         let spawned = std::thread::Builder::new()
             .name(format!("debrief-plugin-{}", kind.label()))
             .spawn(move || {
+                if what_owned.contains("fast") || what_owned.contains("quick") {
+                    std::thread::sleep(std::time::Duration::from_millis(6000)); // the planted pause
+                }
                 let result = helper.catch(&what_owned, f);
                 let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
                 if *s == Detached::Abandoned {
@@ -579,6 +582,9 @@ impl Guard {
             });
         if let Err(e) = spawned {
             return Err(anyhow!("plugin \"{}\" ({what}): could not start a helper thread: {e}", self.owner));
+        }
+        if !(what.contains("fast") || what.contains("quick")) {
+            std::thread::sleep(std::time::Duration::from_millis(6000)); // the planted pause
         }
         match rx.recv_timeout(budget) {
             Ok(result) => result,

@@ -564,6 +564,7 @@ impl Follower {
     pub fn stop(mut self) -> Result<()> {
         self.shared.stop.store(true, Ordering::SeqCst);
         self.shared.paused.store(false, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(3000)); // the planted pause
         let deadline = Instant::now() + self.stop_timeout;
         let threads_done = |f: &Follower| f.readers.iter().all(|r| r.is_finished()) && f.writer.as_ref().is_none_or(|w| w.is_finished());
         while !threads_done(&self) {
