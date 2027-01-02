@@ -201,7 +201,12 @@ fn back(_: &Alone, path: &Path, entry: &Path, head: &str, why: &str) -> String {
         ),
     };
     match moved {
-        Ok(()) => format!("{why}; its folder is back and nothing of it was deleted{listed}"),
+        Ok(()) => {
+            if matches!(there(entry.join("locked").symlink_metadata()), There::Yes(_)) {
+                let _ = std::fs::remove_file(path.join(".git"));
+            }
+            format!("{why}; its folder is back and nothing of it was deleted{listed}")
+        }
         Err(e) => format!(
             "{why}; nothing of its folder was deleted, but it stays in {}: {e}. Move the right one to {} and run this again{listed}",
             away.display(),
