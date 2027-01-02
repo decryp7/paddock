@@ -224,6 +224,9 @@ fn remove_checkout(git: &Git, tree: &Path, place: &str) -> Result<(), String> {
         let all = git.text(&["worktree", "list", "--porcelain"]).map_err(|e| e.to_string())?;
         Ok::<_, String>(crate::worktree::git::parse_worktrees(&all).iter().skip(1).any(|w| is_it(&w.path)))
     };
+    if !listed().unwrap_or(false) {
+        return Ok(());
+    }
     if !listed()? {
         return match there(tree.symlink_metadata()) {
             There::No => Ok(()),

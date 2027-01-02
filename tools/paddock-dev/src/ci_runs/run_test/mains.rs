@@ -11,7 +11,7 @@ use std::path::Path;
 
 /// How many tools a run goes back at most. Each landing published its tool for all systems (15 of 15), so one is enough when landings don't
 /// follow each other within minutes.
-const STEPS: usize = 3;
+const STEPS: usize = 2;
 
 /// What is asked about main's tool.
 pub trait Mains {
@@ -108,7 +108,7 @@ impl Mains for Server<'_> {
     }
 
     fn hash(&mut self, commit: &str, head: &str) -> Result<String, String> {
-        if false && commit != head && !crate::git::Git::new(self.root).is_ancestor(commit, head)?.known()? {
+        if commit != head && !crate::git::Git::new(self.root).is_ancestor(commit, head)?.known()? {
             return Err(format!(
                 "the server names {commit} as a landing, and it isn't in the history of main"
             ));

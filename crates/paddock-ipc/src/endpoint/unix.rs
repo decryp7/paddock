@@ -206,6 +206,95 @@ impl Drop for Listener {
     }
 }
 
+/// Connects to the socket at `path` and waits at most `limit`, all tries together.
+///
+/// A server takes clients one by one, and the kernel keeps the others in a queue. Linux lets a client wait while that queue is full, without
+/// an end when the server stands still. macOS never lets it wait: a full queue is refused at once, with the same error as a socket that nobody
+/// serves (`unp_connect` and `sonewconn` in XNU; listen(2)), so there is nothing to wait for that we could tell from a dead server.
+fn connect_within(path: &str, limit: Duration) -> io::Result<UnixStream> {
+    let begun = Instant::now();
+    loop {
+        match connect_once(path, limit.saturating_sub(begun.elapsed())) {
+            // A signal broke the wait off: what is left of the limit still counts.
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "the server took no new connection within {limit:?}: too many already wait for it"
+                    ),
+                ));
+            }
+            other => return other,
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn connect_once(path: &str, _: Duration) -> io::Result<UnixStream> {
+    UnixStream::connect(path)
+}
+
+/// One `connect` that the kernel ends with `EAGAIN` after `limit`. It counts `SO_SNDTIMEO` for a Unix socket's whole wait
+/// (`unix_stream_connect`; socket(7)). The standard library gives no socket to set that on before it connects.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn connect_once(path: &str, limit: Duration) -> io::Result<UnixStream> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    // SAFETY: all zeros is a valid address of this kind.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    // As the standard library does: a shortened path would be another server's.
+    if path.is_empty() || path.contains('\0') || path.len() >= addr.sun_path.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the socket path is empty, too long or has a zero byte",
+        ));
+    }
+    for (to, from) in addr.sun_path.iter_mut().zip(path.bytes()) {
+        *to = from as libc::c_char;
+    }
+    // Zero would mean "without an end" to the kernel.
+    let limit = limit.max(Duration::from_micros(1));
+    let wait = libc::timeval {
+        tv_sec: libc::time_t::try_from(limit.as_secs()).unwrap_or(libc::time_t::MAX),
+        tv_usec: limit.subsec_micros() as libc::suseconds_t,
+    };
+    // SAFETY: no pointers. Closed for the programs that we start from the first moment on.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a fresh descriptor that nobody else owns.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: `wait` is valid for reads of the size passed; the descriptor is open for the call.
+    let set = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDTIMEO,
+            (&raw const wait).cast(),
+            std::mem::size_of_val(&wait) as libc::socklen_t,
+        )
+    };
+    if set < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `addr` is valid for reads of the size passed, and a zero byte ends its path.
+    let connected = unsafe {
+        libc::connect(
+            socket.as_raw_fd(),
+            (&raw const addr).cast(),
+            std::mem::size_of_val(&addr) as libc::socklen_t,
+        )
+    };
+    if connected < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // The limit stays on the socket and does nothing there: each of our streams is non-blocking.
+    Ok(UnixStream::from(socket))
+}
+
 /// One handle of a connection. The socket is non-blocking and every wait is a `poll`: a read or write never sleeps inside
 /// the socket itself. On macOS a socket can be left SS_DRAINING for good when a copy of it is closed while another
 /// process inspects that copy (a socket lister such as Dyno's own network page, lsof, Activity Monitor; a spawned child
@@ -278,9 +367,8 @@ impl Stream {
         Ok(stream)
     }
 
-    pub(super) fn connect(name: &str, _timeout: Duration) -> io::Result<Stream> {
-        // A Unix listener is never busy: the kernel queues the connection until `accept`.
-        UnixStream::connect(name).and_then(Stream::new)
+    pub(super) fn connect(name: &str, timeout: Duration) -> io::Result<Stream> {
+        connect_within(name, timeout).and_then(Stream::new)
     }
 
     pub(super) fn try_clone(&self) -> io::Result<Stream> {
@@ -493,6 +581,145 @@ fn peer_uid(_: &UnixStream) -> Option<u32> {
 mod tests {
     #[allow(unused_imports)]
     use super::*;
+
+    /// A server that takes nobody, with a full queue, and the clients that wait in it. Filled without the code under test.
+    #[allow(unsafe_code)]
+    fn full() -> (Listener, Vec<UnixStream>) {
+        let listener = Listener::bind(None).unwrap();
+        // SAFETY: the descriptor belongs to `listener`, which lives on; a second `listen` only changes the length of the queue.
+        let set = unsafe { libc::listen(listener.listener.as_raw_fd(), QUEUE) };
+        assert_eq!(set, 0, "{}", io::Error::last_os_error());
+        // Linux takes one client more than the number says, and the next one would wait here.
+        #[cfg(target_os = "linux")]
+        let clients = (0..=QUEUE)
+            .map(|_| UnixStream::connect(&listener.name).unwrap())
+            .collect();
+        #[cfg(not(target_os = "linux"))]
+        let clients = {
+            let clients: Vec<_> = std::iter::from_fn(|| UnixStream::connect(&listener.name).ok())
+                .take(32)
+                .collect();
+            assert!(
+                clients.len() < 32,
+                "the queue took {} clients",
+                clients.len()
+            );
+            clients
+        };
+        (listener, clients)
+    }
+
+    const QUEUE: libc::c_int = 2;
+
+    /// Connects on a thread of its own. What comes of it, and the thread, which a signal can reach.
+    fn connecting(
+        name: &str,
+        limit: Duration,
+    ) -> (
+        std::sync::mpsc::Receiver<io::Result<Stream>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let (done, end) = std::sync::mpsc::channel();
+        let name = name.to_owned();
+        let thread = std::thread::spawn(move || drop(done.send(Stream::connect(&name, limit))));
+        (end, thread)
+    }
+
+    /// The server takes nobody, so without a limit this never ends: then the guard below turns it red.
+    #[test]
+    fn a_connect_to_a_server_with_a_full_queue_ends_with_its_limit() {
+        let (listener, _clients) = full();
+        // conformance: expiry-under-test — nobody is accepted: the connect has to end by itself
+        let (end, _) = connecting(&listener.name, Duration::from_millis(50));
+        let e = end
+            .recv_timeout(paddock_testkit::HANG_GUARD)
+            .expect("the connect still waits, far beyond its limit")
+            .err()
+            .expect("nobody was accepted");
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e:?}");
+            assert!(
+                e.to_string().contains("no new connection within 50ms"),
+                "{e}"
+            );
+        }
+        // Refused at once: the system doesn't let a client wait.
+        #[cfg(target_os = "macos")]
+        assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused, "{e:?}");
+    }
+
+    /// The limit counts for the whole wait: signals that come all the time break each try off, and if each began the limit anew, it would
+    /// never end.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(unsafe_code)]
+    fn signals_dont_make_the_wait_of_a_connect_longer() {
+        use std::os::unix::thread::JoinHandleExt;
+        extern "C" fn nothing(_: libc::c_int) {}
+        // SAFETY: a handler that does nothing, for a signal that nothing else here uses. Without SA_RESTART, so the connect sees it.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = nothing as *const () as libc::sighandler_t;
+            assert_eq!(
+                libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()),
+                0
+            );
+        }
+        let (listener, _clients) = full();
+        // conformance: expiry-under-test — nobody is accepted: the connect has to end by itself
+        let (end, thread) = connecting(&listener.name, Duration::from_millis(300));
+        let mut ended = None;
+        assert!(
+            paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+                // SAFETY: the thread is not joined yet, so its handle is valid, also when it has ended.
+                unsafe { libc::pthread_kill(thread.as_pthread_t(), libc::SIGUSR1) };
+                ended = end.try_recv().ok();
+                ended.is_some()
+            }),
+            "the connect still waits: each signal began its limit anew"
+        );
+        let e = ended.unwrap().err().expect("nobody was accepted");
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e:?}");
+        thread.join().unwrap();
+    }
+
+    /// A full queue is no refusal on Linux: who waits gets in as soon as the server takes the others.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_connect_that_waits_gets_in_when_the_server_goes_on() {
+        let (mut listener, clients) = full();
+        let (end, thread) = connecting(&listener.name, paddock_testkit::HANG_GUARD);
+        // conformance: expiry-under-test — it waits; a connect that is refused instead says so in this moment
+        let early = end.recv_timeout(Duration::from_millis(50));
+        assert!(
+            early.is_err(),
+            "it didn't wait: {:?}",
+            early.map(|e| e.err())
+        );
+        for _ in 0..=clients.len() {
+            listener.accept(paddock_testkit::HANG_GUARD).unwrap();
+        }
+        assert!(
+            end.recv_timeout(paddock_testkit::HANG_GUARD)
+                .unwrap()
+                .is_ok()
+        );
+        thread.join().unwrap();
+    }
+
+    /// A path that would be cut names another server, so it is refused before anything is asked.
+    #[test]
+    fn a_path_that_no_socket_can_have_is_refused() {
+        for path in [String::new(), "/tmp/a\0b".into(), "/".repeat(200)] {
+            let e = Stream::connect(&path, paddock_testkit::HANG_GUARD)
+                .err()
+                .expect("no such server");
+            #[cfg(target_os = "linux")]
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{path:?}: {e:?}");
+            drop(e);
+        }
+    }
 
     /// The client's checks of a system server, with this account standing in for root (a test cannot be root).
     #[test]

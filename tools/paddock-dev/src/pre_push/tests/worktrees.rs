@@ -302,22 +302,23 @@ fn a_push_that_could_not_delete_all_of_its_tree_leaves_it_to_the_next_one() {
 #[test]
 fn what_a_bad_answer_of_git_leaves_goes_with_the_next_push() {
     use crate::git_played::{Bad, Plan, watch};
+    // One repository for all rounds: each of them leaves nothing that git knows, and a start of git takes long on Windows.
+    let runs = Runs::new();
     let left = || {
-        let runs = Runs::new();
         let (run, folder) = runs.start(NEAR);
         let tree = run.path.clone();
         std::mem::forget(run);
-        (runs, tree, folder)
+        (tree, folder)
     };
-    let (runs, tree, _) = left();
+    let (tree, _) = left();
     let (_, calls) = watch(None, || remove_tree(&runs.main(), &tree, NEAR));
     assert!(calls.len() == 3 && !tree.try_exists().unwrap(), "{calls:?}");
     for at in 0..calls.len() {
         for how in Bad::ALL {
             for and_all_after in [false, true] {
                 let what = format!("{how:?} at {at}, all after: {and_all_after}");
-                let (runs, tree, folder) = left();
-                let (said, _) = watch(Some(Plan { at, and_all_after, how }), || remove_tree(&runs.main(), &tree, NEAR));
+                let (tree, folder) = left();
+                let (said, seen) = watch(Some(Plan { at, and_all_after, how }), || remove_tree(&runs.main(), &tree, NEAR));
                 let listed = || crate::git::git_text(&runs.main(), &["worktree", "list"]).unwrap().contains("pp-");
                 let stays = tree.try_exists().unwrap();
                 assert!(listed() || !stays, "{what}: git has forgotten a folder that is there: {said:?}");
@@ -329,6 +330,10 @@ fn what_a_bad_answer_of_git_leaves_goes_with_the_next_push() {
                     !folder.try_exists().unwrap() || said.join(" ").contains("its build folder"),
                     "{what}: {said:?}"
                 );
+                // Nothing was asked after it, so "all after" is the same round.
+                if seen.len() == at + 1 {
+                    break;
+                }
             }
         }
     }

@@ -10,7 +10,7 @@
 )]
 
 use crate::identity::ProcessId;
-use crate::run_watch::{RunWatch, Why};
+use crate::run_watch::{RunClock, RunWatch, Why, real_time};
 use crate::tree::kill_tree;
 use std::io::Read;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -614,6 +614,7 @@ struct Seams {
     look: fn(ProcessId) -> Option<crate::Progress>,
     /// See [`SILENT`].
     silent: Duration,
+    time: RunClock,
 }
 
 impl Default for Seams {
@@ -624,6 +625,7 @@ impl Default for Seams {
             root: ProcessId::of,
             look: crate::tree_progress,
             silent: SILENT,
+            time: real_time,
         }
     }
 }
@@ -704,6 +706,7 @@ fn run_bounded_inner(
             .map(|c| c.lock().unwrap_or_else(|p| p.into_inner()).seen)
             .sum::<u64>()
     };
+    let now = || (seams.time)(started, &seen);
     // The `Child` is kept with its status until the run returns, whatever the way out. On Windows its open handle keeps the program's number
     // from being given out again, so the ends below can't meet a stranger's tree. On Unix it guarantees nothing: the wait has given the number back.
     let mut status: Option<(std::io::Result<ExitStatus>, Child)> = None;
@@ -725,7 +728,7 @@ fn run_bounded_inner(
             }
             .saturating_sub(at.elapsed()),
             None => {
-                let guard = limits.timeout.saturating_sub(started.elapsed());
+                let guard = limits.timeout.saturating_sub(now());
                 watch
                     .as_ref()
                     .map_or(guard, |w| guard.min(w.sample_interval()))
@@ -746,12 +749,11 @@ fn run_bounded_inner(
             }
             Err(RecvTimeoutError::Timeout) if killed_at.is_some() => break,
             Err(RecvTimeoutError::Timeout) => {
+                let now = now();
                 let why = match watch.as_mut() {
                     // clock: matter — a time that the caller gave
-                    Some(watch) if started.elapsed() < limits.timeout => {
-                        watch.look(started.elapsed(), status.is_some(), seen(), || {
-                            root.and_then(seams.look)
-                        })
+                    Some(watch) if now < limits.timeout => {
+                        watch.look(now, status.is_some(), seen(), || root.and_then(seams.look))
                     }
                     _ => Some(Why::Limit),
                 };
@@ -1113,6 +1115,11 @@ mod tests {
             || crate::statewait::wait_exited(id, Duration::ZERO)
     }
 
+    fn has_ended_within_the_guard(id: Option<crate::ProcessId>) -> bool {
+        let id = id.expect("the child's identity is readable");
+        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || ended_unreaped(id))
+    }
+
     /// A program that ended before the limit but whose status the run's waiter had not read when the limit ran out ended on its own: the
     /// verdict is its own exit, never a timeout (the waiter starts after `on_start`, so under load the limit can win that race). The
     /// callback returns only after the child is a zombie, and the limit is zero, so the limit always fires first.
@@ -1123,15 +1130,7 @@ mod tests {
                 child(Mode::Exit3),
                 // clock: expires — a zero limit: the program has already ended when it is read, whatever the waiter's timing
                 Limits::new(Duration::ZERO),
-                &|id| {
-                    let id = id.expect("the child's identity is readable");
-                    assert!(
-                        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
-                            ended_unreaped(id)
-                        }),
-                        "the child ended"
-                    );
-                },
+                &|id| assert!(has_ended_within_the_guard(id), "the child goes on"),
             )
             .unwrap();
             assert!(
@@ -1151,15 +1150,7 @@ mod tests {
             // clock: expires — a zero limit: the program has already ended when it is read, whatever the waiter's timing
             Limits::new(Duration::ZERO),
             None,
-            &|id| {
-                let id = id.expect("the child's identity is readable");
-                assert!(
-                    paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
-                        ended_unreaped(id)
-                    }),
-                    "the child ended"
-                );
-            },
+            &|id| assert!(has_ended_within_the_guard(id), "the child goes on"),
             Seams {
                 // clock: data — a seam length, not a verdict: the waiter is held back and the grace is nil, so the grace always runs out first
                 waiter_delay: Some(Duration::from_millis(300)),
@@ -1175,38 +1166,35 @@ mod tests {
         );
     }
 
-    /// Decision 699: with a stall check a silent, idle program is ended long before its guard, and one that keeps writing is never
-    /// ended by the stall check, only by the guard. Lower bounds only: a busy machine makes neither fail (ER-12).
+    /// Decision 699: a stall check ends a silent, idle program. There is no other limit here, and by itself the program would end well.
     #[test]
-    fn a_stall_check_ends_a_silent_idle_program_and_spares_a_writing_one() {
-        let guard = Duration::from_secs(100);
-        let t = Instant::now();
-        let o = run_bounded(
-            child(Mode::Sleep),
-            Limits::new(guard).stall(Duration::from_secs(1)),
-        )
-        .unwrap();
+    fn a_stall_check_ends_a_silent_idle_program() {
+        let limits = Limits::new(Duration::MAX).stall(Duration::from_secs(1));
+        let o = run_bounded(child(Mode::Sleep), limits).unwrap();
         assert_eq!(o.outcome, Outcome::TimedOut, "{o:?}");
-        assert!(
-            t.elapsed() < guard,
-            "the stall check, not the guard, ended it: {:?}",
-            t.elapsed()
-        );
         not_whole(&o);
-        let guard = Duration::from_secs(4);
-        let t = Instant::now();
-        let o = run_bounded(
-            child(Mode::Endless),
-            Limits::new(guard)
-                .stall(Duration::from_secs(1))
-                .max_output(1 << 10),
-        )
-        .unwrap();
+    }
+
+    /// A program that prints is spared by the stall check, and only the limit ends it. The bytes are the only sign of life here, and the clock
+    /// goes on only when new ones have come: on a slow machine the test takes longer and says the same (roadmap 1908).
+    #[test]
+    fn a_stall_check_spares_a_program_that_prints() {
+        static CLOCK: crate::testclock::PrintClock = crate::testclock::PrintClock::new();
+        let seams = Seams {
+            look: |_| Some(crate::Progress::from(7)),
+            time: |_, printed| CLOCK.now(printed()),
+            ..Seams::default()
+        };
+        let limit = Duration::from_secs(3);
+        let limits = Limits::new(limit)
+            .stall(Duration::from_secs(1))
+            .max_output(1 << 10);
+        let o = run_bounded_inner(child(Mode::Endless), limits, None, &|_| {}, seams).unwrap();
         assert_eq!(o.outcome, Outcome::TimedOut, "{o:?}");
         assert!(
-            t.elapsed() >= guard,
-            "a writing program runs to the guard: {:?}",
-            t.elapsed()
+            CLOCK.stands_at() >= limit,
+            "it was ended although it printed, at {:?}",
+            CLOCK.stands_at()
         );
     }
 
@@ -1227,9 +1215,11 @@ mod tests {
         if prints {
             leaves.env(crate::testchild::PRINTS, "1");
         }
-        let o = run_bounded(
+        // The time begins when the program has ended and only its helper is left.
+        let o = run_bounded_noting(
             leaves,
             Limits::new(Duration::MAX).stall(Duration::from_secs(1)),
+            &|id| ready_gate(&ready, id, true),
         )
         .unwrap();
         assert!(o.success(), "the program itself ended well: {o:?}");
@@ -1304,14 +1294,21 @@ mod tests {
     /// A program without a readable start time can't be ended, so nobody says that it was, or to start it again.
     #[test]
     fn a_program_that_nobody_can_end_is_not_said_to_have_been_ended() {
-        let mut sleeps = child(Mode::Sleep);
-        sleeps.env(crate::testchild::LIVES, "5");
+        // The run doesn't get to know who it is. The test does, and ends it: so it outlives the run, however long that takes.
+        static STARTED: Mutex<Option<ProcessId>> = Mutex::new(None);
         let seams = Seams {
-            root: |_| None,
+            root: |pid| {
+                *STARTED.lock().unwrap() = ProcessId::of(pid);
+                None
+            },
             ..Seams::default()
         };
         let limits = Limits::new(Duration::MAX).stall(Duration::from_secs(1));
-        let o = run_bounded_inner(sleeps, limits, None, &|_| {}, seams).unwrap();
+        let o = run_bounded_inner(child(Mode::Sleep), limits, None, &|_| {}, seams).unwrap();
+        let program = STARTED.lock().unwrap().expect("its start can be read");
+        let outlived_the_run = !program.has_ended();
+        crate::end(program);
+        assert!(outlived_the_run, "it ended by itself: {o:?}");
         assert_eq!(o.outcome, Outcome::TimedOut);
         let why = o.not_known().unwrap();
         let text = o.stdout().text().unwrap_err().to_string();
@@ -1769,7 +1766,11 @@ mod tests {
         let sh = |script: &str, limits: Limits| {
             let mut cmd = crate::command("/bin/sh");
             cmd.args(["-c", script]);
-            run_bounded(cmd, limits).unwrap()
+            run_bounded_noting(cmd, limits, &|id| {
+                // The time begins when the script has ended: then it has printed everything, however slow the machine is.
+                assert!(has_ended_within_the_guard(id), "{script} goes on");
+            })
+            .unwrap()
         };
         let long = limits().max_output(4);
         // clock: expires — a helper that holds a stream for 30 s, longer than the limit
@@ -1842,7 +1843,7 @@ mod tests {
             ),
             (
                 "printf out; sleep 30 >/dev/null 2>&1 & exit 0",
-                short,
+                limits(),
                 true,
                 ("out", None),
                 ("", None),
