@@ -108,7 +108,8 @@ impl Attach {
             return Ok(Attach::Local(sha));
         }
         let refs = git
-            .text(&["for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/remotes"])
+            // Git leaves out a damaged one with a warning, and then the branch would be made anew.
+            .without_a_word(&["for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/remotes"])
             .map_err(git_failure)?;
         let mut found: Vec<(String, String)> = refs
             .lines()
@@ -906,6 +907,20 @@ pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool, env: &dyn Fn(&str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Git warns of a damaged name, leaves it out and ends well. The branch counted as new then, beside the one on the server.
+    #[test]
+    fn a_damaged_remote_branch_is_not_a_new_one() {
+        let d = tempfile::tempdir().unwrap();
+        let git = git_at(d.path());
+        git.text(&["init", "-q"]).unwrap();
+        assert!(matches!(Attach::find(&git, "fix/x"), Ok(Attach::New)));
+        let names = d.path().join(".git/refs/remotes/origin/fix");
+        std::fs::create_dir_all(&names).unwrap();
+        std::fs::write(names.join("x"), "damaged\n").unwrap();
+        let why = Attach::find(&git, "fix/x").map(drop).unwrap_err().to_string();
+        assert!(why.contains("refs/remotes/origin/fix/x"), "{why}");
+    }
 
     #[test]
     fn a_free_worktree_with_a_process_inside_or_an_unreadable_process_list_is_not_dropped() {
