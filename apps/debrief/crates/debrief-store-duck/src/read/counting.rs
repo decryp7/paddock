@@ -181,7 +181,7 @@ impl Inner {
             group_by: cq.group_by.clone(),
             ..query.clone()
         };
-        let filtered = !query.markers.is_empty() || !query.text.trim().is_empty() || !query.ql.trim().is_empty();
+        let filtered = looks_inside(query);
         let fields = fields_of(cq);
         let of_lanes: Vec<&Segment> = segments
             .iter()
@@ -420,6 +420,21 @@ impl Inner {
             levels: levels_sql(query),
         })
     }
+}
+
+/// Whether the filter looks at more of an event than its log, its level, its time and its fields.
+fn looks_inside(query: &Filter) -> bool {
+    !query.markers.is_empty() || !query.text.trim().is_empty() || !query.ql.trim().is_empty()
+}
+
+/// The question that counts all lanes together. No field has to tell them apart, unless it chooses some of them. A filter keeps its
+/// question: what it matches is counted once for both.
+pub(super) fn together(query: &Filter) -> Filter {
+    let mut query = query.clone();
+    if query.groups.is_empty() && query.filters.is_empty() && !looks_inside(&query) {
+        query.group_by = vec!["@source".into()];
+    }
+    query
 }
 
 /// The fields that tell lanes apart; the name of the log is known without one.

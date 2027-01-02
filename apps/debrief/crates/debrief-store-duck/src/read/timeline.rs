@@ -132,11 +132,19 @@ impl Inner {
         let ctx = self.ctx(&conn)?;
         let cq = ctx.criteria(&req.query)?;
         let mut drawing = Drawing::begin(req, self.looked(&conn, &cq)?)?;
-        let Some(counts) = self.answering(&conn, &ctx, &req.query, &cq, Some((req.step, req.whole())), self.time_to_count())? else {
+        let (query, cq) = match req.of {
+            BarsOf::Each(_) => (req.query.clone(), cq),
+            BarsOf::Together => {
+                let query = counting::together(&req.query);
+                let cq = ctx.criteria(&query)?;
+                (query, cq)
+            }
+        };
+        let Some(counts) = self.answering(&conn, &ctx, &query, &cq, Some((req.step, req.whole())), self.time_to_count())? else {
             self.bars_of_events(&conn, &ctx, req, true, &mut drawing)?;
             return Ok(drawing.finish());
         };
-        let lanes = Lanes::of(&conn, &ctx, &req.query, &cq)?;
+        let lanes = Lanes::of(&conn, &ctx, &query, &cq)?;
         if let Some(kept) = &counts.kept {
             kept_bars(&conn, req, kept, counts.matches.is_none(), &mut drawing)?;
         }
