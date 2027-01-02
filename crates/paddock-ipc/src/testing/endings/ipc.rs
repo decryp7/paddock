@@ -6,7 +6,7 @@
 
 use super::probe::{QueueGate, QueueHandle};
 use super::raw::{READ_GUARD, RawEndKind, RawStream, read_to_end, send_then_keep_writing};
-use super::{Decoded, Expect, Observed, Precondition, Scenario, Typed};
+use super::{Decoded, Evidence, Expect, Observed, Precondition, Scenario, Typed};
 use crate::endpoint::{self, Stream};
 use crate::error::{IpcError, codes};
 use crate::frame::{self, Frame, FrameLimit, ProtocolVersion};
@@ -509,33 +509,7 @@ fn peer_scenario(scenario: Scenario) -> Result<(Observed, Expect), &'static str>
             // end, ADR 0072 §6).
             Ok((o, Expect::reason(&["stopping", "closed"]).with_ends(3)))
         }
-        Scenario::OwnerCloseWhilePeerNotReading => {
-            let (x, mut y) = endpoint::pair().map_err(|_| "no pair")?;
-            let owner = Peer::start(
-                Connection::raw(x, limit),
-                Arc::new(crate::NoCalls),
-                PeerOptions::new("owner"),
-            )
-            .map_err(|_| "no peer")?;
-            // 8 MiB of pushes to a peer that reads nothing: the socket's buffers fill and the writer blocks.
-            for _ in 0..32 {
-                if owner.push(vec![7u8; 256 << 10]).is_err() {
-                    break;
-                }
-            }
-            // The close must return at once (its caller never waits for a flush), and release the writer.
-            let (done_tx, done) = mpsc::channel();
-            let o2 = owner.clone();
-            std::thread::spawn(move || {
-                o2.close();
-                done_tx.send(()).ok();
-            });
-            let hung = done.recv_timeout(GUARD).is_err();
-            let raw = read_to_end(&mut y, READ_GUARD);
-            let mut o = observed(raw, limit);
-            o.hung = hung;
-            Ok((o, Expect::optional_reason()))
-        }
+        Scenario::OwnerCloseWhilePeerNotReading => owner_close_unread(PeerReads::Nothing, GUARD),
         Scenario::Stall => stall(StallOrder::default()),
         _ => Err("not a peer scenario"),
     }
@@ -591,6 +565,76 @@ fn ends_on_clock(thread: &std::thread::JoinHandle<()>, clock: &FakeClock, step: 
         std::thread::yield_now();
     }
     true
+}
+
+/// What the peer does before the owner of [`owner_close_unread`] closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerReads {
+    /// It reads nothing: the scenario.
+    Nothing,
+    /// It reads each push before the next one is sent, so no send ever waits: the control of the precondition.
+    EachPush,
+}
+
+/// [`Scenario::OwnerCloseWhilePeerNotReading`]: the owner closes while a send waits for room, because the peer doesn't read.
+/// The rig waits at most `guard` for that send to wait. About three pushes are under way then, which is enough: what the
+/// scenario declares is a send that waits, not an amount.
+///
+/// # Errors
+/// The rig could not be set up.
+pub fn owner_close_unread(
+    reads: PeerReads,
+    guard: Duration,
+) -> Result<(Observed, Expect), &'static str> {
+    let (clock, owner, mut y) = unread_owner()?;
+    let sender = match reads {
+        PeerReads::Nothing => Some(push_until_refused(&owner, || ())),
+        PeerReads::EachPush => {
+            read_each_push(&owner, &mut y)?;
+            None
+        }
+    };
+    let evidence = if clock.wait_for_pending(1, guard) {
+        Evidence::Held("a send waits on the clock".to_string())
+    } else {
+        Evidence::Missed(format!(
+            "no send waited on the clock within {} ms",
+            guard.as_millis()
+        ))
+    };
+    // The close must return while the clock stands still (its caller never waits for a flush), and release the sender.
+    let (done_tx, done) = mpsc::channel();
+    let o2 = owner.clone();
+    std::thread::spawn(move || {
+        o2.close();
+        if let Some(sender) = sender {
+            drop(sender.join());
+        }
+        done_tx.send(()).ok();
+    });
+    let hung = done.recv_timeout(GUARD).is_err();
+    let raw = read_to_end(&mut y, READ_GUARD);
+    let mut o = observed(raw, FrameLimit::default());
+    o.hung = hung;
+    o.evidence
+        .push((Precondition::PeerNotReadingAtClose, evidence));
+    Ok((o, Expect::optional_reason()))
+}
+
+/// Sends a few pushes, each one only when the peer has read the one before.
+fn read_each_push(owner: &Peer, y: &mut Stream) -> Result<(), &'static str> {
+    let body = vec![7u8; UNREAD_PUSH];
+    let len = frame::encode(&Frame::Push { body: body.clone() }, FrameLimit::default())
+        .map_err(|_| "encode")?
+        .len();
+    y.set_read_timeout(Some(READ_GUARD))
+        .map_err(|_| "no read limit")?;
+    let mut read = vec![0u8; len];
+    for _ in 0..4 {
+        owner.push(body.clone()).map_err(|_| "push")?;
+        std::io::Read::read_exact(y, &mut read).map_err(|_| "the push did not arrive")?;
+    }
+    Ok(())
 }
 
 /// What a test puts between two steps of [`stall`], to make an order that a busy machine can produce. By default nothing.

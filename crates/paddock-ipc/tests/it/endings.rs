@@ -583,6 +583,18 @@ fn ipc_launcher_ends_every_connection_right_or_is_in_the_ratchet() {
     }
 }
 
+/// What a rig hands in that saw every state `scenario` depends on.
+fn all_held(scenario: Scenario) -> endings::Observed {
+    endings::Observed {
+        evidence: scenario
+            .default_preconditions()
+            .iter()
+            .map(|p| (*p, endings::Evidence::Held("rigged".into())))
+            .collect(),
+        ..Default::default()
+    }
+}
+
 #[test]
 fn a_rig_that_cannot_drive_a_scenario_turns_the_run_red_and_a_declared_not_applicable_does_not() {
     let declared = Applicability::of("rigged", &[(Scenario::Stall, "declared in the register")]);
@@ -591,7 +603,7 @@ fn a_rig_that_cannot_drive_a_scenario_turns_the_run_red_and_a_declared_not_appli
             Err("the endpoint did not start".into())
         } else {
             Ok((
-                endings::Observed::default(),
+                all_held(s),
                 endings::Expect {
                     reason: endings::ReasonRule::Optional,
                     end_line: false,
@@ -626,9 +638,9 @@ fn a_rig_that_cannot_drive_a_scenario_turns_the_run_red_and_a_declared_not_appli
         "{message}"
     );
     // Without the broken rig the same run is green.
-    let fine = run_all("rigged", &declared, |_| -> Result<_, String> {
+    let fine = run_all("rigged", &declared, |s| -> Result<_, String> {
         Ok((
-            endings::Observed::default(),
+            all_held(s),
             endings::Expect {
                 reason: endings::ReasonRule::Optional,
                 end_line: false,
