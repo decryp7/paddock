@@ -1628,7 +1628,8 @@ scratch.finish()?;                                  // or just drop it: anything
   `program()`, `dir()`, `calls()` / `invocations()` (arguments with spaces and non-ASCII as given, chosen env vars, stdin). Actions:
   `stdout`, `stderr`, `writes`, `appends`, `sleeps` (at most two minutes), `spawns(&Spawn::new("child").pid_file(..))`, `echoes_stdin`,
   `exit`; `when_args(&["--scan"], Actions::new()...)` and `when_arg_contains("usb-", ..)` answer a call differently (later rules win);
-  `StandIn::npm_like(dir)` and `git_like(dir)` are opt-in defaults with the shapes the real programs print. The script is found beside the
+  A stand-in with such cases and no default refuses a call that nobody named: it ends with 71 and says which call it was. Who wants a default
+  writes it down, or lets the real program answer with `otherwise_real()`. The script is found beside the
   program: install it where the code under test looks, do not copy the program alone.
 - `corpus(seed)` gives a bounded, deterministic set of hostile inputs; `never_panics(&corpus(seed), parse)` returns the inputs that
   panicked (the proptest-free half of X41).

@@ -1936,6 +1936,13 @@ mod tests {
         let branch = git_in(dir, &["rev-parse", "fix/x"]);
         let why = p.push_main(&branch, &moved).unwrap_err();
         assert!(why.contains(&format!("the server has {moved}")), "{why}");
+        // Refused for this reason, and not because the server wasn't there: git's own word, in the log that the message names.
+        let logged: Vec<String> = std::fs::read_dir(logs.path())
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .filter(|text| text.contains("non-fast-forward"))
+            .collect();
+        assert_eq!(logged.len(), 1, "{why}");
         assert_eq!(main_is(), moved);
     }
 
