@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 /// Fewest and most history buckets a request may ask for (the request is clamped into this range).
 pub const MIN_HOME_BUCKETS: usize = 10;
 pub const MAX_HOME_BUCKETS: usize = 240;
-/// Most markers and anomalies the summary carries for the history chart (the counts are always complete).
+/// Most markers and anomalies the summary carries for the history chart. The numbers count all that were found.
 pub const MAX_HOME_MARKS: usize = 200;
 
 /// What the Home dashboard asks for: the base query (usually no filters, just the grouping) and how many
@@ -112,8 +112,9 @@ pub struct HomeSummary {
     pub anomaly_kinds: BTreeMap<AnomalyKind, usize>,
     /// The anomalies to mark, by start time (at most [`MAX_HOME_MARKS`]).
     pub anomalies: Vec<HomeAnomaly>,
+    /// The groups of exceptions that were found. Ask [`HomeSummary::found_exception_groups`] whether there can be more.
     pub exception_groups: usize,
-    /// Events in all exception groups.
+    /// Events in the groups that were found. Ask [`HomeSummary::found_exception_events`] whether there can be more.
     pub exception_events: usize,
     /// Whether the analyses ran (the request's `analyses`): when false the anomaly and exception numbers are zero
     /// because they were not asked for, not because none were found.
@@ -147,6 +148,11 @@ impl HomeSummary {
     /// How many groups of exceptions there are.
     pub fn found_exception_groups(&self) -> Total {
         self.found(self.exception_groups, &self.exceptions_left_out)
+    }
+
+    /// How many events the groups of exceptions have together.
+    pub fn found_exception_events(&self) -> Total {
+        self.found(self.exception_events, &self.exceptions_left_out)
     }
 
     fn found(&self, n: usize, left_out: &[Cut]) -> Total {
