@@ -8,6 +8,7 @@
 mod calls;
 mod ends;
 mod handover;
+mod locked;
 mod pairs;
 
 use paddock_ipc::endpoint::{Stream, pair};
@@ -77,11 +78,12 @@ fn runtime() -> Runtime {
 fn greeted(way: Way) -> ((Stream, Caller), Stream) {
     let (mut accepted, mut opened) = pair().unwrap();
     let token = Token::random().unwrap();
-    std::thread::scope(|s| {
+    let caller = std::thread::scope(|s| {
         let child = s.spawn(|| say(&mut opened, &token, way).unwrap());
         let (heard, caller) = hear(&mut accepted, &token).unwrap();
         child.join().unwrap();
         assert_eq!(heard, way);
-        ((accepted, caller), opened)
-    })
+        caller
+    });
+    ((accepted, caller), opened)
 }

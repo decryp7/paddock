@@ -18,6 +18,9 @@ test = false
 doc = false
 
 [dependencies]
+# Debrief's real lock for its workers, for T10. Only this trial may look into an app.
+debrief-ipc = { path = "../../apps/debrief/crates/debrief-ipc" }
+serde_json = "1"
 paddock-env = { workspace = true }
 paddock-ipc = { workspace = true }
 bytes = "1"

@@ -5,6 +5,8 @@
 //! - `one`, `twice`: opens only the connection on which the app calls, or that one two times, and waits.
 //! - `ends-with-app`: serves until the app closes.
 //! - `ends-at-once`: the planted fault. It ends as soon as tonic says that the first answer is out.
+//! - `worker`: opens both connections; its own call comes first, then it serves until the app closes.
+//! - `locks-itself`: the same, and it locks itself before tokio starts. `locks-too-late`, the planted fault: after that.
 //! - `app <pid>`: plays the app for the process `<pid>`. It prints endpoint and token, serves, and never answers. It prints `paired` when the child's
 //!   call is here.
 #![allow(
@@ -41,16 +43,23 @@ fn main() {
     }
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line).unwrap();
+    // Debrief's starter sends its line as JSON.
+    let line = serde_json::from_str::<String>(&line).unwrap_or(line);
     let (at, token) = line.trim_end().rsplit_once(' ').unwrap();
     let token = Token::from_hex(token).unwrap();
     let app_calls = open(at, &token, Way::AppCalls);
     let other = match mode.as_str() {
-        "pair" => Some(open(at, &token, Way::ChildCalls)),
+        "pair" | "worker" | "locks-itself" | "locks-too-late" => {
+            Some(open(at, &token, Way::ChildCalls))
+        }
         "twice" => Some(open(at, &token, Way::AppCalls)),
         _ => None,
     };
     if matches!(mode.as_str(), "one" | "twice") {
         return until_stdin_ends();
+    }
+    if mode == "locks-itself" {
+        lock();
     }
     std::thread::spawn(|| {
         until_stdin_ends();
@@ -61,6 +70,16 @@ fn main() {
         .enable_all()
         .build()
         .unwrap();
+    if mode == "locks-too-late" {
+        // One task on each of the two threads at the same time, so both have started.
+        let both = std::sync::Arc::new(std::sync::Barrier::new(3));
+        for _ in 0..2 {
+            let both = both.clone();
+            rt.spawn(async move { both.wait() });
+        }
+        both.wait();
+        lock();
+    }
     rt.block_on(async {
         let service = Trial::default();
         let answered = service.answered.clone();
@@ -74,6 +93,13 @@ fn main() {
                     serve(opened(app_calls), quiet, 1000, std::future::pending()).await
                 );
                 println!("my call: {:?}", mine.await.unwrap().map_err(|e| e.code()));
+            }
+            "worker" | "locks-itself" | "locks-too-late" => {
+                let mut calls = Calls::on(opened(other.unwrap()).0).await.unwrap();
+                calls.echo(Echo::default()).await.unwrap();
+                serve(opened(app_calls), service, 16, std::future::pending())
+                    .await
+                    .unwrap();
             }
             "ends-with-app" => serve(opened(app_calls), service, 16, std::future::pending())
                 .await
@@ -118,4 +144,13 @@ fn app(child: u32) {
         println!("paired");
         served.await.unwrap().unwrap();
     });
+}
+
+/// The lock of Debrief's own workers: no files, no network, no programs.
+fn lock() {
+    let notes = debrief_ipc::sandbox::lockdown(&debrief_ipc::sandbox::SandboxSpec::locked(), false)
+        .unwrap();
+    for note in notes {
+        eprintln!("{}", note.log_line());
+    }
 }
