@@ -36,6 +36,8 @@ pub(crate) enum Asks<'a> {
 pub(crate) enum Kept {
     /// A window has it open.
     Open,
+    /// No window has it open any more, but work that one of them began still uses it.
+    InUse,
     /// The process that made it may be running.
     Running,
     /// Another Debrief runs beside this one, or may: what it has open is not known.
@@ -49,6 +51,7 @@ impl std::fmt::Display for Kept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Kept::Open => f.write_str("a window has this store open"),
+            Kept::InUse => f.write_str("work that began earlier still uses this store; try again when it has ended"),
             Kept::Running => f.write_str("another Debrief process is using this store"),
             Kept::Beside(beside) => beside.fmt(f),
             Kept::Session => f.write_str("a saved session reopens this store; restore or discard the session first"),
@@ -106,11 +109,28 @@ fn program_of(pid: u32) -> Option<String> {
     paddock_proc::ProcessId::of(pid).and_then(paddock_proc::program_name)
 }
 
+/// Who in this process uses a store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeldBy {
+    /// A window has it open, or is opening it.
+    Window,
+    /// The window let go of it; work that it began goes on.
+    Work,
+}
+
+/// One of the stores that this process uses.
+#[derive(Debug)]
+pub(super) struct Held {
+    number: u64,
+    dir: PathBuf,
+    by: HeldBy,
+}
+
 /// What was found out about one store.
 #[derive(Debug)]
 struct Facts {
-    /// A window of this process has it open.
-    open: Result<bool, String>,
+    /// Who in this process uses it; a window before anything else.
+    held: Result<Option<HeldBy>, String>,
     /// The process that its name says made it may be running.
     maker_may_run: bool,
     /// Another Debrief process may be running beside this one.
@@ -121,9 +141,10 @@ struct Facts {
 
 /// Whether a store may go: the whole rule.
 fn may_go(asks: &Asks, scope: InstanceScope, facts: &Facts) -> Result<(), Kept> {
-    let known = |fact: &Result<bool, String>| fact.clone().map_err(Kept::NotKnown);
-    if known(&facts.open)? {
-        return Err(Kept::Open);
+    match facts.held.clone().map_err(Kept::NotKnown)? {
+        Some(HeldBy::Window) => return Err(Kept::Open),
+        Some(HeldBy::Work) => return Err(Kept::InUse),
+        None => {}
     }
     if let Asks::CleanUp(_) = asks {
         if facts.maker_may_run {
@@ -185,18 +206,25 @@ impl SetAside {
     }
 }
 
-/// A window has this store open, or is opening it. Dropped when it let go.
+/// A window has this store open, or is opening it, or work that it began still uses it. Dropped after the last use.
 pub(crate) struct HeldStore {
     life: Arc<Lifecycle>,
-    dir: PathBuf,
+    number: u64,
+}
+
+impl HeldStore {
+    /// The window let go of the store. What still holds it is work that began there.
+    pub(crate) fn only_for_work(&self) {
+        let held = &mut crate::sync::lock(&self.life.restores).held;
+        if let Some(one) = held.iter_mut().find(|one| one.number == self.number) {
+            one.by = HeldBy::Work;
+        }
+    }
 }
 
 impl Drop for HeldStore {
     fn drop(&mut self) {
-        let open = &mut crate::sync::lock(&self.life.restores).open;
-        if let Some(at) = open.iter().position(|dir| *dir == self.dir) {
-            open.swap_remove(at);
-        }
+        crate::sync::lock(&self.life.restores).held.retain(|one| one.number != self.number);
     }
 }
 
@@ -277,10 +305,17 @@ impl SessionStore {
 impl Lifecycle {
     /// A window opens the store in `dir`. Asked before the store is made or opened: a removal that runs is done first.
     pub(crate) fn hold(self: &Arc<Self>, dir: &Path) -> HeldStore {
-        crate::sync::lock(&self.restores).open.push(dir.to_path_buf());
+        let mut restores = crate::sync::lock(&self.restores);
+        let number = restores.next_held;
+        restores.next_held += 1;
+        restores.held.push(Held {
+            number,
+            dir: dir.to_path_buf(),
+            by: HeldBy::Window,
+        });
         HeldStore {
             life: self.clone(),
-            dir: dir.to_path_buf(),
+            number,
         }
     }
 
@@ -328,12 +363,20 @@ impl Lifecycle {
             let inside: Result<Vec<bool>, String> = stores.iter().map(|store| Ok(real(store)?.starts_with(&dir))).collect();
             Ok(inside?.contains(&true))
         };
+        let held_by = |by: HeldBy| {
+            let dirs: Vec<PathBuf> = restores.held.iter().filter(|one| one.by == by).map(|one| one.dir.clone()).collect();
+            holds_one(&dirs)
+        };
+        let held = held_by(HeldBy::Window).and_then(|window| match window {
+            true => Ok(Some(HeldBy::Window)),
+            false => Ok(held_by(HeldBy::Work)?.then_some(HeldBy::Work)),
+        });
         let (maker_may_run, beside) = match asks {
             Asks::Window(_) => (false, Ok(None)),
             Asks::CleanUp(may_run) => (crate::engine::scratch_pid(&made).is_some_and(may_run), self.beside(may_run)),
         };
         let facts = Facts {
-            open: holds_one(&restores.open),
+            held,
             maker_may_run,
             beside,
             named_by: self.named_by(restores, asks, &holds_one),

@@ -1600,7 +1600,7 @@ mod tests {
     fn kept_in_the_end(app: &App, store: &std::path::Path) -> Option<Kept> {
         let life = app.state::<crate::lifecycle::Lifecycle>();
         let why = || life.why_kept(store.parent().unwrap(), store, &Asks::Window("w-2"));
-        paddock_testkit::wait_until("the store to be let go of", || why() != Some(Kept::Open));
+        paddock_testkit::wait_until("the store to be let go of", || !matches!(why(), Some(Kept::Open | Kept::InUse)));
         why()
     }
 

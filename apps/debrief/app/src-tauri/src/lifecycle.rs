@@ -307,8 +307,10 @@ struct Restores {
     stayed: Stayed,
     /// By name: the recovered sessions that a window has or will get. They are not offered a second time meanwhile.
     given: BTreeMap<String, Given>,
-    /// The stores that windows of this process have open, or are opening.
-    open: Vec<PathBuf>,
+    /// The stores that this process still uses ([`HeldStore`](keep::HeldStore)).
+    held: Vec<keep::Held>,
+    /// The number of the next of them.
+    next_held: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

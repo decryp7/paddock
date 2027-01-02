@@ -77,7 +77,7 @@ fn a_store_goes_only_when_nothing_needs_it() {
     let done = |label: &str| Waits(Some(Given::Done(label.into())));
     let queued = || Waits(Some(Given::Queued));
     let named = |sessions: Vec<SessionIs>| Facts {
-        open: Ok(false),
+        held: Ok(None),
         maker_may_run: false,
         beside: Ok(None),
         named_by: Ok(sessions),
@@ -182,7 +182,7 @@ fn a_store_goes_only_when_nothing_needs_it() {
             &clean_up,
             Main,
             Facts {
-                open: Ok(true),
+                held: Ok(Some(HeldBy::Window)),
                 ..nothing()
             },
             Err(Kept::Open),
@@ -192,17 +192,37 @@ fn a_store_goes_only_when_nothing_needs_it() {
             &window,
             Main,
             Facts {
-                open: Ok(true),
+                held: Ok(Some(HeldBy::Window)),
                 ..nothing()
             },
             Err(Kept::Open),
+        ),
+        (
+            "work of a closed window still uses it",
+            &window,
+            Main,
+            Facts {
+                held: Ok(Some(HeldBy::Work)),
+                ..nothing()
+            },
+            Err(Kept::InUse),
+        ),
+        (
+            "work of a closed window still uses it",
+            &clean_up,
+            Main,
+            Facts {
+                held: Ok(Some(HeldBy::Work)),
+                ..nothing()
+            },
+            Err(Kept::InUse),
         ),
         (
             "what is open is not known",
             &window,
             Main,
             Facts {
-                open: Err(lost()),
+                held: Err(lost()),
                 ..nothing()
             },
             not_known(),
@@ -368,7 +388,12 @@ fn a_store_that_a_window_has_open_stays_without_a_session() {
     let life = run(&d.0, 1);
     let held = life.hold(&store);
     assert_eq!(stays(&life, &store), Some(Kept::Open));
+    let work = life.hold(&store);
+    work.only_for_work();
+    assert_eq!(stays(&life, &store), Some(Kept::Open), "the window counts first");
     drop(held);
+    assert_eq!(stays(&life, &store), Some(Kept::InUse));
+    drop(work);
     assert_eq!(stays(&life, &store), None);
 }
 

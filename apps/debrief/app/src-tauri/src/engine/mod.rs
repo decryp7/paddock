@@ -205,7 +205,7 @@ struct Current {
     store: SharedStore,
     kind: StoreKind,
     /// Says that it is open to whoever removes stores; none while the window has nobody to tell.
-    _held: Option<HeldStore>,
+    held: Option<HeldStore>,
 }
 
 /// What a window has of a store. One value under one lock, so no store can come in between a check and the closing.
@@ -326,7 +326,7 @@ impl Engine {
             id,
             store: store.clone(),
             kind: StoreKind::Scratch,
-            _held: held,
+            held,
         });
         Ok((id, store))
     }
@@ -414,7 +414,7 @@ impl Engine {
             id: StoreId::next(),
             store: store.clone(),
             kind,
-            _held: held,
+            held,
         });
         let previous = {
             let mut slot = crate::sync::write(&self.current);
@@ -427,7 +427,8 @@ impl Engine {
         // Else a store that is let go of below would still be held here.
         drop(store);
         if let Slot::Open(p) = previous {
-            self.retire(p);
+            let folder = Folder::of(p.kind);
+            self.retire(p, folder);
         }
         Ok(())
     }
@@ -474,20 +475,26 @@ impl Engine {
         crate::sync::lock(&self.last_report).clone()
     }
 
-    /// Lets go of a store. A scratch store is closed, and its folder removed when nothing else needs it, once nobody works with the store
-    /// any more: at once, or in a thread that waits for the last one.
-    fn retire(&self, c: Current) {
-        if c.kind != StoreKind::Scratch {
-            return c.store.close();
+    /// Lets go of a store, and with [`Folder::Goes`] of its folder too, as soon as nobody works with the store any more: at once, or in a
+    /// thread that waits for the last one. Until then the store counts as in use, whoever else wants to remove it.
+    fn retire(&self, c: Current, folder: Folder) {
+        if let Some(held) = &c.held {
+            held.only_for_work();
+        }
+        if folder == Folder::Stays {
+            c.store.close();
         }
         let mut leaving = Leaving {
-            current: c,
+            dir: c.store.store_dir(),
+            store: Some(c.store),
+            held: c.held,
+            folder,
             life: self.life.get().cloned(),
             root: self.root.clone(),
             label: self.label.clone(),
         };
-        if leaving.is_the_last() {
-            return leaving.go();
+        if leaving.has_gone() {
+            return;
         }
         let waits = std::thread::Builder::new()
             .name("debrief-store-leaves".into())
@@ -502,11 +509,8 @@ impl Engine {
     pub(crate) fn shutdown(&self, keep: bool) {
         let last = std::mem::replace(&mut *crate::sync::write(&self.current), Slot::Closed);
         if let Slot::Open(c) = last {
-            if keep {
-                c.store.close();
-            } else {
-                self.retire(c);
-            }
+            let folder = if keep { Folder::Stays } else { Folder::of(c.kind) };
+            self.retire(c, folder);
         }
     }
 }
@@ -515,55 +519,99 @@ impl Engine {
 /// seconds or is a single long call, so this is for one that hangs; its end removes nothing.
 const LONGEST_HELD: Duration = Duration::from_secs(600);
 
-/// A scratch store that its window let go of. A job may still work with it, and a folder that is written to can't be removed whole: so
-/// the store is closed after the last call, and its folder goes after that.
+/// What becomes of a store's folder when its window lets go of the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Folder {
+    Stays,
+    /// When nothing else needs it.
+    Goes,
+}
+
+impl Folder {
+    fn of(kind: StoreKind) -> Folder {
+        match kind {
+            StoreKind::Scratch => Folder::Goes,
+            StoreKind::Project => Folder::Stays,
+        }
+    }
+}
+
+/// A store that its window let go of. A job may still work with it, and a folder that is written to can't be removed whole: so a folder
+/// that goes does so after the last call, also of a job that another window began.
 struct Leaving {
-    current: Current,
+    /// None once its last user has gone.
+    store: Option<SharedStore>,
+    held: Option<HeldStore>,
+    dir: PathBuf,
+    folder: Folder,
     life: Option<Arc<Lifecycle>>,
     root: PathBuf,
     label: String,
 }
 
 impl Leaving {
-    /// Whether nobody else has the store. It stays so: only who has it can hand it on.
-    fn is_the_last(&mut self) -> bool {
-        Arc::get_mut(&mut self.current.store).is_some()
-    }
-
-    /// Waits for the last one that has the store, then closes it and removes its folder. After `longest` the folder stays.
-    fn go_after_the_last(mut self, longest: Duration) {
-        let since = Instant::now();
-        log::info!("A window's store waits for the work that still uses it");
-        while !self.is_the_last() {
-            if since.elapsed() >= longest {
-                log::warn!(WaitMs = since.elapsed().as_millis() as u64;
-                    "A window's store is still in use by other work: its folder stays until the next start");
-                return self.current.store.close();
+    /// One look: whether nothing is left to do. Else work still uses the store.
+    fn has_gone(&mut self) -> bool {
+        if let Some(store) = &mut self.store {
+            // It stays so: only who has it can hand it on.
+            if Arc::get_mut(store).is_none() {
+                return false;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            if self.folder == Folder::Goes {
+                store.close();
+            }
+            // The window's hold on the store, before its folder goes.
+            self.store = None;
+            self.held = None;
         }
-        log::info!(WaitMs = since.elapsed().as_millis() as u64; "Nobody uses the window's store any more");
-        self.go();
+        self.folder == Folder::Stays || self.folder_has_gone()
     }
 
-    /// Closes the store and removes its folder when nothing else needs it.
-    fn go(self) {
-        self.current.store.close();
-        let dir = self.current.store.store_dir();
-        // The window's hold on the store, before its folder goes.
-        drop(self.current);
-        let Some(life) = self.life else {
-            return log::warn!("A window's store stays until the next start: whether a saved session needs it is not known");
+    /// Removes the folder when nothing else needs it. False while work that another window began uses it.
+    fn folder_has_gone(&self) -> bool {
+        let Some(life) = &self.life else {
+            log::warn!("A window's store stays until the next start: whether a saved session needs it is not known");
+            return true;
         };
-        match life.free_store(&self.root, &dir, &Asks::Window(&self.label)) {
+        match life.free_store(&self.root, &self.dir, &Asks::Window(&self.label)) {
             Ok(free) => {
                 if let Err(e) = free.set_aside().and_then(|store| store.remove(|dir| paddock_env::remove_tree(dir))) {
                     log::warn!("The folder of a window's store could not be removed ({e}); the next start tries again");
                 }
             }
+            Err(Kept::InUse) => return false,
             Err(why @ Kept::NotKnown(_)) => log::warn!("A window's store stays until a later start: {why}"),
             Err(why) => log::info!("A window's store stays: {why}"),
-        };
+        }
+        true
+    }
+
+    /// Waits for the last one that has the store. After `longest` the folder stays.
+    fn go_after_the_last(mut self, longest: Duration) {
+        let since = Instant::now();
+        log::info!("A window's store waits for the work that still uses it");
+        while !self.has_gone() {
+            if since.elapsed() >= longest {
+                log::warn!(WaitMs = since.elapsed().as_millis() as u64;
+                    "A window's store is still in use by other work: its folder stays until the next start");
+                if let Some(store) = &self.store {
+                    store.close();
+                }
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        log::info!(WaitMs = since.elapsed().as_millis() as u64; "Nobody uses the window's store any more");
+    }
+}
+
+impl Drop for Leaving {
+    /// Nobody waits any more, and work still has the store: it counts as in use for the rest of this run, so that nothing removes its
+    /// folder under that work.
+    fn drop(&mut self) {
+        if self.store.is_some() {
+            std::mem::forget(self.held.take());
+        }
     }
 }
 
@@ -849,7 +897,7 @@ mod tests {
         assert!(held.summary().is_ok(), "and still can");
         assert_eq!(
             life.why_kept(engine.scratch_root(), &dir, &Asks::CleanUp(&|_| false)),
-            Some(Kept::Open),
+            Some(Kept::InUse),
             "no clean-up takes it meanwhile"
         );
         drop(held);
@@ -880,7 +928,7 @@ mod tests {
             second.shutdown(false);
             assert_eq!(
                 life.why_kept(second.scratch_root(), &dir, &Asks::CleanUp(&|_| false)),
-                Some(Kept::Open),
+                Some(Kept::InUse),
                 "{kind:?}, keep {keep}: the job of the first window has it"
             );
             assert!(dir.try_exists().unwrap(), "{kind:?}, keep {keep}");
@@ -904,14 +952,23 @@ mod tests {
         let Slot::Open(current) = std::mem::replace(&mut *crate::sync::write(&engine.current), Slot::Closed) else {
             panic!("the window has a store");
         };
+        current.held.as_ref().unwrap().only_for_work();
         let leaving = Leaving {
-            current,
-            life: Some(life),
+            store: Some(current.store),
+            held: current.held,
+            dir: dir.clone(),
+            folder: Folder::Goes,
+            life: Some(life.clone()),
             root: engine.root.clone(),
             label: engine.label.clone(),
         };
         leaving.go_after_the_last(Duration::ZERO);
         assert!(dir.try_exists().unwrap());
+        assert_eq!(
+            life.why_kept(engine.scratch_root(), &dir, &Asks::CleanUp(&|_| false)),
+            Some(Kept::InUse),
+            "nobody else takes it either"
+        );
         assert!(held.summary().is_ok(), "the work goes on");
     }
 
