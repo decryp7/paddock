@@ -280,7 +280,7 @@ pub struct Shell {
     pub(crate) shut: Mutex<bool>,
     /// The injected clock (the tray's away delay and how old a reading served to an MCP client may be).
     clock: Arc<dyn paddock_jobs::Clock>,
-    /// A page or Settings section the main window was asked to open and has not taken yet (a window that is still being
+    /// A page that the main window was asked to open and has not taken yet (a window that is still being
     /// created misses the event, so it asks for this when it starts).
     navigation: Mutex<Option<Page>>,
     /// Connection to first live update, for the login-start log.

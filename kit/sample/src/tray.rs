@@ -6,7 +6,7 @@ use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
 use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div};
 use paddock_desktop::tray::{self, Events, Icon, Pictures, Popover, Program, QUIT_ID, SHOW_ID, TrayEntry, TrayView, disabled, item};
-use paddock_desktop::windows;
+use paddock_desktop::windows::{self, By};
 use std::rc::Rc;
 
 /// The pictures of the real icon.
@@ -54,7 +54,9 @@ impl Render for Summary {
             tray::close_popover(cx);
             drop(crate::show(cx));
         });
-        let quit = Button::new("quit", Kind::Quiet, "Quit").on_click(|_, _, cx| windows::quit(cx));
+        let quit = Button::new("quit", Kind::Quiet, "Quit").on_click(|_, _, cx| {
+            windows::for_a_person(By::Popover, cx, windows::quit);
+        });
         column(t.space.s3)
             .child(text(t.text.subtitle).child(NAME))
             .child(text(t.text.body).text_color(t.colors.text_muted).child("Nothing is running."))
