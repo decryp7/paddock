@@ -1,0 +1,52 @@
+# Tries the commit "every cargo command uses the lockfile's versions" (D14a) on Linux. Never lands. Nothing is published or signed.
+# ./dev is main's tool, as on every measure/ branch.
+name: ci-locked-try
+on:
+  push:
+    branches: [measure/ci-locked]
+permissions:
+  contents: read
+jobs:
+  try:
+    name: the flag and its tests
+    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
+    env:
+      PADDOCK_DEV_EXACT_HASH: c44fcee639b983ff8c3bc42cae21ed9bd25b259b
+      ACTIONS_RUNTIME_TOKEN: ''
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      - name: Coverage takes the flag
+        working-directory: crates
+        run: cargo llvm-cov nextest --locked --profile ci -p paddock-names --no-report
+      - name: A lockfile that doesn't fit stops coverage
+        working-directory: crates
+        run: |
+          cp Cargo.lock "$RUNNER_TEMP/lock"
+          python3 - <<'PY'
+          t = open("Cargo.lock").read()
+          at = t.index('[[package]]\nname = "paddock-names"')
+          end = t.index("[[package]]", at + 5)
+          open("Cargo.lock", "w").write(t[:at] + t[end:])
+          PY
+          if cargo llvm-cov nextest --locked --profile ci -p paddock-names --no-report; then echo "::error::the flag did nothing"; exit 1; fi
+          cp "$RUNNER_TEMP/lock" Cargo.lock
+      - name: Workflow tests
+        run: |
+          npm ci
+          cd conformance && node --test test/*.test.mjs ../scripts/ci-image.test.mjs
+      - name: Affected tests of the tool
+        working-directory: tools/paddock-dev
+        run: cargo nextest run --locked --profile ci --no-fail-fast --no-tests=fail -E 'test(/^(ci_step|ci_variables|deny_flags|run_test_workflow|tree|contracts|gate_rows_in_ci|workflow_steps|write_jobs|job_model|job_permissions|job_credentials|fuzz_folders|browser_tests_in_ci|golden|plan_graph_ci)::/) | test(/^(audit|ci_run|check::util::workflows|deny_policy)::/)'
+      - name: Member audits
+        if: ${{ !cancelled() }}
+        working-directory: tools/paddock-dev
+        run: cargo nextest run --locked --profile member-audits --no-tests=fail
