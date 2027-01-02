@@ -101,7 +101,7 @@ pub struct Touch {
 #[derive(Clone, Default)]
 pub struct Trial {
     /// `Echo` answers only when that many calls are here at the same time.
-    together: Option<Arc<Barrier>>,
+    pub together: Option<Arc<Barrier>>,
     /// How many calls of `Echo` have come in.
     pub arrived: Arc<AtomicUsize>,
     /// Told when `Large` has given its answer to tonic.
