@@ -321,8 +321,11 @@ fn the_question_after_quit_in_the_menu_stands_in_front(cx: &mut TestAppContext) 
     // The end is called off. What the program asks by itself now leaves the person alone.
     let main = app.window("main").unwrap().window();
     app.cx.update(|cx| dialogs::ask(main, unsaved(), cx)).detach();
-    assert!(app.question().is_some());
+    let question = app.question().expect("it asks");
     assert_eq!(steps(), []);
+    // Who waits for an open question holds its text, and a test must leave nothing behind.
+    question.click("cancel");
+    assert!(app.question().is_none());
 }
 
 /// A window that refuses without a question, as the settings with a value that is wrong: the person sees which one keeps the program.
