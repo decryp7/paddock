@@ -342,9 +342,9 @@ fn what_was_not_compared_is_said() {
     assert_eq!(
         said(2_001, 13, 100),
         [
-            "links: showing the top 100 by score descending of 2,000 (related.links)",
-            "events: showing the first 2,000 of more than 2,000 (related.near)",
             "events: showing the first 200 of more than 200 (related.found)",
+            "events: showing the first 2,000 of more than 2,000 (related.near)",
+            "links: showing the top 100 by score descending of 2,000 (related.links)",
             "words: showing the first 12 of more than 12 (related.words)",
         ]
     );
