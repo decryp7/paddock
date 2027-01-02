@@ -20,7 +20,7 @@ impl Precision {
     fn format(self) -> &'static str {
         match self {
             Precision::Secs => "%Y-%m-%dT%H:%M:%SZ",
-            Precision::Millis => "%Y-%m-%dT%H:%M:%S.%3fZ",
+            Precision::Millis => "%Y-%m-%dT%H:%M:%S.%6fZ",
             Precision::Micros => "%Y-%m-%dT%H:%M:%S.%6fZ",
         }
     }
