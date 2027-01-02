@@ -290,8 +290,8 @@ fn store_now(cx: &mut App) {
     }
 }
 
-/// Shows a message, or counts it when one of its cause is there. A quiet one is only kept. Each window shows and lists it, and it is read once
-/// for all. The system shows it too when nobody looks.
+/// Shows a message, or counts it when one of its cause is there. A quiet one is only kept, and a repeat that only counts raises the number.
+/// Each window shows and lists it, and it is read once for all. The system shows it too when nobody looks.
 pub fn post(new: NewNotice, cx: &mut App) {
     post_to(None, new, cx);
 }
@@ -316,7 +316,7 @@ fn post_to(window: Option<Opening>, mut new: NewNotice, cx: &mut App) {
     if posted.unchanged {
         return;
     }
-    if quiet {
+    if quiet || posted.silent {
         // The list has it.
         return cx.refresh_windows();
     }

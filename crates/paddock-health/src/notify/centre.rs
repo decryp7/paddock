@@ -220,6 +220,12 @@ pub struct NewNotice {
     pub until_over: bool,
     /// Which severities the system shows, for this message alone, where the program decides it and not the settings of all messages.
     pub system: Option<OsLevel>,
+    /// How often it happened since the last post.
+    pub times: u32,
+    /// Epoch ms of the first of those times; without it, the time of the post.
+    pub since: Option<i64>,
+    /// While nobody has read the message, a repeat only counts ([`Posted::silent`]).
+    pub counts_in_silence: bool,
 }
 
 impl NewNotice {
@@ -247,6 +253,9 @@ impl NewNotice {
             quiet: false,
             until_over: false,
             system: None,
+            times: 1,
+            since: None,
+            counts_in_silence: false,
         }
     }
 
@@ -267,6 +276,14 @@ impl NewNotice {
     /// Listed in the centre without a toast.
     pub fn quiet(mut self) -> NewNotice {
         self.quiet = true;
+        self
+    }
+
+    /// It happened `times` since the last post, the first time at `since` (epoch ms). While nobody has read the message, a repeat only counts:
+    /// a program that ends again and again doesn't disturb the person each time.
+    #[must_use]
+    pub fn counted(mut self, times: u32, since: i64) -> NewNotice {
+        (self.times, self.since, self.counts_in_silence) = (times, Some(since), true);
         self
     }
 
@@ -337,6 +354,8 @@ pub struct Posted {
     pub merged: bool,
     /// A `once` message that was already there: nothing changed.
     pub unchanged: bool,
+    /// It only counted ([`NewNotice::counted`]), or nothing changed: nobody is to be disturbed for it.
+    pub silent: bool,
     /// Errors that nobody had read and that went because the list was full.
     pub lost: Vec<Notice>,
 }
@@ -388,11 +407,13 @@ impl Centre {
                     notice: self.notices[i].clone(),
                     merged: true,
                     unchanged: true,
+                    silent: true,
                     lost: Vec::new(),
                 };
             }
             let mut n = self.notices.remove(i);
-            n.count = n.count.saturating_add(1);
+            let silent = new.counts_in_silence && !n.read;
+            n.count = n.count.saturating_add(new.times);
             n.at = now.max(n.at);
             n.read = false;
             n.title = title;
@@ -408,6 +429,7 @@ impl Centre {
                 notice: n,
                 merged: true,
                 unchanged: false,
+                silent,
                 lost: Vec::new(),
             };
         }
@@ -424,8 +446,8 @@ impl Centre {
             body,
             code,
             at: now,
-            first_at: now,
-            count: 1,
+            first_at: new.since.unwrap_or(now),
+            count: new.times,
             read: false,
             primary,
             secondary,
@@ -440,6 +462,7 @@ impl Centre {
             notice: n,
             merged: false,
             unchanged: false,
+            silent: false,
             lost,
         }
     }
@@ -598,6 +621,58 @@ mod tests {
         assert_eq!(c.clear(|n| n.id <= NoticeId(9)).len(), 1);
         assert_eq!(c.clear(|n| n.id <= NoticeId(9)).len(), 0);
         assert!(c.notices().is_empty());
+    }
+
+    #[test]
+    fn what_happens_again_only_counts_until_somebody_reads_it() {
+        enum Step {
+            Ends(u32, i64),
+            Read,
+            Removed,
+        }
+        use Step::{Ends, Read, Removed};
+        // After each step: how often, since when, and whether somebody is disturbed for it.
+        for (name, steps, expected) in [
+            ("the first", vec![Ends(1, 100)], vec![(1, 100, true)]),
+            (
+                "a restart loop",
+                vec![Ends(1, 100), Ends(1, 110), Ends(3, 120)],
+                vec![(1, 100, true), (2, 100, false), (5, 100, false)],
+            ),
+            (
+                "again after it was read",
+                vec![Ends(1, 100), Read, Ends(1, 900)],
+                vec![(1, 100, true), (2, 100, true)],
+            ),
+            (
+                "again after it was removed",
+                vec![Ends(4, 100), Removed, Ends(1, 900)],
+                vec![(4, 100, true), (1, 900, true)],
+            ),
+        ] {
+            let mut c = Centre::new(10);
+            let mut seen = Vec::new();
+            for step in steps {
+                match step {
+                    Ends(times, since) => {
+                        let p = c.post(
+                            spike("WEB02").counted(times, since),
+                            NoticeId(1),
+                            5_000 + since,
+                        );
+                        assert_eq!(
+                            (p.notice.at, c.notices().len()),
+                            (5_000 + since, 1),
+                            "{name}"
+                        );
+                        seen.push((p.notice.count, p.notice.first_at, !p.silent));
+                    }
+                    Read => assert!(c.mark_read(NoticeId(1))),
+                    Removed => assert!(c.dismiss(NoticeId(1))),
+                }
+            }
+            assert_eq!(seen, expected, "{name}");
+        }
     }
 
     #[test]

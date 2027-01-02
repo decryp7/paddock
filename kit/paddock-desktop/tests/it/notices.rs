@@ -277,6 +277,29 @@ fn every_window_shows_a_message_and_a_dialog_none(cx: &mut TestAppContext) {
 }
 
 #[gpui::test(iterations = 20)]
+fn what_only_counts_raises_the_number_and_shows_nothing_again(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    let ended = |cause, severity| message(cause, severity, "WEB02 ended").counted(1, 100);
+    // The one that still stands there has the new number.
+    app.post(ended("error", NoticeSeverity::Error));
+    app.post(ended("error", NoticeSeverity::Error));
+    assert!(app.main().shows("WEB02 ended (×2)"));
+    app.cx.update(|cx| notices::resolve("error", cx));
+    // The one that went after its time doesn't come back, and the system doesn't tell of it.
+    app.post(ended("warning", NoticeSeverity::Warning));
+    app.wait(5100);
+    assert!(!app.main().shows("notices"));
+    app.go_away();
+    app.post(ended("warning", NoticeSeverity::Warning));
+    assert!(!app.main().shows("notices"));
+    assert!(app.system.shown().is_empty());
+    // Without the counting both tell of it.
+    app.post(message("warning", NoticeSeverity::Warning, "WEB02 ended"));
+    assert!(app.main().shows("WEB02 ended (×3)"));
+    assert_eq!(app.system.shown().len(), 1);
+}
+
+#[gpui::test(iterations = 20)]
 fn the_system_shows_a_message_only_to_who_does_not_look(cx: &mut TestAppContext) {
     let app = App::new(cx);
     app.post(report("one"));
