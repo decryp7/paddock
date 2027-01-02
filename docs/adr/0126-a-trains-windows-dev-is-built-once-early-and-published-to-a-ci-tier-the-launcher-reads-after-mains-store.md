@@ -19,7 +19,7 @@
   (WP-1), the CI tier's store and writer (WP-2), the launcher's read of it (WP-3). A user step is a prerequisite of WP-2 (an organisation,
   a bot token and a secret; agents never write secrets).
 
-## Proposed amendment, 2 January 2027 (roadmap 2144): the early build and the CI tier are gone
+## Amendment, 2 January 2027 (accepted by the user on 2 January 2027; roadmap 2144): the early build and the CI tier are gone
 
 Landings and trials have no Windows jobs any more (the user's decision of 2 January 2027), so nobody waits for the tool that this job built. The nightly and the run after a landing
 stand on main, whose store `dev-tool.yml` fills. What is left is a full run by hand on a branch: it builds the tool once on Windows, about 80 s later than before.
