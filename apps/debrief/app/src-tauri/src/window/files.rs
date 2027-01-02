@@ -26,7 +26,7 @@ pub(super) fn dropped(label: String, paths: Vec<PathBuf>, cx: &mut App) {
                 };
                 menus::tell(NoticeSeverity::Warning, text, cx);
             }
-            window_manager::dropped(desk::app(cx), &label, there);
+            let _ = (&label, &there);
         });
     })
     .detach();
