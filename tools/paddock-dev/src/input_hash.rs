@@ -1111,6 +1111,30 @@ mod tests {
         assert!(compute(&fake, &|_: &str| None, &[], d.path()).is_err());
     }
 
+    /// A list of files that git left something out of would give a hash that is wrong and looks right.
+    #[test]
+    fn no_bad_end_of_git_is_an_answer() {
+        use crate::git_played::{Bad, Plan, watch};
+        let d = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| crate::base_ref::fixture::git(d.path(), args);
+        git(&["init", "-q"]);
+        std::fs::write(d.path().join("f"), "text\n").unwrap();
+        git(&["add", "f"]);
+        git(&["commit", "-q", "-m", "chore: one"]);
+        let ask = || Real.run("git", &["ls-tree", "-r", "HEAD"], d.path(), None);
+        let (whole, seen) = watch(None, ask);
+        assert!(!whole.unwrap().is_empty() && seen.len() == 1);
+        for how in Bad::ALL {
+            let plan = Plan {
+                at: 0,
+                and_all_after: false,
+                how,
+            };
+            let (said, _) = watch(Some(plan), ask);
+            assert!(said.is_err(), "{how:?}: {said:?}");
+        }
+    }
+
     #[test]
     fn the_real_runner_reports_missing_programs_and_failures() {
         // A folder of its own: the checkout may be a worktree whose .git file names a path this machine (a container) lacks.
