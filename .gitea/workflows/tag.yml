@@ -25,6 +25,8 @@
 #     (the reader exits 5): the one allowed retry (ER-49) is a manual workflow_dispatch of the gate workflow on that commit;
 #   - for a `v*` tag, no crate has other files than the published ones under the same version (`./dev packages publish --versions`);
 #   - for an app tag, the tag gates the release workflows also run (`./dev gates ratchet`, `./dev check ipc-endpoints --tag`).
+# Before an app's tag, `push` makes the page `paddock-<app>-latest` when it isn't there: installed copies read it, and the app's release stops
+# without it (app-release.yml, "Publish the release"). When the bot can't make it, or can't look, no tag is made.
 # Not covered (TOCTOU): a run can change between the check and the push (a rerun going red); the tag's own release workflow runs
 # the gates again on the tag. A tag that already exists is refused by the server, never moved.
 #
@@ -178,7 +180,7 @@ jobs:
           printf '%s\n' '#!/bin/sh' 'case "$1" in Username*) echo "$GIT_AUTH_USER" ;; *) echo "$GIT_AUTH_PASS" ;; esac' > "$askpass"
           chmod 700 "$askpass"
           export GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0
-          url="${{ github.server_url }}/${{ github.repository }}.git"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           dir="$RUNNER_TEMP/tagrepo"
           rm -rf "$dir"
           git init -q "$dir"
@@ -188,6 +190,35 @@ jobs:
             exit 1
           fi
           git -c core.hooksPath=/dev/null -c user.name=release-bot -c user.email=release-bot@users.noreply.dev.decryptology.net tag -a "$TAG" "$SHA" -m "Release $TAG"
+          # The page that installed copies of the app read. It is made here, because only this bot may make a tag, and before the version's tag,
+          # because that one can't be taken back. A page that is there is never changed. A `v*` tag is of no app.
+          if ! [[ "$TAG" =~ ^v[0-9] ]]; then
+            app="${TAG%%-v[0-9]*}"
+            page="paddock-$app-latest"
+            releases="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases"
+            # The last word of a request is its address. Prints the server's code, and 000 when nobody answered: so a failed curl ends nothing here.
+            # The token goes to curl through a pipe of its own, not on the command line.
+            ask() {
+              printf '' > page.json
+              curl -sS --max-time 60 -o page.json -w '%{http_code}' -K <(printf 'header = "Authorization: token %s"\n' "$RELEASE_BOT_TOKEN") "$@" || true
+            }
+            looked=$(ask "$releases/tags/$page")
+            if [ "$looked" = 404 ]; then
+              wanted=$(jq -n --arg tag "$page" --arg app "$app" '{tag_name: $tag, target_commitish: "main", name: "\($app[:1] | ascii_upcase)\($app[1:]): the newest version", body: "", draft: false, prerelease: true}')
+              made=$(ask -H 'Content-Type: application/json' --data-binary "$wanted" "$releases")
+              echo "The page $page wasn't there. Asked to make it, the server said $made: $(head -c 500 page.json | tr '\r\n' '  ')"
+              # Only a look says whether it is there now: an answer can get lost on its way.
+              looked=$(ask "$releases/tags/$page")
+              if [ "$looked" = 404 ]; then
+                echo "::error::tag: release-bot could not make the page $page (the server said $made), and installed copies of $app look there. No tag was made. Next: on the server, make a release with the tag $page on main, marked as a pre-release, without a file. Then run this workflow again."
+                exit 1
+              fi
+            fi
+            if [ "$looked" != 200 ] || ! jq -e --arg page "$page" '.tag_name == $page' page.json > /dev/null; then
+              echo "::error::tag: nobody knows whether the page $page is there (the server said $looked). No tag was made. Next: with 401 or 403, the owner renews the secret RELEASE_BOT_TOKEN. Else wait until the server answers. Then run this workflow again."
+              exit 1
+            fi
+          fi
           if ! GIT_AUTH_USER=release-bot GIT_AUTH_PASS="$RELEASE_BOT_TOKEN" git -c core.hooksPath=/dev/null push "$url" "refs/tags/$TAG" 2>push.err; then
             tail -n 5 push.err
             echo "::error::tag: the push of $TAG was refused. Check that release-bot has Write on the repository, is on the tag protection allow-list, and the token has write:repository."

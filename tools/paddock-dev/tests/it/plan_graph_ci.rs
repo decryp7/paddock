@@ -212,6 +212,55 @@ fn the_plan_job_log_and_outputs_under_the_graph_planner() {
     );
 }
 
+/// A tag asks for real Windows (roadmap 2144). This fixture has no `hostTests`, so nothing narrows the Mac: only the missing Windows jobs say that
+/// a whole run by hand isn't full.
+#[test]
+fn a_whole_run_without_windows_is_complete_but_not_full_for_a_tag() {
+    let scope = |more: &[(&str, &str)]| {
+        let more = [&[("PLAN_BASE", "")], more].concat();
+        let (got, said) = plan_job_with(&[("docs/readme.md", "# readme, edited\n")], &more);
+        let declared = paddock_dev::run_scope::read(&said).expect(&said).unwrap();
+        let windows = got["outputs"]["crate_legs"].as_str().unwrap().contains("windows-latest");
+        assert!(declared.need_whole && declared.complete().is_ok(), "{said}");
+        (windows, declared.ran.os_full)
+    };
+    assert_eq!(scope(&[]), (false, false), "by day");
+    assert_eq!(scope(&[("PLAN_FULL_OS", "true")]), (true, true), "the same run with every system");
+}
+
+/// The run on real Windows after a landing (roadmap 2144) has legs there only, and its line names Windows: nobody takes it for a complete run. The
+/// server knows no run of main yet, so the run tests everything on it.
+#[test]
+fn a_run_after_a_landing_has_windows_only_and_is_never_complete() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        crate::ci_dispatch_landing::serve(listener, |_, _| {
+            ("200 OK", json!({"total_count": 0, "workflow_runs": []}).to_string())
+        });
+    });
+    let more = [
+        ("PLAN_BASE", ""),
+        ("PLAN_WINDOWS", "true"),
+        ("PLAN_TOKEN", "none"),
+        ("GITHUB_SERVER_URL", &server),
+        ("GITHUB_REPOSITORY", "t/r"),
+    ];
+    let (got, said) = plan_job_with(&[("docs/readme.md", "# readme, edited\n")], &more);
+    let declared = paddock_dev::run_scope::read(&said).expect(&said).unwrap();
+    assert_eq!(declared.os.as_deref(), Some("windows"), "{said}");
+    let refused = declared.complete().unwrap_err();
+    assert!(refused.contains("(windows)") && declared.lands().is_err(), "{said}");
+    assert!(!declared.ran.os_full && !declared.need.os_full, "{said}");
+    let legs: Vec<Value> = serde_json::from_str(got["outputs"]["crate_legs"].as_str().unwrap()).unwrap();
+    assert!(!legs.is_empty() && legs.iter().all(|l| l["os"] == "windows-latest"), "{legs:?}");
+    assert_eq!(got["outputs"]["rerun_jobs"], r#"["crate","paddock-dev"]"#, "{said}");
+    assert!(
+        said.contains("no green run on real Windows among main's newest runs: everything"),
+        "{said}"
+    );
+}
+
 /// The plan job itself reads which tests failed in the run that it is given, and a leg gets them in a field of its own (roadmap 1994). All else
 /// is as without that run, the declared scope too: a run is judged by the whole leg, never by what went first.
 #[test]

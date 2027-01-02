@@ -79,7 +79,8 @@ revoke the old secrets.
 
 ## Once, before the first release: the page that installed copies read
 
-Only the release bot may make a tag, so the workflow can't make this release itself. Without it, `publish` stops before anything is published. A person makes it once, about 2 minutes:
+Without it, `publish` stops before anything is published. Dyno has it. For an app that has none, the `tag` workflow makes it before the app's first tag. If the server refuses that, the workflow
+makes no tag and says so. Then a person makes the page once, about 2 minutes, and starts the workflow again:
 
 1. On the server, open the repository's "Releases" and choose "New release". Tag: `paddock-dyno-latest`, target: `main`, title: "Dyno: the newest version", marked as a pre-release.
    Publish it without a file.

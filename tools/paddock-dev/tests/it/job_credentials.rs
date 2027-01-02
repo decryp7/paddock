@@ -41,9 +41,6 @@ const DOWNLOAD: &str = "BUILD_INPUTS_TOKEN";
 const FETCHING_ACTIONS: [&str; 5] = ["dev-tool-cache", "minisign", "plan", "run-page", "schedule-skip"];
 /// The commands that read the package store themselves.
 const STORE_READERS: [&str; 2] = ["./dev bundle tools ", "bash conformance/ci/dev-tool-publish.sh --plan"];
-/// The one step, by its job and its name, that does something beside its fetch: it makes `./dev` for the legs and says in the same script what
-/// came of it.
-const FETCHES_AND_SAYS: (&str, &str) = ("dev-tool-prebuild", "Build ./dev for this tree's hash (never fails the job)");
 const CACHE_TOKEN: &str = "ACTIONS_RUNTIME_TOKEN";
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
@@ -331,16 +328,12 @@ fn step_name(step: &Yaml) -> &str {
         .unwrap_or("?")
 }
 
-/// Whether a step fetches `./dev` or something else from the package store, and does nothing beside it: each of its commands is a [`STORE_READERS`]. The
-/// step [`FETCHES_AND_SAYS`] may have other commands, but no build or test.
-fn fetches(job: &str, step: &Yaml) -> bool {
+/// Whether a step fetches `./dev` or something else from the package store, and does nothing beside it: each of its commands is a [`STORE_READERS`].
+fn fetches(step: &Yaml) -> bool {
     if let Some(action) = local_action(step) {
         return TOOL_ACTIONS.contains(&action) || FETCHING_ACTIONS.contains(&action);
     }
     let code = code_of(step["run"].as_str().unwrap_or_default());
-    if (job, step_name(step)) == FETCHES_AND_SAYS {
-        return !["cargo ", "ci step ", "ci run "].iter().any(|builds| code.contains(builds));
-    }
     let reads = |command: &Vec<String>| STORE_READERS.iter().any(|r| format!("{} ", command.join(" ")).starts_with(r));
     let commands: Vec<Vec<String>> = words_of(&code).into_iter().filter(|words| !words.is_empty()).collect();
     !commands.is_empty() && commands.iter().all(reads)
@@ -390,7 +383,7 @@ pub fn problems(doc: &Yaml, shared: &Shared) -> Found {
         if wide.contains(DOWNLOAD) || (!wide.is_empty() && !exposed.is_empty()) {
             say(format!("every step sees {}; give it to the steps that need it only", names(&wide)));
         }
-        for s in steps.iter().filter(|s| secrets(s).contains(DOWNLOAD) && !fetches(id, s)) {
+        for s in steps.iter().filter(|s| secrets(s).contains(DOWNLOAD) && !fetches(s)) {
             say(format!("step {:?} gets the download credential and fetches nothing", step_name(s)));
         }
         let Some(first) = exposed.first().map(|l| l.at) else {
@@ -1022,19 +1015,6 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
             tests_of_debrief.to_string(),
             format!("{tests_of_debrief}{token}"),
             "rust-test: step \"Tests (workspace)\" gets the download credential and fetches nothing",
-        ),
-        // The one step that may say something beside its fetch: a test in it is found, and so is its name in another job.
-        (
-            "ci.yml",
-            "          bash dev ci build-jobs 1 2>\"$blog\"\n".to_string(),
-            "          bash dev ci build-jobs 1 2>\"$blog\"\n          cargo test\n".to_string(),
-            "dev-tool-prebuild: step \"Build ./dev for this tree's hash (never fails the job)\" gets the download credential and fetches nothing",
-        ),
-        (
-            "ci.yml",
-            "\n  dev-tool-prebuild:\n".to_string(),
-            "\n  another:\n".to_string(),
-            "another: step \"Build ./dev for this tree's hash (never fails the job)\" gets the download credential and fetches nothing",
         ),
         (
             "ci.yml",
