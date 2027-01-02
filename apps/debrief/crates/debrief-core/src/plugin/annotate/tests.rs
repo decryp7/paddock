@@ -42,11 +42,6 @@ impl Annotator for Fixed {
 }
 
 #[test]
-fn planted_annotations_cut() {
-    an_answer_that_is_cut_holds_the_earliest_and_says_how_many_there_are();
-}
-
-#[test]
 fn an_answer_that_is_cut_holds_the_earliest_and_says_how_many_there_are() {
     struct Many(&'static str, i64);
     impl Annotator for Many {

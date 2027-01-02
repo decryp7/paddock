@@ -286,7 +286,7 @@ pub fn tree(rows: &[Growth], path: &[String], limit: u32) -> Bounded<Vec<UmdhTre
         order: Order::Desc,
     };
     let cut = Cut::counted_top(&CHILDREN, FieldPath::lit("children"), out.len() as u64, total, key, 0);
-    Bounded::with(out, cut.filter(|_| !std::env::args().any(|a| a.ends_with("planted_umdh_cut"))))
+    Bounded::with(out, cut)
 }
 
 /// `12.3 MB`.
@@ -495,11 +495,6 @@ mod tests {
         assert_eq!(stack(&rows, "nope").unwrap_err().code, crate::error::ErrorCode::NotFound);
         let d = sample_umdh(UmdhKind::Diff, 0, &[(1, 100, 1)]);
         assert!(growth(Some(&a), &d).is_err(), "a diff log is not compared again");
-    }
-
-    #[test]
-    fn planted_umdh_cut() {
-        diff_logs_carry_both_sides_and_the_tree_is_top_down();
     }
 
     #[test]

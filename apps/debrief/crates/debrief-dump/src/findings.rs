@@ -337,11 +337,7 @@ fn symbols(doc: u32, d: &Dump, out: &mut Vec<DumpFinding>) {
             if missing.is_empty() {
                 String::new()
             } else {
-                let more = if !std::env::args().any(|a| a.ends_with("planted_dump_more")) && more > 0 {
-                    format!(" and {more} more")
-                } else {
-                    String::new()
-                };
+                let more = if more > 0 { format!(" and {more} more") } else { String::new() };
                 format!(" Missing for: {}{more}.", missing.join(", "))
             }
         ),
@@ -440,11 +436,6 @@ mod tests {
         let f = findings(1, &unknown);
         assert!(f[0].detail.contains("0x12345678") && f[0].title.starts_with("0x12345678"));
         assert_eq!(f[0].evidence.frame, None);
-    }
-
-    #[test]
-    fn planted_dump_more() {
-        runtime_resources_and_symbols();
     }
 
     #[test]

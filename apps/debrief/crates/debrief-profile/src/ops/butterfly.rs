@@ -95,7 +95,7 @@ pub fn butterfly(profile: &Profile, tree: &CallTree, view: &CompiledView, req: &
             order: Order::Desc,
         };
         let cut = Cut::counted_top(row, FieldPath::lit(of), rows.len() as u64, total, key, 0);
-        Bounded::with(rows, cut.filter(|_| !std::env::args().any(|a| a.ends_with("planted_callers_cut"))))
+        Bounded::with(rows, cut)
     };
     Ok(Butterfly {
         function,
@@ -111,11 +111,6 @@ mod tests {
     use crate::api::ProfileView;
     use crate::model::MetricId;
     use crate::ops::tree::tests::{fid, profile};
-
-    #[test]
-    fn planted_callers_cut() {
-        callers_and_callees();
-    }
 
     #[test]
     fn callers_and_callees() {

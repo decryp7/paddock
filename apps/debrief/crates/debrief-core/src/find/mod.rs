@@ -522,7 +522,7 @@ fn best(mut found: Vec<ValueMatch>, limit: usize) -> Bounded<Vec<ValueMatch>> {
         highest("match"),
         0,
     );
-    Bounded::with(found, cut.filter(|_| !std::env::args().any(|a| a.ends_with("planted_find_cut"))))
+    Bounded::with(found, cut)
 }
 
 /// The name matcher's inputs: the workspace's name book and what the user is looking at.

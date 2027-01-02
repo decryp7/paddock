@@ -319,21 +319,6 @@ fn nothing_to_search_and_bounds() {
 
 /// What an answer leaves out reaches whoever reads it: links, words, and events that nobody compared.
 #[test]
-fn planted_related_near() {
-    what_was_not_compared_is_said();
-}
-
-#[test]
-fn planted_related_words() {
-    what_was_not_compared_is_said();
-}
-
-#[test]
-fn planted_related_links() {
-    what_was_not_compared_is_said();
-}
-
-#[test]
 fn what_was_not_compared_is_said() {
     let said = |near: i64, words: usize, limit: usize| {
         let mut f = fake();

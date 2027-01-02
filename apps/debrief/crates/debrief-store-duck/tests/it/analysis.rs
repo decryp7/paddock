@@ -17,21 +17,6 @@ use std::ops::ControlFlow;
 
 /// 2102: many logs in one question are looked at each by itself, also where one instance writes into several of them.
 #[test]
-fn planted_ends_mixed() {
-    the_ends_in_many_logs_match_the_workspace_asked_log_by_log();
-}
-
-#[test]
-fn planted_ends_time() {
-    the_ends_in_many_logs_match_the_workspace_asked_log_by_log();
-}
-
-#[test]
-fn planted_ends_twice() {
-    the_ends_in_many_logs_match_the_workspace_asked_log_by_log();
-}
-
-#[test]
 fn the_ends_in_many_logs_match_the_workspace_asked_log_by_log() {
     let dir = common::TempDir::new("ends-in-many-logs");
     let logs = dir.0.join("logs");

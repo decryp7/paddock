@@ -1041,11 +1041,6 @@ fn a_log_hours_ahead_or_behind_hides_no_end_in_another() {
 
 /// 2102: however many logs were written to, the store is asked once; and once more for all programs that fell silent.
 #[test]
-fn planted_ends_each_asked() {
-    the_ends_in_many_logs_are_one_question();
-}
-
-#[test]
 fn the_ends_in_many_logs_are_one_question() {
     let toml = "[instance]\nkey = [\"MachineName\"]\n[live]\nwindow = \"5m\"\ncooldown = \"1s\"\n";
     let dir = Dir::new("many-logs");

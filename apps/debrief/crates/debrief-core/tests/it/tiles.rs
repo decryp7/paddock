@@ -95,11 +95,6 @@ fn a_stat_tile_combines_its_filter_with_the_base_query() {
 }
 
 #[test]
-fn planted_tile_cut() {
-    a_table_tile_truncates_tables_and_turns_events_into_rows();
-}
-
-#[test]
 fn a_table_tile_truncates_tables_and_turns_events_into_rows() {
     let TileData::Table { columns, rows: all_levels } = eval(
         tile("type = \"table\"\nquery = \"| stats count() by @level\"\nlimit = 1"),

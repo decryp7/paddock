@@ -138,6 +138,7 @@ pub(crate) fn insert_segments(conn: &Connection, segs: &[Segment], state: impl F
         }
     }
     app.flush()?;
+    crate::b4::insert(conn, segs)?;
     Ok(())
 }
 
@@ -151,6 +152,10 @@ pub(crate) fn delete_segment(conn: &Connection, file: &str) -> Result<()> {
         "DELETE FROM segment_blocks WHERE file = ?",
     ] {
         conn.execute(sql, params![file])?;
+    }
+    if crate::b4::COUNTS.load(std::sync::atomic::Ordering::Relaxed) == 1 {
+        conn.execute("DELETE FROM b4_counts WHERE file = ?", params![file])?;
+        conn.execute("DELETE FROM b4_writers WHERE file = ?", params![file])?;
     }
     Ok(())
 }

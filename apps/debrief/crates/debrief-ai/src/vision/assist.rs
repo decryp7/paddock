@@ -72,7 +72,7 @@ Linked events:
             ));
         }
     }
-    for cut in cuts.iter().filter(|_| !std::env::args().any(|a| a.ends_with("planted_chat_cut"))) {
+    for cut in cuts {
         out.push_str(&format!("\nNot all of them: {}.", cut.describe()));
     }
     for n in &o.result.notes {

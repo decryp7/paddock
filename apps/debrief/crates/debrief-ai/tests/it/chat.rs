@@ -608,11 +608,6 @@ fn an_image_goes_with_its_question_only_and_the_history_keeps_a_note() {
 }
 
 #[test]
-fn planted_chat_cut() {
-    a_related_logs_turn_lists_the_links_with_reasons_and_cites_them();
-}
-
-#[test]
 fn a_related_logs_turn_lists_the_links_with_reasons_and_cites_them() {
     use debrief_core::ports::{Bounded, Cut};
     use debrief_core::related::{Reason, RelatedEvent, RelatedLink, RelatedNote, RelatedResult};

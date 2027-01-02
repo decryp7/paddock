@@ -198,11 +198,7 @@ pub const fn highest(name: &'static str) -> SortKey {
 /// The first `most` items of `list`, and why the others are missing: what it says already, and that it was cut here.
 pub fn shorter<T>(list: Bounded<Vec<T>>, most: usize, row: &CutRow<First>, of: FieldPath) -> Bounded<Vec<T>> {
     let (mut items, cuts) = list.into_parts();
-    let all = if std::env::args().any(|a| a.ends_with("planted_tile_cut")) {
-        items.len().min(most)
-    } else {
-        items.len()
-    } as u64;
+    let all = items.len() as u64;
     items.truncate(most);
     let list = Bounded::counted(items, all, row, of);
     cuts.into_iter().fold(list, |list, cut| list.and(Some(cut)))

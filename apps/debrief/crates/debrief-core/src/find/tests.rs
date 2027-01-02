@@ -252,11 +252,6 @@ impl SearchSource for Unbuilt {
 
 /// Names that were counted away before looked as if there were no others.
 #[test]
-fn planted_find_cut() {
-    a_list_of_values_that_is_cut_says_how_many_there_are();
-}
-
-#[test]
 fn a_list_of_values_that_is_cut_says_how_many_there_are() {
     let many: Vec<(String, String)> = (0..13).map(|i| ("tick".into(), format!("render.worker{i:02}.exe"))).collect();
     let many: Vec<(&str, &str)> = many.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();

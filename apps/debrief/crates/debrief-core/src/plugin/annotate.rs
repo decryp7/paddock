@@ -92,9 +92,6 @@ impl AnnotationView for ControlledView<'_> {
 pub const MAX_ANNOTATIONS: usize = 10_000;
 /// As many of `found` as one answer holds.
 pub(crate) fn first_found(found: Bounded<Vec<AnnotationDto>>) -> Bounded<Vec<AnnotationDto>> {
-    if std::env::args().any(|a| a.ends_with("planted_annotations_cut")) {
-        return Bounded::complete(found.into_parts().0.into_iter().take(ANNOTATIONS.limit() as usize).collect());
-    }
     shorter(found, ANNOTATIONS.limit() as usize, &ANNOTATIONS, FieldPath::lit("annotations"))
 }
 

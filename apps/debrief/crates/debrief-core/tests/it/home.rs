@@ -173,11 +173,6 @@ fn anomalies(crashes: usize, possible: usize, others: usize) -> Vec<Anomaly> {
 }
 
 #[test]
-fn planted_marks_cut() {
-    each_kind_of_anomaly_is_counted_over_all_of_them();
-}
-
-#[test]
 fn each_kind_of_anomaly_is_counted_over_all_of_them() {
     for (crashes, possible, others) in [(0, 0, 200), (300, 0, 0), (200, 0, 100), (0, 7, 300), (1, 2, 3)] {
         let mut s = Delegating::new(store());
@@ -197,11 +192,6 @@ fn each_kind_of_anomaly_is_counted_over_all_of_them() {
             _ => assert_eq!(cuts, [""; 0]),
         }
     }
-}
-
-#[test]
-fn planted_marks_left_out() {
-    what_was_left_out_makes_only_the_numbers_of_its_own_list_uncertain();
 }
 
 #[test]

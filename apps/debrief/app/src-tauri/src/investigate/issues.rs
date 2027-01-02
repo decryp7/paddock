@@ -44,14 +44,10 @@ fn named<T>(what: &str, list: Bounded<Vec<T>>, line: impl Fn(&T) -> String) -> S
     const NAMED: usize = 8;
     let (items, cuts) = list.into_parts();
     let mut lines: Vec<String> = items.iter().take(NAMED).map(line).collect();
-    if !std::env::args().any(|a| a.ends_with("planted_digest_more")) && items.len() > NAMED {
+    if items.len() > NAMED {
         lines.push(format!("{} more {what} are not named here", items.len() - NAMED));
     }
-    lines.extend(
-        cuts.iter()
-            .filter(|_| !std::env::args().any(|a| a.ends_with("planted_digest_cuts")))
-            .map(|cut| format!("not all {what} are known: {}", cut.describe())),
-    );
+    lines.extend(cuts.iter().map(|cut| format!("not all {what} are known: {}", cut.describe())));
     lines.iter().map(|line| format!("- {line}\n")).collect()
 }
 
@@ -85,16 +81,6 @@ mod tests {
     use debrief_core::ports::Cut;
 
     /// 1115
-    #[test]
-    fn planted_digest_more() {
-        the_model_is_told_what_the_digest_leaves_out();
-    }
-
-    #[test]
-    fn planted_digest_cuts() {
-        the_model_is_told_what_the_digest_leaves_out();
-    }
-
     #[test]
     fn the_model_is_told_what_the_digest_leaves_out() {
         let digest = |list| named("exceptions", list, |n: &u32| n.to_string());

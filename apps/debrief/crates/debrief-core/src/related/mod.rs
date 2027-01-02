@@ -331,7 +331,7 @@ pub fn find_related(src: &dyn RelatedSource, req: &RelatedRequest) -> StoreResul
             candidates.entry(e.id).or_insert(e);
         }
         for cut in more {
-            if !std::env::args().any(|a| a.ends_with("planted_related_near")) && cuts.iter().all(|c| c.limit() != cut.limit()) {
+            if cuts.iter().all(|c| c.limit() != cut.limit()) {
                 cuts.push(cut);
             }
         }
@@ -407,18 +407,8 @@ pub fn find_related(src: &dyn RelatedSource, req: &RelatedRequest) -> StoreResul
     );
     let links = cuts
         .into_iter()
-        .chain(
-            more_words
-                .into_iter()
-                .filter(|_| !std::env::args().any(|a| a.ends_with("planted_related_words"))),
-        )
-        .fold(
-            Bounded::with(
-                links,
-                cut.filter(|_| !std::env::args().any(|a| a.ends_with("planted_related_links"))),
-            ),
-            |links, cut| links.and(Some(cut)),
-        );
+        .chain(more_words)
+        .fold(Bounded::with(links, cut), |links, cut| links.and(Some(cut)));
     Ok(RelatedResult {
         time: image_time,
         links,

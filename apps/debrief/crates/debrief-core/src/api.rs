@@ -278,7 +278,6 @@ impl LastWordsRequest {
     pub fn check(&self) -> Result<(), String> {
         let mut seen = std::collections::HashSet::new();
         match self.logs.iter().flat_map(|log| &log.sources).find(|id| !seen.insert(**id)) {
-            Some(_) if std::env::args().any(|a| a.ends_with("planted_ends_twice")) => Ok(()),
             Some(twice) => Err(format!("the file {twice} stands twice in the logs to look at")),
             None => Ok(()),
         }
