@@ -1666,6 +1666,43 @@ fn a_recorded_nightly_that_gave_way_is_not_measured_and_never_clears_the_red_nig
     assert_eq!(night.map(|(r, _)| r.id), Some(10023));
 }
 
+/// The same recorded night as the landing hold reads it (roadmap 2160): its app jobs are red for their apps only. A branch that changes Dyno is held
+/// by the foundation's jobs and by Dyno's, and one that changes no app by the foundation's alone.
+#[test]
+fn a_recorded_red_nightly_gives_each_app_its_own_red_jobs() {
+    use super::nightly_hold::{self, Hold};
+    let mut f = serve(NIGHTLY_HOLD_SHAPE);
+    let runs = f.take_runs();
+    f.json(
+        "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs?branch=main&limit=50&page=1",
+        json!({"total_count": runs.len(), "workflow_runs": runs}),
+    );
+    let apps = ["dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"];
+    let at = nightly_hold::latest(&mut client(&mut f)).unwrap().unwrap().created_ms.unwrap();
+    let n = nightly_hold::latest_for_hold(&mut client(&mut f), &apps.map(String::from).into(), at + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.app_red.keys().map(String::as_str).collect::<Vec<_>>(), apps);
+    for (app, jobs) in &n.app_red {
+        let names: Vec<&str> = jobs.iter().map(|j| j.job.as_str()).collect();
+        assert_eq!(names, [format!("app {app} (ubuntu-latest)")]);
+    }
+    let held = |changed: &[&str]| {
+        let hold = nightly_hold::judge(
+            Ok(Some(n.clone())),
+            &mut || Ok(changed.iter().map(ToString::to_string).collect()),
+            &mut |_| Ok(true),
+            &mut || Ok(std::collections::BTreeMap::new()),
+            &mut |_, _| Ok(false),
+            &mut || Ok(None),
+        );
+        let Hold::Held { jobs, .. } = hold else { panic!("{hold:?}") };
+        jobs.into_iter().map(|j| j.job).filter(|j| j.contains("app ")).collect::<Vec<_>>()
+    };
+    assert_eq!(held(&["dyno"]), ["app dyno (ubuntu-latest)"]);
+    assert_eq!(held(&[]), Vec::<String>::new());
+}
+
 /// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on
 /// main, names each red job with its first error, and the hold holds until each has a fix branch.
 const NIGHTLY_HOLD_SHAPE: &str = "nightly-red-scheduled";
