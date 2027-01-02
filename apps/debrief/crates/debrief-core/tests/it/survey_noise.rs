@@ -2,7 +2,8 @@
 //! periodic message a "collapse repeats" one, each previewed on the sampled events (kept, dropped, changed and
 //! examples) before it is offered.
 
-use debrief_core::survey::{self, ProposalGroup, ProposalPreview, SurveyControl, SurveyRequest};
+use crate::survey::as_long_as_it_takes;
+use debrief_core::survey::{self, ProposalGroup, ProposalPreview, SurveyControl};
 use debrief_core::workspace::WorkspaceStore;
 use debrief_core::{Profile, Workspace, DEFAULT_PROFILE_TOML};
 use std::fmt::Write as _;
@@ -47,7 +48,7 @@ fn routine_noise_is_proposed_with_a_preview_of_what_it_drops_or_collapses() {
     let mut ws = Workspace::new(Profile::default_profile()).unwrap();
     ws.open(std::slice::from_ref(&dir.0)).unwrap();
     let store = WorkspaceStore::new(ws);
-    let setup = survey::run(&store, DEFAULT_PROFILE_TOML, &SurveyRequest::default(), &SurveyControl::new()).unwrap();
+    let setup = survey::run(&store, DEFAULT_PROFILE_TOML, as_long_as_it_takes(), &SurveyControl::new()).unwrap();
     assert!(!setup.survey.noise.is_empty(), "{:?}", setup.survey.noise);
 
     let noise: Vec<_> = setup.proposals.iter().filter(|p| p.group == ProposalGroup::Noise).collect();

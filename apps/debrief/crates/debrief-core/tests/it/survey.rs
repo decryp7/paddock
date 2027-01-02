@@ -2,7 +2,9 @@
 //! composing the selected proposals into a profile that the workspace accepts.
 
 use crate::common;
-use debrief_core::survey::{self, Fragment, KeyOrigin, LifecycleRole, ProposalGroup, ProposalPreview, SurveyControl, SurveyRequest};
+use debrief_core::survey::{
+    self, Fragment, KeyOrigin, LifecycleRole, ProposalGroup, ProposalPreview, SurveyControl, SurveyLimits, SurveyRequest,
+};
 
 use common::delegate::Delegating;
 use debrief_core::workspace::WorkspaceStore;
@@ -29,8 +31,30 @@ fn workspace() -> WorkspaceStore {
     WorkspaceStore::new(ws)
 }
 
+/// The limits of a survey that nobody waits for: what it finds doesn't depend on how fast the machine is.
+pub(crate) fn as_long_as_it_takes() -> SurveyLimits {
+    SurveyLimits {
+        time: std::time::Duration::MAX,
+        ..SurveyLimits::from_request(&SurveyRequest::default())
+    }
+}
+
 fn setup(ws: &WorkspaceStore) -> survey::FolderSetup {
-    survey::run(ws, DEFAULT_PROFILE_TOML, &SurveyRequest::default(), &SurveyControl::new()).unwrap()
+    survey::run(ws, DEFAULT_PROFILE_TOML, as_long_as_it_takes(), &SurveyControl::new()).unwrap()
+}
+
+/// A survey whose time is up proposes from what it read, and says that it did not read everything.
+#[test]
+fn a_survey_whose_time_is_up_says_so() {
+    let ws = workspace();
+    let limits = SurveyLimits {
+        time: std::time::Duration::ZERO,
+        ..as_long_as_it_takes()
+    };
+    let s = survey::run(&ws, DEFAULT_PROFILE_TOML, limits, &SurveyControl::new())
+        .unwrap()
+        .survey;
+    assert!(s.truncated && s.sampled_events == 0 && s.groups.len() >= 5, "{}", s.sampled_events);
 }
 
 #[test]
@@ -154,7 +178,7 @@ fn limits_bound_the_sample() {
 #[test]
 fn a_saved_query_the_store_cannot_check_is_skipped_with_the_reason() {
     let ws = workspace();
-    let (survey, sampled) = survey::survey_only(&ws, &SurveyRequest::default(), &SurveyControl::new()).unwrap();
+    let (survey, sampled) = survey::survey_only(&ws, as_long_as_it_takes(), &SurveyControl::new()).unwrap();
     let candidate = survey::Candidate {
         id: "query:errors".into(),
         group: ProposalGroup::Queries,

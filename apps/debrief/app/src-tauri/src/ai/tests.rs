@@ -57,6 +57,14 @@ fn wait_until(what: &str, f: impl FnMut() -> bool) {
     paddock_testkit::wait_until_within(what, Duration::from_secs(180), f);
 }
 
+/// The message that `is_it` describes, once it is posted: that happens right after the job is listed as ended.
+fn message(w: &crate::test_window::TestWindow, is_it: impl Fn(&Value) -> bool) -> Value {
+    paddock_testkit::wait_for("the message", || {
+        let all = ipc(w, "notifications_list", json!({})).unwrap();
+        all["notices"].as_array().unwrap().iter().find(|n| is_it(n)).cloned()
+    })
+}
+
 fn code(e: Value) -> String {
     e["code"].as_str().unwrap_or_default().to_string()
 }
@@ -112,14 +120,7 @@ fn use_cases_route_through_ipc_to_the_model_and_the_engine() {
     let n = ipc(&main, "jobs_result", json!({"id": id})).unwrap();
     assert_eq!(n["type"], "narrative");
     assert!(n["narrative"]["text"].as_str().unwrap().contains("not found in the logs"));
-    let notices = ipc(&main, "notifications_list", json!({})).unwrap();
-    let ready = notices["notices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["title"] == "Root causes ready")
-        .expect("a message")
-        .clone();
+    let ready = message(&main, |n| n["title"] == "Root causes ready");
     assert_eq!(ready["primary"], json!({"type": "viewJob", "jobId": id}));
     // Chat turns and unknown requests do not start this way.
     assert_eq!(
@@ -685,14 +686,7 @@ fn ai_requests_are_jobs_run_one_at_a_time_and_a_crash_fails_only_the_running_one
         (Some(true), Some(true))
     );
     // Its failure is a message in the notification centre, with Retry.
-    let notices = ipc(&main, "notifications_list", json!({})).unwrap();
-    let n = notices["notices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["source"] == "job")
-        .expect("a job message")
-        .clone();
+    let n = message(&main, |n| n["source"] == "job");
     assert_eq!(n["primary"], json!({"type": "retryJob", "jobId": failed["id"]}));
     // The finished turn's View opens its chat.
     assert_eq!(

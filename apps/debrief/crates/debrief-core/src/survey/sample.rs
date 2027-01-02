@@ -78,8 +78,12 @@ pub(super) fn collect<S: SurveyStore + ?Sized>(
         control.check()?;
         let index = out.groups.len();
         let remaining = limits.total.saturating_sub(out.events.len());
-        if remaining == 0 || started.elapsed() > limits.time {
+        if !out.truncated && (remaining == 0 || started.elapsed() > limits.time) {
             out.truncated = true;
+            log::info!(
+                Groups = index as u64, Events = out.events.len() as u64, ElapsedMs = started.elapsed().as_millis() as u64;
+                "The survey stopped reading at its {}: the other groups are not looked at", if remaining == 0 { "number of events" } else { "time limit" }
+            );
         }
         let want = if out.truncated { 0 } else { limits.per_group.min(remaining) };
         let before = out.events.len();
