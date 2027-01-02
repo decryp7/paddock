@@ -30,12 +30,23 @@ fn the_fake_describes_itself() {
 #[test]
 fn plugins_that_stand_still_instead_of_describing_themselves_are_ended() {
     let (_dir, hang) = fake_as("hang");
-    let err = load_manifests_within(&hang, Limits::hang_guarded().stall(Duration::from_secs(1))).unwrap_err();
-    assert_eq!(err, "the plugins stood still while they described themselves, and were ended");
+    let said = hang.with_extension("pid");
+    // The time without movement runs while the fake starts too. A run that was ended before the fake said that it hangs shows nothing, so
+    // the next one may stand still for twice as long.
+    let mut stall = Duration::from_secs(1);
+    loop {
+        // clock: expires — the fake never describes itself
+        let err = load_manifests_within(&hang, Limits::hang_guarded().stall(stall)).unwrap_err();
+        assert_eq!(err, "the plugins stood still while they described themselves, and were ended");
+        if said.try_exists().unwrap() {
+            break;
+        }
+        assert!(stall < paddock_testkit::HANG_GUARD, "the fake never said that it hangs");
+        stall *= 2;
+    }
     // Precondition (ER-33): the fake ran far enough to say who it was, so "gone" below means it was stopped.
     // Read as a record (rule 53, C128): a pid handed on since the fake ended reads as ended, never as the fake.
-    let fake = paddock_testkit_start::recorded::look_pid_file(&hang.with_extension("pid"))
-        .expect("the hanging fake did not start within the bound");
+    let fake = paddock_testkit_start::recorded::look_pid_file(&said).expect("the hanging fake did not start within the bound");
     // Stopped and reaped before load_manifests returned: nothing of that process is left.
     assert!(fake.has_ended(), "the hanging plugins binary (pid {}) is still there", fake.pid());
 }

@@ -87,12 +87,15 @@ pub struct Launch {
     /// How long the conformance checks wait for one import before they call the plugin hung (default 20 s). A plugin that
     /// hangs makes the checks wait this long, so the harness's own tests shorten it.
     pub import_timeout: Duration,
+    /// The same for the import on the connection with small frames, which a good plugin refuses at once (default 20 s).
+    pub small_frame_timeout: Duration,
     /// How long the cancellation check lets the plugin's read of its input make no progress before it calls the plugin
     /// hung (default 20 s).
     pub read_stall: Duration,
     /// Test hook: once the plugin has read this many bytes the host stops answering its reads (until the plugin is
-    /// dropped), to exercise the stall guard. `None` serves everything.
-    pub stall_reads_after: Option<u64>,
+    /// dropped), to exercise the stall guard, and from then on the second value takes the place of [`Launch::read_stall`]. So a slow
+    /// start is no hang. `None` serves everything.
+    pub stall_reads_after: Option<(u64, Duration)>,
     /// Test hook: once the plugin has read this many bytes the host answers its reads with an error, so the plugin's
     /// import ends with an error in the middle of its read. `None` serves everything.
     pub fail_reads_after: Option<u64>,
@@ -110,6 +113,7 @@ impl Default for Launch {
                 day_first: None,
             },
             import_timeout: Duration::from_secs(20),
+            small_frame_timeout: Duration::from_secs(20),
             read_stall: Duration::from_secs(20),
             stall_reads_after: None,
             fail_reads_after: None,
@@ -188,7 +192,7 @@ impl PluginUnderTest {
         let copied = bin.join(name);
         std::fs::copy(exe, &copied).with_context(|| format!("cannot copy {}", exe.display()))?;
         let host = Arc::new(FakeHost::default());
-        host.stall_reads_after(launch.stall_reads_after);
+        host.stall_reads_after(launch.stall_reads_after.map(|(bytes, _)| bytes));
         host.fail_reads_after(launch.fail_reads_after);
         // First in the strictest sandbox, to learn what it is and asks for (as Debrief does when installing).
         let probe = start(&copied, &unknown_manifest(), &[], &launch, home.path(), &host)?;

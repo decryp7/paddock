@@ -312,7 +312,11 @@ fn cancellation(p: &PluginUnderTest, inputs: &[(String, Vec<u8>)]) -> Result<Str
             ))),
         };
         let waiting = Instant::now();
-        if let Some(early) = wait_read_whole(&p.host, id, content.len() as u64, &importer.id, p.launch_options().read_stall, poll)? {
+        let stall = || match p.launch_options().stall_reads_after {
+            Some((_, held)) if p.host.holds_reads() => held,
+            _ => p.launch_options().read_stall,
+        };
+        if let Some(early) = wait_read_whole(&p.host, id, content.len() as u64, &importer.id, stall, poll)? {
             return Ok(early);
         }
         phase(format_args!(
@@ -377,7 +381,7 @@ fn wait_read_whole(
     id: u64,
     len: u64,
     importer: &str,
-    stall: Duration,
+    stall: impl Fn() -> Duration,
     mut poll: impl FnMut() -> Option<Result<String, String>>,
 ) -> Result<Option<String>, String> {
     // Counted by file, not as a difference of the host's total: the plugin may read before this wait begins (it gets
@@ -411,6 +415,7 @@ fn wait_read_whole(
                 waiting.elapsed().as_millis()
             ));
         }
+        let stall = stall();
         if moved.elapsed() >= stall {
             phase(format_args!("cancellation: read stalled at {seen} of {len} bytes"));
             return Err(format!(
@@ -443,7 +448,7 @@ fn oversized(p: &PluginUnderTest, inputs: &[(String, Vec<u8>)]) -> Result<String
     }
     // Its reads and answer cannot fit in 64 KiB frames: a typed error (or an import that produced nothing) is fine, a crash or
     // a hang is not. The request itself is small: the content is read back through the host in chunks.
-    let r = small.import_within(&importer.id, &name, &big, p.launch_options().import_timeout);
+    let r = small.import_within(&importer.id, &name, &big, p.launch_options().small_frame_timeout);
     // Hung is what the call says (it did not answer), never a stopwatch reading taken around it.
     if let Err(e) = &r {
         if e.to_string().contains("did not answer") {
@@ -483,7 +488,7 @@ mod tests {
         while offset < len {
             offset += host.read_file(id, offset, READ_CHUNK).unwrap().len() as u64;
         }
-        let got = wait_read_whole(&host, id, len, "fixture", Duration::from_millis(200), || None);
+        let got = wait_read_whole(&host, id, len, "fixture", || Duration::from_millis(200), || None);
         assert_eq!(got, Ok(None));
     }
 
@@ -493,7 +498,7 @@ mod tests {
         let other = host.lend_file(vec![b'y'; 8]);
         let id = host.lend_file(vec![b'x'; 8]);
         assert_eq!(host.read_file(other, 0, 8).unwrap().len(), 8);
-        let got = wait_read_whole(&host, id, 8, "fixture", Duration::from_millis(200), || None);
+        let got = wait_read_whole(&host, id, 8, "fixture", || Duration::from_millis(200), || None);
         let e = got.unwrap_err();
         assert!(e.contains("read 0 of 8 bytes") && e.contains("made no progress"), "{e}");
     }
@@ -502,9 +507,14 @@ mod tests {
     fn an_import_that_broke_ends_the_wait_with_its_cause() {
         let host = host();
         let id = host.lend_file(vec![b'x'; 8]);
-        let got = wait_read_whole(&host, id, 8, "fixture", Duration::from_secs(3600), || {
-            Some(Err("the plugin died".into()))
-        });
+        let got = wait_read_whole(
+            &host,
+            id,
+            8,
+            "fixture",
+            || Duration::from_secs(3600),
+            || Some(Err("the plugin died".into())),
+        );
         assert_eq!(got, Err("the plugin died".into()));
     }
 }

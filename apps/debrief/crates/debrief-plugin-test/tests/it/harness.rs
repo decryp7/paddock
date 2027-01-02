@@ -4,6 +4,7 @@
 use debrief_ipc::peer::code;
 use debrief_plugin_test::Launch;
 use debrief_plugin_test::PluginUnderTest;
+use paddock_testkit::HANG_GUARD;
 use std::time::Duration;
 
 const FIXTURE: &str = env!("CARGO_BIN_EXE_debrief-plugin-test-fixture");
@@ -42,16 +43,20 @@ fn a_hung_import_is_cut_off_and_the_conformance_checks_report_it() {
     let p = PluginUnderTest::launch(FIXTURE).unwrap();
     // The verdict is that a plugin which never answers is given up on, whatever the timeout; no elapsed time is asserted,
     // the message names the timeout the call was given.
+    // clock: expires — the plugin never answers
     let e = p.import_within("fixture", "a.log", b"hang\n", Duration::from_secs(1)).unwrap_err();
     assert!(e.to_string().contains("did not answer within 1 s"), "{e}");
     let hang = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(hang.path(), b"hang\n").unwrap();
-    // The whole set against the hung plugin ends with a report (what `cargo debrief-plugin` relies on); the import
-    // timeout is the one wall-clock wait in it, so the test shortens it.
+    // The whole set against the hung plugin ends with a report (what `cargo debrief-plugin` relies on). Only the import that hangs gets
+    // little time; the one with small frames is answered, and waits for that.
     let fresh = PluginUnderTest::launch_with(
         FIXTURE,
         Launch {
+            // clock: expires — the plugin never answers
             import_timeout: Duration::from_secs(1),
+            small_frame_timeout: HANG_GUARD,
+            read_stall: HANG_GUARD,
             ..Launch::default()
         },
     )
@@ -85,10 +90,12 @@ fn a_read_that_stops_advancing_fails_the_cancellation_check_with_what_was_read()
     let fresh = PluginUnderTest::launch_with(
         FIXTURE,
         Launch {
-            import_timeout: Duration::from_secs(1),
-            read_stall: Duration::from_secs(1),
+            import_timeout: HANG_GUARD,
+            small_frame_timeout: HANG_GUARD,
+            read_stall: HANG_GUARD,
             // The host stops answering the plugin's reads after 1 MiB of the 16 MiB the check lends.
-            stall_reads_after: Some(1 << 20),
+            // clock: expires — from then on the plugin gets no answer
+            stall_reads_after: Some((1 << 20, Duration::from_secs(1))),
             ..Launch::default()
         },
     )
@@ -96,6 +103,7 @@ fn a_read_that_stops_advancing_fails_the_cancellation_check_with_what_was_read()
     let report = fresh.conformance();
     let cancel = report.checks.iter().find(|c| c.name == "cancellation").unwrap();
     assert!(!cancel.passed && cancel.detail.contains("made no progress"), "{report}");
+    assert!(!cancel.detail.contains("read 0 of"), "it was hung before it read: {report}");
 }
 
 #[test]
@@ -103,9 +111,10 @@ fn a_plugin_whose_import_breaks_while_it_reads_fails_the_cancellation_check_with
     let fresh = PluginUnderTest::launch_with(
         FIXTURE,
         Launch {
-            import_timeout: Duration::from_secs(1),
+            import_timeout: HANG_GUARD,
+            small_frame_timeout: HANG_GUARD,
             // A long guard: the check must end on the broken import, not on the stall guard.
-            read_stall: Duration::from_secs(60),
+            read_stall: HANG_GUARD,
             // The host refuses the plugin's reads after 1 MiB of the 16 MiB the check lends, so its import ends with an error.
             fail_reads_after: Some(1 << 20),
             ..Launch::default()

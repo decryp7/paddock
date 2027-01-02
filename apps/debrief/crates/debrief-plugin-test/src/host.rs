@@ -58,6 +58,8 @@ pub(crate) struct FakeHost {
     read_signal: (Mutex<()>, Condvar),
     /// Fault hook (see `Launch::stall_reads_after`): reads past this many bytes wait until released.
     stall_after: AtomicU64,
+    /// The fault hook holds a read: nothing more is read until it is released.
+    held: AtomicBool,
     released: AtomicBool,
     fail_after: AtomicU64,
 }
@@ -69,6 +71,11 @@ impl FakeHost {
 
     pub(crate) fn stall_reads_after(&self, bytes: Option<u64>) {
         self.stall_after.store(bytes.unwrap_or(u64::MAX), Ordering::Release);
+    }
+
+    /// Whether the fault hook holds the plugin's reads.
+    pub(crate) fn holds_reads(&self) -> bool {
+        self.held.load(Ordering::Acquire)
     }
 
     /// Lets stalled reads go (the plugin is being dropped).
@@ -125,8 +132,10 @@ impl FakeHost {
         let guard = lock(mutex);
         drop(
             cv.wait_while(guard, |_| {
-                self.bytes_read.load(Ordering::Acquire) >= self.stall_after.load(Ordering::Acquire)
-                    && !self.released.load(Ordering::Acquire)
+                let hold = self.bytes_read.load(Ordering::Acquire) >= self.stall_after.load(Ordering::Acquire)
+                    && !self.released.load(Ordering::Acquire);
+                self.held.store(hold, Ordering::Release);
+                hold
             })
             .unwrap_or_else(|p| p.into_inner()),
         );
