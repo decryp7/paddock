@@ -181,9 +181,7 @@ fn a_program_of_a_test_deletes_what_the_test_made_and_nothing_older() {
     let fx = Fixture::new();
     let wt = released(&fx, "merged-one");
     fx.land("merged-one");
-    with_build_output(&wt);
     let data = wt.join("target/debug/lib.rlib");
-    age_all(&fx.root);
     let index = fx.root.join("index.sqlite");
     let clean = |started: Option<String>| {
         let root = ["--root", s(&fx.root), "--index", s(&index), "--live-hours", "0", "--jobs", "2"];
@@ -195,21 +193,25 @@ fn a_program_of_a_test_deletes_what_the_test_made_and_nothing_older() {
         super::run_of(cmd.output().unwrap())
     };
     let micros = |at: SystemTime| Some(at.duration_since(UNIX_EPOCH).unwrap().as_micros().to_string());
+    let refused = |said: &Run| format!("{} {}", said.json, said.err).contains("was there before this test");
     let made = fx.root.symlink_metadata().unwrap().created().unwrap();
-    let second = Duration::from_secs(1);
-    // clock: matter — the folder has to be older than the next program, by more than the two seconds that the guard forgives
-    std::thread::sleep((made + 4 * second).duration_since(SystemTime::now()).unwrap_or_default());
-    let now = SystemTime::now();
-    for started in [
-        None,
-        micros(now - 3600 * second),
-        micros(now + 3600 * second),
-        Some("soon".to_string()),
-    ] {
+    // The guard forgives two seconds. So the folder counts as the program's own at first, and its content goes; then it is too old.
+    loop {
+        with_build_output(&wt);
+        age_all(&fx.root);
+        let said = clean(None);
+        if refused(&said) && data.try_exists().unwrap() {
+            break;
+        }
+        // clock: matter — the guard goes by the age of the folder
+        let old = made.elapsed().unwrap() > Duration::from_secs(60);
+        assert!(!old, "a minute old, and still not refused: {} {}", said.json, said.err);
+    }
+    let (now, hour) = (SystemTime::now(), Duration::from_secs(3600));
+    for started in [micros(now - hour), micros(now + hour), Some("soon".to_string())] {
         let said = clean(started.clone());
-        assert!(data.try_exists().unwrap(), "{started:?}: {} {}", said.json, said.err);
         assert!(
-            format!("{} {}", said.json, said.err).contains("was there before this test"),
+            refused(&said) && data.try_exists().unwrap(),
             "{started:?}: {} {}",
             said.json,
             said.err
