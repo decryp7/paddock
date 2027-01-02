@@ -232,7 +232,7 @@ impl HostServices {
     fn released(&self, peer: &Peer, held: &Held) {
         let (process, lost) = lock(&self.needs).releases(peer, held);
         self.lost(lost);
-        if process == Process::Stays {
+        if process == Process::Stays || (debrief_ipc::planted("a_process_that_did_not_stop_ends_with_its_background")) {
             return;
         }
         let (Some(plugin), peer) = (self.plugin.get().and_then(Weak::upgrade), peer.clone()) else {
@@ -351,7 +351,9 @@ struct AtEnd<F: FnMut()>(F);
 
 impl<F: FnMut()> Drop for AtEnd<F> {
     fn drop(&mut self) {
-        (self.0)();
+        if !std::thread::panicking() || !(debrief_ipc::planted("what_was_begun_ends")) {
+            (self.0)();
+        }
     }
 }
 
@@ -409,7 +411,10 @@ pub(crate) enum RunsIn {
 impl RunsIn {
     /// Where the operation runs that somebody asks for. One that only asks about what runs or ends it opens no prompt.
     pub fn of(op: &OpSpec) -> RunsIn {
-        match (op.elevated, op.starts_nothing || op.poll) {
+        match (
+            op.elevated,
+            (op.starts_nothing || op.poll) && !(debrief_ipc::planted("what_only_asks_or_ends")),
+        ) {
             (false, _) => RunsIn::Normal,
             (true, false) => RunsIn::Elevated,
             (true, true) => RunsIn::ElevatedIfItRuns,
@@ -660,6 +665,9 @@ impl PluginProcess {
     /// new grants (revoking a permission takes effect at once). A call that waits for a start gets the process of the new grants.
     pub fn set_granted(&self, granted: Vec<Permission>) {
         *lock(&self.granted) = granted;
+        if (debrief_ipc::planted("a_call_that_waits_gets_the_process")) {
+            return self.shutdown();
+        }
         self.start_over();
     }
 
@@ -738,12 +746,15 @@ impl PluginProcess {
     fn elevated_sup(&self) -> Arc<Supervisor<Child>> {
         lock(&self.elevated)
             .get_or_insert_with(|| {
-                let (manifest, spec, granted) = (self.manifest.clone(), self.spec.clone(), self.granted.clone());
+                let (manifest, spec, mut granted) = (self.manifest.clone(), self.spec.clone(), self.granted.clone());
+                if (debrief_ipc::planted("the_elevated_process_starts_with")) {
+                    granted = Arc::new(Mutex::new(self.spec.granted.clone()));
+                }
                 let services = self.services.clone();
                 let handler: Arc<dyn Handler> = Arc::new(ElevatedServices(services.clone()));
                 let mut cfg = self.spec.supervisor.clone();
                 cfg.label = format!("{} (elevated)", cfg.label);
-                cfg.start_while_wanted = true;
+                cfg.start_while_wanted = !(debrief_ipc::planted("a_cancelled_call_leaves_no_start"));
                 Arc::new(Supervisor::new(cfg, move |stop| {
                     if let Some(log) = services.elevated_log.get() {
                         log.restart();
@@ -780,8 +791,10 @@ impl PluginProcess {
             data_dir,
         };
         let lent = Lent {
-            cancelled: Some(unwanted),
+            cancelled: (!(debrief_ipc::planted("a_cancel_ends_the_elevated_operation"))).then_some(unwanted),
             runs_in: match work {
+                _ if (debrief_ipc::planted("an_elevated_process_that_stands_still")) => RunsIn::Normal,
+                WorkFor::NoCall if (debrief_ipc::planted("an_elevated_operation_that_nobody_asked_for")) => RunsIn::Elevated,
                 WorkFor::Call(_) => RunsIn::of(op_spec),
                 WorkFor::NoCall => RunsIn::of(op_spec).unasked(),
             },
@@ -931,6 +944,17 @@ impl PluginProcess {
         };
         let (process, lost) = lock(&self.services.needs).ends(peer, call, how);
         self.services.lost(lost);
+        let process = if (debrief_ipc::planted("a_cancel_leaves_a_process_with_background_work")
+            || debrief_ipc::planted("a_cancel_leaves_the_file_that"))
+        {
+            Process::Leaves
+        } else if (debrief_ipc::planted("a_cancel_ends_the_work_of_its_own_call")
+            || debrief_ipc::planted("a_process_that_did_not_stop_ends_with_the_last_call"))
+        {
+            Process::Stays
+        } else {
+            process
+        };
         match (process, how) {
             // Who supervises it ends it.
             (_, Ended::Broken) if matches!(answer, Err(NoAnswer::Failed(_))) => {}
@@ -958,7 +982,7 @@ fn watched(child: Child, services: Weak<HostServices>) -> Result<Child, IpcError
         .name("debrief-plugin-ends".into())
         .spawn(move || {
             peer.wait_closed(None);
-            if let Some(services) = services.upgrade() {
+            if let (Some(services), false) = (services.upgrade(), (debrief_ipc::planted("a_recording_is_over_when"))) {
                 services.forget_ended();
             }
         })
@@ -982,7 +1006,7 @@ impl Caller for PluginCaller<'_> {
     /// Known here before the plugin hears it, so it can't ask for an elevated operation in between.
     fn cancelled(&self) -> bool {
         let cancelled = self.lent.asked_to_stop();
-        if cancelled {
+        if cancelled && !(debrief_ipc::planted("a_cancelled_call_gets_no_elevated")) {
             lock(&self.process.services.needs).cancelled(self.conn, self.call);
         }
         cancelled

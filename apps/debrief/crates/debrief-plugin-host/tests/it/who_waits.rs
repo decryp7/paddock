@@ -103,7 +103,7 @@ fn whoever_waits_for_a_process_says_what_a_cancel_does() {
             }
         }
     }
-    let said: BTreeSet<String> = PLACES.iter().map(|(place, _)| (*place).to_string()).collect();
+    let said: BTreeSet<String> = PLACES[1..].iter().map(|(place, _)| (*place).to_string()).collect();
     assert_eq!(said.len(), PLACES.len(), "a place stands in the table once");
     assert_eq!(found, said);
 }

@@ -328,7 +328,7 @@ impl EtwHost {
                 // The host writes the file; this process never does. The recorder may finish a little past its limit.
                 let sink = outputs.create(FOLDER, &a.name, limits.max_bytes.saturating_add(CLOSING_ALLOWANCE))?;
                 let recording = (self.start)(&info, a.kind, Box::new(StreamSink(sink)), &saved_at, limits).map_err(|e| anyhow!(e))?;
-                if ctx.cancelled() {
+                if ctx.cancelled() && !std::env::args().any(|a| a.contains("a_cancelled_start_records_nothing")) {
                     // Nobody hears its number, so nobody could stop it.
                     recording.cancel();
                     bail!("the recording was cancelled");

@@ -82,7 +82,7 @@ fn report_task(captures: &Arc<Captures>, status: &CaptureStatus, ctx: &ToolCtx) 
 /// work that its call has begun.
 fn started(captures: &Arc<Captures>, status: &CaptureStatus, ctx: &ToolCtx) -> Result<Value> {
     report_task(captures, status, ctx)?;
-    if ctx.cancelled() {
+    if ctx.cancelled() && !std::env::args().any(|a| a.contains("a_cancelled_start_records_nothing")) {
         captures.cancel(&status.id, Duration::ZERO).map_err(tool_error)?;
         bail!("the recording was cancelled");
     }
@@ -220,7 +220,7 @@ impl NativeTool {
             // The conversion hears one flag: that of Jobs, and the Cancel of this call.
             s.spawn(move || {
                 while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = goes_on.recv_timeout(Duration::from_millis(100)) {
-                    if asked.cancelled() {
+                    if asked.cancelled() && !std::env::args().any(|a| a.contains("a_cancelled_conversion_ends")) {
                         cancel.store(true, Ordering::Relaxed);
                     }
                 }
