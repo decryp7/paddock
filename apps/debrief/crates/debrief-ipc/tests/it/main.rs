@@ -4,6 +4,7 @@
 mod child_log;
 mod endpoint_exit;
 mod exit_once;
+mod gate;
 mod launch;
 mod properties;
 mod waiting;

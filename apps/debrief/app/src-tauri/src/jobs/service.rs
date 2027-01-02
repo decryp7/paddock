@@ -335,9 +335,9 @@ impl Jobs {
         lock(&self.0.listeners).push(Arc::new(f));
     }
 
-    /// Tests: while `held`, queued jobs do not start (they start when it is released). A command that waits for its own job
-    /// then never returns, which is how `test_support::returns_fast` tells, without a wall-clock bound.
-    #[cfg(test)]
+    /// While `held`, queued jobs do not start (they start when it is released): an update looks whether work is under way, and none may begin
+    /// behind that look. In tests a command that waits for its own job then never returns, which is how `test_support::returns_fast` tells,
+    /// without a wall-clock bound.
     pub fn hold_starts(&self, held: bool) {
         self.0.held.store(held, Ordering::SeqCst);
         if !held {
@@ -345,14 +345,8 @@ impl Jobs {
         }
     }
 
-    #[cfg(test)]
     fn starts_held(&self) -> bool {
         self.0.held.load(Ordering::SeqCst)
-    }
-
-    #[cfg(not(test))]
-    fn starts_held(&self) -> bool {
-        false
     }
 
     /// How Retry runs a job of `kind` again.

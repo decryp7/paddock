@@ -2,17 +2,20 @@
 
 use super::{bus, desk, menus, system, tray};
 use crate::activity;
+use crate::app::App as Debrief;
 use crate::app_context::AppContext;
+use crate::jobs::Jobs;
 use crate::window_manager;
 use crate::window_prefs::{self, SharedPrefs};
+use debrief_ipc::gate;
 use futures::FutureExt;
 use gpui::theme::{Accent, Look};
-use gpui::{App, AppContext as _, Result};
+use gpui::{App, AppContext as _, Result, Task};
 use paddock_desktop::about::About;
 use paddock_desktop::app::{self, Open, Program, Spec};
 use paddock_desktop::notices::{self, SharedOsSettings, SystemClock, Toaster};
 use paddock_desktop::tray::Native;
-use paddock_desktop::windows::{self, Ended, LastWork, OnClose, Out, Showing};
+use paddock_desktop::windows::{self, Ended, Follows, LastWork, OnClose, Out, Showing};
 use paddock_desktop::{about, layout, logging, settings};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,6 +25,9 @@ use std::time::Duration;
 
 /// So long the end waits for Debrief's last work, all its steps together ([`crate::lifecycle::exit_teardown`]).
 pub(crate) const LAST: Duration = Duration::from_secs(10);
+/// So long an update waits for the plugins and the store worker. An idle one ends within two seconds. Shorter than [`LAST`], so that the log
+/// can name who still runs.
+const CHILDREN: Duration = Duration::from_secs(8);
 
 /// What the kit has to know about Debrief.
 pub const SPEC: Spec = Spec {
@@ -110,7 +116,7 @@ pub fn start(toaster: Arc<dyn Toaster>, icon: tray::Make, cx: &mut App) -> Resul
     system::start(wished, icon, cx);
     menus::refresh(cx);
     windows::on_last_close(on_close, remember, cx);
-    windows::before_end("Debrief", cx, |_, cx| last_work(cx));
+    windows::before_end("Debrief", cx, last_work);
     Ok(showing)
 }
 
@@ -164,16 +170,30 @@ fn remember(answer: OnClose, cx: &mut App) {
     crate::runtime::spawn_blocking(move || window_manager::remember_close(&app, answer));
 }
 
-/// Until nobody can refuse any more Debrief runs as before, its plugins too. So it doesn't say that everything has ended, and an update isn't
-/// installed on that word.
-fn last_work(cx: &App) -> LastWork {
+/// Until nobody can refuse any more Debrief runs as before. Only an update needs more: it takes the place of the files that the plugins and
+/// the store worker run from, so all of them have to end first, and none may start meanwhile. Nothing under way is broken off for it: a
+/// question, an import or another job refuses the update. What only listens in the background ends, as it does with Debrief. Whoever ended for
+/// nothing starts again when it is needed.
+pub(super) fn last_work(follows: Follows, cx: &App) -> LastWork {
     let app = desk::app(cx).clone();
+    let shut = (follows == Follows::AnUpdate).then(|| Arc::new(Halted::new(&app)));
+    let task = match shut.clone() {
+        None => Task::ready(Ok(Ended::SomethingRunsOn)),
+        Some(shut) => {
+            let ended = crate::runtime::spawn_blocking(move || all_ended(&shut));
+            // thread: no work is done here; it only hands on what Debrief's own thread has found out.
+            cx.background_spawn(async move { Ok(ended.await?) })
+        }
+    };
+    let opens_again = shut.clone();
     LastWork {
         limit: LAST,
-        task: gpui::Task::ready(Ok(Ended::SomethingRunsOn)),
+        task,
         must_end: false,
-        if_stays: None,
+        if_stays: Some(Box::new(move |_, _| drop(opens_again))),
         if_ends: Some(Box::new(move |out, cx| {
+            // Nothing starts any more from files that are being replaced, until this process has gone.
+            std::mem::forget(shut);
             match out {
                 // Each start finds the same, so each way out leaves the same.
                 Out::Quit | Out::Restart | Out::RestartToUpdate | Out::RestartForSafeMode | Out::SystemEnds => {
@@ -187,6 +207,51 @@ fn last_work(cx: &App) -> LastWork {
                 }
             }))
         })),
+    }
+}
+
+/// While this is there, no job begins and no program of Debrief's own starts. Dropped, the programs may start again first, and then the jobs.
+struct Halted {
+    shut: gate::Shut,
+    jobs: JobsHeld,
+}
+
+struct JobsHeld(Jobs);
+
+impl Halted {
+    fn new(app: &Debrief) -> Halted {
+        let jobs = app.state::<Jobs>().clone();
+        jobs.hold_starts(true);
+        Halted {
+            shut: gate::shut(),
+            jobs: JobsHeld(jobs),
+        }
+    }
+}
+
+impl Drop for JobsHeld {
+    fn drop(&mut self) {
+        self.0.hold_starts(false);
+    }
+}
+
+/// Whether none of Debrief's own programs runs any more.
+fn all_ended(halted: &Halted) -> Ended {
+    // An import goes on in the store worker, and a plugin's work in its process, while nobody asks either of them anything.
+    let jobs = halted.jobs.0.find_active(|_| true).len();
+    if jobs > 0 {
+        log::warn!("No update is installed now, because {jobs} jobs are not done");
+        return Ended::SomethingRunsOn;
+    }
+    match halted.shut.wait(CHILDREN) {
+        Ok(()) => {
+            log::info!("The plugins and the store worker have ended, so an update may be installed");
+            Ended::Everything
+        }
+        Err(left) => {
+            log::warn!("No update is installed now, because this may still run: {left}");
+            Ended::SomethingRunsOn
+        }
     }
 }
 
