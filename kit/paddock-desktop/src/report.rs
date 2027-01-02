@@ -503,11 +503,10 @@ impl Render for View {
             .border_color(c.hairline)
             .flex()
             // Beside the buttons where both have room, else above them, so that the page keeps its place in a small window.
-            .flex_wrap()
             .justify_end()
             .items_center()
             .gap(space.s4)
-            .children(self.state(cx).map(|state| div().flex_1().min_w(px(300.0)).child(state)))
+            .children(self.state(cx).map(|state| div().flex_1().min_w(px(0.0)).child(state)))
             .child(div().flex().flex_none().gap(space.s2).children(self.buttons(cx)));
         Frame::new(t("report-title")).child(
             div()
