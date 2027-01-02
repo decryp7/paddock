@@ -504,8 +504,8 @@ crates into an app went with Tauri (roadmap 1706).
   (`paddock_settings::shell::updates`): the settings are their one writer and source. `updates.json` keeps only the updater's
   own record.
 
-To add a crate: create `crates/<name>` (as one of the scaffolds), add it to `members` and `[workspace.dependencies]` in
-`Cargo.toml` (CI's workspace-wide steps pick it up; add it to the feature-off step of the `crate` job in
+To add a crate: create `crates/<name>` (as one of the scaffolds), add it to `members` in `Cargo.toml`, and to `[workspace.dependencies]`
+there only when another crate of this workspace uses it (CI's workspace-wide steps pick it up; add it to the feature-off step of the `crate` job in
 `.gitea/workflows/ci.yml` when it has `cfg(not(feature))` code or a default feature).
 
 ## `paddock-updater` (plan S11)
