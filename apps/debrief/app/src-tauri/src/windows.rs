@@ -247,7 +247,7 @@ impl Windows {
         }
         let removed = crate::sync::write(&self.map).remove(label);
         if let Some(w) = &removed {
-            w.shutdown(self.exiting() || why == Gone::NotMade);
+            w.shutdown(self.exiting() && why != Gone::NotMade);
             log::info!("Window workspace freed");
         }
         removed
