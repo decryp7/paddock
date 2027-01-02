@@ -5,7 +5,8 @@
 
 use crate::analysis::{Anomaly, AnomalyKind};
 use crate::api::QueryRequest;
-use crate::limits::{FieldPath, HOME_MARKS};
+use crate::exceptions::ExceptionGroup;
+use crate::limits::{highest, FieldPath, HOME_ANOMALIES, HOME_MARKS};
 use crate::model::Level;
 use crate::ports::timeline::{BarsOf, BarsReply, BarsRequest, BarsState, LaneOrder, LanesOf, LanesRequest};
 use crate::ports::{Analysis, Bounded, Cut, Query as QueryPort, StoreError, StoreResult, Total};
@@ -106,23 +107,50 @@ pub struct HomeSummary {
     pub to: Option<i64>,
     /// The events over time. `None`: no event has a time.
     pub history: Option<HomeHistory>,
-    /// Every anomaly found. Ask [`HomeSummary::found_anomalies`] whether there can be more.
-    pub anomaly_count: usize,
-    /// How many of them there are of each kind; a kind that is not here was not found. Ask [`HomeSummary::found_of`].
-    pub anomaly_kinds: BTreeMap<AnomalyKind, usize>,
-    /// The anomalies to mark, by start time (at most [`MAX_HOME_MARKS`]).
-    pub anomalies: Vec<HomeAnomaly>,
-    /// The groups of exceptions that were found. Ask [`HomeSummary::found_exception_groups`] whether there can be more.
-    pub exception_groups: usize,
-    /// Events in the groups that were found. Ask [`HomeSummary::found_exception_events`] whether there can be more.
-    pub exception_events: usize,
-    /// Whether the analyses ran (the request's `analyses`): when false the anomaly and exception numbers are zero
-    /// because they were not asked for, not because none were found.
-    pub analysed: bool,
-    /// What the search for anomalies left out. Empty: nothing, or it did not run.
-    pub anomalies_left_out: Vec<Cut>,
-    /// What the groups of exceptions lack. Empty: nothing, or they were not asked for.
-    pub exceptions_left_out: Vec<Cut>,
+    /// The anomalies to mark, those with the highest score, by start time (at most [`MAX_HOME_MARKS`]).
+    pub anomalies: Bounded<Vec<HomeAnomaly>>,
+    /// What the analyses found. `None`: they were not asked for (the request's `analyses`).
+    pub found: Option<HomeFound>,
+}
+
+/// How many anomalies and exceptions were found. The plain numbers can't be read: an analysis can have left something out, so ask
+/// [`HomeSummary::found_anomalies`] and the functions beside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeFound {
+    anomalies: BTreeMap<AnomalyKind, u64>,
+    anomalies_left_out: Vec<Cut>,
+    exception_groups: u64,
+    exception_events: u64,
+    exceptions_left_out: Vec<Cut>,
+}
+
+impl HomeFound {
+    /// Counts what the two analyses answered.
+    pub fn of(anomalies: &Bounded<Vec<Anomaly>>, groups: &Bounded<Vec<ExceptionGroup>>) -> HomeFound {
+        let ((anomalies, anomalies_left_out), (groups, exceptions_left_out)) = (anomalies.parts(), groups.parts());
+        let mut kinds = BTreeMap::new();
+        for a in anomalies {
+            *kinds.entry(a.kind).or_insert(0) += 1;
+        }
+        HomeFound {
+            anomalies: kinds,
+            anomalies_left_out: anomalies_left_out.to_vec(),
+            exception_groups: groups.len() as u64,
+            exception_events: groups.iter().map(|g| g.count as u64).sum(),
+            exceptions_left_out: exceptions_left_out.to_vec(),
+        }
+    }
+
+    /// What the search for anomalies left out. Empty: nothing.
+    pub fn anomalies_left_out(&self) -> &[Cut] {
+        &self.anomalies_left_out
+    }
+
+    /// What the groups of exceptions lack. Empty: nothing.
+    pub fn exceptions_left_out(&self) -> &[Cut] {
+        &self.exceptions_left_out
+    }
 }
 
 impl HomeSummary {
@@ -136,31 +164,29 @@ impl HomeSummary {
 
     /// How many anomalies there are.
     pub fn found_anomalies(&self) -> Total {
-        self.found(self.anomaly_count, &self.anomalies_left_out)
+        self.total(|f| (f.anomalies.values().sum(), &f.anomalies_left_out))
     }
 
     /// How many anomalies of this kind there are.
     pub fn found_of(&self, kind: AnomalyKind) -> Total {
-        let n = self.anomaly_kinds.get(&kind).copied().unwrap_or(0);
-        self.found(n, &self.anomalies_left_out)
+        self.total(|f| (f.anomalies.get(&kind).copied().unwrap_or(0), &f.anomalies_left_out))
     }
 
     /// How many groups of exceptions there are.
     pub fn found_exception_groups(&self) -> Total {
-        self.found(self.exception_groups, &self.exceptions_left_out)
+        self.total(|f| (f.exception_groups, &f.exceptions_left_out))
     }
 
     /// How many events the groups of exceptions have together.
     pub fn found_exception_events(&self) -> Total {
-        self.found(self.exception_events, &self.exceptions_left_out)
+        self.total(|f| (f.exception_events, &f.exceptions_left_out))
     }
 
-    fn found(&self, n: usize, left_out: &[Cut]) -> Total {
-        let n = n as u64;
-        match (self.analysed, left_out.is_empty()) {
-            (false, _) => Total::Unknown,
-            (true, true) => Total::Exact { n },
-            (true, false) => Total::AtLeast { n },
+    fn total<'a>(&'a self, of: impl Fn(&'a HomeFound) -> (u64, &'a Vec<Cut>)) -> Total {
+        match self.found.as_ref().map(of) {
+            None => Total::Unknown,
+            Some((n, left_out)) if left_out.is_empty() => Total::Exact { n },
+            Some((n, _)) => Total::AtLeast { n },
         }
     }
 }
@@ -174,17 +200,14 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
     let summary = store.summary()?;
     let level = |l: Level| summary.levels.get(&l).copied().unwrap_or(0);
     let analysis = QueryRequest { query: req.query.clone() };
-    let ((anomalies, anomalies_left_out), (groups, exceptions_left_out)) = match req.analyses {
-        true => (
-            store.anomalies(&analysis)?.result.into_parts(),
-            store.exception_groups(&analysis)?.result.into_parts(),
-        ),
-        false => Default::default(),
+    let (anomalies, found) = match req.analyses {
+        true => {
+            let anomalies = store.anomalies(&analysis)?.result;
+            let groups = store.exception_groups(&analysis)?.result;
+            (marks_of(&anomalies), Some(HomeFound::of(&anomalies, &groups)))
+        }
+        false => (Bounded::complete(Vec::new()), None),
     };
-    let mut anomaly_kinds = BTreeMap::new();
-    for a in &anomalies {
-        *anomaly_kinds.entry(a.kind).or_insert(0) += 1;
-    }
     let history = history(store, req)?;
     Ok(HomeSummary {
         sources: summary.sources.len(),
@@ -194,14 +217,8 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
         from: summary.from,
         to: summary.to,
         history,
-        anomaly_count: anomalies.len(),
-        anomaly_kinds,
-        anomalies: marks_of(&anomalies),
-        exception_groups: groups.len(),
-        exception_events: groups.iter().map(|g| g.count).sum(),
-        analysed: req.analyses,
-        anomalies_left_out,
-        exceptions_left_out,
+        anomalies,
+        found,
     })
 }
 
@@ -259,7 +276,8 @@ fn drawn(asked: &BarsRequest, reply: BarsReply) -> StoreResult<HomeHistory> {
 
 /// The highest-scored anomalies, at most [`MAX_HOME_MARKS`], by start time (so a noisy log keeps its worst ranges, not
 /// merely its earliest).
-fn marks_of(anomalies: &[Anomaly]) -> Vec<HomeAnomaly> {
+fn marks_of(anomalies: &Bounded<Vec<Anomaly>>) -> Bounded<Vec<HomeAnomaly>> {
+    let (anomalies, cuts) = anomalies.parts();
     let times = |span: TimeSpan| (span.from(), span.last());
     let mut ranked: Vec<&Anomaly> = anomalies.iter().collect();
     ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| times(a.span).cmp(&times(b.span))));
@@ -273,7 +291,9 @@ fn marks_of(anomalies: &[Anomaly]) -> Vec<HomeAnomaly> {
         })
         .collect();
     out.sort_by_key(|a| times(a.span));
-    out
+    let (shown, all, of) = (out.len() as u64, anomalies.len() as u64, FieldPath::root());
+    let marks = Bounded::with(out, Cut::counted_top(&HOME_ANOMALIES, of, shown, all, highest("score"), 0));
+    cuts.iter().fold(marks, |marks, cut| marks.and(Some(cut.clone())))
 }
 
 #[cfg(test)]
@@ -391,7 +411,8 @@ mod tests {
                 sample_ids: Vec::new(),
             })
             .collect();
-        let marks = marks_of(&anomalies);
+        let (marks, cuts) = marks_of(&Bounded::complete(anomalies.clone())).into_parts();
+        assert_eq!((cuts.len(), cuts[0].total()), (1, Total::Exact { n: 205 }));
         assert_eq!(marks.len(), MAX_HOME_MARKS);
         assert_eq!(marks[0].span.from(), 0, "equal scores keep the earliest, in time order");
         // A late, high-scored anomaly survives the cap, and the result is in time order.
@@ -404,7 +425,7 @@ mod tests {
             message: "worst".into(),
             sample_ids: Vec::new(),
         });
-        let marks = marks_of(&with_worst);
+        let marks = marks_of(&Bounded::complete(with_worst)).into_parts().0;
         assert_eq!(marks.len(), MAX_HOME_MARKS);
         assert_eq!(marks.last().map(|m| m.message.as_str()), Some("worst"));
         assert!(marks.windows(2).all(|w| w[0].span.from() <= w[1].span.from()));

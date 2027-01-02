@@ -114,6 +114,8 @@ rows! {
     LANE_SOURCES: First = "timeline.sources", 16;
     /// Marks on the history of the first page.
     HOME_MARKS: First = "home.marks", crate::home::MAX_HOME_MARKS as u64;
+    /// Anomalies marked on the history of the first page, those with the highest score.
+    HOME_ANOMALIES: TopBy = "home.anomalies", crate::home::MAX_HOME_MARKS as u64;
     /// Fields that the store's page lists, those of the most events.
     STORE_FIELDS: TopBy = "store.fields", 2_000;
     /// Fields that the store keeps numbers of, in each of its files.
