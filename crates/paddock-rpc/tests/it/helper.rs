@@ -208,8 +208,6 @@ struct Harm {
     memory: f64,
     /// What a caller of another account got meanwhile.
     other: Result<(), Code>,
-    /// How much one attacker could write on average, in KiB.
-    written: u64,
     /// How many of them the server threw out by itself.
     thrown_out: usize,
 }
@@ -273,10 +271,10 @@ fn harm(attack: Attack, attackers: usize, wire: Wire) -> Harm {
     let harm = Harm {
         memory,
         other,
-        written: all() / attackers as u64 / 1024,
         thrown_out,
     };
-    println!("{attack:?}, {attackers} at once: {harm:?}");
+    let each = all() / attackers as u64 / 1024;
+    println!("{attack:?}, {attackers} at once, {each} KiB written by each on average: {harm:?}");
     println!("the server said: {:?}", r.said.lock().unwrap());
     harm
 }

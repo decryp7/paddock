@@ -24,6 +24,9 @@ struct Measured {
     child: f64,
 }
 
+/// One number of a measurement.
+type Of = fn(&Measured) -> f64;
+
 /// `windows`: gRPC with these; `None`: our own frames. `keeps`: the planted reader that keeps everything.
 fn measure(windows: Option<Windows>, keeps: bool) -> Measured {
     let mut listener = Listener::bind().unwrap();
@@ -122,7 +125,7 @@ fn a_large_file_one_way_and_events_the_other_way() {
         assert!(m.app < 64.0 && m.child < 64.0, "memory: {m:?}");
     }
     assert!(kept.app > 64.0, "the planted reader isn't seen: {kept:?}");
-    let lines: [(&str, f64, fn(&Measured) -> f64); 2] = [
+    let lines: [(&str, f64, Of); 2] = [
         ("the file", 200.0, |m| m.mib_a_second),
         ("the events", 1_000_000.0, |m| m.events_a_second),
     ];

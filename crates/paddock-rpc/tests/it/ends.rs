@@ -154,14 +154,13 @@ fn a_worker_that_ends_at_once_is_an_error_or_whole_never_a_short_answer() {
                 "a short answer came as a success: {} bytes",
                 answer.body.len()
             );
-            assert!(
-                !cfg!(windows),
-                "nothing was lost: this test can't see the fault it plants"
-            );
+            #[cfg(windows)]
+            panic!("nothing was lost: this test can't see the fault it plants");
         }
         Err(e) => {
             println!("the app was told: {e:?}");
-            assert!(cfg!(windows), "a socket should have kept the bytes: {e:?}");
+            #[cfg(unix)]
+            panic!("a socket should have kept the bytes");
         }
     }
 }

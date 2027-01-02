@@ -3,6 +3,7 @@
 use crate::runtime;
 use debrief_ipc::process::{ChildProcess, SpawnSpec};
 use debrief_ipc::sandbox::{Containment, SandboxSpec, files_confinable};
+use paddock_env::There;
 use paddock_ipc::Token;
 use paddock_ipc::endpoint::Listener;
 use paddock_rpc::handover::{Conn, End, to_async};
@@ -139,7 +140,15 @@ fn worker(mode: &str, locked_by_the_starter: bool) -> Could {
         served.abort();
         Could { read, write, net }
     });
-    assert_eq!(could.write, other.path().join("new.txt").exists());
+    let new = paddock_env::there(other.path().join("new.txt").metadata());
+    assert!(
+        matches!(
+            (could.write, &new),
+            (true, There::Yes(_)) | (false, There::No)
+        ),
+        "the worker says {}, the folder says {new:?}",
+        could.write
+    );
     drop(rt);
     child.close(HANG_GUARD);
     could
