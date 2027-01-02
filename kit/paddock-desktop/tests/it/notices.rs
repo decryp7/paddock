@@ -215,7 +215,7 @@ fn a_long_text_is_cut_and_can_be_read_in_full(cx: &mut TestAppContext) {
     let long = "The server took the file and then said nothing for a long time. ".repeat(9);
     app.post(message("server", NoticeSeverity::Error, "No answer").body(long));
     app.post(message("short", NoticeSeverity::Error, "Short").body("One line."));
-    let height = |name| app.main().bounds(name).unwrap().size.height;
+    let height = |name| app.main().whole(name).size.height;
     let cut = height("notice-body-1");
     assert!(cut > height("notice-body-2") * 2.5 && cut < height("notice-body-2") * 3.5);
     assert!(app.main().shows("notice-whole-1") && !app.main().shows("notice-whole-2"));
@@ -231,8 +231,8 @@ fn a_narrow_window_has_one_line_for_each_message(cx: &mut TestAppContext) {
     app.main().resize(420.0, 400.0);
     let later = NoticeAction::new("later");
     app.post(report("report").body("The server gave no reason.").secondary(later));
-    let card = app.main().bounds("notice-card-1").unwrap();
-    assert!(card.size.height < gpui::px(48.0) && card.right() <= gpui::px(420.0), "{card:?}");
+    let card = app.main().whole("notice-card-1");
+    assert!(card.size.height < gpui::px(48.0), "{card:?}");
     // What has no room stands behind "Show all".
     assert!(!app.main().shows("notice-primary-1") && !app.main().shows("notice-body-1"));
     app.main().click("notice-whole-1");
@@ -250,7 +250,7 @@ fn the_messages_leave_the_edges_free_and_old_ones_are_counted(cx: &mut TestAppCo
     }
     let page = app.main();
     assert!(page.shows("notices-more") && !page.shows("Error 2") && page.shows("Error 5"));
-    let all = page.bounds("notices").unwrap();
+    let all = page.whole("notices");
     // The title bar above; the status bar and the buttons of a page below.
     assert!(
         all.top() >= gpui::px(36.0) && all.bottom() <= gpui::px(700.0 - 24.0 - 56.0),

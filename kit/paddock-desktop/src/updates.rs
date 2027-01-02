@@ -51,6 +51,8 @@ use paddock_updater::{Installs, Product, UpdateKey, UpdaterConfig};
 
 /// The section of the settings that [`start`] fills.
 pub const SECTION: &str = shell::UPDATES;
+/// What a message about a new version is about. See [`notices::List::by_source`].
+pub const SOURCE: &str = "updates";
 /// The causes of the messages about an update begin with this. There is one message at a time.
 const CAUSE: &str = "pd.update";
 const SHOW: &str = "pd.update.show";
@@ -352,7 +354,7 @@ fn say(cx: &mut App) {
     if settings.is_some() && cx.active_window() == settings {
         return;
     }
-    let notice = NewNotice::new(cause, "updates", severity, Page::says(&status), NoticeScope::App).body(body);
+    let notice = NewNotice::new(cause, SOURCE, severity, Page::says(&status), NoticeScope::App).body(body);
     notices::post(notice.primary(NoticeAction::new(SHOW)).once(), cx);
 }
 

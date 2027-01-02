@@ -53,6 +53,10 @@ const BODY_LINES: usize = 3;
 /// A window narrower than this has room for one line of each message.
 const NARROW: Pixels = px(480.0);
 
+/// What a message of the kit's is about when it is about the program itself: a log that isn't written, a file that couldn't be opened, or
+/// what came during the quiet hours. See [`List::by_source`].
+pub const PROGRAM: &str = "app";
+
 /// Shows a place of the program.
 pub type Go = Box<dyn Fn(&mut App)>;
 
@@ -525,7 +529,7 @@ fn tell_held(cx: &mut App) -> bool {
         1 => t("notice-held-one"),
         _ => t("notice-held-some").replace("{count}", &count.to_string()).into(),
     };
-    let new = NewNotice::new(DIGEST_CAUSE, "app", NoticeSeverity::Info, title, NoticeScope::App).quiet();
+    let new = NewNotice::new(DIGEST_CAUSE, PROGRAM, NoticeSeverity::Info, title, NoticeScope::App).quiet();
     let notice = notices.centre.post(None, new).notice;
     // A failure stands in the log, and a second try would count the message again.
     notices.os.send_digest(&notice, seen);

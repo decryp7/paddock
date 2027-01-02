@@ -242,7 +242,7 @@ fn the_one_line_form_is_as_high_as_a_line(cx: &mut TestAppContext) {
         .read(|cx| (Theme::get(cx).text.body.line, Theme::get(cx).density.field_height));
     let text = stage.page.bounds("query-text").unwrap();
     assert_eq!(text.size.height, line);
-    assert_eq!(stage.page.bounds("query").unwrap().size.height, field);
+    assert_eq!(stage.page.whole("query").size.height, field);
     // The text stands in it, and not beside it.
     let word = stage.inside(|state| state.range_to_bounds(&(0..5))).unwrap();
     assert!(
@@ -562,7 +562,7 @@ fn many_words_about_a_suggestion_leave_its_name(cx: &mut TestAppContext) {
         ..suggestion("length", 0..1)
     };
     questions.answer(0, Ok(vec![long, short]), &stage);
-    let wide = |words: &str| stage.page.bounds(words).unwrap().size.width;
+    let wide = |words: &str| stage.page.whole(words).size.width;
     // Each letter is as wide as the other ones.
     assert!((wide("level") / 5.0 - wide("length") / 6.0).abs() < px(0.1));
     let row = stage.page.bounds("suggestion-level").unwrap();

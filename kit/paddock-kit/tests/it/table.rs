@@ -1,6 +1,12 @@
+mod choice;
+mod standing;
+mod unloaded;
+
 use crate::open;
 use gpui::menu;
-use gpui::table::{Branch, COPY_MOST, Column, Event, Order, PAD, Rows, Scroll, Sort, State, THUMB, Table, Width, fit, side_by_side};
+use gpui::table::{
+    Branch, COPY_MOST, Choice, Column, Event, Order, PAD, Part, Rows, Scroll, Sort, State, THUMB, Table, Width, fit, side_by_side,
+};
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Density, Look, Theme, apply};
 use gpui::tip::tip;
@@ -164,6 +170,12 @@ impl Rows for Numbers {
     fn sort(&mut self, by: Sort, _: &mut App) {
         self.down = by.order == Order::Down;
     }
+    fn menu_of(&self, key: &u64, choice: &Choice<u64>, cx: &App) -> Vec<menu::Entry> {
+        match choice.parts[..] {
+            [Part::Between(a, b)] => vec![menu::Entry::new(format!("menu-of-{a}-to-{b}"), |_, _| {})],
+            _ => self.menu(key, cx),
+        }
+    }
     fn menu(&self, key: &u64, _: &App) -> Vec<menu::Entry> {
         // One row without a menu.
         if *key == 9 {
@@ -296,7 +308,8 @@ fn selected_rows_are_copied_as_they_show_and_not_too_many(cx: &mut TestAppContex
     assert_eq!(copied().as_deref(), Some("a  b c\ta  b c"));
     s.page.press("secondary-a").press("secondary-c");
     assert_eq!(s.read(Table::range), Some(0..=MANY - 1));
-    assert_eq!(s.said.borrow().last(), Some(&Event::Selected(MANY - 1)));
+    // The keyboard goes on from the row where it was.
+    assert_eq!((s.said.borrow().last(), s.selected()), (Some(&Event::Chosen), Some(7)));
     assert!(s.page.shows("table-said"), "it has to say that nothing was copied");
     assert_eq!(copied().as_deref(), Some("a  b c\ta  b c"));
     // It goes with the next thing the person does.
@@ -323,6 +336,23 @@ fn selected_rows_are_copied_as_they_show_and_not_too_many(cx: &mut TestAppContex
     s.page.press("home").press("secondary-a").press("secondary-c");
     assert_eq!(copied().unwrap().lines().count() as u64, COPY_MOST);
     assert!(!s.page.shows("table-said"));
+}
+
+#[gpui::test]
+fn keys_do_no_harm_in_a_small_or_an_empty_table(cx: &mut TestAppContext) {
+    let s = show(cx, 0, Table::ranges);
+    s.page.press("tab down end secondary-a secondary-c x");
+    assert_eq!((s.selected(), s.cx.read_from_clipboard().is_none()), (None, true));
+    s.update(|t, cx| t.change(cx, |r| r.count = 100));
+    s.page.click("row-5").press("x");
+    assert_eq!(s.selected(), Some(5));
+    // The row with the selection is gone: the keys begin at what is in view.
+    s.update(|t, cx| t.change(cx, |r| r.count = 3));
+    s.page.press("down");
+    assert_eq!(s.selected(), Some(0));
+    // A view that is lower than a row still moves by one.
+    s.page.resize(600.0, 28.0 + 20.0).press("pagedown");
+    assert_eq!(s.selected(), Some(1));
 }
 
 /// What a later press on a row does must not move the view.
@@ -419,124 +449,6 @@ fn a_view_at_the_end_follows_new_rows_until_the_person_leaves_it(cx: &mut TestAp
     assert!(s.page.shows("row-0") && s.page.shows("row-4"));
 }
 
-/// The lines of a log, each known by its number, in any order.
-struct Lines(Vec<u64>);
-
-impl Rows for Lines {
-    type Key = u64;
-    fn count(&self) -> u64 {
-        self.0.len() as u64
-    }
-    fn key(&self, place: u64) -> Option<u64> {
-        self.0.get(place as usize).copied()
-    }
-    fn place(&self, key: &u64) -> Option<u64> {
-        self.0.iter().position(|k| k == key).map(|p| p as u64)
-    }
-    fn text(&self, place: u64, _: &'static str, _: &App) -> SharedString {
-        format!("line {}", self.0[place as usize]).into()
-    }
-}
-
-/// A table of lines, ten of 32 pixels in view.
-struct Log {
-    page: Page,
-    table: Entity<Table<Lines>>,
-    cx: TestAppContext,
-}
-
-impl Log {
-    fn new(cx: &TestAppContext, lines: impl IntoIterator<Item = u64>, with: fn(Table<Lines>) -> Table<Lines>) -> Self {
-        let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
-        let lines = Lines(lines.into_iter().collect());
-        let window = open(&cx, move |cx| with(Table::new(lines, vec![Column::new("name", "Name")], cx)));
-        let table = cx.update(|cx| window.entity(cx)).unwrap();
-        let page = Page::new("log", window.into(), &cx);
-        page.resize(600.0, 28.0 + 320.0);
-        cx.run_until_parked();
-        Self { page, table, cx }
-    }
-    fn now(&self, lines: impl IntoIterator<Item = u64>) {
-        let mut cx = self.cx.clone();
-        let lines = lines.into_iter().collect();
-        self.table.update(&mut cx, |t, cx| t.change(cx, |l| l.0 = lines));
-        cx.run_until_parked();
-    }
-    /// Where a line stands below the titles, when it is in view.
-    fn y(&self, line: u64) -> Option<f32> {
-        let place = self.cx.read(|cx| self.table.read(cx).rows().place(&line))?;
-        let row = self.page.bounds(&format!("row-{place}"))?;
-        Some(f32::from(row.top() - self.page.bounds("table-rows").unwrap().top()))
-    }
-}
-
-/// Lines come above the view when the newest stand first, and when a second log brings older ones.
-#[gpui::test]
-fn a_view_that_holds_keeps_its_rows(cx: &mut TestAppContext) {
-    let up = || (1000..1200).collect::<Vec<u64>>();
-    let down = || (1000..1200).rev().collect::<Vec<u64>>();
-    // 1,605 pixels down, the lines at the places 50 to 60 are in view.
-    for (case, before, after, line, y) in [
-        ("newer lines above", down(), (1000..1250).rev().collect(), 1149, -5.0),
-        ("newer lines below", up(), (1000..1250).collect(), 1050, -5.0),
-        ("older lines above", up(), (960..1200).collect(), 1050, -5.0),
-        ("the lines above are gone", up(), (1030..1200).collect(), 1050, -5.0),
-        (
-            "lines above and the first three in view are gone",
-            up(),
-            (1000..1020).chain(1053..1200).collect(),
-            1053,
-            91.0,
-        ),
-        ("every second line is hidden", up(), (1001..1200).step_by(2).collect(), 1051, 27.0),
-        ("the same lines", down(), down(), 1149, -5.0),
-    ] {
-        let log = Log::new(cx, before, Table::hold);
-        log.page.scroll("table-rows", 0.0, -1605.0);
-        assert_eq!(log.y(line), Some(y), "before: {case}");
-        log.now(after);
-        assert_eq!(log.y(line), Some(y), "{case}");
-    }
-}
-
-#[gpui::test]
-fn a_view_that_holds_shows_new_rows_at_the_end_where_they_come(cx: &mut TestAppContext) {
-    // The newest first: at the top the new ones come into view.
-    let log = Log::new(cx, (0..100).rev(), Table::hold);
-    log.now((0..150).rev());
-    assert_eq!(log.y(149), Some(0.0));
-
-    // The newest last: a view that follows stays at the end, also when the oldest lines go.
-    let log = Log::new(cx, 100..200, |t| t.follow().hold());
-    log.now(120..250);
-    assert_eq!(log.y(249), Some(288.0));
-    // Once the person is at its top, older lines come above the view.
-    log.page.scroll("table-rows", 0.0, 1e6);
-    assert_eq!(log.y(120), Some(0.0));
-    log.now(90..260);
-    assert_eq!(log.y(120), Some(0.0));
-}
-
-#[gpui::test]
-fn a_view_that_holds_stays_inside_when_its_rows_are_gone(cx: &mut TestAppContext) {
-    let log = Log::new(cx, 0..200, Table::hold);
-    log.page.scroll("table-rows", 0.0, -1600.0);
-    log.now(500..520);
-    assert_eq!(log.y(519), Some(288.0), "the last line stands at the lower edge");
-    log.now([]);
-    log.now(0..5);
-    assert_eq!(log.y(0), Some(0.0));
-}
-
-/// A list that sorts itself again keeps its place, not one of its rows.
-#[gpui::test]
-fn a_view_that_does_not_hold_keeps_its_distance_from_the_top(cx: &mut TestAppContext) {
-    let log = Log::new(cx, 0..200, |t| t);
-    log.page.scroll("table-rows", 0.0, -1605.0);
-    log.now((0..200).rev());
-    assert_eq!((log.y(149), log.y(50)), (Some(-5.0), None));
-}
-
 /// Whether the newest rows come last, and the view follows them, or first, and it stands at the top.
 #[gpui::test]
 fn a_lower_window_keeps_the_newest_row_in_view(cx: &mut TestAppContext) {
@@ -552,7 +464,7 @@ fn a_lower_window_keeps_the_newest_row_in_view(cx: &mut TestAppContext) {
         assert!(is_in_view(99), "newest first: {first}");
         let before = s.page.bounds("table-rows").unwrap();
         s.page.resize(f32::from(before.size.width), 200.0);
-        assert!(s.page.bounds("table-rows").unwrap().size.height < before.size.height);
+        assert!(s.page.whole("table-rows").size.height < before.size.height);
         assert!(is_in_view(99), "newest first: {first}");
         s.update(|t, cx| t.change(cx, |r| r.count = 200));
         assert!(is_in_view(199), "newest first: {first}");
@@ -618,7 +530,7 @@ fn a_page_key_goes_on_from_the_view(cx: &mut TestAppContext) {
 fn the_button_of_a_row_keeps_the_selected_rows(cx: &mut TestAppContext) {
     let s = show(cx, 100, Table::ranges);
     s.page.click("row-3").click_with("row-6", Modifiers::shift()).click("more-4");
-    assert!(s.page.shows("menu-of-4"));
+    assert!(s.page.shows("menu-of-3-to-6"));
     assert_eq!(s.read(Table::range), Some(3..=6));
 }
 
@@ -711,7 +623,7 @@ fn another_density_keeps_the_first_row(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(before.is_some());
     assert_eq!(top(&s), before);
-    assert_eq!(s.page.bounds("row-30000000").unwrap().size.height, px(24.0));
+    assert_eq!(s.page.whole("row-30000000").size.height, px(24.0));
 }
 
 /// Two programs with two connections each.
@@ -791,7 +703,8 @@ fn a_heading_takes_the_whole_row_and_has_no_menu(cx: &mut TestAppContext) {
     let page = Page::new("heading", window.into(), &cx);
     assert!(page.shows("name-1") && page.shows("size-1") && page.shows("more-1"));
     assert!(page.shows("name-0") && !page.shows("size-0") && !page.shows("more-0"));
-    assert!(page.bounds("name-0").unwrap().size.width > page.bounds("name-1").unwrap().size.width);
+    let [heading, last] = ["name-0", "size-1"].map(|cell| page.whole(cell));
+    assert!(heading.right() >= last.right(), "{heading:?} {last:?}");
     page.click("name-0").press("shift-f10").press("down");
     assert_eq!(window.read_with(&cx, |t, _| t.selected().copied()).unwrap(), Some(1));
 }

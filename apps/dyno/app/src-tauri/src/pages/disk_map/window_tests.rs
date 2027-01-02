@@ -466,7 +466,7 @@ fn only_the_map_that_is_shown_is_forgotten(cx: &mut TestAppContext) {
         });
     }
     // A map is saved after its scan has ended.
-    let on_disk = || stage.agent.shared().disk.cache().map_or(0, |cache| cache.list().len());
+    let on_disk = || stage.agent.shared().disk.cache().map_or(0, |cache| cache.list().unwrap().len());
     stage.until("both are saved", || on_disk() == 2);
     // Only a map that an earlier agent has saved offers it.
     stage.agent_goes();
