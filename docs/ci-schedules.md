@@ -5,8 +5,11 @@ runner. The fuzz and mutation matrices set no `strategy.max-parallel` (user deci
 runner's own capacity is the only number of jobs, and the stagger keeps the windows apart (trigger of the old cap: Debrief's fuzz run at 10:23
 local held every slot of the then three for about 30 minutes).
 
-**A landing in CI skips the night (user, 2026-11-12).** Every scheduled workflow first asks `./dev ci schedule-skip` (the
-`schedule-skip` action, or the `plan` action's step): while a landing's `workflow_dispatch` run (its role: a dispatch with `--landing`) is queued or in
+**The nightly gives way to nobody (decided by the user, 2 January 2027, roadmap 2144).** Landings and trials leave real Windows to it, so a night that tests nothing
+leaves Windows unseen. Only one thing skips it: main has not changed since the last fully green nightly.
+
+**A landing in CI skips every other scheduled run (user, 2026-11-12).** Each of them first asks `./dev ci schedule-skip` (the
+`schedule-skip` action): while a landing's `workflow_dispatch` run (its role: a dispatch with `--landing`) is queued or in
 progress, the scheduled run ends early with one `::notice::skipped: landing <branch> in CI ...` line, runs nothing and
 writes no green marker; it runs again on the next schedule after the landing. Such a run is not measured, never green
 (ADR 0093, amendment 2026-11-12). A workflow is never skipped twice in a row,

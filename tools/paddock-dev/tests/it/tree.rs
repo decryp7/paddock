@@ -561,10 +561,10 @@ fn whole_test_steps_name_commands_of_their_own_phase_after_the_tests() {
     assert!(seen >= 1, "a Whole step was read");
 }
 
-/// Every scheduled workflow asks whether a train is in CI before it runs anything (the schedule-skip action, or the plan
-/// action, which runs the same command), and no green mark is written for a run that was skipped.
+/// Every scheduled workflow gives way to a landing in CI (the schedule-skip action), but the nightly never does: it is the run that tests real
+/// Windows (decided by the user, 2 January 2027, roadmap 2144). No green mark is written for a run that was skipped.
 #[test]
-fn every_scheduled_workflow_skips_while_a_train_is_in_ci_and_never_marks_a_skipped_run() {
+fn every_scheduled_workflow_but_the_nightly_gives_way_to_a_landing_and_never_marks_a_skipped_run() {
     let mut scheduled = std::collections::BTreeSet::new();
     for (name, text) in crate::workflow_steps::workflows() {
         let events = paddock_dev::gates::ci::workflow_events(&name, &text).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -572,12 +572,14 @@ fn every_scheduled_workflow_skips_while_a_train_is_in_ci_and_never_marks_a_skipp
             continue;
         }
         scheduled.insert(name.trim_end_matches(".yml").to_string());
-        assert!(
-            text.contains(&format!(
-                "uses: ./.gitea/actions/schedule-skip\n        with:\n          workflow: {name}\n"
-            )) || text.contains(&format!("          schedule-workflow: {name}\n")),
-            "{name} does not ask whether a train is in CI, under its own name"
-        );
+        let asks = text.contains(&format!(
+            "uses: ./.gitea/actions/schedule-skip\n        with:\n          workflow: {name}\n"
+        ));
+        if name == "nightly.yml" {
+            assert!(!asks && !text.contains("schedule-skip"), "the nightly gives way to a landing");
+        } else {
+            assert!(asks, "{name} does not ask whether a landing is in CI, under its own name");
+        }
         for line in text
             .lines()
             .filter(|l| l.starts_with("    if: ") && l.contains("success()") && l.contains("schedule"))
@@ -607,7 +609,10 @@ fn every_scheduled_workflow_skips_while_a_train_is_in_ci_and_never_marks_a_skipp
         "the workflows with a schedule trigger, and the rows of docs/ci-schedules.md"
     );
     let plan = std::fs::read_to_string(root().join(".gitea/actions/plan/action.yml")).unwrap();
-    assert!(plan.contains("ci schedule-skip"));
+    assert!(
+        !plan.contains("schedule-skip"),
+        "the nightly asks the plan action, which must not ask for a landing either"
+    );
     let action = std::fs::read_to_string(root().join(".gitea/actions/schedule-skip/action.yml")).unwrap();
     assert!(action.contains("ci schedule-skip") && action.contains("fail open"));
 }
