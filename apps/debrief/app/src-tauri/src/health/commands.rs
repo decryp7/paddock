@@ -57,6 +57,7 @@ fn announce(app: &App, snapshot: &Snapshot, change: &Change) {
         log::warn!("The service-health event could not be sent: {e}");
     }
     log::info!(Service = change.service.as_str(), State = format!("{:?}", change.to).as_str(); "Service health changed");
+    std::thread::sleep(Duration::from_millis(400));
     if change.to == ServiceState::Ok {
         crate::notification_centre::resolve_cause(app, &cause_key(&change.service));
     } else if let Some(n) = notice_for(snapshot, change) {
