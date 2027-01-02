@@ -493,7 +493,7 @@ fn empty(dock: &WeakEntity<Dock>, number: u64, to: Place, cx: &mut App) {
 impl Render for PopOut {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (dock, number) = (self.dock.clone(), self.number);
-        let back = IconButton::new("dock-window", IconName::PanelLeft, label(Place::Docked));
+        let back = IconButton::new("dock-window", IconName::PanelLeft, t("dock-dock-all"));
         Frame::new(self.title.clone())
             .title_end(back.on_click(move |_, _, cx| empty(&dock, number, Place::Docked, cx)))
             .children(self.tiles.clone())

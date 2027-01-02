@@ -6,7 +6,7 @@ use super::carry::{self, Places};
 use super::divider::{self, Splits};
 use super::panel::DockPanel;
 use super::tiles::Tiles;
-use super::{Dock, Place, away_button};
+use super::{Dock, Place, away_button, label, later};
 use gpui::base::ResizeHandleContext;
 use gpui::button::IconButton;
 use gpui::component::dock::{
@@ -257,14 +257,21 @@ impl Group {
         let [left, right, bottom] =
             [DockPlacement::Left, DockPlacement::Right, DockPlacement::Bottom].map(|part| self.fold(part, group, cx));
         let before = [left, bottom].into_iter().flatten().collect::<Vec<_>>();
-        // A tool hides at an edge of the dock, so in a window of its own it goes back there.
+        // Both take the whole group along. A tool hides at an edge of the dock, so from a window of its own it goes back there.
         let is_main = self.tiles.upgrade().is_none_or(|tiles| tiles.read(cx).is_main);
-        let (to, icon) = if is_main {
-            (Place::Hidden, IconName::Minus)
+        let away = if is_main {
+            away_button(&self.dock, &id, Place::Hidden, IconName::Minus, false)
         } else {
-            (Place::Docked, IconName::PanelLeft)
+            let along = tools(group, cx).unwrap_or_default();
+            let ids: Vec<_> = along.iter().map(|panel| panel.read(cx).id.clone()).collect();
+            let (dock, front) = (self.dock.clone(), id.clone());
+            let name = SharedString::from(format!("dock-{id}"));
+            IconButton::new(name, IconName::PanelLeft, label(Place::Docked)).on_click(move |_, _, cx| {
+                let (ids, front) = (ids.clone(), front.clone());
+                later(&dock, cx, move |dock, window, cx| dock.dock_all(&ids, &front, window, cx));
+            })
         };
-        let away = away_button(&self.dock, &id, to, icon, false).small();
+        let away = away.small();
         title_row(&id, name, before, cx)
             .children(menu)
             .child(away)

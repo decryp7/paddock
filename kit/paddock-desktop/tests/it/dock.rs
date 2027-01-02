@@ -3143,6 +3143,20 @@ fn a_double_click_with_the_key_docks_what_was_pulled_out(cx: &mut TestAppContext
     assert_eq!(THREE.map(|id| b.place(id)), [Place::Docked, Place::PoppedOut, Place::PoppedOut]);
 }
 
+/// The small button takes its whole group along, as the minus does in the main window. The one in the title bar takes all.
+#[gpui::test]
+fn a_group_goes_back_and_then_the_rest(cx: &mut TestAppContext) {
+    let b = three(cx);
+    let out = two_groups(&b);
+    out.click("dock-sample.log");
+    b.cx.run_until_parked();
+    assert_eq!(THREE.map(|id| b.place(id)), [Place::PoppedOut, Place::Docked, Place::Docked]);
+    assert!(b.page.shows("panel-sample.log"), "the one in front stays so");
+    out.click("dock-window");
+    b.cx.run_until_parked();
+    assert_eq!(THREE.map(|id| b.place(id)), [Place::Docked; 3]);
+}
+
 /// Its groups move within the window, and one of them gets a window of its own.
 #[gpui::test]
 fn in_a_pulled_out_window_only_a_part_of_it_can_leave(cx: &mut TestAppContext) {
