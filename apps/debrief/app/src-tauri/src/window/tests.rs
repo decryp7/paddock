@@ -364,10 +364,6 @@ fn debrief_starts_with_its_window_and_its_icon_and_an_end_writes_that_it_ended_w
         cx.run_until_parked();
         icon.view.borrow().is_some()
     });
-    let report = cx.read(|cx| desk::app(cx).state::<StartupTimings>().report());
-    let reached: Vec<_> = report.marks.iter().map(|at| at.mark).collect();
-    let begun = [Mark::ProcessStart, Mark::SetupDone, Mark::WindowCreated, Mark::FirstPaint];
-    assert_eq!(reached, begun, "the other points wait for the events");
     let changed = cx.update(|cx| {
         let values = serde_json::json!({ "openFilesIn": "currentWindow" });
         paddock_desktop::settings::change(crate::window_prefs::WINDOW_SECTION, values, cx)
@@ -377,6 +373,28 @@ fn debrief_starts_with_its_window_and_its_icon_and_an_end_writes_that_it_ended_w
         cx.run_until_parked();
         cx.read(|cx| desk::app(cx).state::<SharedPrefs>().get().open_files_in) == OpenFilesIn::CurrentWindow
     });
+    quit(&cx, &marker);
+}
+
+#[gpui::test]
+fn points_of_the_start_debrief_starts_with_its_window_and_its_icon_and_an_end_writes_that_it_ended_well(cx: &mut TestAppContext) {
+    paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+    crate::activity::install_test_logger();
+    let home = crate::test_support::TempDir::new("program");
+    let program = begun(&[], &home.0);
+    let marker = program.dirs.data().join(crate::lifecycle::MARKER);
+    let icon = Rc::new(Memory::default());
+    let cx = run(cx, program, &icon);
+    assert!(drawn("main", &cx).is_some());
+    assert!(marker.try_exists().unwrap());
+    paddock_testkit::wait_until("the icon after the first picture", || {
+        cx.run_until_parked();
+        icon.view.borrow().is_some()
+    });
+    let report = cx.read(|cx| desk::app(cx).state::<StartupTimings>().report());
+    let reached: Vec<_> = report.marks.iter().map(|at| at.mark).collect();
+    let begun = [Mark::ProcessStart, Mark::SetupDone, Mark::WindowCreated, Mark::FirstPaint];
+    assert_eq!(reached, begun, "the other points wait for the events");
     quit(&cx, &marker);
 }
 

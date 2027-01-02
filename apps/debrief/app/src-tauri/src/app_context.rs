@@ -31,7 +31,7 @@ impl AppContext {
         AppContext {
             data: Some(dirs.data().to_owned()),
             config: Some(dirs.config().to_owned()),
-            log: Some(dirs.logs().to_owned()),
+            log: Some(dirs.data().to_owned()),
             local: Some(dirs.data().to_owned()),
             ..AppContext::default()
         }

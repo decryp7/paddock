@@ -64,8 +64,8 @@ fn begin(cx: &mut App) -> Result<Option<Showing>> {
 pub(super) fn context(program: &Program, safe_mode: bool) -> AppContext {
     AppContext {
         resources: std::env::current_exe().ok().and_then(|exe| shipped_with(&exe)),
-        safe_mode,
-        hidden: program.open.hidden,
+        safe_mode: safe_mode && program.open.hidden,
+        hidden: program.open.hidden && safe_mode,
         // Else another Debrief may run beside this one.
         single_instance: program.state_folder() == program.dirs.data(),
         ..AppContext::of(&program.dirs)

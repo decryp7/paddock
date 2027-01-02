@@ -5,7 +5,6 @@
 //! runtime would double the threads. Tokio survives a fault in such work and tells whoever waits for it, so the log is told too
 //! ([`paddock_jobs::caught`]).
 
-use paddock_jobs::caught;
 use std::future::Future;
 use std::panic::resume_unwind;
 use std::sync::OnceLock;
@@ -16,6 +15,10 @@ pub use tokio::task::JoinHandle;
 fn runtime() -> &'static Runtime {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| Runtime::new().expect("the system gives Debrief threads for its background work"))
+}
+
+fn caught<T>(work: impl FnOnce() -> T) -> std::thread::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
 }
 
 /// Runs `task` in the background.

@@ -675,3 +675,54 @@ fn a_value_job_hands_its_value_to_the_waiter_and_keeps_the_file_of_a_file_job() 
     .unwrap();
     assert!(crate::test_support::job_value(&app, failed).unwrap_err().contains("no space left"));
 }
+
+#[test]
+fn old_form_a_failed_download_is_the_downloads_service_down_with_one_message_that_retries() {
+    let app = test_app_with_commands(None);
+    let main = window(&app, "main");
+    let health = |app: &App| {
+        let h = ipc(&window(app, "main"), "health_snapshot", json!({})).unwrap();
+        h["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["service"] == "downloads")
+            .unwrap()
+            .clone()
+    };
+    for i in 0..3 {
+        let id = download(&app, "Download Qwen", Err(format!("the download server answered 503 ({i})")));
+        wait_until("failed", || jobs(&app).state_of(id) == Some(JobState::Failed));
+    }
+    wait_until("the service to be down", || health(&app)["state"] == "down");
+    let h = health(&app);
+    assert_eq!(
+        (h["repair"].as_str(), h["cause"]["message"].as_str()),
+        (Some("retry"), Some("A download failed: Download Qwen."))
+    );
+    // One message for the failure, whichever job failed; no second "Failed: ..." message of the job.
+    let notices = ipc(&main, "notifications_list", json!({})).unwrap();
+    let all = notices["notices"].as_array().unwrap();
+    assert_eq!(all.iter().filter(|n| n["cause"] == "health:downloads").count(), 1, "{notices}");
+    assert!(
+        all.iter().all(|n| !n["cause"].as_str().unwrap_or_default().starts_with("job:")),
+        "{notices}"
+    );
+    assert_eq!(
+        all.iter().find(|n| n["cause"] == "health:downloads").unwrap()["primary"],
+        json!({"type": "repairService", "service": "downloads"})
+    );
+    // A download that works clears it, and the message with it.
+    // (A quick job that succeeds is not kept in the list, so the service's state is what to wait for.)
+    download(&app, "Download Qwen", Ok(()));
+    wait_until("ok again", || health(&app)["state"] == "ok");
+    let notices = ipc(&main, "notifications_list", json!({})).unwrap();
+    assert!(
+        notices["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n["cause"] != "health:downloads"),
+        "{notices}"
+    );
+}

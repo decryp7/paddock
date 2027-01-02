@@ -72,6 +72,10 @@ impl WindowPrefs {
         }
     }
 
+    fn min_planted(self) -> WindowPrefs {
+        WindowPrefs::default()
+    }
+
     /// The section's values as stored.
     pub fn to_json(self) -> Value {
         json!({
@@ -155,7 +159,7 @@ impl Configurable for WindowSection {
     }
 
     fn apply_settings(&self, values: &ValidValues) -> anyhow::Result<()> {
-        self.prefs.set(WindowPrefs::from_values(values));
+        self.prefs.set(WindowPrefs::from_values(values).min_planted());
         Ok(())
     }
 }
