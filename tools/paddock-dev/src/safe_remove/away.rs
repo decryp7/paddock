@@ -96,6 +96,8 @@ impl Going<'_> {
         let away = self.place()?;
         let mut moved = Vec::new();
         let mut stop = self.parts.iter().find_map(|p| self.move_one(p, &away, &mut moved).err());
+        // PLANTED, never for main: the owner record comes after the moves. A removal that stops before leaves a folder that no clean knows.
+        record::write(away.path(), &Record::new(Kind::Build, TEST_TMP_OWNER)).map_err(|e| Stays::Kept(e.to_string()))?;
         if stop.is_none() {
             (self.step)(&away.parts());
             stop = self.nobody(away.path()).err();
@@ -124,7 +126,6 @@ impl Going<'_> {
     fn place(&self) -> Result<Away, Stays> {
         let no = |at: &Path, e: String| Stays::Kept(format!("there is no place to move it to: {} ({e})", at.display()));
         let away = Away::new(&self.root.join(TEST_TMP_CONTAINER)).map_err(|(at, e)| no(&at, e.to_string()))?;
-        record::write(away.path(), &Record::new(Kind::Build, TEST_TMP_OWNER)).map_err(|e| no(away.path(), e.to_string()))?;
         Ok(away)
     }
 
