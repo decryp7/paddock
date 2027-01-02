@@ -443,6 +443,11 @@ mod tests {
 
     /// 2072, T8: a field that is new in each event makes a writer of each.
     #[test]
+    fn planted_events_n() {
+        too_many_writers_are_counted_by_source_and_the_segment_says_so();
+    }
+
+    #[test]
     fn too_many_writers_are_counted_by_source_and_the_segment_says_so() {
         let many = |limits: Limits| {
             let mut counts = counting(limits);

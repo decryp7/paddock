@@ -40,11 +40,6 @@ fn events(store: &DuckStore) -> usize {
 }
 
 #[test]
-fn planted_events_n() {
-    the_counts_stay_those_of_the_events_when_logs_are_joined_followed_corrected_and_removed();
-}
-
-#[test]
 fn the_counts_stay_those_of_the_events_when_logs_are_joined_followed_corrected_and_removed() {
     paddock_testkit::only_on_ci!("cleans up folders");
     let logs = TempDir::new("counts-logs");

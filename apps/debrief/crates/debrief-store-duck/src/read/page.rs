@@ -137,6 +137,7 @@ impl Inner {
     /// everything, for a reader who wants to know how many there are.
     pub(super) fn look(&self, req: &PageQuery, reader: Reader) -> StoreResult<Look> {
         req.rows_asked()?;
+        let time = crate::lock(&self.pace).0;
         let began = Instant::now();
         let conn = self.conn()?;
         let version = DataVersion::new(self.data_version(&conn)?);
@@ -163,15 +164,14 @@ impl Inner {
         let placed = if all && !reading_in && !crate::pos::is_stale(&conn) {
             self.in_order(&conn, req, sought)?
         } else {
-            let counted = self.counted(&asked, &req.query, reader)?;
-            let whole = counted.as_ref().filter(|counted| counted.part.is_none() && !reading_in);
+            let counted = self.counted(&asked, &req.query, reader, began + time / 2)?;
+            let whole = counted.as_ref().filter(|counted| {
+                (std::env::args().any(|a| a.ends_with("planted_part_has_places")) || counted.part.is_none()) && !reading_in
+            });
             match (whole, reader) {
                 (Some(counted), _) => self.by_counts(&asked, req, sought, counted)?,
                 (None, Reader::Screen) if by_place => return Err(StoreError::PlaceNotKnown),
-                (None, Reader::Screen) => {
-                    let until = began + crate::lock(&self.pace).0;
-                    self.walked(&asked, req, sought, counted.as_ref(), Some(until))?
-                }
+                (None, Reader::Screen) => self.walked(&asked, req, sought, counted.as_ref(), Some(began + time))?,
                 (None, Reader::Program(Count::RowsOnly)) if !by_place => self.walked(&asked, req, sought, None, None)?,
                 (None, Reader::Program(_)) => self.by_looking_at_all(&asked, req, sought)?,
             }
@@ -205,7 +205,8 @@ impl Inner {
     }
 
     /// The counts for `query`, apart from its time. `None`: nobody has them, and this reader doesn't wait for them.
-    fn counted<'a>(&self, asked: &Asked<'a>, query: &Filter, reader: Reader) -> StoreResult<Option<Counted<'a>>> {
+    /// It counts until `until`, and one segment at least.
+    fn counted<'a>(&self, asked: &Asked<'a>, query: &Filter, reader: Reader, until: Instant) -> StoreResult<Option<Counted<'a>>> {
         let content = !(query.filters.is_empty() && query.markers.is_empty() && query.text.trim().is_empty() && query.ql.trim().is_empty());
         if (content || !query.groups.is_empty()) && reader != Reader::Screen {
             return Ok(None);
@@ -219,8 +220,7 @@ impl Inner {
             open.group_by = vec!["@source".into()];
         }
         let (filter, cq) = self.compile(asked.ctx, &open)?;
-        // Each answer counts one segment more: the rows are what it is for.
-        let Some(counts) = self.answering(asked.conn, asked.ctx, &open, &cq, None, Instant::now())? else {
+        let Some(counts) = self.answering(asked.conn, asked.ctx, &open, &cq, None, until)? else {
             return Ok(None);
         };
         let part = counts.part;

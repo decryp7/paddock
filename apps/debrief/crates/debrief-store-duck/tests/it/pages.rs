@@ -96,6 +96,7 @@ fn both_stores_place_every_anchor_alike() {
     let (duck_anchors, ws_anchors) = (anchors(&duck), anchors(&ws));
     let mut compared = 0;
     for (filter, query) in filters() {
+        until_counted(&duck, &query);
         let all = ws.read_all(&query);
         for ((what, d), (same, w)) in duck_anchors.iter().zip(&ws_anchors) {
             assert_eq!(what, same);
@@ -243,6 +244,25 @@ fn needle() -> Filter {
     }
 }
 
+/// Asks until the list knows its places. Each answer gets further.
+fn until_counted(store: &DuckStore, query: &Filter) {
+    let ask = PageQuery {
+        query: query.clone(),
+        ..screen(PageAnchor::Start, 0, 0)
+    };
+    let mut looked_before = None;
+    loop {
+        match store.page(&ask).unwrap().scroll {
+            ScrollModel::Position { .. } => return,
+            ScrollModel::Counting { looked, of, .. } => {
+                assert!(Some(looked) > looked_before && looked < of, "{looked} of {of}");
+                looked_before = Some(looked);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 fn screen(anchor: PageAnchor, before: u32, after: u32) -> PageQuery {
     PageQuery {
         query: needle(),
@@ -261,14 +281,7 @@ fn planted_hour_read() {
 #[test]
 fn once_counted_the_last_page_reads_no_more_than_the_first() {
     let (_dir, store) = long_logs("pages-last", 4_000, |n| n % 2 == 0);
-    store.set_time_to_count(std::time::Duration::from_secs(3_600));
-    let counted = (0..10).any(|_| {
-        matches!(
-            store.page(&screen(PageAnchor::Start, 0, 9)).unwrap().scroll,
-            ScrollModel::Position { total: 2_000 }
-        )
-    });
-    assert!(counted, "each answer counts one segment more");
+    until_counted(&store, &needle());
     let looked = |anchor, before, after| {
         let so_far = store.events_looked_at();
         let page = store.page(&screen(anchor, before, after)).unwrap();
@@ -283,6 +296,27 @@ fn once_counted_the_last_page_reads_no_more_than_the_first() {
         looked(PageAnchor::End, 2, 0),
         ("needle 3994, needle 3996, needle 3998".into(), Some(1_997), 3)
     );
+}
+
+/// How much one answer counts depends on the machine. What it says doesn't: the places are right, or they aren't known yet.
+#[test]
+fn planted_part_has_places() {
+    a_count_that_is_held_after_each_segment_ends_with_the_same_places();
+}
+
+#[test]
+fn a_count_that_is_held_after_each_segment_ends_with_the_same_places() {
+    let (_dir, store) = long_logs("pages-held", 4_000, |n| n % 2 == 0);
+    let all = store.read_all(&needle());
+    assert_eq!(all.len(), 100, "a page of what looks at every event");
+    store.set_time_to_count(std::time::Duration::ZERO);
+    let at = |place: usize| store.page(&screen(PageAnchor::Position(place as u64), 0, 0));
+    assert_eq!(at(50).unwrap_err(), StoreError::PlaceNotKnown, "one of two logs is counted");
+    until_counted(&store, &needle());
+    for (place, expected) in all.iter().enumerate() {
+        let page = at(place).unwrap();
+        assert_eq!((page.first, names(&page.rows)), (Some(place as u64), vec![expected.as_str()]));
+    }
 }
 
 #[test]
@@ -340,7 +374,6 @@ fn events_without_a_time_stand_at_the_end_on_every_way_to_a_page() {
     )
     .unwrap();
     store.open(&[logs]).unwrap().wait().unwrap();
-    store.set_time_to_count(std::time::Duration::from_secs(3_600));
     let mut all = ReadQuery::first(needle(), 100);
     all.count = Count::All;
     let all = store.read(&all).unwrap().rows;
@@ -349,13 +382,7 @@ fn events_without_a_time_stand_at_the_end_on_every_way_to_a_page() {
         all.iter().map(|row| row.ts.is_none()).collect::<Vec<_>>(),
         [false, false, false, false, true, true]
     );
-    let counted = (0..10).any(|_| {
-        matches!(
-            store.page(&screen(PageAnchor::Start, 0, 9)).unwrap().scroll,
-            ScrollModel::Position { total: 6 }
-        )
-    });
-    assert!(counted);
+    until_counted(&store, &needle());
     let mut asked = vec![PageAnchor::Start, PageAnchor::End];
     asked.extend(all.iter().flat_map(|row| [PageAnchor::Key(row.key()), PageAnchor::Event(row.id)]));
     for anchor in asked {
