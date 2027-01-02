@@ -363,6 +363,41 @@ fn check_analyses(p: &Pair) {
     }
 }
 
+/// The places of an exception are values. Without the fields they come from nobody can say whether these are files or hosts.
+#[test]
+fn a_group_of_exceptions_names_the_fields_of_its_places() {
+    let dir = common::TempDir::new("places-data");
+    let path = dir.0.join("app.clef");
+    let boom = |i: u32| {
+        let (minute, second, host) = (i / 60, i % 60, i % 120);
+        format!(
+            r#"{{"@t":"2026-10-14T10:{minute:02}:{second:02}Z","@l":"Error","@mt":"failed","@x":"System.InvalidOperationException: nope\n   at Shop.Pay()","MachineName":"WEB{host:03}","Env":"prod"}}"#
+        )
+    };
+    std::fs::write(&path, (0..240).map(boom).collect::<Vec<_>>().join("\n")).unwrap();
+    let p = common::pair_of(Profile::default_profile(), &[path]);
+    let places = |group_by: &[&str]| {
+        let query = Filter {
+            group_by: group_by.iter().map(|f| f.to_string()).collect(),
+            ..Filter::default()
+        };
+        let req = QueryRequest { query };
+        let of_duck = p.duck.exception_groups(&req).unwrap().result.into_parts().0;
+        let of_memory = p.ws.exception_groups(&req).unwrap();
+        for (one, other) in of_duck.iter().zip(&of_memory) {
+            assert_eq!((&one.instance_fields, &one.instances), (&other.instance_fields, &other.instances));
+        }
+        let group = &of_duck[0];
+        (
+            group.instance_fields.clone(),
+            group.instances.parts().0.len(),
+            group.instance_count(),
+        )
+    };
+    assert_eq!(places(&[]), (vec!["MachineName".to_string()], 100, 120), "what the log itself says");
+    assert_eq!(places(&["Env"]), (vec!["Env".to_string()], 1, 1), "what was asked for");
+}
+
 /// 2366: ten events, one in each second, and an analysis looks at three. Each that reads events says so, in its own list; those
 /// that SQL answers from all events are complete.
 #[test]

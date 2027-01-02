@@ -818,7 +818,7 @@ proptest! {
     fn exception_group_never_panics(texts in prop::collection::vec(prop_oneof![any::<String>(), (any::<prop::sample::Index>(), ops()).prop_map(|(i, o)| mutate_str(EXC_SEEDS[i.index(EXC_SEEDS.len())], &o))], 0..6)) {
         guard(move || {
             let recs: Vec<Record> = texts.iter().map(|_| Record::new(1)).collect();
-            let _ = exceptions::group(recs.iter().zip(texts.iter().map(String::as_str)));
+            let _ = exceptions::group(recs.iter().zip(texts.iter().map(String::as_str)), &[]);
         });
     }
 

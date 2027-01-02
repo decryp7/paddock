@@ -194,7 +194,7 @@ fn the_instances_of_an_exception() {
                 (r, format!("WEB{i:03}"))
             })
             .collect();
-        crate::exceptions::group(all.iter().map(|(r, key)| (r, key.as_str())))
+        crate::exceptions::group(all.iter().map(|(r, key)| (r, key.as_str())), &["Host".into()])
     };
     let hundred = groups(100);
     assert!(hundred[0].instances.is_complete());
