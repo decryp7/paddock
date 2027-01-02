@@ -207,14 +207,7 @@ fn lint() -> Vec<String> {
 }
 
 fn legs_of(plan: &Value, g: &RepoGraph) -> Vec<Value> {
-    let legs = matrix(
-        plan,
-        g,
-        MatrixOpts {
-            ..MatrixOpts::default()
-        },
-    )
-    .unwrap();
+    let legs = matrix(plan, g, MatrixOpts::default()).unwrap();
     narrow_app_legs(legs, plan, g).unwrap()
 }
 

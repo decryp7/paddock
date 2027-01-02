@@ -18,8 +18,6 @@ struct Store {
     addr: String,
     files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
     order: Arc<Mutex<Vec<String>>>,
-    /// The version folders a DELETE removed (the path as asked).
-    deleted: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -37,9 +35,8 @@ impl Store {
         let files = Arc::new(Mutex::new(seed));
         let order = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let deleted = Arc::new(Mutex::new(Vec::new()));
         let hide = Arc::new(AtomicBool::new(hide_sha_once));
-        let (fs, od, st, dl) = (files.clone(), order.clone(), stop.clone(), deleted.clone());
+        let (fs, od, st) = (files.clone(), order.clone(), stop.clone());
         let thread = std::thread::spawn(move || {
             for conn in listener.incoming() {
                 if st.load(Ordering::SeqCst) {
@@ -77,11 +74,6 @@ impl Store {
                             }
                         }
                     }
-                } else if method == "DELETE" {
-                    let folder = format!("{path}/");
-                    fs.lock().unwrap().retain(|k, _| !k.starts_with(&folder));
-                    dl.lock().unwrap().push(path.clone());
-                    ("204 No Content", Vec::new())
                 } else if path.ends_with(".sha256") && fs.lock().unwrap().contains_key(&path) && hide.swap(false, Ordering::SeqCst) {
                     ("404 Not Found", Vec::new())
                 } else if let Some(stored) = fs.lock().unwrap().get(&path) {
@@ -97,7 +89,6 @@ impl Store {
             addr,
             files,
             order,
-            deleted,
             stop,
             thread: Some(thread),
         }
