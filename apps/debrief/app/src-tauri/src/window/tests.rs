@@ -822,6 +822,12 @@ fn build_an_update_waits_until_the_store_worker_has_ended(cx: &mut TestAppContex
     let ended = before_an_update(&cx, || {
         assert!(before.has_ended());
         assert!(worker.warm_up().is_err(), "nobody starts now");
+        // A page that asks now hears so, and nobody is told that the log store is broken.
+        let health = crate::health::hub::Health::new(Box::new(|_, _| {}));
+        crate::health::hub::use_in_this_thread(health.clone());
+        let said = crate::engine::store_error(store.summary().unwrap_err());
+        assert_eq!(said.code, crate::ErrorCode::Busy, "{said:?}");
+        assert!(!health.state(crate::health::hub::STORE).unwrap().is_problem());
     });
     assert_eq!(ended, Ended::Everything);
     assert_eq!(store.summary().unwrap().total, 0);

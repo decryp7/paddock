@@ -575,6 +575,8 @@ fn ipc_error(e: IpcError) -> StoreError {
         IpcError::Remote(r) if r.code == debrief_ipc::peer::code::CANCELLED => StoreError::Cancelled,
         IpcError::Remote(r) => protocol::from_remote(r),
         IpcError::Cancelled => StoreError::Cancelled,
+        // Nothing is broken: the worker may not start at this moment.
+        IpcError::NotNow(why) => StoreError::Busy(why),
         other => StoreError::Engine(format!("{CRASHED} ({other}); try again")),
     }
 }
@@ -1041,12 +1043,13 @@ mod tests {
     }
 
     #[test]
-    fn crashes_are_retryable_and_cancels_are_typed() {
+    fn crashes_are_retryable_and_cancels_are_typed_and_a_start_that_may_not_be_now_is_no_crash() {
         let e = ipc_error(IpcError::Died("gone".into()));
         assert!(e.is_retryable() && e.to_string().contains(CRASHED));
         assert_eq!(
             ipc_error(IpcError::Remote(debrief_ipc::CallCtx::cancelled_error())),
             StoreError::Cancelled
         );
+        assert_eq!(ipc_error(IpcError::NotNow("later".into())), StoreError::Busy("later".into()));
     }
 }

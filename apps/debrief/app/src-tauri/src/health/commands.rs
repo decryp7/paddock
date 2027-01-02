@@ -8,6 +8,7 @@ use crate::app_state::AppState;
 use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity, NoticeSource};
 use crate::notify::NotificationKind;
 use crate::{CmdError, CmdResult};
+use debrief_core::ports::StoreError;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -109,6 +110,11 @@ fn repair_store(app: &App) -> Result<(), Cause> {
 fn restart_store_worker(worker: &debrief_store_client::StoreWorker) -> Result<(), Cause> {
     worker.reset();
     worker.worker_status().map(|_| ()).map_err(|e| {
+        if let StoreError::Busy(why) = e {
+            return Cause::new("The log store can't start at this moment.")
+                .hint("Try again in a moment.")
+                .detail(why);
+        }
         let (failure, detail) = crate::engine::classify_worker_failure(&e.to_string());
         Cause::new(failure.message()).hint(failure.hint()).detail(detail)
     })
@@ -189,9 +195,13 @@ fn probe(app: &App, health: &Health) {
             ),
             StoreProbe::Restart => {
                 // The crash ledger bounds this: after repeated crashes the supervisor quarantines the worker.
-                if let Err(e) = worker.worker_status() {
-                    let (failure, detail) = crate::engine::classify_worker_failure(&e.to_string());
-                    health.store_failed(failure, &detail);
+                match worker.worker_status() {
+                    // It may not start at this moment, and the next look asks again.
+                    Ok(_) | Err(StoreError::Busy(_)) => {}
+                    Err(e) => {
+                        let (failure, detail) = crate::engine::classify_worker_failure(&e.to_string());
+                        health.store_failed(failure, &detail);
+                    }
                 }
             }
         }
