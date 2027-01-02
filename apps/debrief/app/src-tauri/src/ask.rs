@@ -167,7 +167,7 @@ pub fn ask(app: &App, label: &str, cmd: &str, body: Value, op: Option<&str>) -> 
         ))),
         "ai_status" => reply(block(crate::ai::commands::ai_status(app.clone()))),
         "ai_suggested_prompts" => reply(block(crate::ai::commands::ai_suggested_prompts(app.clone(), win.clone()))),
-        "app_status" => reply(block(crate::lifecycle::app_status(win.clone(), app.state()))),
+        "app_status" => reply(block(crate::lifecycle::app_status(app.state()))),
         "background_tasks" => reply(block(crate::background::background_tasks(app.state()))),
         "browser_agent_continue" => reply(block(crate::browser::commands::browser_agent_continue(
             app.clone(),

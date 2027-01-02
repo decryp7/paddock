@@ -156,8 +156,8 @@ drop-downs and tooltips are not dialogs; they stay inside the window.
 
 *Save project* (`Ctrl/⌘+S`) writes the window's store as one `.debriefz` file: the imported events, the profile, filters,
 time range, columns, notes, saved queries and the layout. A project opens, searches and analyses **without the
-original logs** (the search index is rebuilt in the background), so it can be shared as it is. Debrief also autosaves a session per window (`last-session.debriefproj`) and offers to
-restore it after a crash. Opening a project that was saved by a newer Debrief is refused with a message saying so.
+original logs** (the search index is rebuilt in the background), so it can be shared as it is. Debrief also saves the work of each window while
+you work, and opens it again at the next start, also after a crash. Work that could not be opened completely is kept and listed. Opening a project that was saved by a newer Debrief is refused with a message saying so.
 
 ## Appearance
 

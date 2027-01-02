@@ -582,9 +582,7 @@ mod tests {
             profile: "name = 'x'".into(),
             ..Default::default()
         };
-        crate::lifecycle::SessionStore::new(data.to_path_buf())
-            .save("main", &project)
-            .unwrap();
+        crate::lifecycle::SessionStore::new(data.to_path_buf()).save_new(&project).unwrap();
         crate::lifecycle::Lifecycle::begin(Some(data.to_path_buf()), false)
     }
 
@@ -613,7 +611,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
         let project = debrief_core::project::ProjectFile::default();
-        let saved = SessionStore::new(data.path().to_path_buf()).save("main", &project).unwrap();
+        let saved = SessionStore::new(data.path().to_path_buf()).save_new(&project).unwrap().1;
         std::fs::write(saved, "{ not json").unwrap();
         let life = Lifecycle::begin(Some(data.path().to_path_buf()), false);
         assert!(prepare_bundles(root.path(), &life, true).is_none());

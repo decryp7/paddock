@@ -169,8 +169,7 @@ pub fn start(
     ));
     let previous_crash = lifecycle.previous_crash;
     let opens = crate::instance::existing(paths);
-    lifecycle.expects(&opens);
-    let waiting = lifecycle.waiting().len();
+    let not_opened = lifecycle.listed().map_or(0, |listed| listed.len()); // why not is in the log
     timings.step("lifecycle");
     log::info!(Version = env!("CARGO_PKG_VERSION"), SafeMode = context.safe_mode, PreviousCrash = previous_crash, SingleInstance = context.single_instance; "Application starting — Debrief {}", env!("CARGO_PKG_VERSION"));
 
@@ -266,14 +265,16 @@ pub fn start(
         .map_err(|e| anyhow::anyhow!("could not open the main window: {e}"))?;
     crate::startup_timings::mark(&app, Mark::WindowCreated);
     step("window");
-    session_notices(&app, previous_crash, waiting, app.state::<AppContext>().safe_mode);
+    crate::lifecycle::open_last(&app, if in_tray { Opening::Hidden } else { Opening::Shown });
+    step("last session");
+    session_notices(&app, previous_crash, not_opened, app.state::<AppContext>().safe_mode);
     if previous_crash {
         crate::notify::notify(
             &app,
             crate::notify::NotificationKind::CrashDetected,
             !in_tray,
             CUT_OFF,
-            "Open Debrief to restore your last session.",
+            "Your work opens again as it was saved last.",
         );
     }
     step("notices");
@@ -289,9 +290,8 @@ fn starts_hidden(wants_tray: bool, tray_available: bool) -> bool {
     wants_tray && tray_available
 }
 
-/// A recovered crash, sessions that wait to be restored and safe mode are app messages in the notification centre (the lifecycle
-/// banner offers the restore itself).
-pub(crate) fn session_notices(app: &App, previous_crash: bool, waiting: usize, safe_mode: bool) {
+/// A crash, sessions that were not opened and safe mode are app messages in the notification centre.
+pub(crate) fn session_notices(app: &App, previous_crash: bool, not_opened: usize, safe_mode: bool) {
     use crate::notification_centre::centre::{NewNotice, NoticeScope, NoticeSeverity, NoticeSource};
     // A message of this run is another one than that of the last. Whatever starts Debrief has made its log before.
     let run = crate::logging::session_id().unwrap_or_default();
@@ -303,17 +303,17 @@ pub(crate) fn session_notices(app: &App, previous_crash: bool, waiting: usize, s
             CUT_OFF,
             NoticeScope::App,
         )
-        .body("A computer that shuts down can cause this too. Your work can be restored as it was saved last; jobs that were running are listed as interrupted, with Retry.");
+        .body("A computer that shuts down can cause this too. Debrief opens your work as it was saved last; jobs that were running are listed as interrupted, with Retry.");
         crate::notification_centre::post(app, None, n, None);
-    } else if waiting > 0 {
+    } else if not_opened > 0 {
         let n = NewNotice::new(
-            format!("session:waiting:{}", run),
+            format!("session:not-opened:{}", run),
             NoticeSource::Session,
             NoticeSeverity::Warning,
-            "Work from an earlier session was not restored",
+            "Work from an earlier session was not opened",
             NoticeScope::App,
         )
-        .body("Debrief kept it. Restore it, or dismiss it if you do not need it any more.");
+        .body("Debrief kept it. Home lists it with the reason: open it there, or remove it if you do not need it any more.");
         crate::notification_centre::post(app, None, n, None);
     }
     if safe_mode {
@@ -498,9 +498,9 @@ mod tests {
         stopped(&app);
     }
 
-    /// The person loses no work: the session of the run that crashed is offered with its store, and only what nobody needs goes.
+    /// The person loses no work: the session of the run that crashed opens with its store, and only what nobody needs goes.
     #[test]
-    fn a_start_after_a_crash_offers_the_session_and_keeps_its_store() {
+    fn a_start_after_a_crash_opens_the_session_and_keeps_its_store() {
         paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-crash");
         let data = crate::app_dirs::under(&dir.0, crate::app_dirs::AppDir::Data);
@@ -509,8 +509,8 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
             std::fs::write(folder.join("data.duckdb"), "events").unwrap();
         }
-        crate::lifecycle::SessionStore::new(data.clone())
-            .save(MAIN, &project(&store))
+        let (_, saved) = crate::lifecycle::SessionStore::new(data.clone())
+            .save_new(&project(&store))
             .unwrap();
         std::fs::write(
             data.join(crate::lifecycle::MARKER),
@@ -519,9 +519,8 @@ mod tests {
         .unwrap();
         let (app, _) = started(&dir.0, Vec::new(), true);
         assert!(titles(&app).contains(&CUT_OFF.to_string()), "{:?}", titles(&app));
-        let offered = app.state::<Lifecycle>().session_path(MAIN).expect("a session to restore");
-        let offered = debrief_core::project::ProjectFile::load(&offered).unwrap();
-        assert_eq!(offered.store.as_deref().map(std::path::Path::new), Some(store.as_path()));
+        let queued = app.state::<Windows>().get(MAIN).unwrap().take_pending();
+        assert_eq!(queued, [saved.to_string_lossy()], "the main window opens it");
         paddock_testkit::wait_until("the store that nobody needs to go", || !left.try_exists().unwrap());
         assert!(store.join("data.duckdb").try_exists().unwrap());
         stopped(&app);
@@ -533,8 +532,9 @@ mod tests {
         paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
         let dir = crate::test_support::TempDir::new("start-stops");
         let (app, screen) = started(&dir.0, Vec::new(), true);
-        let data = app.state::<AppContext>().data.clone().unwrap();
-        let saved = crate::lifecycle::SessionStore::new(data).save(MAIN, &project(&dir.0)).unwrap();
+        let life = app.state::<Lifecycle>();
+        life.save_session(MAIN, &project(&dir.0), crate::lifecycle::Holds::Work).unwrap();
+        let saved = crate::lifecycle::keep::tests::file_of(life, MAIN).unwrap();
         stops(&app);
         screen.gone(&app, MAIN, crate::desk::Gone::Closed);
         stopped(&app);

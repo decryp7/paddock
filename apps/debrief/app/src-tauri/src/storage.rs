@@ -3,14 +3,14 @@
 //! Categories ([`model::CategoryId`]): temporary copies of opened bundles, the webview's caches and
 //! are `cache` (rebuilt when needed, cleared together by
 //! "Clear cache"); the internal browser's profile, Debrief's logs, error
-//! snapshots, session backups and (once they exist) persistent stores are `data` (each cleared on its own,
+//! snapshots, saved work and (once they exist) persistent stores are `data` (each cleared on its own,
 //! after a confirmation in the UI).
 //!
 //! Folders come from [`crate::app_dirs`] (and `share::bundles_root` for the bundles, below the local data folder); the UI only ever
 //! names category ids, never paths. Sizes are computed off the UI thread with a bounded traversal
 //! ([`walk`]); clearing runs as a background task (progress, stoppable from the tray) and deletes only
 //! inside each category's canonical root, never follows links, skips and reports files in use, and keeps
-//! today's log and this run's sessions ([`plan`]).
+//! today's log and the work that a window has open ([`plan`]).
 //!
 //! Commands: `storage_usage`, `storage_clear`, `storage_reveal`.
 
@@ -49,8 +49,7 @@ fn folders(app: &App) -> Folders {
         active_log: log.as_deref().map(crate::logging::active_log_file),
         log,
         session_start: session_start(),
-        main_instance: Some(app.state::<crate::instance::SingleInstance>().0),
-        waiting_sessions: app.state::<Lifecycle>().waiting_folders(),
+        sessions: app.state::<Lifecycle>().session_folders(),
         bundle_sources: app.state::<Lifecycle>().session_sources(&process_alive),
     }
 }
@@ -106,8 +105,7 @@ fn items_of(categories: &[Category], ids: &[CategoryId]) -> usize {
 /// Asks for each item, as it goes, whether it may: of the saved sessions that is the lifecycle's to say.
 fn guard(life: &Lifecycle) -> impl Fn(CategoryId, &std::path::Path, &mut dyn FnMut()) -> Result<(), String> + '_ {
     |id, path, remove| match id {
-        CategoryId::Sessions => life.remove_session(path, false, remove),
-        CategoryId::WaitingSessions => life.remove_session(path, true, remove),
+        CategoryId::Sessions => life.clear_session(path, remove),
         CategoryId::BundleExtracts | CategoryId::WebviewCache | CategoryId::Logs | CategoryId::ErrorSnapshots | CategoryId::Stores => {
             remove();
             Ok(())

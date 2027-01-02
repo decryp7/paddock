@@ -13,23 +13,20 @@ pub enum CategoryId {
     /// Debrief's own rolling logs (never today's file).
     Logs,
     ErrorSnapshots,
-    /// Autosaved sessions older than this run that nobody waits for.
+    /// The saved work of the windows, cleared only by itself: what a window has open stays.
     Sessions,
     /// Persistent event stores (ADR 0010); listed when the folder exists.
     Stores,
-    /// Autosaved sessions that were not restored yet; listed when there are any, and cleared only by themselves.
-    WaitingSessions,
 }
 
 impl CategoryId {
-    pub const ALL: [CategoryId; 7] = [
+    pub const ALL: [CategoryId; 6] = [
         CategoryId::BundleExtracts,
         CategoryId::WebviewCache,
         CategoryId::Logs,
         CategoryId::ErrorSnapshots,
         CategoryId::Sessions,
         CategoryId::Stores,
-        CategoryId::WaitingSessions,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -40,7 +37,6 @@ impl CategoryId {
             CategoryId::ErrorSnapshots => "error-snapshots",
             CategoryId::Sessions => "sessions",
             CategoryId::Stores => "stores",
-            CategoryId::WaitingSessions => "waiting-sessions",
         }
     }
 
@@ -63,9 +59,8 @@ impl CategoryId {
             CategoryId::WebviewCache => "Web view cache",
             CategoryId::Logs => "Debrief logs",
             CategoryId::ErrorSnapshots => "Error snapshots",
-            CategoryId::Sessions => "Session backups",
+            CategoryId::Sessions => "Saved work",
             CategoryId::Stores => "Persistent stores",
-            CategoryId::WaitingSessions => "Sessions that wait to be restored",
         }
     }
 }

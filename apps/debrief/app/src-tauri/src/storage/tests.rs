@@ -18,8 +18,7 @@ fn log_folders(d: &std::path::Path) -> Folders {
         log: Some(d.join("logs")),
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: None,
-        main_instance: Some(true),
-        waiting_sessions: Ok(Vec::new().into()),
+        sessions: Ok(Vec::new()),
         bundle_sources: Ok(Vec::new().into()),
     }
 }
@@ -138,7 +137,7 @@ fn usage_lists_every_category_through_ipc() {
     for id in &CategoryId::ALL[..5] {
         assert!(ids.contains(&id.as_str().to_string()), "{id:?} in {ids:?}");
     }
-    // Without the single-instance flag the sessions belong to another instance.
+    // Without a data folder none is saved.
     let sessions = u["categories"].as_array().unwrap().iter().find(|c| c["id"] == "sessions").unwrap();
     assert_eq!(sessions["clearable"], false);
 }
@@ -153,7 +152,7 @@ fn the_message_line_says_what_was_freed_and_what_stayed() {
     );
 }
 
-/// A data folder with the store of a process that is gone, which the saved session `w-5` names. `damage` changes the session's file.
+/// A data folder with the store of a process that is gone, which a saved session names. `damage` changes the session's file.
 fn data_with_a_named_store(name: &str, damage: impl Fn(&std::path::Path)) -> (TempDir, Arc<Lifecycle>, PathBuf) {
     let d = TempDir::new(name);
     let store = d.0.join("stores").join("w-5-4294967294-1");
@@ -166,44 +165,43 @@ fn data_with_a_named_store(name: &str, damage: impl Fn(&std::path::Path)) -> (Te
         store: Some(store.to_string_lossy().into_owned()),
         ..Default::default()
     };
-    let saved = crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap();
+    let saved = crate::lifecycle::SessionStore::new(d.0.clone()).save_new(&project).unwrap().1;
     damage(&saved);
     let life = Arc::new(Lifecycle::begin(Some(d.0.clone()), false));
     (d, life, store)
 }
 
-/// The user looks at the list, and then a window opens one of the sessions on it, or saves it: it stays, whichever line was chosen.
+/// The person looks at the list, and then a window opens one of the sessions on it: it stays. One that no window has goes.
 #[test]
 fn a_session_that_a_window_took_since_the_list_was_shown_stays() {
     paddock_testkit::only_on_ci!("cleans up folders");
     use crate::lifecycle::keep::tests::{offered, run, session};
     use crate::lifecycle::Holds;
     let d = TempDir::new("storage-taken");
-    run(&d.0, 1).save_session("w-2", &session("work", None), Holds::Work).unwrap();
+    let first = run(&d.0, 1);
+    for (label, name) in [("w-2", "work"), ("w-3", "other")] {
+        first.save_session(label, &session(name, None), Holds::Work).unwrap();
+    }
     let life = run(&d.0, 2);
-    let file = offered(&life, "work").unwrap();
-    let listed = || {
-        let mut f = log_folders(&d.0);
-        f.data = Some(d.0.clone());
-        f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
-        f.waiting_sessions = life.waiting_folders();
-        plan::categories(&f)
-    };
-    let clear = |shown: &[plan::Category], id| {
-        let r = clear_all(shown, &[id], &AtomicBool::new(false), &mut |_| {}, &guard(&life));
+    let (file, other) = (offered(&life, "work").unwrap(), offered(&life, "other").unwrap());
+    for failed in [&file, &other] {
+        drop(life.restoring("w-4", failed).unwrap());
+    }
+    let mut f = log_folders(&d.0);
+    f.data = Some(d.0.clone());
+    f.sessions = life.session_folders();
+    let shown = plan::categories(&f);
+    let opening = life.restoring("w-5", &file).unwrap().unwrap();
+    let clear = || {
+        let r = clear_all(&shown, &[CategoryId::Sessions], &AtomicBool::new(false), &mut |_| {}, &guard(&life));
         r.categories.into_iter().next().unwrap()
     };
-    let shown = listed();
-    let opening = life.restoring("w-5", &file).unwrap();
-    let r = clear(&shown, CategoryId::WaitingSessions);
+    let r = clear();
     assert!(file.is_file() && r.skipped[0].reason.contains("is opening"), "{r:?}");
+    assert!(!other.try_exists().unwrap() && life.listed().unwrap().is_empty(), "{r:?}");
     opening.done();
-    life.save_session("w-5", &session("work", None), Holds::Work).unwrap();
-    let r = clear(&shown, CategoryId::WaitingSessions);
-    assert!(file.is_file() && r.skipped[0].reason.contains("does not wait"), "{r:?}");
-    clear(&listed(), CategoryId::Sessions);
-    let saved = d.0.join("sessions").join("w-5").join(file.file_name().unwrap());
-    assert!(!file.exists() && saved.is_file(), "the old copy goes, the window's own stays");
+    let r = clear();
+    assert!(file.is_file() && r.skipped[0].reason.contains("has it open"), "{r:?}");
 }
 
 /// Which bundle a damaged session needs nobody can say, so the bundle of a healthy one is not in danger either.
@@ -219,12 +217,10 @@ fn no_bundle_is_cleared_while_a_saved_session_cannot_be_read() {
     let ids = [CategoryId::BundleExtracts];
     let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {}, &unguarded);
     let why = r.categories[0].error.clone().unwrap();
-    assert!(why.contains("w-5") && why.contains("Session backups"), "{why}");
+    assert!(why.contains("last-session") && why.contains("Saved work"), "{why}");
     assert!(bundle.join("manifest.json").try_exists().unwrap());
     // The way out.
-    for folder in ["sessions", "recovered"] {
-        std::fs::remove_dir_all(d.0.join(folder)).unwrap();
-    }
+    std::fs::remove_dir_all(d.0.join("sessions")).unwrap();
     f.bundle_sources = life.session_sources(&|_| false);
     let r = clear_all(&plan::categories(&f), &ids, &AtomicBool::new(false), &mut |_| {}, &unguarded);
     assert_eq!(r.categories[0].freed_bytes, 40, "{r:?}");
@@ -242,7 +238,7 @@ fn the_clean_up_of_bundles_is_given_what_the_saved_sessions_open() {
             profile: "name = 'x'".into(),
             ..Default::default()
         };
-        damage(&crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap());
+        damage(&crate::lifecycle::SessionStore::new(d.0.clone()).save_new(&project).unwrap().1);
         let life = Lifecycle::begin(Some(d.0.clone()), false);
         let app = crate::test_support::test_app_with(None, |p| p.lifecycle = life.into());
         (d.0.join("a.log"), folders(app.handle()).bundle_sources)
@@ -250,7 +246,7 @@ fn the_clean_up_of_bundles_is_given_what_the_saved_sessions_open() {
     let (named, given) = sources(|_| {});
     assert_eq!(given, Ok(vec![named].into()));
     let (_, unread) = sources(damaged);
-    assert!(unread.unwrap_err().to_string().contains("w-5"));
+    assert!(unread.unwrap_err().to_string().contains("last-session"));
 }
 
 /// [`clean_stores_at_start`], until its thread has ended: before that a store is there whatever the clean-up does.
@@ -312,7 +308,7 @@ fn a_store_stays_while_a_saved_session_reads_text_that_was_pasted_into_it() {
         store: Some(new.to_string_lossy().into_owned()),
         ..Default::default()
     };
-    crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap();
+    crate::lifecycle::SessionStore::new(d.0.clone()).save_new(&project).unwrap();
     let life = Arc::new(Lifecycle::begin(Some(d.0.clone()), false));
     cleaned_at_start(None, &root, &life);
     assert!(pasted.try_exists().unwrap(), "the session reads it");
@@ -332,10 +328,8 @@ fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
     let r = clear_stores(&root, &life, &ids);
     assert!(r.removed.is_empty() && store.try_exists().unwrap(), "{r:?}");
     let why = &r.skipped[0].reason;
-    assert!(why.contains("w-5") && why.contains("Session backups"), "{why}");
-    for folder in ["sessions", "recovered"] {
-        std::fs::remove_dir_all(d.0.join(folder)).unwrap();
-    }
+    assert!(why.contains("last-session") && why.contains("Saved work"), "{why}");
+    std::fs::remove_dir_all(d.0.join("sessions")).unwrap();
     assert_eq!(clear_stores(&root, &life, &ids).removed, ids);
 }
 

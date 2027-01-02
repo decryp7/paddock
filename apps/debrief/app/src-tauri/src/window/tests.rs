@@ -460,7 +460,11 @@ fn ends_well(cx: &TestAppContext, args: &[&str], leaves: fn(&TestAppContext, Rc<
         name: "saved".into(),
         ..Default::default()
     };
-    let saved = [MAIN, "w-2"].map(|label| crate::lifecycle::SessionStore::new(own.clone()).save(label, &project).unwrap());
+    let saved = [MAIN, "w-2"].map(|label| {
+        let life = app.state::<crate::lifecycle::Lifecycle>();
+        life.save_session(label, &project, crate::lifecycle::Holds::Work).unwrap();
+        crate::lifecycle::keep::tests::file_of(life, label).unwrap()
+    });
     crate::start::session_notices(&app, true, 0, false);
     let (mut again, goes) = (cx.expect_restart(), Rc::<Cell<bool>>::default());
     leaves(&cx, goes.clone());

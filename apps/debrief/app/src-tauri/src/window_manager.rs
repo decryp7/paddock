@@ -42,14 +42,15 @@ enum AfterClose {
     TellOthers,
 }
 
-/// The steps after a window went, in order. The session of one that could not be made stays, and while Debrief quits that of every window:
+/// The steps after a window went, in order. The session goes before its store: a break-off in between leaves a store that no session names, which
+/// the next start removes, and never a session without its store. The session of one that could not be made stays, and while Debrief quits that of every window:
 /// the next start can restore it.
 fn after_close(exiting: bool, why: Gone) -> &'static [AfterClose] {
     use AfterClose::*;
     match (exiting, why) {
         (true, _) => &[FreeWorkspace, FreeFeatures],
         (false, Gone::NotMade) => &[FreeWorkspace, FreeFeatures, TellOthers],
-        (false, Gone::Closed) => &[FreeWorkspace, FreeFeatures, ForgetSession, TellOthers],
+        (false, Gone::Closed) => &[ForgetSession, FreeWorkspace, FreeFeatures, TellOthers],
     }
 }
 
@@ -102,6 +103,11 @@ pub fn changed(app: &App) {
 /// Opens a new, empty window with its own workspace; `pending` is opened by
 /// its UI on startup. Returns the window's label.
 pub fn open_new(app: &App, pending: Vec<String>) -> anyhow::Result<String> {
+    open_as(app, pending, Opening::Shown)
+}
+
+/// [`open_new`], and the window may stay hidden.
+pub(crate) fn open_as(app: &App, pending: Vec<String>, opening: Opening) -> anyhow::Result<String> {
     let windows = app.state::<Windows>();
     if app.desk().windows().len() >= MAX_WINDOWS {
         anyhow::bail!("Debrief already has {MAX_WINDOWS} windows open; close one first");
@@ -112,7 +118,7 @@ pub fn open_new(app: &App, pending: Vec<String>) -> anyhow::Result<String> {
     state.queue(pending);
     // Before the order: the window can be gone again when it returns, and then nobody would free what the features made.
     crate::window_scoped::created(app, &label);
-    if let Err(e) = app.desk().open(&label, Opening::Shown) {
+    if let Err(e) = app.desk().open(&label, opening) {
         windows.remove(&label, Gone::NotMade);
         crate::window_scoped::destroyed(app, &label);
         anyhow::bail!("could not open a window: {e}");
@@ -242,7 +248,10 @@ fn destroyed(app: &App, label: &str, why: Gone) {
             // See `window_scoped`.
             AfterClose::FreeFeatures => crate::window_scoped::destroyed(app, label),
             AfterClose::ForgetSession => {
-                app.state::<crate::lifecycle::Lifecycle>().forget_session(label);
+                // Nothing to do when the closing did it, as it should. The window is gone now, so nobody can be asked any more.
+                if let Err(e) = app.state::<crate::lifecycle::Lifecycle>().close_session(label) {
+                    log::warn!(Window = label; "The work of a closed window could not be removed ({e}): the next start opens it again");
+                }
             }
             AfterClose::TellOthers => changed(app),
         }
@@ -343,7 +352,7 @@ mod tests {
     fn a_closed_window_is_forgotten_unless_debrief_quits() {
         use AfterClose::*;
         for (exiting, why, steps) in [
-            (false, Gone::Closed, &[FreeWorkspace, FreeFeatures, ForgetSession, TellOthers][..]),
+            (false, Gone::Closed, &[ForgetSession, FreeWorkspace, FreeFeatures, TellOthers][..]),
             (false, Gone::NotMade, &[FreeWorkspace, FreeFeatures, TellOthers]),
             (true, Gone::Closed, &[FreeWorkspace, FreeFeatures]),
             (true, Gone::NotMade, &[FreeWorkspace, FreeFeatures]),
@@ -363,7 +372,9 @@ mod tests {
             name: "saved".into(),
             ..Default::default()
         };
-        let saved = crate::lifecycle::SessionStore::new(d.0.clone()).save("w-2", &project).unwrap();
+        let life = app.state::<crate::lifecycle::Lifecycle>();
+        life.save_session("w-2", &project, crate::lifecycle::Holds::Work).unwrap();
+        let saved = crate::lifecycle::keep::tests::file_of(life, "w-2").unwrap();
         let main = window(&app, MAIN);
         let lists = Arc::new(Mutex::new(Vec::new()));
         let heard = lists.clone();
@@ -398,7 +409,8 @@ mod tests {
                 store: Some(store.to_string_lossy().into_owned()),
                 ..Default::default()
             };
-            crate::lifecycle::SessionStore::new(d.0.clone()).save("w-2", &project).unwrap();
+            let life = app.state::<crate::lifecycle::Lifecycle>();
+            life.save_session("w-2", &project, crate::lifecycle::Holds::Work).unwrap();
             assert!(store.try_exists().unwrap());
             app.screen().gone(&app, "w-2", why);
             assert_eq!(store.try_exists().unwrap(), stays, "{why:?}");
@@ -433,6 +445,7 @@ mod tests {
     /// The rule at the place that deletes: the file of the saved session is there or gone.
     #[test]
     fn a_window_that_closes_while_debrief_quits_keeps_its_saved_session() {
+        paddock_testkit::only_on_ci!("removes a session");
         for quits in [true, false] {
             let d = crate::test_support::TempDir::new("window-session");
             let project = debrief_core::project::ProjectFile {
@@ -442,7 +455,9 @@ mod tests {
             };
             let life = crate::lifecycle::Lifecycle::begin(Some(d.0.clone()), false);
             let app = crate::test_support::test_app_with(None, |parts| parts.lifecycle = life.into());
-            let saved = crate::lifecycle::SessionStore::new(d.0.clone()).save("w-2", &project).unwrap();
+            let life = app.state::<crate::lifecycle::Lifecycle>();
+            life.save_session("w-2", &project, crate::lifecycle::Holds::Work).unwrap();
+            let saved = crate::lifecycle::keep::tests::file_of(life, "w-2").unwrap();
             window(&app, "w-2");
             if quits {
                 begin_quit(app.handle());

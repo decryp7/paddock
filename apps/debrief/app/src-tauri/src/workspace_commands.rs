@@ -688,7 +688,7 @@ pub async fn open_project(app: App, state: CurrentWindow, grants: crate::paths::
         .path()
         .to_path_buf();
     let is_workspace_file = file.extension().is_some_and(|e| e == "debriefproj");
-    let session = crate::lifecycle::is_session_file(&file);
+    let session = app.state::<crate::lifecycle::Lifecycle>().is_session(&file);
     let spec = JobSpec::new(JobKind::Import, "Open the project")
         .window(state.label())
         .link(JobLink::Path { path: path.clone() })
@@ -796,12 +796,8 @@ pub(crate) fn open_project_file_in_job(
 ) -> CmdResult<OpenedProject> {
     ctx.message("Reading the project");
     let life = app.state::<crate::lifecycle::Lifecycle>();
-    // From here on the saved session waits on disk, whatever fails on the way, and is read from there: no autosave writes to that file.
-    let restoring = crate::lifecycle::is_session_file(&file)
-        .then(|| life.restoring(state.label(), &file))
-        .transpose()
-        .map_err(err)?;
-    let file = restoring.as_ref().map_or(file, |r| r.file().to_path_buf());
+    // None for a project of the person's. A session stays as it is on the disk, whatever fails on the way.
+    let restoring = life.restoring(state.label(), &file).map_err(err)?;
     let project = crate::services::project::load(&file)?;
     // Opening a project marks the bundle folders its sources are in as used now.
     for source in &project.sources {
@@ -1425,8 +1421,8 @@ mod tests {
         let total = block(workspace_summary(main_window(&app))).unwrap().total;
         let session = block(session_of(&main_window(&app), "Last session".into(), json!({"zoom": 1}))).unwrap();
         assert!(session.store.is_some() && !session.sources.is_empty());
-        let file = dir.0.join(SESSION);
-        session.save(&file).unwrap();
+        // Saved by another process, or by an earlier one.
+        let (_, file) = crate::lifecycle::SessionStore::new(dir.0.join("data")).save_new(&session).unwrap();
         (app, session, file, dir, total)
     }
 
@@ -1491,11 +1487,9 @@ mod tests {
 
     /// Debrief with a data folder, and a session of its main window, whose `broken` part keeps it from being restored. The session's file.
     fn a_session_that_fails(broken: impl FnOnce(&mut debrief_core::project::ProjectFile)) -> (App, PathBuf, TempDir) {
-        let (app, mut session, _, dir, _) = a_saved_session();
+        let (app, mut session, file, dir, _) = a_saved_session();
         app.state::<Windows>().get_or_create("main").unwrap().shutdown(true);
         broken(&mut session);
-        let file = dir.0.join("data/sessions/w-2/last-session.debriefproj");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         session.save(&file).unwrap();
         (app, file, dir)
     }
@@ -1506,13 +1500,9 @@ mod tests {
         block(crate::lifecycle::save_session(w, life, Value::Null, None)).unwrap();
     }
 
-    /// The sessions that a window could not restore, as the next start offers them.
-    fn waiting(app: &App) -> Vec<debrief_core::project::ProjectFile> {
-        let waiting = app.state::<crate::lifecycle::Lifecycle>().waiting();
-        waiting
-            .iter()
-            .map(|(_, file)| debrief_core::project::ProjectFile::load(file).unwrap())
-            .collect()
+    /// The sessions that could not be opened, as Home lists them.
+    fn listed(app: &App) -> Vec<debrief_core::project::ProjectFile> {
+        crate::lifecycle::keep::tests::listed(app.state::<crate::lifecycle::Lifecycle>())
     }
 
     /// The window is empty after a session could not be restored: neither its autosave nor "Restart", which saves first, loses it.
@@ -1521,13 +1511,12 @@ mod tests {
         let (app, file, _dir) = a_session_that_fails(|s| s.profile = "not a profile [".into());
         assert!(try_reopen(&app, "w-2", file).is_err(), "it cannot be restored");
         autosave(&app, "w-2");
-        assert_eq!(waiting(&app).len(), 1, "the saved session is kept");
+        assert_eq!(listed(&app).len(), 1, "the saved session is kept");
         let w = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
         // A page that asks for something opens an empty store: still no work.
         w.engine.store().unwrap();
         autosave(&app, "w-2");
-        assert_eq!(waiting(&app)[0].profile, "not a profile [");
-        assert_eq!(crate::lifecycle::session_to_reopen(&w, app.state(), true).unwrap(), None);
+        assert_eq!(listed(&app)[0].profile, "not a profile [");
     }
 
     /// The store of a session is gone and one of its files too: what is left opens, and the session waits for the file to come back.
@@ -1547,9 +1536,9 @@ mod tests {
             assert!(opened.summary.total > 0);
             assert_eq!(opened.missing.len(), usize::from(lost));
             autosave(&app, "w-2");
-            let waiting = waiting(&app);
-            assert_eq!(waiting.len(), usize::from(lost), "a file is missing: {lost}");
-            assert!(waiting.iter().all(|s| s.sources.iter().any(|p| std::path::Path::new(p) == away)));
+            let listed = listed(&app);
+            assert_eq!(listed.len(), usize::from(lost), "a file is missing: {lost}");
+            assert!(listed.iter().all(|s| s.sources.iter().any(|p| std::path::Path::new(p) == away)));
         }
     }
 
@@ -1571,7 +1560,7 @@ mod tests {
             crate::lifecycle::keep::tests::stays(life, &damaged),
             Some(crate::lifecycle::keep::Kept::Session)
         );
-        assert_eq!(waiting(&app).len(), 1);
+        assert_eq!(listed(&app).len(), 1);
         drop(dir);
     }
 
@@ -1604,7 +1593,7 @@ mod tests {
         why()
     }
 
-    /// "Restart in Safe Mode" hands the session of the main instance to a second process: the main one still names that store.
+    /// A second process opens a session of the main instance, as a file: the main one still names that store.
     #[test]
     fn a_separate_instance_keeps_the_store_it_reopened_when_the_window_closes() {
         let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, std::process::id(), SESSION);

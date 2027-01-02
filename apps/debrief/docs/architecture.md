@@ -213,7 +213,7 @@ state go.
 | `notification_centre/` | The notification centre (ADR 0012): `centre.rs` (pure list: dedupe with counts, caps trimming read messages first), `persist.rs` (project record, `notifications.json`), `mod.rs` (`post` for producers with OS notifications when Debrief is not focused, the click-to-open on focus, `notifications_*` commands, events `debrief://notifications`, `debrief://notifications-open`). |
 | `notify.rs` | Desktop notification policy (level × kind × whether a window already shows it), rate limiter, and the adapter over `tauri-plugin-notification`; never includes file contents. |
 | `window_prefs.rs` | The *Window & tray* settings section: `openFilesIn`, `onClose`, `notifications`, `startMinimized`. |
-| `lifecycle.rs` | Safe mode, crash detection, plugin enable/disable, session autosave, restarts (`restart_app`, `restart_elevated`: the command line is built in Rust, flags first, then `--` and the window's own session file; the webview sends no arguments) and the bounded teardown on close and exit (`teardown_step`: each step on its own thread, logged, at most 3 s). |
+| `lifecycle.rs` | Safe mode, crash detection, plugin enable/disable, session autosave, restarts (`restart_app`, `restart_elevated`: the command line is built in Rust and names no file, because each start opens what was open last) and the bounded teardown on close and exit (`teardown_step`: each step on its own thread, logged, at most 3 s). |
 | `commands.rs` | The command table (ADR 0016): `command_table!` in `lib.rs` lists every command once with its kind (query, mutation, quiet), the windows that may call it (`MAIN`: `main`, `w-*`; `POPOUT`: `p-*`; never the browser's page webview `browser-*`) and its largest request; it generates the invoke handler and the activity log's classification, and `commands::guard` refuses calls from other windows and oversized requests. Every command is async (a test fails on a sync one). |
 | `services/` | Tauri-free services behind the commands (ADR 0016): `profile.rs` (checking a profile text against a store with the error line, the active profile on disk with its history, written atomically and only after a window's workspace swapped to it) and `project.rs` (what a window saves, writing and reading `.debriefproj` files, the captures an opened project reopens). Commands are adapters; no command calls another. |
 | `config_store.rs` | One way to keep Debrief's own state files (ADR 0016): versioned documents (`{ version, ... }`; older ones read when their fields fit, newer or damaged ones give the defaults, a damaged one kept as `.corrupt`), atomic writes (temp file, flush, rename), one writer process-wide, `Config<T>` caches a document and persists outside its lock, `Debounced` coalesces frequent writes on its own thread (notifications; flushed at exit). Used by `performance.json` (the memory caps of single plugins), `recent.json`, `notifications.json`, `updates.json`. |
@@ -231,13 +231,12 @@ removes the marker only while it is still its own. The main instance keeps its m
 the data folder; a separate process (`--new-instance`, safe mode) uses `<data>/instances/<pid>/`,
 removed on a clean exit, and every start prunes the folders of processes that are no longer alive.
 
-Sessions (format version 2): each window autosaves to `sessions/<window>/last-session.debriefproj`, and
-`sessions/manifest.json` lists the windows of the current run that hold work. At start, the previous run's sessions are copied to
-`recovered/<name>/`, which no autosave writes to. There each one waits: every start offers it, after a crash or not, until a window has
-restored all of it and saved it as its own, or the user dismisses it (`dismiss_sessions`). Only then `recovered/manifest.json` names it
-under `restored`, and the next start removes it; a session that the manifest does not name waits. After a clean end the sessions are
-named at once. One that has to make room for a newer one of its window, or that safe mode hands over at a restart, is called
-`kept-<pid>-<n>`. Missing or corrupt files fall back to "no session", or to offering everything that is there.
+Sessions (`lifecycle/sessions.rs`): the work of each window has a folder with a number of its own, `sessions/<number>/`, and the window saves
+there. While the folder is there, the work is open, and every start opens it, after a crash or not: an end removes nothing. While a start
+opens a session, a file `opening` lies in its folder. A start that finds one doesn't open that session by itself but lists it with the
+reason, and its file stays as it is until the person opens or removes it. Work that goes is first renamed to `<number>.going`, in one step;
+the next start removes what is left of it. Safe mode opens nothing by itself. A separate process hands its windows' work to the main
+instance before a restart. Folders with other names are not read and not removed.
 
 ## Jobs and notifications
 

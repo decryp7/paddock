@@ -71,8 +71,8 @@ Write down the platform, build and anything that differs from the expected resul
 
 | # | Steps | Expected |
 |---|-------|----------|
-| 34 | Open three windows with different files, wait 10 s (autosave), close one, then kill Debrief. Start it again. | The main window shows the crash banner. *Restore last session* restores it and reopens the other open window with its files. The window closed before the crash is not restored. |
-| 35 | Upgrade from a build that had a single `last-session.debriefproj`, after a crash. | The main window offers that session. |
+| 34 | Open three windows with different files, wait 10 s (autosave), close one, then kill Debrief. Start it again. | The two other windows open again with their files. The window closed before is not there. |
+| 35 | Open a window with files and quit. Start Debrief, and kill it while it opens them. Start it again. | The work is listed with "It was not opened completely." and is not opened by itself. |
 
 ## Docking, pop-out windows and file drops
 

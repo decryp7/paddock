@@ -49,8 +49,7 @@ fn folders(d: &Path, start: Option<SystemTime>) -> Folders {
         log: Some(d.join("logs")),
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: start,
-        main_instance: Some(true),
-        waiting_sessions: Ok(Vec::new().into()),
+        sessions: Ok(Vec::new()),
         bundle_sources: Ok(Vec::new().into()),
     }
 }
@@ -101,8 +100,7 @@ fn unresolved_folders_are_listed_but_not_clearable() {
         log: None,
         active_log: None,
         session_start: None,
-        main_instance: Some(true),
-        waiting_sessions: Ok(Vec::new().into()),
+        sessions: Ok(Vec::new()),
         bundle_sources: Ok(Vec::new().into()),
     };
     let cats = categories(&f);
@@ -155,82 +153,20 @@ fn error_snapshots_are_cleared_but_the_notice_marker_stays() {
     assert!(dir.join("notice-shown").is_file());
 }
 
+/// Which sessions there are is not known: then none of them goes, and the line says why.
 #[test]
-fn session_backups_older_than_this_run_are_cleared_and_this_runs_are_kept() {
-    paddock_testkit::only_on_ci!("cleans up folders");
-    let d = TempDir::new("storage-plan-sessions");
-    let t = clock();
-    let data = d.0.join("data");
-    file_at(&data.join("sessions").join("main").join(SESSION_FILE), 10, t.new);
-    file_at(&data.join("sessions").join("w-2").join(SESSION_FILE), 20, t.old);
-    file_at(&data.join("recovered").join("main").join(SESSION_FILE), 30, t.old);
-    write(&data.join("sessions").join("manifest.json"), 1);
-    write(&data.join("running.marker"), 1);
-
-    let f = folders(&d.0, Some(t.start));
-    let r = clear_one(&f, CategoryId::Sessions);
-    assert_eq!(r.freed_bytes, 50);
-    assert!(
-        data.join("sessions").join("main").join(SESSION_FILE).is_file(),
-        "this run's session stays"
-    );
-    assert!(r.skipped.iter().any(|s| s.reason == "saved in this session"));
-    assert!(!data.join("sessions").join("w-2").exists());
-    assert!(
-        data.join("sessions").join("manifest.json").is_file(),
-        "only session folders are removed"
-    );
-    assert!(data.join("running.marker").is_file());
-}
-
-#[test]
-fn sessions_are_kept_when_the_run_start_is_unknown_or_another_instance_owns_them() {
-    paddock_testkit::only_on_ci!("cleans up folders");
-    let d = TempDir::new("storage-plan-sessions-safe");
-    let t = clock();
-    let data = d.0.join("data");
-    file_at(&data.join("sessions").join("w-2").join(SESSION_FILE), 20, t.old);
-    let f = folders(&d.0, None);
-    let r = clear_one(&f, CategoryId::Sessions);
-    assert_eq!((r.freed_bytes, r.skipped_count), (0, 1));
-    let mut f = folders(&d.0, Some(t.start));
-    f.main_instance = Some(false);
-    assert!(clear_one(&f, CategoryId::Sessions).error.is_some());
-    assert!(data.join("sessions").join("w-2").join(SESSION_FILE).is_file());
-}
-
-/// Sessions go only when it is known that they are this instance's.
-#[test]
-fn what_is_not_known_keeps_the_sessions() {
-    paddock_testkit::only_on_ci!("cleans up folders");
-    for (main_instance, left) in [(Some(true), false), (Some(false), true), (None, true)] {
-        let d = TempDir::new("storage-plan-not-known");
-        let t = clock();
-        let saved = d.0.join("data").join("sessions").join("w-2").join(SESSION_FILE);
-        file_at(&saved, 10, t.old);
-        let mut f = folders(&d.0, Some(t.start));
-        f.main_instance = main_instance;
-        clear_one(&f, CategoryId::Sessions);
-        assert_eq!(saved.is_file(), left, "main {main_instance:?}");
-    }
-}
-
-/// Which sessions wait is not known: then none of them goes, and the line says why.
-#[test]
-fn while_it_is_not_known_which_sessions_wait_none_is_cleared() {
-    let d = TempDir::new("storage-plan-waiting-unknown");
-    let t = clock();
-    let saved = d.0.join("data").join("recovered").join("main").join(SESSION_FILE);
-    file_at(&saved, 10, t.old);
-    let mut f = folders(&d.0, Some(t.start));
-    f.waiting_sessions = Err(SessionUnread::Folder {
-        folder: "recovered".into(),
+fn while_it_is_not_known_which_sessions_there_are_none_is_cleared() {
+    let d = TempDir::new("storage-plan-unknown");
+    let saved = d.0.join("data").join("sessions").join("1").join(SESSION_FILE);
+    write(&saved, 10);
+    let mut f = folders(&d.0, None);
+    f.sessions = Err(SessionUnread::Folder {
+        folder: "sessions".into(),
         why: "not permitted".into(),
     });
     let r = clear_one(&f, CategoryId::Sessions);
-    assert!(r.error.unwrap().contains("which of them still wait"), "{:?}", r.skipped);
+    assert!(r.error.unwrap().contains("which there are is not known"), "{:?}", r.skipped);
     assert!(saved.is_file());
-    assert!(categories(&f).iter().all(|c| c.id != CategoryId::WaitingSessions));
 }
 
 /// What the guard keeps stays, whatever the plan said, and the result says why.
@@ -238,47 +174,48 @@ fn while_it_is_not_known_which_sessions_wait_none_is_cleared() {
 fn an_item_that_may_not_go_any_more_stays() {
     paddock_testkit::only_on_ci!("cleans up folders");
     let d = TempDir::new("storage-plan-guard");
-    let t = clock();
-    let saved = d.0.join("data").join("recovered").join("main").join(SESSION_FILE);
-    file_at(&saved, 10, t.old);
-    let cats = categories(&folders(&d.0, Some(t.start)));
+    let folder = d.0.join("data").join("sessions").join("1");
+    write(&folder.join(SESSION_FILE), 10);
+    let mut f = folders(&d.0, None);
+    f.sessions = Ok(vec![(folder.clone(), None)]);
     let guard = |_: CategoryId, _: &Path, _: &mut dyn FnMut()| Err("a window is opening it".to_string());
-    let r = clear(find(&cats, CategoryId::Sessions), &AtomicBool::new(false), &mut |_| {}, &guard);
+    let r = clear(
+        find(&categories(&f), CategoryId::Sessions),
+        &AtomicBool::new(false),
+        &mut |_| {},
+        &guard,
+    );
     assert_eq!((r.freed_bytes, r.skipped[0].reason.as_str()), (0, "a window is opening it"));
-    assert!(saved.is_file());
+    assert!(folder.join(SESSION_FILE).is_file());
 }
 
-/// What was not restored yet is no session backup: it has a line of its own, and only that one clears it.
+/// Saved work goes only when the person chose it and nothing else, and never what a window has.
 #[test]
-fn sessions_that_wait_to_be_restored_go_only_by_their_own_line() {
+fn saved_work_goes_only_by_itself_and_what_a_window_has_stays() {
     paddock_testkit::only_on_ci!("cleans up folders");
-    let d = TempDir::new("storage-plan-waiting");
-    let t = clock();
-    let data = d.0.join("data");
-    let [restored, waits, stayed] = [("recovered", "main"), ("recovered", "w-2"), ("sessions", "w-3")].map(|(folder, name)| {
-        let folder = data.join(folder).join(name);
-        file_at(&folder.join(SESSION_FILE), 10, t.old);
-        folder
+    let d = TempDir::new("storage-plan-sessions");
+    let sessions = d.0.join("data").join("sessions");
+    let [open, one, two, unnamed] = ["1", "2", "3", "main"].map(|name| {
+        write(&sessions.join(name).join(SESSION_FILE), 10);
+        sessions.join(name)
     });
-    let mut f = folders(&d.0, Some(t.start));
-    f.waiting_sessions = Ok(vec![waits.clone(), stayed.clone()].into());
-    let cats = categories(&f);
-    let row = usage(find(&cats, CategoryId::WaitingSessions), &mut Budget::standard());
+    let mut f = folders(&d.0, None);
+    f.sessions = Ok(vec![
+        (open.clone(), Some("a window has it open".into())),
+        (one.clone(), None),
+        (two.clone(), None),
+    ]);
+    let row = usage(find(&categories(&f), CategoryId::Sessions), &mut Budget::standard());
     assert!(row.clearable && row.exists);
-    assert_eq!((row.bytes, row.clearable_bytes, row.files), (20, 20, 2));
-    assert!(row.note.unwrap().starts_with("2 sessions that you have not restored yet"));
-    assert_eq!(usage(find(&cats, CategoryId::Sessions), &mut Budget::standard()).bytes, 10);
+    assert_eq!((row.bytes, row.clearable_bytes, row.files), (30, 20, 3));
+    assert!(row.note.unwrap().starts_with("2 sessions that are not open"));
+    let r = clear_one(&f, CategoryId::Sessions);
+    assert_eq!((r.freed_bytes, r.skipped[0].reason.as_str()), (20, "a window has it open"));
+    assert!(open.is_dir() && unnamed.is_dir() && !one.exists() && !two.exists());
 
-    assert_eq!(clear_one(&f, CategoryId::Sessions).freed_bytes, 10);
-    assert!(!restored.exists() && waits.is_dir() && stayed.is_dir());
-    assert_eq!(clear_one(&f, CategoryId::WaitingSessions).freed_bytes, 20);
-    assert!(!waits.exists() && !stayed.exists());
-
-    f.waiting_sessions = Ok(Vec::new().into());
-    assert!(categories(&f).iter().all(|c| c.id != CategoryId::WaitingSessions));
-    let mixed = ["sessions", "waiting-sessions"].map(String::from);
-    assert!(parse_ids(&mixed).unwrap_err().contains("only by themselves"));
-    assert_eq!(parse_ids(&mixed[1..]), Ok(vec![CategoryId::WaitingSessions]));
+    let mixed = ["logs", "sessions"].map(String::from);
+    assert!(parse_ids(&mixed).unwrap_err().contains("only by itself"));
+    assert_eq!(parse_ids(&mixed[1..]), Ok(vec![CategoryId::Sessions]));
 }
 
 #[test]
@@ -520,20 +457,6 @@ fn a_category_whose_folder_cannot_be_read_is_not_empty_and_cannot_be_cleared() {
         assert!(row.note.unwrap().contains("is not known"), "{id:?}");
         assert!(clear_one(&f, id).error.unwrap().contains("is not known"), "{id:?}");
     }
-}
-
-#[test]
-fn one_unreadable_session_folder_stays_and_the_other_is_cleared() {
-    paddock_testkit::only_on_ci!("cleans up folders");
-    let d = TempDir::new("storage-plan-unread-sessions");
-    let t = clock();
-    let data = d.0.join("data");
-    write(&data.join("sessions"), 1);
-    file_at(&data.join("recovered").join("main").join(SESSION_FILE), 30, t.old);
-    let r = clear_one(&folders(&d.0, Some(t.start)), CategoryId::Sessions);
-    assert_eq!((r.freed_bytes, r.skipped_count), (30, 1));
-    assert!(r.skipped[0].reason.contains("could not look at it"), "{r:?}");
-    assert!(data.join("sessions").is_file());
 }
 
 /// What is inside a shut folder may have been written in this run.

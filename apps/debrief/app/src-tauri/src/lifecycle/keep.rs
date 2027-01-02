@@ -1,26 +1,15 @@
 //! What still needs a saved session and a store. This is the one place that answers it: whoever offers, lists or removes one asks here,
 //! and the answer for a removal is given under the lock that every save takes, which is held until the store has another name.
 //!
-//! - **A session** waits, belongs to a window of this run, or needs no answer any more ([`SessionIs`]).
 //! - **A store** goes only when no window has it open and no session needs it ([`may_go`]). What cannot be found out is not "nobody":
 //!   the store stays, with the reason.
 //!
 //! Saved sessions are read last. A process that ends writes what it hands over first: seen gone, all it wrote is there.
 
+use super::sessions::GOING;
 use super::*;
 use crate::paths::resolved;
 use std::sync::{Arc, MutexGuard};
-
-/// What a saved session is for this run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum SessionIs {
-    /// What this window saved in this run.
-    Autosave(String),
-    /// Nobody has it whole in a place of its own yet; some window may have it in hand.
-    Waits(Option<Given>),
-    /// Restored, dismissed, or of a run that ended well: it can be opened again as the last session, until it is cleaned up.
-    Answered,
-}
 
 /// Who asks whether a store may go.
 pub(crate) enum Asks<'a> {
@@ -135,12 +124,12 @@ struct Facts {
     maker_may_run: bool,
     /// Another Debrief process may be running beside this one.
     beside: Result<Option<Beside>, String>,
-    /// The sessions that need it. An error when one of all sessions cannot be read.
-    named_by: Result<Vec<SessionIs>, String>,
+    /// The sessions that need it: for each the window that has all of it, if one has. An error when one of all sessions cannot be read.
+    named_by: Result<Vec<Option<String>>, String>,
 }
 
 /// Whether a store may go: the whole rule.
-fn may_go(asks: &Asks, scope: InstanceScope, facts: &Facts) -> Result<(), Kept> {
+fn may_go(asks: &Asks, facts: &Facts) -> Result<(), Kept> {
     match facts.held.clone().map_err(Kept::NotKnown)? {
         Some(HeldBy::Window) => return Err(Kept::Open),
         Some(HeldBy::Work) => return Err(Kept::InUse),
@@ -154,15 +143,8 @@ fn may_go(asks: &Asks, scope: InstanceScope, facts: &Facts) -> Result<(), Kept> 
             return Err(Kept::Beside(beside));
         }
     }
-    let needs_it = |session: &SessionIs| match (session, asks) {
-        (SessionIs::Autosave(of), Asks::Window(asking)) => of != asking,
-        (SessionIs::Autosave(_), Asks::CleanUp(_)) => true,
-        // The window that restored all of it has it. A separate instance only borrows it: the main one goes on offering it.
-        (SessionIs::Waits(Some(Given::Done(by))), Asks::Window(asking)) => by != asking || scope == InstanceScope::Separate,
-        (SessionIs::Waits(_), _) => true,
-        (SessionIs::Answered, Asks::Window(_)) => false,
-        (SessionIs::Answered, Asks::CleanUp(_)) => true,
-    };
+    // The window's own session goes with it, or names another store from now on.
+    let needs_it = |window: &Option<String>| !matches!(asks, Asks::Window(asking) if window.as_deref() == Some(asking));
     match &facts.named_by {
         Err(why) => Err(Kept::NotKnown(why.clone())),
         Ok(sessions) if sessions.iter().any(needs_it) => Err(Kept::Session),
@@ -192,9 +174,6 @@ impl FreeStore<'_> {
         Ok(SetAside(to))
     }
 }
-
-/// How the name of a store ends while it is removed. What a removal leaves is a store that nothing needs: the next start removes it.
-const GOING: &str = "going";
 
 /// A store on its way out. Its folder is the only thing that may be removed without a question.
 #[derive(Debug)]
@@ -228,69 +207,7 @@ impl Drop for HeldStore {
     }
 }
 
-/// The windows whose session of an earlier run is still in their own folder: it has to get to the recovered ones before they save.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Stayed {
-    These(BTreeSet<String>),
-    /// The sessions of the run before could not be listed: any window's may be one, except of those that were looked at since.
-    AnyBut(BTreeSet<String>),
-}
-
-impl Default for Stayed {
-    fn default() -> Stayed {
-        Stayed::These(BTreeSet::new())
-    }
-}
-
-impl Stayed {
-    pub(super) fn holds(&self, label: &str) -> bool {
-        match self {
-            Stayed::These(labels) => labels.contains(label),
-            Stayed::AnyBut(seen) => !seen.contains(label),
-        }
-    }
-
-    /// Nothing of an earlier run lies in the folder of the window `label` any more.
-    pub(super) fn cleared(&mut self, label: &str) {
-        match self {
-            Stayed::These(labels) => drop(labels.remove(label)),
-            Stayed::AnyBut(seen) => drop(seen.insert(label.to_string())),
-        }
-    }
-
-    pub(super) fn among(&self, windows: &[String]) -> Vec<String> {
-        windows.iter().filter(|label| self.holds(label)).cloned().collect()
-    }
-}
-
-/// One saved session: its file, and what it is.
-pub(super) type Saved = (PathBuf, SessionIs);
-
 impl SessionStore {
-    /// Every saved session. An error when not all of them could be found.
-    pub(super) fn sessions(&self, restores: &Restores) -> Result<Vec<Saved>, SessionUnread> {
-        let (listed, restored) = (self.windows()?, self.restored());
-        let saved = self.files(SESSIONS_DIR)?.into_iter().map(|(label, file)| {
-            let is = if restores.stayed.holds(&label) {
-                SessionIs::Waits(None)
-            } else if listed.contains(&label) {
-                SessionIs::Autosave(label)
-            } else {
-                SessionIs::Answered
-            };
-            (file, is)
-        });
-        let recovered = self.files(RECOVERED_DIR)?.into_iter().map(|(name, file)| {
-            let is = if restored.contains(&name) {
-                SessionIs::Answered
-            } else {
-                SessionIs::Waits(restores.given.get(&name).cloned())
-            };
-            (file, is)
-        });
-        Ok(saved.chain(recovered).collect())
-    }
-
     /// The stores that the session in `file` needs, by the names it has for them: its own, and those that hold text which it names as a
     /// source (when a store could not be reopened, its session goes on in a new one and still reads the pasted text in the old one).
     /// None when its file went meanwhile.
@@ -319,17 +236,18 @@ impl Lifecycle {
         }
     }
 
-    /// Every saved session that this process can see. A separate instance has its own, and borrows from the main one: what that one's
-    /// windows saved is not its own to take.
-    fn all_sessions(&self, restores: &Restores) -> Result<Vec<Saved>, SessionUnread> {
+    /// Every saved session that this process can see, and the window that has all of it. A separate instance has its own, and the main one's
+    /// are not its own to take.
+    fn all_sessions(&self, restores: &Restores) -> Result<Vec<(PathBuf, Option<String>)>, SessionUnread> {
         let Some(own) = &self.sessions else { return Ok(Vec::new()) };
-        let mut all = own.sessions(restores)?;
+        let window = |number| match restores.sessions.get(&number) {
+            Some(At::Of(label)) => Some(label.clone()),
+            Some(At::Last | At::Listed(_) | At::Opening(_)) | None => None,
+        };
+        let ours = own.numbers()?.into_iter().map(|number| (own.file(number), window(number)));
+        let mut all: Vec<_> = ours.collect();
         if let Some(main) = self.shared().filter(|_| self.scope == InstanceScope::Separate) {
-            let theirs = main.sessions(&Restores::default())?.into_iter();
-            all.extend(theirs.map(|(file, is)| match is {
-                SessionIs::Autosave(_) => (file, SessionIs::Waits(None)),
-                SessionIs::Waits(_) | SessionIs::Answered => (file, is),
-            }));
+            all.extend(main.numbers()?.into_iter().map(|number| (main.file(number), None)));
         }
         Ok(all)
     }
@@ -381,7 +299,7 @@ impl Lifecycle {
             beside,
             named_by: self.named_by(restores, asks, &holds_one),
         };
-        may_go(asks, self.scope, &facts)
+        may_go(asks, &facts)
     }
 
     /// The sessions with a store for which `holds_one` says yes. Read last, after the look at the processes.
@@ -390,16 +308,16 @@ impl Lifecycle {
         restores: &Restores,
         asks: &Asks,
         holds_one: &dyn Fn(&[PathBuf]) -> Result<bool, String>,
-    ) -> Result<Vec<SessionIs>, String> {
+    ) -> Result<Vec<Option<String>>, String> {
         let Some(sessions) = &self.sessions else { return Ok(Vec::new()) };
         if matches!((asks, self.scope), (Asks::CleanUp(_), InstanceScope::Separate)) {
             return Err(SessionUnread::OtherInstance.to_string());
         }
         let mut naming = Vec::new();
-        for (file, is) in self.all_sessions(restores).map_err(|unread| unread.to_string())? {
+        for (file, window) in self.all_sessions(restores).map_err(|unread| unread.to_string())? {
             let stores = sessions.stores_of(&file).map_err(|unread| unread.to_string())?;
             if holds_one(&stores).map_err(|why| SessionUnread::store_lost(&sessions.dir, &file, why).to_string())? {
-                naming.push(is);
+                naming.push(window);
             }
         }
         Ok(naming)
@@ -431,70 +349,6 @@ impl Lifecycle {
             }
         }
         Ok(None)
-    }
-
-    /// The sessions that were not restored yet and that no window has: what Debrief offers, after a crash or not. None in a separate
-    /// instance: they are the main one's.
-    pub(crate) fn waiting(&self) -> Vec<(String, PathBuf)> {
-        self.offered(&crate::sync::lock(&self.restores)).unwrap_or_else(|unread| {
-            log::warn!("No saved session can be offered, and none is removed: {unread}");
-            Vec::new()
-        })
-    }
-
-    /// [`Lifecycle::waiting`], or why it is not known.
-    pub(super) fn offered(&self, restores: &Restores) -> Result<Vec<(String, PathBuf)>, SessionUnread> {
-        let Some(sessions) = self.sessions.as_ref().filter(|_| self.scope == InstanceScope::Main) else {
-            return Ok(Vec::new());
-        };
-        let all = sessions.sessions(restores)?.into_iter();
-        Ok(all
-            .filter(|(_, is)| *is == SessionIs::Waits(None))
-            .filter_map(|(file, _)| Some((sessions.recovered_name(&file)?, file)))
-            .filter(|(name, _)| sessions.holds_session(RECOVERED_DIR, name))
-            .collect())
-    }
-
-    /// The folders of the sessions that still wait to be restored, for whoever lists saved sessions: those that a window has and did
-    /// not save yet among them. An error when they are not known.
-    pub fn waiting_folders(&self) -> Result<WaitingSessions, SessionUnread> {
-        let Some(sessions) = self.known_sessions()? else {
-            return Ok(WaitingSessions::default());
-        };
-        let all = sessions.sessions(&crate::sync::lock(&self.restores))?;
-        let waiting = all.into_iter().filter(|(_, is)| matches!(is, SessionIs::Waits(_)));
-        let folders = waiting.filter_map(|(file, _)| Some(file.parent()?.to_path_buf()));
-        Ok(WaitingSessions(folders.collect()))
-    }
-
-    /// Runs `remove` if the saved session in `folder` may go by the line of the clean-up that it was chosen on: that of the sessions
-    /// that wait, or that of all others. Else the reason.
-    pub(crate) fn remove_session(&self, folder: &Path, as_waiting: bool, remove: &mut dyn FnMut()) -> Result<(), String> {
-        let restores = crate::sync::lock(&self.restores);
-        let Some(sessions) = self.known_sessions().map_err(|unread| unread.to_string())? else {
-            return Err("Debrief has no folder for saved sessions".into());
-        };
-        let real = |p: &Path| resolved(p).map_err(|e| format!("where it is could not be found out ({})", reason(&e)));
-        let folder = real(folder)?;
-        let mut is = None;
-        for (file, one) in sessions.sessions(&restores).map_err(|unread| unread.to_string())? {
-            if file.parent().map(real).transpose()?.as_ref() == Some(&folder) {
-                is = Some(one);
-            }
-        }
-        let stays = match (is, as_waiting) {
-            (Some(SessionIs::Waits(Some(Given::Queued | Given::Opening(_)))), _) => {
-                "a window is opening this session; try again when it is open"
-            }
-            (Some(SessionIs::Autosave(_)), _) => "a window saved it in this run",
-            (Some(SessionIs::Waits(_)), false) => "it waits to be restored: “Sessions that wait to be restored” clears it",
-            (Some(SessionIs::Answered) | None, true) => "it does not wait to be restored any more",
-            (Some(SessionIs::Waits(_)), true) | (Some(SessionIs::Answered) | None, false) => {
-                remove();
-                return Ok(());
-            }
-        };
-        Err(stays.into())
     }
 }
 

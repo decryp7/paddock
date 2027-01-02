@@ -114,21 +114,15 @@ pub(crate) fn process_elevated() -> bool {
         .is_some_and(|uid| Some(uid) == root.as_ref())
 }
 
-/// Relaunches Debrief as administrator (Windows UAC prompt), reopening the calling window's autosaved session
-/// when `reopen_session`, and exits this instance. Elsewhere: an error. The command line is built in Rust
-/// ([`crate::lifecycle::relaunch_args`]): nothing the webview sends reaches the elevated process.
-pub async fn restart_elevated(
-    app: App,
-    state: CurrentWindow,
-    lifecycle: &crate::lifecycle::Lifecycle,
-    reopen_session: bool,
-) -> CmdResult<()> {
+/// Relaunches Debrief as administrator (Windows UAC prompt), which opens what was open last, and exits this instance. Elsewhere: an error.
+/// The command line is built in Rust ([`crate::lifecycle::relaunch_args`]).
+pub async fn restart_elevated(app: App, lifecycle: &crate::lifecycle::Lifecycle) -> CmdResult<()> {
     let exe = std::env::current_exe().map_err(err)?;
-    let session = crate::lifecycle::session_to_reopen(&state, lifecycle, reopen_session)?;
-    let args = crate::lifecycle::relaunch_args(false, session.as_deref());
+    lifecycle.hand_over().map_err(err)?;
+    let args = crate::lifecycle::relaunch_args(false);
     crate::instance::replace(&app, || {
         relaunch_elevated(&exe, &args)?;
-        log::info!(Reopen = !args.is_empty(); "Restarting as administrator");
+        log::info!("Restarting as administrator");
         Ok(())
     })
 }

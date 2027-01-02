@@ -1,3 +1,4 @@
+use super::sessions::SESSIONS_DIR;
 use super::*;
 use crate::test_support::TempDir;
 
@@ -49,10 +50,25 @@ pub(crate) fn run(data: &Path, pid: u32) -> Arc<Lifecycle> {
     ))
 }
 
-/// The waiting session with this name, as Debrief offers it.
+/// The file of the saved session with this name that no window has.
 pub(crate) fn offered(life: &Lifecycle, name: &str) -> Option<PathBuf> {
-    let named = |file: &PathBuf| ProjectFile::load(file).unwrap().name == name;
-    life.waiting().into_iter().map(|(_, file)| file).find(named)
+    let sessions = life.sessions.as_ref()?;
+    let listed = life.listed().unwrap().into_iter().map(|(number, _)| sessions.file(number));
+    let mut free = life.open_last().into_iter().map(|(_, file)| file).chain(listed);
+    free.find(|file| ProjectFile::load(file).unwrap().name == name)
+}
+
+/// The file in which the work of this window is saved.
+pub(crate) fn file_of(life: &Lifecycle, label: &str) -> Option<PathBuf> {
+    let number = crate::sync::lock(&life.restores).of(label)?;
+    Some(life.sessions.as_ref()?.file(number))
+}
+
+/// The sessions that Debrief lists and doesn't open by itself.
+pub(crate) fn listed(life: &Lifecycle) -> Vec<ProjectFile> {
+    let sessions = life.sessions.as_ref().unwrap();
+    let files = life.listed().unwrap().into_iter().map(|(number, _)| sessions.file(number));
+    files.map(|file| ProjectFile::load(&file).unwrap()).collect()
 }
 
 /// A data folder, and a store below it that is there.
@@ -65,162 +81,41 @@ fn with_store(name: &str) -> (TempDir, PathBuf, PathBuf) {
     (d, root, store)
 }
 
-/// Every kind of session for every one who asks, then each fact on its own, then the ways in which a session has lost its store before
-/// this was one rule (with their roadmap numbers).
+/// Every kind of session for every one who asks, then each fact on its own.
 #[test]
 fn a_store_goes_only_when_nothing_needs_it() {
-    use InstanceScope::{Main, Separate};
-    use SessionIs::{Answered, Autosave, Waits};
-    let own = || Autosave("w-2".into());
-    let others = || Autosave("w-3".into());
-    let opening = |label: &str| Waits(Some(Given::Opening(label.into())));
-    let done = |label: &str| Waits(Some(Given::Done(label.into())));
-    let queued = || Waits(Some(Given::Queued));
-    let named = |sessions: Vec<SessionIs>| Facts {
+    let (own, others, nobodys) = (Some("w-2".to_string()), Some("w-3".to_string()), None);
+    let named = |sessions: &[&Option<String>]| Facts {
         held: Ok(None),
         maker_may_run: false,
         beside: Ok(None),
-        named_by: Ok(sessions),
+        named_by: Ok(sessions.iter().map(|window| (*window).clone()).collect()),
     };
     let lost = || "cannot be read".to_string();
     let not_known = || Err(Kept::NotKnown("cannot be read".into()));
-    let nothing = || named(Vec::new());
+    let nothing = || named(&[]);
     let (window, clean_up) = (Asks::Window("w-2"), Asks::CleanUp(&|_| false));
-    let session = Err(Kept::Session);
-    for (what, asks, scope, facts, expected) in [
-        ("no session", &window, Main, nothing(), Ok(())),
-        ("no session", &clean_up, Main, nothing(), Ok(())),
-        ("its own autosave", &window, Main, named(vec![own()]), Ok(())),
-        ("an autosave", &clean_up, Main, named(vec![own()]), session.clone()),
-        ("another window's autosave", &window, Main, named(vec![others()]), session.clone()),
-        ("waits (1837)", &window, Main, named(vec![Waits(None)]), session.clone()),
-        ("waits (1837)", &clean_up, Main, named(vec![Waits(None)]), session.clone()),
-        ("queued for a window (1857)", &window, Main, named(vec![queued()]), session.clone()),
+    let session = || Err(Kept::Session);
+    let held = |by| Facts {
+        held: Ok(Some(by)),
+        ..nothing()
+    };
+    for (what, asks, facts, expected) in [
+        ("no session", &window, nothing(), Ok(())),
+        ("no session", &clean_up, nothing(), Ok(())),
+        ("the one of the window that asks", &window, named(&[&own]), Ok(())),
+        ("the one of a window", &clean_up, named(&[&own]), session()),
+        ("another window's", &window, named(&[&others]), session()),
+        ("one that no window has, or not all of it", &window, named(&[&nobodys]), session()),
+        ("one that no window has, or not all of it", &clean_up, named(&[&nobodys]), session()),
+        ("its own and another one", &window, named(&[&own, &nobodys]), session()),
+        ("a window has it open", &window, held(HeldBy::Window), Err(Kept::Open)),
+        ("a window has it open", &clean_up, held(HeldBy::Window), Err(Kept::Open)),
+        ("work goes on with it", &window, held(HeldBy::Work), Err(Kept::InUse)),
+        ("work goes on with it", &clean_up, held(HeldBy::Work), Err(Kept::InUse)),
         (
-            "queued for a window (1857)",
-            &clean_up,
-            Main,
-            named(vec![queued()]),
-            session.clone(),
-        ),
-        (
-            "half restored here (1857)",
+            "whether a window has it open is not known",
             &window,
-            Main,
-            named(vec![opening("w-2")]),
-            session.clone(),
-        ),
-        (
-            "half restored here (1857)",
-            &clean_up,
-            Main,
-            named(vec![opening("w-2")]),
-            session.clone(),
-        ),
-        (
-            "half restored elsewhere",
-            &window,
-            Main,
-            named(vec![opening("w-3")]),
-            session.clone(),
-        ),
-        ("all of it is here", &window, Main, named(vec![done("w-2")]), Ok(())),
-        (
-            "all of it is in a window",
-            &clean_up,
-            Main,
-            named(vec![done("w-2")]),
-            session.clone(),
-        ),
-        ("all of it is elsewhere", &window, Main, named(vec![done("w-3")]), session.clone()),
-        (
-            "borrowed from the main one",
-            &window,
-            Separate,
-            named(vec![done("w-2")]),
-            session.clone(),
-        ),
-        ("its own autosave", &window, Separate, named(vec![own()]), Ok(())),
-        ("the last session", &window, Main, named(vec![Answered]), Ok(())),
-        ("the last session", &clean_up, Main, named(vec![Answered]), session.clone()),
-        (
-            "two with one store, one of them here (1872)",
-            &window,
-            Main,
-            named(vec![done("w-2"), queued()]),
-            session.clone(),
-        ),
-        (
-            "two with one store, one of them here (1872)",
-            &window,
-            Main,
-            named(vec![own(), opening("w-3")]),
-            session.clone(),
-        ),
-        (
-            "a session cannot be read (1875)",
-            &window,
-            Main,
-            Facts {
-                named_by: Err(lost()),
-                ..nothing()
-            },
-            not_known(),
-        ),
-        (
-            "a session cannot be read (1875)",
-            &clean_up,
-            Main,
-            Facts {
-                named_by: Err(lost()),
-                ..nothing()
-            },
-            not_known(),
-        ),
-        (
-            "open in a window, named by no session yet",
-            &clean_up,
-            Main,
-            Facts {
-                held: Ok(Some(HeldBy::Window)),
-                ..nothing()
-            },
-            Err(Kept::Open),
-        ),
-        (
-            "open in another window",
-            &window,
-            Main,
-            Facts {
-                held: Ok(Some(HeldBy::Window)),
-                ..nothing()
-            },
-            Err(Kept::Open),
-        ),
-        (
-            "work of a closed window still uses it",
-            &window,
-            Main,
-            Facts {
-                held: Ok(Some(HeldBy::Work)),
-                ..nothing()
-            },
-            Err(Kept::InUse),
-        ),
-        (
-            "work of a closed window still uses it",
-            &clean_up,
-            Main,
-            Facts {
-                held: Ok(Some(HeldBy::Work)),
-                ..nothing()
-            },
-            Err(Kept::InUse),
-        ),
-        (
-            "what is open is not known",
-            &window,
-            Main,
             Facts {
                 held: Err(lost()),
                 ..nothing()
@@ -228,9 +123,26 @@ fn a_store_goes_only_when_nothing_needs_it() {
             not_known(),
         ),
         (
+            "a session cannot be read",
+            &window,
+            Facts {
+                named_by: Err(lost()),
+                ..nothing()
+            },
+            not_known(),
+        ),
+        (
+            "a session cannot be read",
+            &clean_up,
+            Facts {
+                named_by: Err(lost()),
+                ..nothing()
+            },
+            not_known(),
+        ),
+        (
             "its maker may run",
             &clean_up,
-            Main,
             Facts {
                 maker_may_run: true,
                 ..nothing()
@@ -240,7 +152,6 @@ fn a_store_goes_only_when_nothing_needs_it() {
         (
             "another Debrief may have it open",
             &clean_up,
-            Main,
             Facts {
                 beside: Ok(Some(Beside::Runs)),
                 ..nothing()
@@ -250,7 +161,6 @@ fn a_store_goes_only_when_nothing_needs_it() {
         (
             "whether another Debrief runs is not known",
             &clean_up,
-            Main,
             Facts {
                 beside: Err(lost()),
                 ..nothing()
@@ -263,11 +173,11 @@ fn a_store_goes_only_when_nothing_needs_it() {
         } else {
             "a clean-up"
         };
-        assert_eq!(may_go(asks, scope, &facts), expected, "{what}; {asking} asks in {scope:?}");
+        assert_eq!(may_go(asks, &facts), expected, "{what}; {asking} asks");
     }
 }
 
-/// Two sessions with one store (roadmap 1872): while the second is on its way into another window, the store goes with neither.
+/// Two sessions with one store (roadmap 1872): it goes with neither while the other one needs it.
 #[test]
 fn a_store_that_two_sessions_name_goes_with_the_last_of_them() {
     let (d, root, store) = with_store("keep-two");
@@ -278,107 +188,32 @@ fn a_store_that_two_sessions_name_goes_with_the_last_of_them() {
     let life = run(&d.0, 2);
     let (one, two) = (offered(&life, "one").unwrap(), offered(&life, "two").unwrap());
     let asks = |label: &str| life.why_kept(&root, &store, &Asks::Window(label));
-    life.expects(&[two.to_string_lossy().into_owned()]);
-    life.restoring("w-5", &one).unwrap().done();
-    assert_eq!(asks("w-5"), Some(Kept::Session), "the other one is queued for a window");
-    let restoring = life.restoring("w-6", &two).unwrap();
+    life.restoring("w-5", &one).unwrap().unwrap().done();
+    assert_eq!(asks("w-5"), Some(Kept::Session), "the other one waits for a window");
+    let restoring = life.restoring("w-6", &two).unwrap().unwrap();
     assert_eq!(asks("w-5"), Some(Kept::Session), "a window opens the other one");
+    assert_eq!(asks("w-6"), Some(Kept::Session), "and has not all of it yet");
     restoring.done();
-    // w-5 lets go of its session: the one in w-6 is all that is left.
     life.save_session("w-5", &session("one", None), Holds::Work).unwrap();
     assert_eq!(asks("w-5"), Some(Kept::Session), "another window has it");
     assert_eq!(asks("w-6"), None, "nobody else needs it");
 }
 
-/// What a window saves answers for the session that it restored, and for no other one that has the same store (roadmap 1873).
+/// The folder of the sessions cannot be listed (roadmap 1875): nobody takes that for an empty one.
 #[test]
-fn a_saved_window_answers_only_for_the_session_that_it_restored() {
-    let (d, _, store) = with_store("keep-same-store");
-    let first = run(&d.0, 1);
-    for (label, name) in [("w-2", "half"), ("w-3", "work")] {
-        first.save_session(label, &session(name, Some(&store)), Holds::Work).unwrap();
-    }
-    let life = run(&d.0, 2);
-    life.restoring("w-5", &offered(&life, "half").unwrap()).unwrap().done();
-    life.save_session("w-5", &session("half", Some(&store)), Holds::Work).unwrap();
-    assert_eq!(offered(&life, "half"), None);
-    assert!(offered(&life, "work").is_some(), "it may hold what the other one does not");
-
-    // Its store is open, the window saves what it has of it, and then something fails.
-    let file = offered(&life, "work").unwrap();
-    let restoring = life.restoring("w-6", &file).unwrap();
-    life.save_session("w-6", &session("a part", Some(&store)), Holds::Work).unwrap();
-    drop(restoring);
-    assert!(offered(&life, "work").is_some(), "not restored in full");
-}
-
-/// A session could not be copied to the recovered ones, and Debrief ends well (roadmap 1874): the next start still offers it. Whether that
-/// start could list the recovered ones or not, and also when the list that says so could not be written.
-#[test]
-fn a_session_that_stayed_waits_after_a_clean_end() {
-    for (listed, list_written) in [(true, true), (true, false), (false, true), (false, false)] {
-        let case = format!("the recovered ones were listed: {listed}, the list was written: {list_written}");
-        let d = TempDir::new("keep-stayed");
-        run(&d.0, 1).save_session("w-2", &session("the work", None), Holds::Work).unwrap();
-        // A folder in the place of a file, or a file in the place of a folder: writing there fails on every system.
-        let (recovered, list, away) = (d.0.join(RECOVERED_DIR), d.0.join(SESSIONS_DIR).join(MANIFEST), d.0.join("away"));
-        std::fs::remove_dir_all(&recovered).unwrap();
-        if listed {
-            std::fs::create_dir_all(recovered.join(MANIFEST).join("in the way")).unwrap();
-        } else {
-            std::fs::write(&recovered, "").unwrap();
-        }
-        if !list_written {
-            std::fs::rename(&list, &away).unwrap();
-            std::fs::create_dir_all(list.join("in the way")).unwrap();
-        }
-        let life = run(&d.0, 2);
-        assert_eq!(life.waiting_folders().is_ok(), listed, "{case}");
-        life.end();
-        if listed {
-            std::fs::remove_dir_all(&recovered).unwrap();
-        } else {
-            std::fs::remove_file(&recovered).unwrap();
-        }
-        if !list_written {
-            std::fs::remove_dir_all(&list).unwrap();
-            std::fs::rename(&away, &list).unwrap();
-        }
-        let next = run(&d.0, 3);
-        assert!(offered(&next, "the work").is_some(), "{case}");
-    }
-}
-
-/// The folder of the recovered sessions cannot be listed (roadmap 1875): nobody takes that for an empty one.
-#[test]
-fn while_the_sessions_cannot_be_listed_nothing_goes() {
+fn while_the_sessions_cannot_be_listed_no_store_goes() {
     let (d, root, store) = with_store("keep-unlisted");
-    run(&d.0, 1)
-        .save_session("w-2", &session("the work", Some(&store)), Holds::Work)
-        .unwrap();
-    let life = run(&d.0, 2);
-    life.restoring("w-5", &offered(&life, "the work").unwrap()).unwrap().done();
-    let recovered = d.0.join(RECOVERED_DIR);
-    let away = d.0.join("away");
-    std::fs::rename(&recovered, &away).unwrap();
-    std::fs::write(&recovered, "").unwrap();
-    let Some(Kept::NotKnown(why)) = life.why_kept(&root, &store, &Asks::Window("w-5")) else {
+    let life = run(&d.0, 1);
+    life.save_session("w-2", &session("the work", Some(&store)), Holds::Work).unwrap();
+    assert_eq!(life.why_kept(&root, &store, &Asks::Window("w-2")), None, "its own session");
+    let sessions = d.0.join(SESSIONS_DIR);
+    std::fs::rename(&sessions, d.0.join("away")).unwrap();
+    std::fs::write(&sessions, "").unwrap();
+    let Some(Kept::NotKnown(why)) = life.why_kept(&root, &store, &Asks::Window("w-2")) else {
         panic!("the store goes with its window");
     };
-    assert!(why.contains(RECOVERED_DIR) && why.contains("Check the rights"), "{why}");
+    assert!(why.contains(SESSIONS_DIR) && why.contains("Check the rights"), "{why}");
     assert!(matches!(stays(&life, &store), Some(Kept::NotKnown(_))));
-    assert!(life.waiting_folders().is_err() && life.dismiss().is_err());
-    let old = d.0.join(SESSIONS_DIR).join("w-2");
-    let mut removed = false;
-    assert!(life.remove_session(&old, false, &mut || removed = true).is_err());
-    assert!(!removed);
-    // A start in between: it removes nothing, and nothing is saved over what it could not see.
-    let between = run(&d.0, 3);
-    between.save_session("w-2", &session("new", None), Holds::Work).unwrap_err();
-    between.end();
-    std::fs::remove_file(&recovered).unwrap();
-    std::fs::rename(&away, &recovered).unwrap();
-    assert!(offered(&run(&d.0, 4), "the work").is_some());
 }
 
 /// A window has just opened, and its first autosave is not written yet or failed: no session names its store.
@@ -484,39 +319,6 @@ fn a_folder_elsewhere_is_no_store_that_may_go() {
             assert!(
                 matches!(run(&d.0, 1).why_kept(&root, dir, &asks), Some(Kept::NotKnown(_))),
                 "{dir:?}"
-            );
-        }
-    }
-}
-
-/// Each line of the clean-up removes its own sessions, as they are at the moment it removes them.
-#[test]
-fn a_session_goes_only_by_the_line_it_stands_on() {
-    let d = TempDir::new("keep-lines");
-    let first = run(&d.0, 1);
-    for label in ["w-2", "w-3", "w-4"] {
-        first.save_session(label, &session(label, None), Holds::Work).unwrap();
-    }
-    let life = run(&d.0, 2);
-    let recovered = |label: &str| d.0.join(RECOVERED_DIR).join(label);
-    let _opening = life.restoring("w-7", &offered(&life, "w-3").unwrap()).unwrap();
-    life.restoring("w-8", &offered(&life, "w-4").unwrap()).unwrap().done();
-    life.save_session("w-8", &session("w-4", None), Holds::Work).unwrap();
-    for (folder, by_waiting, by_others) in [
-        (recovered("w-2"), true, false),
-        (recovered("w-3"), false, false),
-        (recovered("w-4"), false, true),
-        (d.0.join(SESSIONS_DIR).join("w-8"), false, false),
-        (d.0.join(SESSIONS_DIR).join("w-4"), false, true),
-    ] {
-        assert!(folder.is_dir(), "{folder:?}");
-        for (as_waiting, goes) in [(true, by_waiting), (false, by_others)] {
-            let mut removed = false;
-            let answer = life.remove_session(&folder, as_waiting, &mut || removed = true);
-            assert_eq!(
-                (removed, answer.is_ok()),
-                (goes, goes),
-                "{folder:?}, as one that waits: {as_waiting}: {answer:?}"
             );
         }
     }

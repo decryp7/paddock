@@ -1178,26 +1178,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn session_recovery_json_is_redacted_too() {
-        let d = temp("recovery-redact");
-        let mut inputs = inputs_in(&d);
-        inputs.redactor = alex();
-        inputs.snapshots = None;
-        let data = d.join("data");
-        let session = data.join("recovered").join("alex");
-        std::fs::create_dir_all(&session).unwrap();
-        std::fs::write(session.join("last-session.debriefproj"), "{}").unwrap();
-        std::fs::write(data.join("recovered").join("manifest.json"), r#"{"version":2,"windows":["alex"]}"#).unwrap();
-        inputs.data_dir = Some(data);
-        let out = d.join("r.zip");
-        write(&part_notes(), &inputs, "", &out, true).unwrap();
-        let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
-        let text = zip_text(&mut zip, "session-recovery.json");
-        assert!(text.contains("<user>") && !text.contains("alex"), "{text}");
-        std::fs::remove_dir_all(d).unwrap();
-    }
-
-    #[test]
     fn redacting_a_file_keeps_its_keys_so_two_keys_never_merge() {
         let (out, _) = redaction::redacted_json(&alex(), &json!({ "/Users/alex/a": "x", "/Users/alex/b": "y" }));
         let v: Value = serde_json::from_slice(&out).unwrap();
