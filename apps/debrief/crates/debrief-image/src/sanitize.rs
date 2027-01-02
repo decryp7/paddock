@@ -154,11 +154,11 @@ pub fn sanitize(bytes: &[u8], target_pixels: u64, limits: &ImageLimits) -> Resul
         });
     }
     let format = SourceFormat::sniff(bytes).ok_or(ImageError::Unsupported)?;
-    let decoded = std::panic::catch_unwind(|| decode(bytes, format, limits)).unwrap_or_else(|_| Err(damaged("the decoder failed")))?;
+    let decoded = paddock_jobs::caught(|| decode(bytes, format, limits)).unwrap_or_else(|_| Err(damaged("the decoder failed")))?;
     let (pixels, capture) = decoded;
     let (original_width, original_height) = (pixels.width(), pixels.height());
     let rgb = downscale(flatten(pixels), target_pixels.max(1));
-    let image = std::panic::catch_unwind(|| encode(&rgb)).unwrap_or_else(|_| Err(damaged("the encoder failed")))?;
+    let image = paddock_jobs::caught(|| encode(&rgb)).unwrap_or_else(|_| Err(damaged("the encoder failed")))?;
     Ok(SanitizedImage {
         image,
         source_format: format,

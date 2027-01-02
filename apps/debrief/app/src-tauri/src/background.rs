@@ -172,7 +172,7 @@ impl BackgroundTasks {
                 .ok_or_else(|| anyhow::anyhow!("\"{}\" cannot be stopped", entry.info.label))?
         };
         // Outside the lock: the action may call back into the registry (e.g. `remove`).
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stop())) {
+        match paddock_jobs::caught(|| stop()) {
             Ok(Ok(())) => {
                 self.remove(id);
                 Ok(())
@@ -199,7 +199,7 @@ impl BackgroundTasks {
         let listeners = crate::sync::lock(&self.listeners).clone();
         for l in listeners {
             // A failing listener (e.g. the tray is gone) must not break the producer.
-            if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l(&list))) {
+            if let Err(p) = paddock_jobs::caught(|| l(&list)) {
                 log::error!("A background task listener crashed: {}", debrief_core::guard::panic_message(&*p));
             }
         }

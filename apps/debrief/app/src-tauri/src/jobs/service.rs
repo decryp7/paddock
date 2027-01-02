@@ -364,7 +364,7 @@ impl Jobs {
         let listeners = lock(&self.0.listeners).clone();
         for l in listeners {
             // A failing listener (the UI is gone) must not break the producer.
-            if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l(event))) {
+            if let Err(p) = paddock_jobs::caught(|| l(event)) {
                 log::error!("A jobs listener crashed: {}", debrief_core::guard::panic_message(&*p));
             }
         }
@@ -496,7 +496,7 @@ impl Jobs {
                 cancel,
                 jobs: Some(jobs.clone()),
             };
-            let end = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&ctx))) {
+            let end = match paddock_jobs::caught(|| work(&ctx)) {
                 Ok(JobEnd::Failed(_)) if ctx.is_cancelled() => JobEnd::Cancelled,
                 Ok(end) => end,
                 Err(p) => {
@@ -578,7 +578,7 @@ impl Jobs {
                     .collect()
             };
             for (id, probe) in probes {
-                let sample = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| probe())).ok().flatten();
+                let sample = paddock_jobs::caught(|| probe()).ok().flatten();
                 if let Some(p) = sample {
                     jobs.lock().queue.report(id, Some(p), None);
                 }
@@ -655,7 +655,7 @@ impl Jobs {
             .get(&job.kind)
             .cloned()
             .ok_or_else(|| format!("{} jobs cannot be retried", job.kind.as_str()))?;
-        let new = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&job)))
+        let new = paddock_jobs::caught(|| handler(&job))
             .map_err(|p| format!("retrying failed: {}", debrief_core::guard::panic_message(&*p)))??;
         {
             let mut inner = self.lock();
@@ -872,7 +872,7 @@ pub const STOP_WAIT: Duration = Duration::from_secs(2);
 fn spawn_stop(id: JobId, stop: CancelFn) -> Option<mpsc::Receiver<Result<(), String>>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().name("debrief-job-stop".into()).spawn(move || {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stop())).map_err(|p| {
+        let r = paddock_jobs::caught(|| stop()).map_err(|p| {
             let message = debrief_core::guard::panic_message(&*p);
             log::error!(Job = id.0; "Stopping a job crashed: {message}");
             format!("stopping failed: {message}")

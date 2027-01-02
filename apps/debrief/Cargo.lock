@@ -2170,6 +2170,7 @@ dependencies = [
  "libc",
  "log",
  "paddock-env",
+ "paddock-jobs",
  "paddock-limits",
  "paddock-testkit",
  "proptest",
@@ -2274,6 +2275,7 @@ name = "debrief-image"
 version = "0.1.0"
 dependencies = [
  "image",
+ "paddock-jobs",
  "proptest",
  "serde",
  "thiserror 2.0.21",
@@ -2289,6 +2291,7 @@ dependencies = [
  "libc",
  "log",
  "paddock-env",
+ "paddock-jobs",
  "paddock-proc",
  "paddock-testkit",
  "paddock-testkit-start",

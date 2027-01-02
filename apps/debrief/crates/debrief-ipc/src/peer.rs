@@ -17,7 +17,6 @@ use crate::{IpcError, RemoteError};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -426,7 +425,7 @@ impl Peer {
                 id,
                 served,
             };
-            let result = catch_unwind(AssertUnwindSafe(|| handler.call(&ctx, &body))).unwrap_or_else(|p| {
+            let result = paddock_jobs::caught(|| handler.call(&ctx, &body)).unwrap_or_else(|p| {
                 Err(RemoteError::new(
                     code::PANIC,
                     format!("it panicked: {}", crate::panic_message(p.as_ref())),

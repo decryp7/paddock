@@ -371,8 +371,7 @@ impl Health {
     pub fn finish_repair(&self, id: &'static str) {
         let repair = lock(&self.repairs).get(id).cloned();
         let result = match repair {
-            Some(r) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r()))
-                .unwrap_or_else(|_| Err(Cause::new("The repair failed unexpectedly."))),
+            Some(r) => paddock_jobs::caught(|| r()).unwrap_or_else(|_| Err(Cause::new("The repair failed unexpectedly."))),
             None => Err(Cause::new("Nothing repairs this from here.")),
         };
         match result {

@@ -28,7 +28,6 @@ use anyhow::{anyhow, Result};
 use paddock_limits::LimitExceeded;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -133,7 +132,7 @@ impl From<&str> for NotRead {
 
 /// Runs `f`, turning a panic into an error ([`Crashed`]: "{what} crashed: ...").
 pub fn catch<T>(what: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
-    match catch_unwind(AssertUnwindSafe(f)) {
+    match paddock_jobs::caught(f) {
         Ok(result) => result,
         Err(payload) => Err(anyhow::Error::new(Crashed::new(what, panic_message(payload.as_ref())))),
     }
@@ -605,7 +604,7 @@ impl Guard {
     }
 
     fn catch<T>(&self, what: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        match catch_unwind(AssertUnwindSafe(f)) {
+        match paddock_jobs::caught(f) {
             Ok(result) => result,
             Err(payload) => {
                 let crash = Crashed::new(format!("plugin \"{}\" ({what})", self.owner), panic_message(payload.as_ref()));

@@ -52,7 +52,7 @@ impl MemoryListener {
     /// Tells the listener; a panicking listener never takes the watcher down.
     pub fn tell(&self, label: &str, event: MemoryEvent) {
         let f = self.0.clone();
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(label, event)));
+        let _ = paddock_jobs::caught(|| f(label, event));
     }
 }
 

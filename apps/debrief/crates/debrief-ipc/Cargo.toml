@@ -31,6 +31,8 @@ postcard.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
 # The one way to remove a folder (`remove_tree`), which asks the guard for tests.
 paddock-env = { path = "../../../../crates/paddock-env" }
+# `caught`: a fault that the caller survives is no crash in the log.
+paddock-jobs = { path = "../../../../crates/paddock-jobs" }
 # Real process memory for caps and displays (rule 26), shared with the other apps (rule 42).
 paddock-proc = { path = "../../../../crates/paddock-proc" }
 

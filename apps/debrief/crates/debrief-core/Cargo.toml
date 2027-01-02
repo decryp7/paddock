@@ -14,6 +14,8 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 [dependencies]
 # The shared atomic file replace (a temporary name of its own per write).
 paddock-env = { path = "../../../../crates/paddock-env" }
+# `caught`: a fault that the caller survives is no crash in the log.
+paddock-jobs = { path = "../../../../crates/paddock-jobs" }
 # Answers that say what they left out (ADR 0065), and a limit that stopped work, as a type with its value and its setting.
 paddock-limits = { path = "../../../../crates/paddock-limits" }
 anyhow.workspace = true

@@ -231,7 +231,7 @@ pub(crate) fn run_turn(
     }
     let chats = &win.ai.chats;
     let session = turn.session.clone();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), TurnError> {
+    let result = paddock_jobs::caught(|| -> Result<(), TurnError> {
         let rounds = browser.map_or(6, |b| b.rounds());
         let assistant = core
             .assistant_with_rounds(
@@ -268,7 +268,7 @@ pub(crate) fn run_turn(
         }
         let env = env.with_images(images.iter().map(|i| i.image.image.clone()).collect());
         s.send(&env, text, ctx, &mut on_event).map_err(|e| TurnError::Streamed(e.into()))
-    }));
+    });
     let outcome = match result {
         Ok(Ok(())) => Ok(()),
         Ok(Err(TurnError::Streamed(e))) => Err(e),
