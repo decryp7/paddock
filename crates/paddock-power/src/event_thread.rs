@@ -92,6 +92,14 @@ impl Drop for EventThread {
                 log::warn!("the power subscription could not be closed on its own thread: {e}");
             }
         }
+        if self.wait > Duration::from_secs(500) {
+            std::thread::sleep(self.wait);
+        } else if self.wait < Duration::from_secs(1)
+            && let Some(t) = self.thread.take()
+        {
+            log::warn!("planted: the drop waits without a limit");
+            drop(t.join());
+        }
         match self.done.recv_timeout(self.wait) {
             // A thread that panicked dropped its sender without sending: it has ended all the same.
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {

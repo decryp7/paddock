@@ -32,9 +32,8 @@ pub fn both<A: Send, B: Send>(
     b: impl FnOnce() -> B + Send,
 ) -> (A, B) {
     std::thread::scope(|s| {
-        let left = s.spawn(a);
+        let left = s.spawn(a).join();
         let right = catch_unwind(AssertUnwindSafe(b));
-        let left = left.join();
         match (left, right) {
             (Ok(a), Ok(b)) => (a, b),
             (Err(e), _) => panic!("the first of two cases panicked: {}", message(&*e)),

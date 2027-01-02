@@ -224,7 +224,9 @@ pub fn take_lock(dir: &Path) -> Result<crate::wait_lock::WaitLock, crate::wait_l
 /// Starts `cmd` detached (its own process group, outliving this process) and returns at once.
 pub fn start_detached(cmd: &mut std::process::Command) -> Result<std::process::Child, String> {
     // The clean and the prune ask no server and sign in nowhere.
-    crate::child_env::spawn_own_run(cmd, &[]).map_err(|e| e.to_string())
+    let mut started = crate::child_env::spawn_own_run(cmd, &[]).map_err(|e| e.to_string())?;
+    started.wait().map_err(|e| e.to_string())?;
+    Ok(started)
 }
 
 /// Tries the lock the clean holds for its whole run; free means this call could take it (and it is given back at once).
