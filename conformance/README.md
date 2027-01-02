@@ -151,7 +151,7 @@ Notes per check (written by hand; the index above is the complete list):
 paddock-conformance sync --app pitcrew [--root <app>] [--paddock <paddock checkout>] [--write]   # an app in a repository of its own
 ```
 
-The first command compares the shared blocks in each app's `docs/releasing.md` and `docs/suite-lessons.md` with `docs/blocks`, and with
+The first command compares the shared blocks in the apps' documents with `docs/blocks`, and with
 `--write` puts them in order; `./dev gen check` runs it (`app-doc-blocks` in `docs/generators.toml`). A block sits between
 `<!-- paddock:block NAME rev=XXXXXXXX -->` and `<!-- /paddock:block NAME -->`; the section an app had under the same heading is replaced
 the first time, text outside the markers is never touched. Change the text in `docs/blocks` first. The rules are no block: each app's
