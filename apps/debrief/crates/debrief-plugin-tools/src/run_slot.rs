@@ -105,6 +105,42 @@ impl<R: Run> RunSlot<R> {
 }
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use debrief_plugin_api::tools::{TaskSink, ToolTask};
+    use std::sync::Mutex;
+
+    /// A task list in whose way something comes: `first` runs to its end while the list is told of a start, before it notes it.
+    pub struct Meanwhile {
+        pub heard: Mutex<Vec<String>>,
+        pub first: Box<dyn Fn() + Send + Sync>,
+    }
+
+    impl Meanwhile {
+        pub fn new(first: impl Fn() + Send + Sync + 'static) -> Meanwhile {
+            Meanwhile {
+                heard: Mutex::default(),
+                first: Box::new(first),
+            }
+        }
+
+        pub fn heard(&self) -> Vec<String> {
+            self.heard.lock().unwrap().clone()
+        }
+    }
+
+    impl TaskSink for Meanwhile {
+        fn started(&self, _: &str, t: &ToolTask) {
+            (self.first)();
+            self.heard.lock().unwrap().push(format!("+{}", t.id));
+        }
+        fn progress(&self, _: &str, _: &str, _: Option<f32>) {}
+        fn finished(&self, _: &str, task: &str) {
+            self.heard.lock().unwrap().push(format!("-{task}"));
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;

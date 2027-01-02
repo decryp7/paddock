@@ -144,6 +144,7 @@ impl Tool for MonitorTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run_slot::testing::Meanwhile;
     use debrief_plugin_api::clef::EventSink;
     use debrief_plugin_api::model::Record;
     use debrief_plugin_api::tools::TaskSink;
@@ -303,5 +304,37 @@ mod tests {
             assert!(e.contains(message), "{e}");
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// Every failing way a run ends at once, and a Stop from elsewhere: the task list hears the start first, then the end.
+    #[test]
+    fn jobs_hears_the_start_first_although_the_run_is_over_by_then() {
+        for (mode, stops) in [("fail", false), ("panic", false), ("ok", true)] {
+            let tool = Arc::new(MonitorTool::new(Arc::new(FakeMonitor(mode))));
+            let run = tool.clone();
+            let tasks = Arc::new_cyclic(|list: &std::sync::Weak<Meanwhile>| {
+                let list = list.clone();
+                Meanwhile::new(move || {
+                    if stops {
+                        run.stop(TASK, &ToolCtx::new(None, list.upgrade().unwrap())).unwrap();
+                    }
+                    wait_ended(&run);
+                })
+            });
+            let ctx = ToolCtx::new(None, tasks.clone()).for_tool(PROCESS_MONITOR);
+            tool.invoke("start", json!({ "config": config(), "dir": temp(&format!("first-{mode}")) }), &ctx)
+                .unwrap();
+            let expected: &[&str] = &["+monitor", "-monitor"];
+            assert_eq!(tasks.heard(), expected, "{mode}");
+        }
+    }
+
+    #[test]
+    fn a_monitor_that_cannot_start_is_told_to_nobody() {
+        let tool = MonitorTool::new(Arc::new(FakeMonitor("ok")));
+        let tasks = Arc::new(Meanwhile::new(|| ()));
+        let ctx = ToolCtx::new(None, tasks.clone()).for_tool(PROCESS_MONITOR);
+        tool.invoke("start", json!({ "config": { "targets": [] } }), &ctx).unwrap_err();
+        assert_eq!(tasks.heard(), [""; 0]);
     }
 }

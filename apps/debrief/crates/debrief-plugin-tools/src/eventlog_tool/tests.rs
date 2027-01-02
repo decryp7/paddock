@@ -1,4 +1,5 @@
 use super::*;
+use crate::run_slot::testing::Meanwhile;
 use debrief_plugin_api::tools::TaskSink;
 use debrief_plugin_windows::eventlog::{Batch, Channel, EventLogError, EventStream, RawEvent};
 use std::sync::Mutex;
@@ -326,4 +327,22 @@ fn a_run_that_failed_on_its_own_is_over_and_the_next_start_works() {
     assert_eq!(t.status().unwrap()["running"], true);
     t.invoke("stop", json!({}), &ctx).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jobs_hears_the_start_first_although_the_follower_is_over_by_then() {
+    paddock_testkit::only_on_ci!("cleans up folders");
+    let (t, log) = tool();
+    let (t, dir) = (Arc::new(t), temp("first"));
+    let (run, place) = (t.clone(), dir.clone());
+    let tasks = Arc::new(Meanwhile::new(move || {
+        // A file where the folder was: the first write fails, and the follower ends.
+        paddock_env::remove_tree(&place).unwrap();
+        std::fs::write(&place, b"in the way").unwrap();
+        log.append();
+        wait_until("the end of the run", || run.status().unwrap()["running"] == false);
+    }));
+    let ctx = ToolCtx::new(None, tasks.clone()).for_tool(EVENT_LOG);
+    t.invoke("start", json!({ "channels": ["System"], "dir": dir }), &ctx).unwrap();
+    assert_eq!(tasks.heard(), ["+eventlog", "-eventlog"]);
 }

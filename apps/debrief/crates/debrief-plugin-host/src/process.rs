@@ -230,6 +230,7 @@ impl HostServices {
 impl HostServices {
     /// Tells Jobs of a task of `tool`, if the tool was called. The only way to do it: the book is free again before anybody is told, because
     /// whoever hears it may call a tool, which writes into the book.
+    /// What one thread tells arrives in its order. Two threads that tell at the same moment are not put in order here.
     fn tell(&self, tool: &str, what: impl FnOnce(&dyn TaskSink)) {
         // A line of its own: inside an `if let` the lock would be held until its end.
         let ctx = lock(&self.tasks).get(tool).cloned();
