@@ -84,3 +84,19 @@ fn git_takes_neither_file() {
         assert!(said.stdout.starts_with(b".gitignore:"), "{name}: {said:?}");
     }
 }
+
+/// The apps have such rules of their own. A key in any other folder could be committed, and then only the search for secrets stood in its way.
+#[test]
+fn git_takes_no_key_and_no_password_file_in_any_folder() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let names = [".env", "crates/.env", "kit/.env.local", "docs/server.key", "scripts/server.pem"];
+    let mut git = TestCommand::new("git");
+    let said = git.args(["check-ignore", "-v"]).args(names).current_dir(&root).output().unwrap();
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    let by_the_root: Vec<&str> = said
+        .lines()
+        .filter(|line| line.starts_with(".gitignore:"))
+        .filter_map(|line| Some(line.split_once('\t')?.1))
+        .collect();
+    assert_eq!(by_the_root, names, "{said}");
+}
