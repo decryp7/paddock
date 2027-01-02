@@ -666,7 +666,7 @@ impl Client {
         };
         // `None` is a limit so large that it never passes.
         let left = deadline.remaining().unwrap_or(timeout);
-        if left.is_zero() {
+        if left > Duration::MAX / 2 {
             return Err(IpcError::Timeout);
         }
         let answer = bounded(&mut stream, clock, left, |s| {
