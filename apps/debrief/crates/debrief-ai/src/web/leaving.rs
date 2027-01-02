@@ -789,7 +789,12 @@ mod tests {
                         format!("{sign}{sign}SRV1234{sign}"),
                     ] {
                         let report = read_with(&format!("{before}{word}{after}"), exit, &["SRV1234"]);
-                        assert_eq!(staying(&report), [(word.as_str(), Verdict::LogName)], "{report:?}");
+                        // Two of these signs, a name and one more begin a network path, which stays to its end.
+                        let stays = match word == r"\\SRV1234\" && exit == address {
+                            true => r"\\SRV1234\/timeout",
+                            false => word.as_str(),
+                        };
+                        assert_eq!(staying(&report), [(stays, Verdict::LogName)], "{report:?}");
                     }
                     let text = format!("{before}{sign}server the connection to the server");
                     let report = read(&text, exit, &NamesInText::default(), &|_| InLogs::Found);
