@@ -239,6 +239,13 @@ mod in_a_window {
 
     fn stage(cx: &TestAppContext, lists: &[(&str, &str)]) -> (Stage, Page) {
         let stage = Stage::new(cx);
+        // The agent prepares its lists by itself at its start, and the page asks anew when that ends. On a busy computer it ends late, in the
+        // middle of a test.
+        stage.until("the agent has prepared its lists", || {
+            let all = stage.agent.shared().jobs.statuses();
+            all.iter().any(|job| job.kind == JobKind::RebuildIntel.slug() && job.is_terminal())
+        });
+        stage.rests();
         for (name, text) in lists {
             typed(&stage, name, text);
         }
