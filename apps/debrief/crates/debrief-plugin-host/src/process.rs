@@ -1300,6 +1300,67 @@ mod tests {
         }
     }
 
+    /// Looks, each time that it is told of a task, whether the book of the tools' calls is free.
+    #[derive(Default)]
+    struct LooksAtTheBook {
+        services: OnceLock<Weak<HostServices>>,
+        told: Mutex<Vec<(&'static str, bool)>>,
+    }
+
+    impl LooksAtTheBook {
+        fn told(&self, what: &'static str) {
+            let services = self.services.get().and_then(Weak::upgrade).expect("the services are there");
+            let free = services.tasks.try_lock().is_ok();
+            lock(&self.told).push((what, free));
+        }
+    }
+
+    impl debrief_plugin_api::tools::TaskSink for LooksAtTheBook {
+        fn started(&self, _: &str, _: &ToolTask) {
+            self.told("started");
+        }
+        fn progress(&self, _: &str, _: &str, _: Option<f32>) {
+            self.told("progress");
+        }
+        fn finished(&self, _: &str, _: &str) {
+            self.told("finished");
+        }
+    }
+
+    /// Whoever hears of a task may call a tool of the plugin at once, which writes into the book.
+    #[test]
+    fn the_book_of_the_calls_is_free_while_jobs_is_told_of_a_task() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (sink, services) = (Arc::new(LooksAtTheBook::default()), Arc::new(HostServices::default()));
+        sink.services.set(Arc::downgrade(&services)).unwrap();
+        services.remember_tool("fake.tool", &ToolCtx::new(None, sink.clone()));
+        let options = || debrief_ipc::peer::PeerOptions::new("a plugin");
+        let (ours, theirs) = tokio::io::duplex(1024);
+        let host = Peer::start(ours, services.clone(), options(), rt.handle());
+        let plugin = Peer::start(theirs, Arc::new(debrief_ipc::peer::NoCalls), options(), rt.handle());
+        let ask = |req: HostRequest| {
+            let answer: Result<(), _> = plugin.request(&req, Some(paddock_testkit::HANG_GUARD));
+            answer.expect("the host answers");
+        };
+        let (tool, id) = (|| "fake.tool".to_string(), || "recording".to_string());
+        let task = ToolTask {
+            id: id(),
+            label: "A recording".into(),
+            kind: "perfmon".into(),
+            stoppable: true,
+        };
+        services.task_started(&host, WorkFor::NoCall, tool(), &task).unwrap();
+        ask(HostRequest::TaskProgress {
+            tool: tool(),
+            task: id(),
+            fraction: None,
+        });
+        ask(HostRequest::TaskFinished { tool: tool(), task: id() });
+        services.lost(vec![Held::Task { tool: tool(), task: id() }]);
+        let told = [("started", true), ("progress", true), ("finished", true), ("finished", true)];
+        assert_eq!(lock(&sink.told).as_slice(), told);
+    }
+
     /// Call 1 runs in a process, and Debrief's own code panics while it does `work` for it.
     fn panics_in(work: impl Fn(&HostServices, &Peer, WorkFor)) -> (HostServices, Peer) {
         let rt = tokio::runtime::Runtime::new().unwrap();
