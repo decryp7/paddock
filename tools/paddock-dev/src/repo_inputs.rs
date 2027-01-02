@@ -44,7 +44,6 @@
 //! ```
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-use paddock_ci_config::jobs::PROJECT_OUTPUTS;
 use paddock_repo_graph::model::Reach;
 use paddock_repo_graph::model::inputs::{HashDecl, Input, Inputs, Owner, OwnerRule, Paths, ProjectDecl, Prose, Target};
 use std::path::Path;
@@ -266,11 +265,6 @@ fn read(text: &str) -> Result<Inputs, String> {
         let no_job = e.get("no_job").map(|_| text_of(e, "no_job", &what)).transpose()?;
         if no_job.as_ref().is_some_and(|why| why.trim().is_empty()) {
             return Err(format!("{what}: no_job is empty; say why no CI job tests it"));
-        }
-        if no_job.is_some() && PROJECT_OUTPUTS.iter().any(|(_, project, _)| *project == id) {
-            return Err(format!(
-                "{what}: it has a CI job, so no_job is not true any more; take the line out"
-            ));
         }
         projects.push(ProjectDecl {
             folder: text_of(e, "folder", &what)?,
@@ -545,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn a_project_says_why_no_job_tests_it_and_only_one_without_a_job_may() {
+    fn a_project_says_why_no_job_tests_it() {
         let with = |id: &str, line: &str| parse(&doc(&format!("[[project]]\nid = \"{id}\"\nfolder = \"f\"\n{line}\n")));
         let why = |i: Inputs| i.projects.into_iter().map(|p| p.no_job).collect::<Vec<_>>();
         assert_eq!(why(with("pictures", "").unwrap()), [None, None, None]);
@@ -554,8 +548,6 @@ mod tests {
         for (id, line, word) in [
             ("pictures", "no_job = \" \"", "\"pictures\": no_job is empty"),
             ("pictures", "no_job = true", "no_job is not a string"),
-            // It has an output in ci.yml, so a job tests it.
-            ("kit", "no_job = \"not yet\"", "\"kit\": it has a CI job"),
         ] {
             let e = with(id, line).unwrap_err();
             assert!(e.contains(word), "{line}: {e}");

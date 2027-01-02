@@ -35,6 +35,7 @@ folder = "ui"
 [[project]]
 id = "eslint"
 folder = "eslint"
+no_job = "only the tests of the plan know it"
 
 [[project]]
 id = "conformance"

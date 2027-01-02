@@ -141,14 +141,20 @@ pub fn full_check(env: &dyn Fn(&str) -> Option<String>) -> bool {
 /// The scheduled run that tests the inactive apps: weekly-apps.yml (every app leg of ci.yml, the demos too), and debrief.yml's own schedule.
 pub const WEEKLY_RUN: &str = "the weekly run";
 
-/// Which run tests an app the set does not name, by its contract (`apps/<app>/paddock.ci.json`): the one phrase of every text that says so.
-/// A leg of ci.yml (`cargo`, the demos too) or an app with its own workflow is the weekly run's, and an app whose contract declares
-/// neither has no CI at all. `None`: the text knows only the app's name, so it says the condition.
+/// Whether CI tests an app, by its contract (`apps/<app>/paddock.ci.json`): it has a workflow of its own, or ci.yml has something to run for
+/// it. The one answer: what plans the apps, what judges the jobs and what says who tests an app all ask here.
+pub fn has_ci(contract: &Value) -> bool {
+    use crate::plan_ci::{has_len, truthy};
+    truthy(contract.get("workflow")) || truthy(contract.get("cargo")) || has_len(contract.get("prepare")) || has_len(contract.get("checks"))
+}
+
+/// Which run tests an app the set does not name, by its contract: the one phrase of every text that says so. An app with CI ([`has_ci`]) is
+/// the weekly run's, any other has no CI at all. `None`: the text knows only the app's name, so it says the condition.
 pub fn tested_by(contract: Option<&Value>) -> &'static str {
     let Some(c) = contract else {
         return "the weekly run (unless its paddock.ci.json declares no CI)";
     };
-    if c.get("cargo").is_some() || c["workflow"].as_str().is_some_and(|w| !w.is_empty()) {
+    if has_ci(c) {
         WEEKLY_RUN
     } else {
         "no CI (its paddock.ci.json declares none)"
@@ -365,17 +371,19 @@ mod tests {
             ("leg", json!({"cargo": ["x"]})),
             ("own", json!({"workflow": "own.yml"})),
             ("bare", json!({"$comment": "no CI yet"})),
+            ("checked", json!({"checks": ["true"]})),
+            ("empty", json!({"cargo": "", "prepare": [], "checks": [], "workflow": ""})),
         ]
         .map(|(a, c)| (a.to_string(), c))
         .into();
         let all: BTreeSet<String> = contracts.keys().cloned().collect();
         assert_eq!(
             tested_by_each(&all, &contracts),
-            "bare by no CI (its paddock.ci.json declares none); demo, leg, own by the weekly run"
+            "bare, empty by no CI (its paddock.ci.json declares none); checked, demo, leg, own by the weekly run"
         );
         let printed = line(&all, &contracts).unwrap();
         assert!(
-            printed.contains("tested: bare by no CI") && printed.starts_with("inactive: bare, demo, leg, own ("),
+            printed.contains("tested: bare, empty by no CI") && printed.starts_with("inactive: bare, checked, demo, empty, leg, own ("),
             "{printed}"
         );
         assert_eq!(line(&BTreeSet::new(), &contracts), None);

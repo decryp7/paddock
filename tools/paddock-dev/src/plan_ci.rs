@@ -30,7 +30,7 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn truthy(v: Option<&Value>) -> bool {
+pub(crate) fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
@@ -58,7 +58,7 @@ fn flag(b: bool) -> Value {
     json!(if b { "true" } else { "false" })
 }
 
-fn has_len(v: Option<&Value>) -> bool {
+pub(crate) fn has_len(v: Option<&Value>) -> bool {
     v.and_then(Value::as_array).is_some_and(|a| !a.is_empty())
 }
 
@@ -271,8 +271,7 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
     for name in apps {
         let app = graph.config(name);
         // An app with a workflow of its own is not a leg; an app with nothing to run (docs only) is no leg either.
-        let runs = !truthy(app.get("workflow")) && (truthy(app.get("cargo")) || has_len(app.get("prepare")) || has_len(app.get("checks")));
-        if !runs {
+        if truthy(app.get("workflow")) || !crate::active_apps::has_ci(app) {
             continue;
         }
         let mut oses = strings(app, "os");

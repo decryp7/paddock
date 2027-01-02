@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The plan is red for a project that nobody tests (roadmap 2076)
+
+- `./dev plan --ci` stops when a `[[project]]` of `docs/repo-graph.toml` has no CI job and doesn't say why (`no_job = "..."`), and when an app's contract gives CI nothing to run and
+  doesn't say why (`"noJob": "..."` in `paddock.ci.json`). Before, the run was green and called complete. A reason that is no longer true is refused too. Whether a job tests a project is read from
+  the jobs of `ci.yml`. The plan of a push says nothing of it, because main's tool makes that plan and doesn't know a job that the branch adds.
+- What counts as "this app has CI" (a workflow, a Cargo workspace, `prepare` or `checks`) stands in one function, `active_apps::has_ci`. Before, the text that says who tests an app
+  called an app with only `checks` untested.
+
 ### A stand-in program refuses a call that nobody named (roadmap 2076)
 
 - `paddock-testkit`: a `StandIn` with cases and no default ends with 71 for any other call and says which one it was. Before, it was silent and ended with 0, so a test passed although

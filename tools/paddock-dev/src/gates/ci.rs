@@ -414,15 +414,10 @@ fn join_lines(v: &Json, key: &str) -> String {
 
 /// The legs of one app: every half the change can reach (the model assumes the planner marks them, §2.4).
 fn app_legs(app: &str, contract: &Json) -> Result<Vec<BTreeMap<String, String>>, String> {
-    let has = |k: &str| {
-        contract
-            .get(k)
-            .is_some_and(|v| v.as_array().map_or(!v.is_null(), |a| !a.is_empty()))
-    };
     if contract.get("workflow").is_some_and(|w| !w.is_null()) {
         return Ok(Vec::new());
     }
-    if !(contract.get("cargo").and_then(Json::as_str).is_some_and(|s| !s.is_empty()) || has("prepare") || has("checks")) {
+    if !crate::active_apps::has_ci(contract) {
         return Ok(Vec::new());
     }
     let oses: Vec<String> = match contract.get("os").and_then(Json::as_array) {

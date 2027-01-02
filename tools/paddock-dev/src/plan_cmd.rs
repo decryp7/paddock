@@ -407,6 +407,13 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
     // One planner (user decision 178, 2026-11-30): the graph's selection; docs/repo-graph.toml [planner] holds the lint phases.
     let planner = crate::repo_inputs::load_planner(root).map_err(fail)?;
+    // Only here, where a branch's own tool judges its own tree: main's tool plans a push and doesn't know a job that the branch adds.
+    let declared = crate::repo_inputs::load(root).map_err(fail)?;
+    let model = load_model(root).map_err(|e| fail(format!("which projects a CI job tests is not known: {e}")))?;
+    let untested = crate::plan_graph::without_a_job(&declared.projects, &graph, &model);
+    if !untested.is_empty() {
+        return Err(fail(format!("nobody would test this: {}", untested.join("; "))));
+    }
     let reach_model = graph_reach(root, &history, &req, &graph);
     // The files of the change, known only when there is a base and the model could be read.
     let mut changed_since_base: Option<Vec<String>> = None;
@@ -632,7 +639,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if reused {
         outputs.push(("rerun_jobs".into(), "[]".into()));
     }
-    let model = scope_model(root, &log);
     let os_legs = crate::plan_ci::os_legs();
     let filter_of = |w: &WorkspaceJob| plan["filters"][w.key()].as_str().unwrap_or("").to_string();
     let filters: Vec<String> = WORKSPACE_JOBS.iter().map(filter_of).collect();
