@@ -29,7 +29,7 @@ fn differences(store: &DuckStore) -> [u64; 3] {
         both(
             "SELECT file, step, writer, time, level, n FROM counts WHERE step > 1",
             "SELECT c.file, g.step, c.writer, floor(c.time * 1.0 / g.step)::BIGINT, c.level, sum(c.n)::UBIGINT FROM counts c
-             JOIN (SELECT file, unnest([10, 60, 600, 3600])::UINTEGER AS step, steps & unnest([2, 4, 8, 16]) AS has FROM segments) g ON g.file = c.file
+             JOIN (SELECT file, unnest([10, 60, 600, 3600, 3600000000])::UINTEGER AS step, steps & unnest([2, 4, 8, 16, 32]) AS has FROM segments) g ON g.file = c.file
              WHERE c.step = 1 AND c.time IS NOT NULL AND g.has <> 0 GROUP BY ALL",
         ),
     ]

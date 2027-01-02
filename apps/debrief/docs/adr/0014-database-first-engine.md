@@ -334,7 +334,7 @@ See also [research/2026-10-29-duckdb-write-paths.md](../research/2026-10-29-duck
 - **Store format 4 (Proposed, 2 January 2027, roadmap 2047)** replaces `histogram` and `lane_units`, `lane_sources` and
   `lane_marks`, here and in the sections below: `writers(file, number, source, who, n, first, last)` and `counts(file, step,
   writer, time, level, n)` hold the events of each segment by second and writer (`counts.rs`), with the coarser steps
-  (10 s, 1 min, 10 min, 1 h) that have at most half the rows of the one before. A writer is a log with the values of all
+  (10 s, 1 min, 10 min, 1 h, all together) that have at most half the rows of the one before. A writer is a log with the values of all
   fields that could name an instance, so another rule for lanes changes no count. `analysis_runs` and `analysis_rows`
   replace `analysis_cache`. An older store is refused; nothing is converted.
 - **Catalog tables**: `segments(file, first_id, end_id, rows, live, indexed, promoted)`, `segment_fields(file, key,

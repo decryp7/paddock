@@ -67,6 +67,27 @@ Machines: "Mac mini" is the M4 Pro, 14 cores, 64 GB, shared with other agents' b
 Read the numbers as indications and compare only within one run's A/B. Results recorded before the template existed miss
 some fields; "n/s" means the source does not state them.
 
+### 2027-01-02, store format 4: counts by second and writer against counts by minute (roadmap 2047 and 2072)
+
+Linux CI machine, release build, 1,000,000 events in 8 files, one run for each side with other runs beside it. Before:
+`950eeda255` (run 15817), after: `97b96ec273` (run 15825). Times in ms, the first answer and the same one again. A picture is the
+bars of a timeline at three zooms, from the whole time to a part of it.
+
+| Logs | CPU of the import, ms | Counts, share of the store | List of lanes | Bars of 50 lanes | Bars of all together |
+|---|---|---|---|---|---|
+| Dense (many events a second) | 11,990 to 9,430 | 0.7 % more | 34/35 to 22/27 | 50/52 to 532/358; 628/680 to 928/727; 658/815 to 572/529 | 131/218 to 135/158; 281/172 to 93/67; 288/226 to 142/144 |
+| Bursts | 11,240 to 10,250 | 5.5 % more | 76/83 to 280/373 | 408/322 to 300/279; 253/144 to 226/183; 1,026/1,132 to 247/235 | 221/323 to 70/118; 211/215 to 73/80; 260/284 to 96/88 |
+| Thin (40,000 lanes) | 9,880 to 10,800 | 6.5 % more | 898/791 to 174/151 | 516/488 to 147/130; 419/467 to 122/153; 891/662 to 128/141 | 222/187 to 57/53; 162/160 to 53/73; 190/170 to 91/74 |
+| Many (72,000 lanes) | 9,910 to 9,550 | 7.2 % more | 987/975 to 184/172 | 499/452 to 170/168; 865/987 to 299/300; 896/806 to 269/276 | 150/231 to 78/66; 272/219 to 77/75; 195/169 to 90/83 |
+| Each event a lane | 11,080 to 9,330 | 0.4 % more | 2,927/3,100 to 2,031/1,855 | 805/769 to 366/385; 1,154/1,376 to 367/413; 1,051/1,162 to 425/402 | 189/163 to 60/56; 162/144 to 77/80; 136/196 to 61/88 |
+
+Two answers were slower, and both causes are gone in the next commit (not measured on this corpus yet):
+
+- **Dense, bars of 50 lanes.** DuckDB worked out the name of the lane behind the join, once for each count. On a small database
+  in memory with 160 writers and 120,000 counts (macOS, test build, one thread) the same question took 74 to 274 ms, and 9 to 27 ms
+  with the writers made first.
+- **Bursts, list of lanes.** It added up the counts of each hour. A count of the whole time is kept now.
+
 ### 2027-01-01, timeline: 50 lanes of 1,000 bars in one GPUI frame (branch `feat/debrief-first`, roadmap 1115 and 2072)
 
 - **Commit:** the kit at fd9f46b34a; a measuring program outside the repository, kept with the notes of the branch

@@ -24,11 +24,12 @@ pub(crate) enum Ask<'a> {
     SourcesOf { key: &'a str, condition: &'a str },
 }
 
-/// Each writer of a source that is ready, with its lane. The key is worked out once for each, not for each count.
+/// Each writer of a source that is ready, with its lane. Whoever joins it to the counts has it made first (`MATERIALIZED`): else
+/// DuckDB works the lane out behind the join, once for each count.
 fn writers(key: &str) -> String {
     format!(
         "(SELECT e.file, e.number, e.source, e.first, e.last, ({key}) AS k
-          FROM (SELECT file, number, source, first, last, who AS extra FROM writers) e JOIN sources s ON s.id = e.source WHERE s.ready) w"
+          FROM (SELECT file, number, source, first, last, who AS extra FROM writers) e JOIN sources s ON s.id = e.source WHERE s.ready)"
     )
 }
 
@@ -53,11 +54,11 @@ fn step(seconds: Option<u64>) -> String {
 pub(crate) fn sql(ask: &Ask) -> String {
     let counts = |key: &str, seconds: Option<u64>, columns: &str, condition: &str| {
         format!(
-            "SELECT {columns} FROM (SELECT c.file, c.writer, c.time * c.step AS at, c.level, c.n
+            "WITH w AS MATERIALIZED {} SELECT {columns} FROM (SELECT c.file, c.writer, c.time * c.step AS at, c.level, c.n
                FROM counts c JOIN segments g ON g.file = c.file WHERE c.time IS NOT NULL AND c.step = {}) c
-             JOIN {} ON w.file = c.file AND w.number = c.writer WHERE {condition}",
-            step(seconds),
-            writers(key)
+             JOIN w ON w.file = c.file AND w.number = c.writer WHERE {condition}",
+            writers(key),
+            step(seconds)
         )
     };
     match ask {
@@ -79,7 +80,7 @@ pub(crate) fn sql(ask: &Ask) -> String {
             condition,
         } => counts(key, *seconds, columns, condition),
         Ask::SourcesOf { key, condition } => format!(
-            "SELECT w.k, w.source, min(w.first) FROM {} WHERE w.first IS NOT NULL AND {condition} GROUP BY ALL",
+            "SELECT w.k, w.source, min(w.first) FROM {} w WHERE w.first IS NOT NULL AND {condition} GROUP BY ALL",
             writers(key)
         ),
     }

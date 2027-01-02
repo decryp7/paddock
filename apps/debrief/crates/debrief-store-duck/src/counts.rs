@@ -19,8 +19,11 @@ use duckdb::Connection;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The steps of time that can be kept, in seconds. Each is a whole number of the one before.
-pub const STEPS: [u32; 5] = [1, 10, 60, 600, 3_600];
+/// The steps of time that can be kept, in seconds. Each is a whole number of the one before. The last one is longer than any log
+/// (114 years): it answers how many events a writer has, without a row for each hour.
+///
+/// With 1 s as the finest, the counts take 0.7 to 7.2 % of a store of a million events (docs/performance.md, 2027-01-02).
+pub const STEPS: [u32; 6] = [1, 10, 60, 600, 3_600, 3_600_000_000];
 
 /// The fields that could name an instance, whatever their case: small letters, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -389,15 +392,16 @@ mod tests {
                 (10, 10_800, 2_160),
                 (60, 10_800, 360),
                 (600, 10_800, 36),
-                (3_600, 10_800, 6)
+                (3_600, 10_800, 6),
+                (3_600_000_000, 10_800, 2)
             ]
         );
-        assert_eq!(dense.steps(), 0b11111);
-        // One event in an hour: no coarser step has fewer rows.
+        assert_eq!(dense.steps(), 0b111_111);
+        // One event in an hour: only all of them together have fewer rows.
         let mut thin = counting(ROOM);
         (0..50).for_each(|h| thin.add(1, Some(h * 3_600_000), 2, &[]));
         let thin = thin.finish();
-        assert_eq!((steps(&thin), thin.steps()), (vec![(1, 50, 50)], 0b1));
+        assert_eq!((steps(&thin), thin.steps()), (vec![(1, 50, 50), (3_600_000_000, 50, 1)], 0b100_001));
         // One every 30 s, for 20 minutes: 10 s saves nothing, each later step at least half.
         let mut slow = counting(ROOM);
         (0..40).for_each(|n| slow.add(1, Some(n * 30_000), 2, &[]));
