@@ -1,10 +1,9 @@
-//! Debrief's services in the registry: what reports into each and what repairs it.
+//! Debrief's services in the shared health: what reports into each, and what Debrief itself has to remember about them.
 
-use super::model::{Cause, RepairAction, ServiceState, Snapshot};
-use super::registry::{Registry, Sink};
 use crate::engine::store_failure::StoreFailure;
 use crate::sync::lock;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use paddock_health::{Cause, RepairAction, RepairRefused, ServiceSpec, ServiceState, Sink, Snapshot};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 
 pub const STORE: &str = "store";
@@ -22,9 +21,6 @@ pub const CATALOG: [(&str, &str); 5] = [
     (DOWNLOADS, "downloads"),
 ];
 
-/// Brings a service back. Runs on a background thread; `Err` is why it is still down.
-pub type Repair = Arc<dyn Fn() -> Result<(), Cause> + Send + Sync>;
-
 #[derive(Default)]
 struct Extra {
     store_failure: Option<StoreFailure>,
@@ -39,6 +35,24 @@ struct Extra {
     plugin_caps: BTreeMap<String, u32>,
     /// No browser was found at the last start: its outage offers Install, not Settings.
     browser_missing: bool,
+}
+
+impl Extra {
+    /// `service` was repaired, so what was known of its outage is over.
+    fn repaired(&mut self, service: &str) {
+        match service {
+            STORE => {
+                self.store_failure = None;
+                self.cap_stops.remove(STORE);
+            }
+            PLUGINS => {
+                self.plugins.clear();
+                self.plugin_caps.clear();
+            }
+            DOWNLOADS => self.failed_download = None,
+            _ => {}
+        }
+    }
 }
 
 /// The Settings section of the research browser (`browser::SECTION`).
@@ -65,9 +79,8 @@ pub enum AiHealth {
 }
 
 pub struct Health {
-    registry: Registry,
-    repairs: Mutex<HashMap<&'static str, Repair>>,
-    extra: Mutex<Extra>,
+    pub(super) parts: Arc<paddock_health::Health>,
+    extra: Arc<Mutex<Extra>>,
 }
 
 static CURRENT: RwLock<Option<Arc<Health>>> = RwLock::new(None);
@@ -99,24 +112,30 @@ pub fn use_in_this_thread(h: Arc<Health>) {
 
 impl Health {
     pub fn new(sink: Sink) -> Arc<Health> {
+        let services = CATALOG.iter().map(|(id, label)| ServiceSpec::new(*id, *label)).collect();
         Arc::new(Health {
-            registry: Registry::new(&CATALOG, sink),
-            repairs: Mutex::new(HashMap::new()),
-            extra: Mutex::new(Extra::default()),
+            parts: paddock_health::Health::new(services, sink).expect("the catalog's ids are valid and differ"),
+            extra: Arc::default(),
         })
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.registry.snapshot()
+        self.parts.snapshot()
     }
 
     pub fn state(&self, service: &str) -> Option<ServiceState> {
-        self.registry.get(service).map(|s| s.state)
+        self.parts.state(service)
     }
 
     /// What repairs `service` (the shell's own code: it never asks the service).
-    pub fn set_repair(&self, service: &'static str, repair: Repair) {
-        lock(&self.repairs).insert(service, repair);
+    pub fn set_repair(&self, service: &'static str, repair: impl Fn() -> Result<(), Cause> + Send + Sync + 'static) {
+        let extra = self.extra.clone();
+        let known = self.parts.set_repair(service, move || {
+            repair()?;
+            lock(&extra).repaired(service);
+            Ok(())
+        });
+        debug_assert!(known, "{service} is not in the catalog");
     }
 
     // ---- the log store ----
@@ -143,17 +162,13 @@ impl Health {
         } else {
             RepairAction::Restart
         };
-        self.registry.set(STORE, state, Some(cause), Some(repair));
+        self.parts.set(STORE, state, Some(cause), Some(repair));
     }
 
     /// The store worker runs.
     pub fn store_running(&self) {
-        {
-            let mut x = lock(&self.extra);
-            x.store_failure = None;
-            x.cap_stops.remove(STORE);
-        }
-        self.registry.ok(STORE);
+        lock(&self.extra).repaired(STORE);
+        self.parts.ok(STORE);
     }
 
     /// What the store probe should do now, given the supervisor's state (see [`probe_store`]).
@@ -167,14 +182,13 @@ impl Health {
         let reason = reason.unwrap_or("").trim();
         match health {
             AiHealth::Fine => {
-                self.registry.ok(AI);
+                self.parts.ok(AI);
             }
             AiHealth::EngineLost => {
                 let cause = Cause::new("Pitwall is not answering Debrief.")
                     .hint("Open Pitwall and connect Debrief to it (Settings ▸ AI), then choose Try again.")
                     .detail(reason);
-                self.registry
-                    .set(AI, ServiceState::Degraded, Some(cause), Some(RepairAction::Retry));
+                self.parts.set(AI, ServiceState::Degraded, Some(cause), Some(RepairAction::Retry));
             }
         }
     }
@@ -196,8 +210,7 @@ impl Health {
             }
             _ => {
                 lock(&self.extra).cap_stops.insert(service, cause.clone());
-                self.registry
-                    .set(service, ServiceState::Down, Some(cause), Some(RepairAction::Retry));
+                self.parts.set(service, ServiceState::Down, Some(cause), Some(RepairAction::Retry));
             }
         }
     }
@@ -231,7 +244,7 @@ impl Health {
             (x.plugins.clone(), x.plugin_caps.clone())
         };
         if plugins.is_empty() {
-            self.registry.ok(PLUGINS);
+            self.parts.ok(PLUGINS);
             return;
         }
         let ids: Vec<&str> = plugins.keys().map(String::as_str).collect();
@@ -246,7 +259,7 @@ impl Health {
         if let Some((id, mb)) = caps.iter().next() {
             cause = cause.raise_cap(format!("plugin:{id}"), *mb);
         }
-        self.registry
+        self.parts
             .set(PLUGINS, ServiceState::Quarantined, Some(cause), Some(RepairAction::LiftQuarantine));
     }
 
@@ -258,12 +271,12 @@ impl Health {
             .hint("Install the downloaded Chromium (Repair), or install Edge, Chrome or Chromium.")
             .detail(why);
         lock(&self.extra).browser_missing = true;
-        self.registry.down(BROWSER, cause, Some(RepairAction::Install));
+        self.parts.down(BROWSER, cause, Some(RepairAction::Install));
     }
 
     pub fn browser_available(&self) {
         lock(&self.extra).browser_missing = false;
-        self.registry.ok(BROWSER);
+        self.parts.ok(BROWSER);
     }
 
     /// The research browsers' life cycle as one service state (see `browser::lifecycle::service_of`).
@@ -275,14 +288,14 @@ impl Health {
             }
             BrowserService::Starting => {
                 lock(&self.extra).browser_missing = false;
-                self.registry.set(BROWSER, ServiceState::Starting, None, None);
+                self.parts.set(BROWSER, ServiceState::Starting, None, None);
             }
             BrowserService::LaunchFailed if lock(&self.extra).browser_missing => {}
             BrowserService::LaunchFailed => {
                 let cause = Cause::new("The research browser could not be started.")
                     .hint("Choose another browser, or download Chromium, in Settings ▸ Web browser. The log has the details.")
                     .settings(BROWSER_SETTINGS);
-                self.registry.down(BROWSER, cause, Some(RepairAction::OpenSettings));
+                self.parts.down(BROWSER, cause, Some(RepairAction::OpenSettings));
             }
         }
     }
@@ -301,7 +314,7 @@ impl Health {
         let cause = Cause::new(format!("A download failed: {title}."))
             .hint("Check the connection, then choose Try again.")
             .detail(error);
-        self.registry.down(DOWNLOADS, cause, Some(RepairAction::Retry));
+        self.parts.down(DOWNLOADS, cause, Some(RepairAction::Retry));
     }
 
     /// A download finished.
@@ -312,7 +325,7 @@ impl Health {
         }
         x.failed_download = None;
         drop(x);
-        self.registry.ok(DOWNLOADS);
+        self.parts.ok(DOWNLOADS);
     }
 
     /// The job the download repair runs again.
@@ -327,80 +340,10 @@ impl Health {
 
     // ---- repair ----
 
-    /// Starts the repair of `service` on a background thread (Paddock rule 10) and returns at once. The state is
-    /// `repairing` until it ends, then `ok` or `down` again with the new cause.
-    pub fn repair(self: &Arc<Self>, service: &str) -> Result<(), String> {
-        let id = self.begin_repair(service)?;
-        let health = self.clone();
-        std::thread::Builder::new()
-            .name(format!("repair-{id}"))
-            .spawn(move || health.finish_repair(id))
-            .map(|_| ())
-            .map_err(|e| format!("the repair could not start: {e}"))
-    }
-
-    /// Marks the repair as running; returns the service's static id. Refuses an unknown service, one that works, or one
-    /// nothing repairs.
-    pub fn begin_repair(&self, service: &str) -> Result<&'static str, String> {
-        let id = CATALOG
-            .iter()
-            .map(|(id, _)| *id)
-            .find(|id| *id == service)
-            .ok_or_else(|| "there is no such service".to_string())?;
-        let current = self.registry.get(id).ok_or_else(|| "there is no such service".to_string())?;
-        match current.state {
-            ServiceState::Ok | ServiceState::Starting => return Err(format!("{} is working; there is nothing to repair", current.label)),
-            ServiceState::Repairing => return Ok(id),
-            _ => {}
-        }
-        let action = current
-            .repair
-            .ok_or_else(|| format!("nothing repairs {} from here", current.label))?;
-        if action == RepairAction::OpenSettings {
-            // The UI opens the section; the shell has nothing to run.
-            return Err(format!("{} is fixed in Settings", current.label));
-        }
-        if !lock(&self.repairs).contains_key(id) {
-            return Err(format!("nothing repairs {} from here", current.label));
-        }
-        self.registry.set(id, ServiceState::Repairing, current.cause, Some(action));
-        Ok(id)
-    }
-
-    /// Runs the repair (blocking) and records how it ended.
-    pub fn finish_repair(&self, id: &'static str) {
-        let repair = lock(&self.repairs).get(id).cloned();
-        let result = match repair {
-            Some(r) => paddock_jobs::caught(|| r()).unwrap_or_else(|_| Err(Cause::new("The repair failed unexpectedly."))),
-            None => Err(Cause::new("Nothing repairs this from here.")),
-        };
-        match result {
-            Ok(()) => match id {
-                STORE => self.store_running(),
-                AI => {
-                    self.registry.ok(AI);
-                }
-                PLUGINS => {
-                    {
-                        let mut x = lock(&self.extra);
-                        x.plugins.clear();
-                        x.plugin_caps.clear();
-                    }
-                    self.registry.ok(PLUGINS);
-                }
-                DOWNLOADS => {
-                    lock(&self.extra).failed_download = None;
-                    self.registry.ok(DOWNLOADS);
-                }
-                other => {
-                    self.registry.ok(other);
-                }
-            },
-            Err(cause) => {
-                let repair = self.registry.get(id).and_then(|s| s.repair);
-                self.registry.set(id, ServiceState::Down, Some(cause), repair);
-            }
-        }
+    /// Starts the repair of `service` beside the caller and gives how all services stand then. The state is `repairing` until it ends, then
+    /// `ok`, or `down` again with the new cause.
+    pub fn repair(&self, service: &str) -> Result<Snapshot, RepairRefused> {
+        self.parts.repair(service)
     }
 }
 

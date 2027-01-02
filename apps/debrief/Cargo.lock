@@ -2070,6 +2070,7 @@ dependencies = [
  "paddock-desktop",
  "paddock-diag",
  "paddock-env",
+ "paddock-health",
  "paddock-jobs",
  "paddock-kit",
  "paddock-limits",
