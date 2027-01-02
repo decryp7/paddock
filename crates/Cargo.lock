@@ -3573,7 +3573,6 @@ dependencies = [
  "paddock-workspace-hack",
  "serde",
  "serde_json",
- "sysinfo",
  "tempfile",
 ]
 

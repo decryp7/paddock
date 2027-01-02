@@ -504,6 +504,10 @@ mod tests {
             Ok(())
         }
         fn remove(&self, root: &Path, target: &Path) -> Result<bool, String> {
+            // As the real one.
+            if !safe_remove::strictly_under(root, target, safe_remove::Rules::host())? {
+                return Err(format!("{} is not strictly under {}", target.display(), root.display()));
+            }
             self.log
                 .lock()
                 .unwrap()

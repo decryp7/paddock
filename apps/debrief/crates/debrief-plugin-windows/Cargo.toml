@@ -28,6 +28,8 @@ minidump = "0.27"
 windows = { workspace = true, features = ["Win32_System_EventLog"] }
 
 [dev-dependencies]
+# `not_measured!`: a test that can't look says so (rule 109).
+paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 # The shared scratch_dir for fixtures that hand out a path.
 debrief-ipc = { path = "../debrief-ipc", features = ["test-support"] }
 paddock-proc = { path = "../../../../crates/paddock-proc" }

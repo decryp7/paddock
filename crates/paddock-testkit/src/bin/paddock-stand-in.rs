@@ -28,6 +28,8 @@ const MAX_SLEEP_MS: i64 = 120_000;
 const MAX_STDIN: u64 = 1 << 20;
 /// What the stand-in exits with when its own script is wrong (sysexits EX_SOFTWARE), distinct from the codes a script asks for.
 const BROKEN: i32 = 70;
+/// What it exits with for a call that no case names, when the script has no default (`UNNAMED_CALL` in `stand_in.rs`).
+const UNNAMED_CALL: i32 = 71;
 
 /// The cap of a `burn` and a `repeat`: two minutes, or less when `PADDOCK_STAND_IN_CAP_MS` says so (the stand-in's own test).
 fn cap() -> Duration {
@@ -113,7 +115,8 @@ fn run() -> Result<i32, String> {
         record_call(Path::new(record), &script, &argv, stdin.as_deref())?;
     }
 
-    // The first case that matches this call answers; otherwise the default actions. A case matches when its `args` are a prefix of
+    // The first case that matches this call answers; otherwise the default actions; a script
+    // with cases and no default refuses the call. A case matches when its `args` are a prefix of
     // the call's arguments, or (`contains`) when any argument holds its text, or (`all`) when every condition in the list holds.
     let ctx = Ctx {
         argv,
@@ -137,7 +140,13 @@ fn run() -> Result<i32, String> {
             break;
         }
     }
-    let Some(actions) = actions else { return Ok(0) };
+    let Some(actions) = actions else {
+        eprintln!(
+            "stand-in {name}: nobody named this call: {}",
+            ctx.argv.join(" ")
+        );
+        return Ok(UNNAMED_CALL);
+    };
     act(actions, &ctx)
 }
 

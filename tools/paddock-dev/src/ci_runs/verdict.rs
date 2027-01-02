@@ -14,7 +14,7 @@
 //!   the run declared has a job of its name in the run, and none was skipped or cancelled ([`run_scope::check_ran`]: a skipped or
 //!   cancelled one makes it partial, a missing one not measured; a failed one is the run's own red).
 //! - The declared scope decides for every producer (decision 932 of 2026-12-23: the report-only phase and its register of first green scope
-//!   runs are gone). The earlier line (`plan mode: full=`) states the scope for the rerun planner only and proves nothing here.
+//!   runs are gone). The line of before (`plan mode: full=`) is written by nobody any more; in an old run it proves nothing.
 //! - Gitea's in-place "rerun failed jobs" keeps the run id: a deciding run with `run_attempt > 1` reads its earlier attempts,
 //!   and any failed job there is red (an unreadable attempt is not measured). One exception (user decision 137, 2026-11-28): a job of an
 //!   earlier attempt that is a proven lost report does not count. The proof is read from that attempt, never assumed: the job's own step
@@ -304,8 +304,8 @@ pub(super) struct ModeRead {
     pub scope_view: Mode,
     /// The run's jobs (empty when they could not be listed).
     pub jobs: Vec<super::client::TimedJob>,
-    /// Why a tag cannot rest on the run although a landing may (its declared scope was OS-scoped); `None`: no such reason was read.
-    pub tag_refusal: Option<String>,
+    /// What a tag asks: the scope the run declared, or why its line can't be read. `None`: there was no line.
+    declared: Option<Result<run_scope::Declared, String>>,
     /// `Some(base)` when the run is not complete but a landing may rest on it: it ran exactly its own diff's narrowed selection and
     /// every job it declared ran (`Declared::lands`, review round 2 P1-A); `base` is the commit its need was diffed from.
     pub landing: Option<Option<String>>,
@@ -319,24 +319,42 @@ pub(super) struct ModeRead {
 /// [`read_mode`] with the run's jobs it read for it (the failed ones are graded by [`super::green`]), and the tag rule: for a tag
 /// (`tag`) a run counts only when it tested every package on every OS, so an OS-scoped one (hostTests, `os_full` false in its
 /// declared scope) is partial whichever basis decided (ER-15, ADR 0113).
+///
+/// What a full run may leave out on a host is read from the run's own commit, in the checkout of the current folder.
 pub(super) fn read_mode_jobs_for(client: &mut Client, run: &RunInfo, tag: bool) -> ModeRead {
+    read_mode_with(client, run, tag, &|| {
+        let root = std::env::current_dir().map_err(|e| format!("the current folder is not known: {e}"))?;
+        crate::plan_cmd::parts_at(&root, &run.head_sha)
+    })
+}
+
+/// [`read_mode_jobs_for`] with what the commit allows given (tests).
+fn read_mode_with(
+    client: &mut Client,
+    run: &RunInfo,
+    tag: bool,
+    allowed: &dyn Fn() -> Result<Vec<crate::host_tests::PartOnHost>, String>,
+) -> ModeRead {
     let mut read = read_mode_plain(client, run);
-    if tag
-        && matches!(read.mode, Mode::Full)
-        && let Some(why) = read.tag_refusal.take()
-    {
+    let refusal = match &read.declared {
+        _ if !tag || !matches!(read.mode, Mode::Full) => None,
+        Some(Ok(d)) => d.complete_for_tag(allowed).err(),
+        Some(Err(e)) => Some(format!("its plan job's scope line cannot be read ({e})")),
+        None => None,
+    };
+    if let Some(why) = refusal {
         read.mode = Mode::Partial(format!("not a run a tag can rest on: {why}"));
     }
     read
 }
 
-/// [`read_mode_jobs_for`] without the tag rule; it notes why a tag cannot rest on the run (`tag_refusal`).
+/// [`read_mode_jobs_for`] without the tag rule; it keeps what the tag rule asks (`declared`).
 fn read_mode_plain(client: &mut Client, run: &RunInfo) -> ModeRead {
     let same = |m: Mode, jobs| ModeRead {
         scope_view: m.clone(),
         mode: m,
         jobs,
-        tag_refusal: None,
+        declared: None,
         landing: None,
         base: None,
         expected: run_scope::ExpectedMap::new(),
@@ -364,19 +382,16 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo) -> ModeRead {
     let scope = scope_mode(run, &jobs, &log);
     // A scope line that cannot be read refuses a tag on either basis (final review P2-2): a tag rests only on a run whose declared
     // scope was read and covers every OS (ER-15).
-    let (tag_refusal, declared) = match run_scope::read(&log) {
-        Some(Ok(d)) => (d.complete_for_tag().err(), Some(d)),
-        Some(Err(e)) => {
-            eprintln!(
-                "::warning::run {}: its plan job's scope line cannot be read ({e}): a tag cannot rest on it",
-                run.id
-            );
-            (Some(format!("its plan job's scope line cannot be read ({e})")), None)
-        }
-        None => (None, None),
-    };
+    let read = run_scope::read(&log);
+    if let Some(Err(e)) = &read {
+        eprintln!(
+            "::warning::run {}: its plan job's scope line cannot be read ({e}): a tag cannot rest on it",
+            run.id
+        );
+    }
+    let declared = read.as_ref().and_then(|r| r.as_ref().ok());
     // The active apps (crate::active_apps): a run that left apps out says which, so its verdict never reads as theirs.
-    if let Some(d) = &declared
+    if let Some(d) = declared
         && !d.inactive.is_empty()
     {
         eprintln!(
@@ -386,14 +401,11 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo) -> ModeRead {
             crate::active_apps::FILE
         );
     }
-    let landing = declared.as_ref().and_then(|d| landing_of(run, &jobs, d));
-    let base = declared
-        .as_ref()
-        .filter(|d| d.workflow == run.workflow())
-        .and_then(|d| d.base.clone());
-    let expected = declared.map(|d| d.expected).unwrap_or_default();
+    let landing = declared.and_then(|d| landing_of(run, &jobs, d));
+    let base = declared.filter(|d| d.workflow == run.workflow()).and_then(|d| d.base.clone());
+    let expected = declared.map(|d| d.expected.clone()).unwrap_or_default();
     ModeRead {
-        tag_refusal,
+        declared: read,
         landing,
         base,
         expected,
@@ -1306,6 +1318,27 @@ mod tests {
     use crate::ci_runs::testutil::{Fake, serve_record};
     use serde_json::json;
 
+    /// Only a plain workflow file name in the contract is a workflow of the app's own; without one, and with a contract that can't be read,
+    /// its leg is looked for in the shared workflow.
+    #[test]
+    fn an_apps_own_workflow_is_what_its_contract_names() {
+        let root = paddock_testkit::tempdir();
+        let write = |app: &str, text: &str| {
+            let dir = root.path().join("apps").join(app);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("paddock.ci.json"), text).unwrap();
+        };
+        write("own", r#"{"workflow": "own.yml"}"#);
+        write("shared", "{}");
+        write("path", r#"{"workflow": "../own.yml"}"#);
+        write("broken", "{");
+        let of = |app: &str| own_workflow(root.path(), app);
+        assert_eq!(of("own").as_deref(), Some("own.yml"));
+        for app in ["shared", "path", "broken", "missing"] {
+            assert_eq!(of(app), None, "{app}");
+        }
+    }
+
     /// A green trial counts for an app only when its declared scope holds that app's leg, i.e. it ran with the app
     /// switched on. A plain trial of the same head, whose scope has no such leg, is not measured for it (ER-33).
     #[test]
@@ -1363,6 +1396,12 @@ mod tests {
         )
     }
 
+    /// The job that calls the workflow with the tests of the Windows set-up program: no runner and no steps of its own.
+    fn set_up_job(conclusion: &str) -> serde_json::Value {
+        json!({"id": 99, "name": "paddock-setup Windows tests", "conclusion": conclusion, "runner_id": 0,
+               "started_at": "2026-11-12T00:00:00Z", "completed_at": "2026-11-12T00:06:00Z"})
+    }
+
     /// A fake server: the runs of the sha, and for each (run id, its plan job id, its plan log or None for an unreadable one).
     fn server(runs: Vec<serde_json::Value>, plans: &[(u64, u64, Option<&str>)]) -> Fake {
         let mut f = Fake::default();
@@ -1381,9 +1420,10 @@ mod tests {
         for (run, job, log) in plans.iter().chain(defaults.iter()) {
             f.json(
                 &format!("{API}/runs/{run}/jobs?limit=50&page=1"),
-                json!({"total_count": 2, "jobs": [
+                json!({"total_count": 3, "jobs": [
                     {"id": job, "name": "plan (affected projects)", "conclusion": "success"},
-                    {"id": job + 1000, "name": "conformance (checks, release scripts)", "conclusion": "success"}]}),
+                    {"id": job + 1000, "name": "conformance (checks, release scripts)", "conclusion": "success"},
+                    set_up_job("success")]}),
             );
             if let Some(l) = log {
                 f.log(*job, l);
@@ -1465,8 +1505,65 @@ mod tests {
         let refused = ask_tag(&mut scoped);
         assert!(matches!(refused, Verdict::Red { .. }), "a tag refuses it: {refused:?}");
         // Positive control: the same run with a full every-OS scope is accepted for a tag.
-        let mut full = server(vec![main_push(5, "success")], &[(5, 50, Some(run_scope::TEST_COMPLETE))]);
-        assert_eq!(ask_tag(&mut full), Verdict::Green { run: 5 });
+        let line = run_scope::test_for_tag().line();
+        let full = || server(vec![main_push(5, "success")], &[(5, 50, Some(&line))]);
+        assert_eq!(ask_tag(&mut full()), Verdict::Green { run: 5 });
+        let mut skipped = full();
+        skipped.json(
+            &format!("{API}/runs/5/jobs?limit=50&page=1"),
+            json!({"total_count": 3, "jobs": [
+                {"id": 50, "name": "plan (affected projects)", "conclusion": "success"},
+                {"id": 1050, "name": "conformance (checks, release scripts)", "conclusion": "success"},
+                set_up_job("skipped")]}),
+        );
+        // Expected and not run, or not even expected: no run for a tag.
+        for mut f in [
+            skipped,
+            server(vec![main_push(5, "success")], &[(5, 50, Some(run_scope::TEST_COMPLETE))]),
+        ] {
+            let refused = ask_tag(&mut f);
+            assert!(matches!(refused, Verdict::Red { .. }), "{refused:?}");
+        }
+    }
+
+    /// The commit of the run is asked only for a tag, and only when the run left something out (roadmap 2074).
+    #[test]
+    fn a_tag_asks_the_commit_what_a_full_run_may_leave_out_and_a_landing_does_not() {
+        let part = |tested: &str| crate::host_tests::PartOnHost {
+            job: "paddock-dev".into(),
+            os: "windows-latest".into(),
+            tested: tested.into(),
+            left_out: vec!["pure::".into()],
+        };
+        let mut left_out = run_scope::test_for_tag().with_parts(vec![part("a")]);
+        left_out.ran.os_full = false;
+        let left_out = left_out.line();
+        let ask = |line: &str, tag: bool, allowed: Result<Vec<crate::host_tests::PartOnHost>, String>| {
+            let asked = std::cell::Cell::new(0);
+            let run = main_push(5, "success");
+            let mut f = server(vec![run.clone()], &[(5, 50, Some(line))]);
+            let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
+            let read = read_mode_with(&mut c, &RunInfo::from_json(&run), tag, &|| {
+                asked.set(asked.get() + 1);
+                allowed.clone()
+            });
+            (matches!(read.mode, Mode::Full), asked.get())
+        };
+        assert_eq!(ask(&left_out, true, Ok(vec![part("a")])), (true, 1));
+        assert_eq!(
+            ask(&left_out, true, Ok(vec![part("a | b")])),
+            (false, 1),
+            "one group more was left out"
+        );
+        assert_eq!(ask(&left_out, true, Err("no such commit here".into())), (false, 1));
+        assert_eq!(ask(&left_out, false, Err("nobody asks".into())), (true, 0), "a landing");
+        let whole = run_scope::test_for_tag().line();
+        assert_eq!(ask(&whole, true, Err("nobody asks".into())), (true, 0));
+        assert_eq!(
+            ask(&scoped_line(), true, Ok(vec![part("a")])),
+            (false, 0),
+            "a run that doesn't say what it left out"
+        );
     }
 
     #[test]
@@ -1477,7 +1574,7 @@ mod tests {
             for_app(&mut c, v, app)
         };
         // The foundation-only line: complete, with pitwall inactive (docs/ci-active-apps.toml).
-        let line = run_scope::TEST_COMPLETE.replacen("\"need_whole\":true,", "\"need_whole\":true,\"inactive\":[\"pitwall\"],", 1);
+        let line = run_scope::test_for_tag().with_inactive(["pitwall".to_string()].into()).line();
         assert!(line.contains("inactive"), "the control line names pitwall: {line}");
         let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
         assert_eq!(ask(&mut f), Verdict::Green { run: 5 }, "the run is complete for the foundation");
@@ -1490,7 +1587,8 @@ mod tests {
         // Positive controls: an app the run planned is accepted, and so is any app on a run that planned every app (no list).
         let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
         assert_eq!(ask_app(&mut f, "dyno"), Verdict::Green { run: 5 });
-        let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(run_scope::TEST_COMPLETE))]);
+        let every_app = run_scope::test_for_tag().line();
+        let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(&every_app))]);
         assert_eq!(ask_app(&mut f, "pitwall"), Verdict::Green { run: 5 });
     }
 
@@ -1505,8 +1603,7 @@ mod tests {
             for_app(&mut c, v, app)
         };
         let inactive = ["dyno", "pacenotes", "pitcrew", "pitwall", "sighter", "spotter"];
-        let list = inactive.map(|a| format!("\"{a}\"")).join(",");
-        let line = run_scope::TEST_COMPLETE.replacen("\"need_whole\":true,", &format!("\"need_whole\":true,\"inactive\":[{list}],"), 1);
+        let line = run_scope::test_for_tag().with_inactive(inactive.map(String::from).into()).line();
         let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
         assert_eq!(
             ask(&mut f),
@@ -1545,7 +1642,7 @@ mod tests {
             "{v:?}"
         );
         // Positive control: the same run with a readable complete scope is a tag's run.
-        let good = format!("{}plan verdict: complete=true\n", run_scope::TEST_COMPLETE);
+        let good = format!("{}\nplan verdict: complete=true\n", run_scope::test_for_tag().line());
         let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(good.as_str()))]);
         assert_eq!(ask_tag(&mut f), Verdict::Green { run: 5 });
     }
@@ -1560,20 +1657,20 @@ mod tests {
             r["head_sha"] = json!(sha);
             r
         };
-        let scoped = scoped_line();
+        let (scoped, full) = (scoped_line(), run_scope::test_for_tag().line());
         let mut f = server(vec![main_push(8, "success")], &[(8, 80, Some(run_scope::TEST_PARTIAL))]);
         f.json(
             &format!("{API}/runs?limit=50&page=1"),
             json!({"total_count": 3, "workflow_runs": [main_push(8, "success"), run_of(6, &e), run_of(4, &d)]}),
         );
-        for (run, sha, job, log) in [(6, &e, 60, scoped.as_str()), (4, &d, 40, run_scope::TEST_COMPLETE)] {
+        for (run, sha, job, log) in [(6, &e, 60, scoped.as_str()), (4, &d, 40, full.as_str())] {
             f.json(
                 &format!("{API}/runs?head_sha={sha}&limit=50&page=1"),
                 json!({"total_count": 1, "workflow_runs": [run_of(run, sha)]}),
             );
             f.json(
                 &format!("{API}/runs/{run}/jobs?limit=50&page=1"),
-                json!({"total_count": 2, "jobs": [{"id": job, "name": "plan (affected projects)", "conclusion": "success"}, {"id": job + 1, "name": "conformance (checks, release scripts)", "conclusion": "success"}]}),
+                json!({"total_count": 3, "jobs": [{"id": job, "name": "plan (affected projects)", "conclusion": "success"}, {"id": job + 1, "name": "conformance (checks, release scripts)", "conclusion": "success"}, set_up_job("success")]}),
             );
             f.log(job, log);
         }

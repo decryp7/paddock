@@ -156,18 +156,10 @@ pub fn read_paths(file: &str, text: &str, crate_dir: &str, tracked: &BTreeSet<St
     out
 }
 
-/// The files `git grep -l` named. It accepts exit 0, or exit 1 with empty output (nothing matched), and nothing else: any other
-/// status (128 is git's own error), or output cut at the cap, is an error and the plan answers everything (review P1-5). With a
-/// revision git prefixes each name with `<rev>:`.
+/// The files `git grep -l` named, when its answer is whole ([`crate::git_ask::searched`]). Otherwise, or with output cut at the cap, it is an
+/// error and the plan answers everything (review P1-5). With a revision git prefixes each name with `<rev>:`.
 pub fn grep_files(code: Option<i32>, stdout: &str, stderr: &str, rev: Option<&str>) -> Result<Vec<String>, String> {
-    let ok = match code {
-        Some(0) => true,
-        Some(1) => stdout.is_empty(),
-        _ => false,
-    };
-    if !ok {
-        return Err(format!("git grep failed (exit status {code:?}): {}", stderr.trim()));
-    }
+    crate::git_ask::searched(code, stdout.is_empty(), stderr)?;
     let prefix = rev.map(|r| format!("{r}:"));
     stdout
         .lines()

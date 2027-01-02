@@ -837,6 +837,13 @@ fn what_the_slow_widgets_show_is_asked_for_again_after_a_push() {
             s.front.told.lock().unwrap().iter().any(|p| matches!(p, Push::PopoverValues(_)))
         });
         assert!(!s.shell.popover_refresh_wanted());
+        // While a test holds the agent back, only the windows hear of it.
+        *s.shell.shut.lock().unwrap() = true;
+        s.front.take();
+        push(&s.shell, job());
+        assert!(!s.shell.popover_refresh_wanted(), "held back: {what}");
+        assert_eq!(s.front.take().len(), 1, "{what}");
+        *s.shell.shut.lock().unwrap() = false;
         push(&s.shell, job());
         assert!(s.shell.popover_refresh_wanted(), "after {what}");
     }

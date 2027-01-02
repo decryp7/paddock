@@ -172,7 +172,8 @@ fn all_outputs() -> Vec<(String, String)> {
 fn conventions(model: &JobModel, out: &mut Vec<Finding>) {
     for job in &model.jobs {
         // The plan job is graded too: it carries the record step like every job that is not optional.
-        if !job.optional {
+        // A job that calls a workflow has no steps: the called jobs write their own records.
+        if !job.optional && job.calls.is_none() {
             result_record(job, out);
         }
         if job.id == "plan" {

@@ -63,7 +63,7 @@ test-group = 'real-browser'
 filter = 'package(debrief-app) & kind(lib)'
 test-group = 'app-plugin-processes'
 
-# CI (.gitea/workflows/debrief.yml (repo root)): every failure reported, one retry that still fails the run (ER-12), a JUnit report.
+# CI (ci.yml's leg and the daily debrief.yml): every failure reported, one retry that still fails the run (ER-12), a JUnit report.
 [profile.ci]
 # ADR 0103 (D2): a test whose child still holds its output 500 ms after the test ended is reported as LEAK. Report-only (ER-41):
 # result = "pass" until the first green CI run with it on main, recorded here by run id; then "fail" (nextest 0.9.95 or later).
@@ -82,6 +82,11 @@ path = "junit.xml"
 [[profile.ci.overrides]]
 filter = 'all()'
 retries = 1
+
+# These tests open a browser's window, and the Mac runner is a computer that somebody works on. Linux shows them on a virtual display.
+[[profile.ci.overrides]]
+platform = 'cfg(target_os = "macos")'
+default-filter = 'not test(/(^|::)real_browser::/)'
 
 # The DuckDB store answers every query and analysis of the sample workspaces like the reference engine, one profile
 # per test (47-81 s in CI 6381).

@@ -48,7 +48,7 @@ jobs:
     timeout-minutes: 15
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     env:
       PADDOCK_DEV_EXACT_HASH: ${{ inputs.tool_hash }}
     steps:

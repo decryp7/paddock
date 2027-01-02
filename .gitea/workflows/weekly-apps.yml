@@ -1,7 +1,7 @@
 # The weekly run of the apps (user decision 892 of 2026-12-22, recorded in the decision register; docs/ci-schedules.md, "Active apps").
 # The nightly tests the foundation and the apps docs/ci-active-apps.toml names; every other app is tested here (decision 907 of 2026-12-22), once a week, with the nightly's scope (every package on every OS): one call of ci.yml per app, which asks for the app by
-# name (`app`: only that app's legs, whatever the set says). The jobs of ci.yml that run whatever the plan says (the test cache's shadow report, gitleaks, the quick checks) run once per call; they test no app and count for none. Debrief is not a leg of ci.yml: debrief.yml's own
-# schedule is its weekly full run.
+# name (`app`: only that app's legs, whatever the set says). The jobs of ci.yml that run whatever the plan says (gitleaks, the quick checks) run once per call; they test no app and count for none. Debrief's
+# daily run on Sunday adds what no landing waits for (debrief.yml).
 #
 # This file is not nightly.yml on purpose. Every reader of "the newest nightly" (the red-nightly landing hold, the nightly hold,
 # `ci fix-items --nightly` without `--run`, the base search, the streak) reads runs of nightly.yml only, so a weekly run, red or green, is
@@ -12,7 +12,7 @@
 #
 # Time: Sunday 20:30 UTC+8. The Windows legs are the ones the Proxmox backup (00:00-04:00) must not meet: they took 59 min one after another
 # in nightly 11599, so they end about 21:30 and have two more hours. The longest leg of that run took 53 min. It is clear of the
-# nightly (05:30), debrief.yml's weekly run (08:03, up to 147 min) and Debrief's evening schedules (22:03 to
+# nightly (05:30), debrief.yml's daily run (08:03, up to 147 min) and Debrief's evening schedules (22:03 to
 # 23:13, which end at once while Debrief is inactive). It yields to a landing as the other schedules do (schedule-skip).
 
 name: weekly-apps
@@ -36,7 +36,7 @@ jobs:
   # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
   run-page:
     name: run page
-    needs: [gate, dyno, pitcrew, pitwall, spotter]
+    needs: [gate, debrief, dyno, pitcrew, pitwall, spotter, fuzz-dyno, fuzz-dyno-core]
     if: always()
     permissions:
       contents: read
@@ -49,7 +49,7 @@ jobs:
     name: gate (a landing in CI?)
     runs-on: ubuntu-latest
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     outputs:
       run: ${{ steps.decide.outputs.run }}
     steps:
@@ -73,6 +73,19 @@ jobs:
   # One call per app that is a leg of ci.yml (a `cargo` contract). Pacenotes and Sighter have no
   # contract yet and plan no leg: a call for them would run nothing and show green (ER-33), so there is none until they have one. tools/paddock-dev/tests/it/contracts.rs fails
   # when an app is missing here, so a new app cannot go unmeasured (ER-33).
+  debrief:
+    name: Debrief
+    needs: [gate]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/ci.yml
+    with:
+      app: debrief
+      os_full: true
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+
   dyno:
     name: Dyno
     needs: [gate]
@@ -124,3 +137,38 @@ jobs:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+
+  # Dyno's fuzz targets (roadmap 2040), for a bounded time each, through the reusable app-fuzz workflow. They need another image than the
+  # app's tests, so they can't stand in its contract (docs/ci-schedules.md, "Active apps"). One after the other, so other Linux work finds
+  # a slot; the second runs even after a crash in the first. tests/it/fuzz_folders.rs of paddock-dev finds a target that no job names.
+  fuzz-dyno:
+    name: fuzz (dyno)
+    needs: [gate]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/app-fuzz.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+    with:
+      paddock-ref: ${{ github.sha }}
+      fuzz-dir: apps/dyno/fuzz
+      shards: '[{"shard":1,"targets":"fuzz_geo_db fuzz_list_text"}]'
+      seconds: "120"
+      timeout-minutes: 45
+
+  fuzz-dyno-core:
+    name: fuzz (dyno-core)
+    needs: [gate, fuzz-dyno]
+    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/app-fuzz.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+    with:
+      paddock-ref: ${{ github.sha }}
+      fuzz-dir: apps/dyno/crates/dyno-core/fuzz
+      shards: '[{"shard":1,"targets":"index_records"}]'
+      seconds: "120"
+      timeout-minutes: 45

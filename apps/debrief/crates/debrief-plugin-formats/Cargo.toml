@@ -19,6 +19,8 @@ regex.workspace = true
 quick-xml.workspace = true
 
 [dev-dependencies]
+# `HANG_GUARD`: the one value after which a test counts as hung (ADR 0041).
+paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 proptest.workspace = true
 # End-to-end tests check that no other text-format importer outranks these.
 debrief-plugin-web = { path = "../debrief-plugin-web" }

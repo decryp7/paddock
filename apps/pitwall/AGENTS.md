@@ -6,7 +6,7 @@ the part of the app that is not its window (`app/src-tauri`). The web window is 
 to start, and `app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why
 it is built this way.
 
-<!-- paddock:block rules rev=1301cd82 -->
+<!-- paddock:block rules rev=637ea90c -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -56,7 +56,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     Hooks and gates are never bypassed: no `--no-verify`, `-n`, `LEFTHOOK=0` or `LEFTHOOK_EXCLUDE`; fix the failure or stop and report (ER-39; the rule `no-hook-bypass` of `.agent-commands.toml` refuses these for agents; 2026-11-12). Generated files (SVGs, lockfiles, synced copies) are regenerated from their source, never hand-edited, and CI checks they match (ER-40). Checks run on every change that could bring in their class, not only when their own files change; conformance runs on every change: CI plans its job for every change (`conformance always runs` in `./dev plan`), and the push gate runs the conformance row and the conformance tests on every push (ER-41; user, 2026-11-14).
 9. **Releases only from a tag in CI**, never from a local machine; a local build for the user to try is fine but is never
    published. Never tag a `[skip ci]` commit.
-    A tag or landing counts only a complete CI run on that exact commit, not a skipped run, a failed-only rerun or an in-place retry; `./dev ci verdict` is the one reader (ER-15; 2026-11-12). One retry is accepted: a job whose first attempt is a proven lost report, i.e. the attempt's own step records all say success, its own log has no `Failure - `/`Job failed` line and ends with the container clean-up, yet the job was marked failed (the runner's final report was lost); the reader reads that proof from the attempt and prints one `::notice::` line per job, and a failing, cancelled or missing step or an unreadable log still blocks (user decision 137, 2026-11-28). A job that failed with its log missing, or with its log and the server's step records both showing every step passed (runs 9502 and 9501: the work finished, the result or log was lost) is read through its own result record, the artifact `job-record-<job>-a<attempt>` that the `job-record` action (the last step of every graded job of ci.yml) uploads: a record whose job status and every recorded step are success counts as a proven lost report (one `::notice::` line; for the deciding run and a trial as well as for an earlier attempt), a record with a failing step is red, a record that is missing, expired or unreadable stays not measured, and a log that shows a failure is never overridden by a record (user decision 172, 2026-11-29; `ci_runs/job_record.rs`).
+    A tag or landing counts only a complete CI run on that exact commit, not a skipped run, a failed-only rerun or an in-place retry; `./dev ci verdict` is the one reader (ER-15; 2026-11-12). One retry is accepted: a job whose first attempt is a proven lost report, i.e. the attempt's own step records all say success, its own log has no `Failure - `/`Job failed` line and ends with the container clean-up, yet the job was marked failed (the runner's final report was lost); the reader reads that proof from the attempt and prints one `::notice::` line per job, and a failing, cancelled or missing step or an unreadable log still blocks (user decision 137, 2026-11-28). A job that failed with its log missing, or with its log and the server's step records both showing every step passed (runs 9502 and 9501: the work finished, the result or log was lost) is read through its own result record, the artifact `job-record-<job>-a<attempt>` that the `job-record` action (the last step of every graded job of ci.yml) uploads: a record whose job status and every recorded step are success counts as a proven lost report (one `::notice::` line; for the deciding run and a trial as well as for an earlier attempt), a record with a failing step is red, a record that is missing, expired or unreadable stays not measured, and a log that shows a failure is never overridden by a record (user decision 172, 2026-11-29; `ci_runs/job_record.rs`). Exception since 1 January 2027: on Windows the developer tool's tests without a sign of a system run only in the scheduled nightly (`hostTests.fullRun`, amendment to ADR 0080). A run without them still counts for a tag.
 
 121. **Finish before you start** (user, 2026-12-17 and 2026-12-22; decisions 546, 547, 709, 909, 928 and 929; ER-1, ER-56). One item building, one in review,
     one landing; only planning runs ahead. Several agents may share the item: their side branches merge into its branch and never land
@@ -235,7 +235,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 ### CI economy (user, 2026-10-29)
 50. **CI runs only what a change needs, once.**
     (a) At most one CI run per branch head. Before dispatching, cancel any queued run on the same branch with an older head.
-    The branch's one run is the trial run: `./dev ci dispatch ci.yml --trial <branch> --max 2h` merges the branch head onto origin/main
+    The branch's one run is the landing's own full run (`./dev land`; decision 2100 of 2 January 2027). Another run goes before
+    it only where rule 104 or 135 asks for one, or the coordinator or the reviewer calls the change risky: `./dev ci dispatch ci.yml --trial <branch> --max 2h` merges the branch head onto origin/main
     in its own clone, reports a conflict with its files instead of dispatching, and dispatches
     with `base` = the target's sha, so the one run sees the combined tree (ADR 0098 WP-4).
     (b) Do not dispatch while review fixes are pending. Dispatch once after the last fix, and do not re-dispatch just to
@@ -270,7 +271,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     the failed tests before it. Use "rerun failed jobs" on the same commit (`POST /api/v1/repos/{owner}/{repo}/actions/runs/{run}/rerun-failed-jobs`) only after
     a proven infrastructure fault, never to turn a red test green (ER-10, ER-12). Nothing lands without a complete green run on the final tree (ER-8); that run
     catches anything a fix broke elsewhere. A run by hand with `since_run` = the failed run's id repeats only what failed (`./dev plan --since-run
-    <id>` shows the plan; a full `debrief.yml` run's failures also need `bundles: true`); it never counts for a landing.
+    <id>` shows the plan; only `ci.yml` takes it, every other workflow starts again whole); it never counts for a landing.
     *Why:* CI runners are the scarcest resource, and every wasted run delays a release.
     (j) Every merge into a branch that lands runs at merge time the checks that fail only on combined code (workspace-hack, publish dry run, conformance), not first in the full run (ER-8; 2026-11-12).
     (k) A test that fails and then passes on its one retry (FLAKY) blocks the landing only when the landed change touches the test
@@ -621,7 +622,7 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     (d) The landing needs the normal green gates and is a merge or fast-forward, never a rebase or squash, so the tag is an ancestor of main (later release notes read the history from the previous tag). Fixes for other products go on their own line, not on the release branch.
     *Why:* Dyno 1.1.0 was correctly blocked by Paddock run 7485 (mostly code Dyno ships). Run 7489 failed in the shell-demo's i18n check (outside Dyno) and in aggregate coverage; the coverage gate printed no per-crate output and a crate Dyno depends on was in it, so that blocked under (b) until the gate was fixed and a full run was green. The failures also skipped the dependency audit and several ui steps, which (a) asks to be cleared.
 
-101. **Local gates never start a VM or a container on a developer's Mac** (user, 2026-11-26). Linux checks run as CI's Linux jobs on the Linux runner, Windows checks on the Windows runner. The push check has no Linux row (`clippy-linux`, `tests-linux`, `--warm-linux` are removed; the register names them CI-owned), and conformance C172 (a gate) flags a docker, podman, nerdctl, orb, orbctl, vmrun or `linux-container.sh` call in local gate code. A builder may run the affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main --max 2h`, never main; the playbook's ER-9 amendment, fb7cbce, user 2026-11-27); locally it runs only the fast static rows. *Why:* the container rows were the Mac's largest load, and the user decided on 2026-11-26 that no VM runs on the Mac. Status: in force; C172 report-only until its first green run on the real tree (ER-41).
+101. **Local gates never start a VM or a container on a developer's Mac** (user, 2026-11-26). Linux checks run as CI's Linux jobs on the Linux runner, Windows checks on the Windows runner. The push check has no Linux row (`clippy-linux`, `tests-linux`, `--warm-linux` are removed; the register names them CI-owned), and conformance C172 (a gate) flags a docker, podman, nerdctl, orb, orbctl, vmrun or `linux-container.sh` call in local gate code. A builder may run the affected Linux tests of its own pushed branch with `./dev ci run-test` (never main; the playbook's ER-9 amendment, fb7cbce, user 2026-11-27; no trial since decision 2100 of 2 January 2027); locally it runs only the fast static rows. *Why:* the container rows were the Mac's largest load, and the user decided on 2026-11-26 that no VM runs on the Mac. Status: in force; C172 report-only until its first green run on the real tree (ER-41).
 
 ### Git fixtures (user decision 74, 2026-11-26)
 102. **A test that needs a git repository builds it once per machine and recipe through `paddock_testkit::git_fixture`** (ER-20, ER-22,
@@ -645,9 +646,11 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     Status: in force; the two tests of the 2026-11-21 lesson are replaced by this one.
 
 ### OS-specific code (user decision 197, 2026-12-01)
-104. **A branch that touches OS-specific Rust has its own green Windows and Linux trial, in which those rows really ran, before it lands**
-    (user decision 197, 2026-12-01; ER-8, ER-33, ER-52). A skipped or not-measured row is not a pass. *Why:* the landing's run finds a platform-only failure
-    late, and every branch behind it waits.
+104. **A branch that touches OS-specific Rust has a green run on Windows and Linux, in which those rows really ran, before it lands**
+    (user decision 197, 2026-12-01; ER-8, ER-33, ER-52). A skipped or not-measured row is not a pass. The landing's own full run is that run, because it is green
+    before main moves (decision 2100 of 2 January 2027). Where it would not run those rows, the run that has them goes first: a trial with `--activate` for an app that
+    isn't active, `./dev ci run-test` on that system for the tool's tests that stay out of a run by day, and `setup-windows-tests.yml` for `crates/paddock-setup`.
+    *Why:* a fault of one system is not seen on another.
     Status: in force.
 
 ### State that only its owner's clean exit removes (user decision 194, 2026-12-01)
@@ -835,7 +838,7 @@ line, a warning on an older one); no check yet for the rest. Status: in force (u
 handshake limit is only for a connection that belongs to no launch: a listener that faces strangers, or a client of a program it did not start. A run stopped at its
 limit whose program had already exited reports that exit, not a timeout: the verdict comes from the status, never from which clock fired first. Check: the tests of
 `run_bounded` hold the last sentence; no check yet for starts and handshakes. Main does not meet it yet: `HANDSHAKE_TIMEOUT` (10 s) still bounds a launch in
-`crates/paddock-ipc` and in Debrief's `debrief-ipc`. Status: in force (user decision 873, 2026-12-22; decisions 852 and 857 of 2026-12-21, 870 of 2026-12-22).
+Debrief's `debrief-ipc`. Status: in force (user decision 873, 2026-12-22; decisions 852 and 857 of 2026-12-21, 870 of 2026-12-22).
 
 135. **A command that drives CI or replaces CI shell runs once for real on a pushed branch before it lands, and it is generic (ER-62).** The
 hand-off names the real run on each system it applies to; where no trial can reach the path (the bundle job), it names the log lines of the landing run that will

@@ -76,43 +76,29 @@ impl From<Option<u64>> for Look {
 /// Looks up the process with this PID in the process table.
 pub type Probe<'a> = &'a dyn Fn(u32) -> Look;
 
-/// The OS's process table (the production [`Probe`]). A process sysinfo could not read (start time 0 or status Unknown: macOS
-/// lists another user's root process so) is `Unknown`, and one it does not list is `Gone` only when `paddock_proc` confirms
-/// it with an OS answer that tells "no such process" from "refused".
+/// What the system says of this PID (the production [`Probe`]). Whether it runs is `paddock_proc`'s to say, because a program
+/// that has ended can still be listed. One that runs but whose start time can't be read is `Unknown`.
 #[cfg(feature = "os-probe")]
 pub fn os_probe(pid: u32) -> Look {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-    let id = Pid::from_u32(pid);
-    // conformance: dropped-error — said in the next line.
-    let Ok(mut sys) = System::new()
-        .inspect_err(|why| log::warn!("the OS process table is unavailable (sysinfo): {why}; the start time of pid {id} is unknown"))
-    else {
-        return Look::Unknown;
-    };
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[id]),
-        false,
-        ProcessRefreshKind::nothing(),
-    );
-    look_from(
-        sys.process(id).map(|p| (p.start_time(), p.status())),
-        || paddock_proc::presence(pid),
-    )
+    // conformance: pid-liveness — who holds the pid now is the question; the callers compare the start with the one they wrote down
+    look_from(paddock_proc::presence(pid), || {
+        paddock_proc::ProcessId::of(pid)
+    })
 }
 
-/// [`os_probe`] over what sysinfo listed (start time, status) and the confirmation asked when it listed nothing.
+/// [`os_probe`] over what was read: whether a program runs under the PID, and which one, asked only then.
 #[cfg(feature = "os-probe")]
 fn look_from(
-    seen: Option<(u64, sysinfo::ProcessStatus)>,
-    confirm_absent: impl FnOnce() -> paddock_proc::Presence,
+    presence: paddock_proc::Presence,
+    holder: impl FnOnce() -> Option<paddock_proc::ProcessId>,
 ) -> Look {
-    match seen {
-        Some((0, _) | (_, sysinfo::ProcessStatus::Unknown(_))) => Look::Unknown,
-        Some((started, _)) => Look::Started(started),
-        None => match confirm_absent() {
-            paddock_proc::Presence::Gone => Look::Gone,
-            paddock_proc::Presence::Running | paddock_proc::Presence::Unknown => Look::Unknown,
-        },
+    use paddock_proc::Presence;
+    match presence {
+        Presence::Gone => Look::Gone,
+        Presence::Unknown => Look::Unknown,
+        Presence::Running => holder().map_or(Look::Unknown, |id| {
+            Look::Started(id.started().as_micros() / 1_000_000)
+        }),
     }
 }
 

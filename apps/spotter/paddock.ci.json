@@ -20,7 +20,8 @@
   ],
   "rustChecks": [
     "cd apps/spotter",
-    "cargo check --locked --lib --bins -p spotter-app"
+    "cargo check --locked --lib --bins -p spotter-app",
+    "zips=$(mktemp -d) && env -u GITHUB_ENV node ../../conformance/ci/install-test-browser.mjs --catalogue crates/spotter-render/src/chromium-manifest.toml --env-prefix SPOTTER --dir \"$zips/browser\" --zip-out \"$zips/chrome.zip\" && SPOTTER_TEST_CHROMIUM_ZIP=\"$zips/chrome.zip\" cargo nextest run --locked --profile ci --workspace --run-ignored only -E 'package(=spotter-render) & test(=the_real_pinned_archive_extracts_and_runs)' --no-tests=fail"
   ],
   "hostRustChecks": [
     "cd apps/spotter",

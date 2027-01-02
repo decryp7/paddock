@@ -23,11 +23,11 @@
  "kit": [
   "kit"
  ],
- "test-cache-shadow": [
-  "crates"
- ],
  "app": [
   "apps"
+ ],
+ "setup-windows-tests": [
+  "crates"
  ],
  "gitleaks": [
   "conformance"
