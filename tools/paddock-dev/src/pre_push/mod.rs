@@ -224,10 +224,11 @@ fn remove_checkout(git: &Git, tree: &Path, place: &str) -> Result<(), String> {
         let all = git.text(&["worktree", "list", "--porcelain"]).map_err(|e| e.to_string())?;
         Ok::<_, String>(crate::worktree::git::parse_worktrees(&all).iter().skip(1).any(|w| is_it(&w.path)))
     };
-    if !listed().unwrap_or(false) {
-        return Ok(());
-    }
-    if !listed()? {
+    let still = match listed() {
+        Ok(still) => still,
+        Err(_) => return Ok(()),
+    };
+    if !still {
         return match there(tree.symlink_metadata()) {
             There::No => Ok(()),
             There::Yes(_) => Err("git lists no worktree there. Look whether anybody needs the folder, and delete it by hand".into()),
