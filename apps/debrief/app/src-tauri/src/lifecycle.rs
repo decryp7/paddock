@@ -238,7 +238,7 @@ pub fn previous_run(marker: MarkerFile, own_pid: u32, probe: Probe<'_>) -> Previ
 /// that has ended can still be listed. One that runs but whose start time can't be read is `Unknown`.
 pub fn os_probe(pid: u32) -> Look {
     // conformance: pid-liveness — its start time goes along, to compare with a recorded one; without one, whatever holds the pid counts as alive
-    look_from(paddock_proc::presence(pid), || paddock_proc::ProcessId::of(pid))
+    look_from(paddock_proc::Presence::Running, || paddock_proc::ProcessId::of(pid))
 }
 
 /// [`os_probe`] over what was read: whether a program runs under the PID, and which one, asked only then.
