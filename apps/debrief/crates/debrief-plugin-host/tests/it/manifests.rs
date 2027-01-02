@@ -38,7 +38,7 @@ fn plugins_that_stand_still_instead_of_describing_themselves_are_ended() {
         let stall = Duration::from_secs(seconds);
         let err = load_manifests_within(&hang, Limits::hang_guarded().stall(stall)).unwrap_err();
         assert_eq!(err, "the plugins stood still while they described themselves, and were ended");
-        said.try_exists().unwrap()
+        paddock_testkit_start::recorded::look_pid_file(&said).is_ok()
     });
     assert!(ran, "the fake never said that it hangs");
     // Precondition (ER-33): the fake ran far enough to say who it was, so "gone" below means it was stopped.
