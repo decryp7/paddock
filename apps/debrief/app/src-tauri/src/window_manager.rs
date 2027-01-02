@@ -251,7 +251,7 @@ pub fn focused(app: &App, label: &str) {
 /// A window has painted its first frame. The start-up work that the main window did not need starts now.
 pub fn painted(app: &App, label: &str) {
     if label == MAIN {
-        crate::startup_timings::mark(app, crate::startup_timings::Mark::WindowReady);
+        crate::startup_timings::mark(app, crate::startup_timings::Mark::FirstPaint);
         crate::after_first_paint::first_paint(app);
     }
     log::info!(Window = label; "Window {label} ready");

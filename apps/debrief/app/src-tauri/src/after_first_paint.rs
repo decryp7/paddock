@@ -1,8 +1,6 @@
-//! Start-up work that the first window does not need (Paddock rules 10 and 16): starting the store worker and the
-//! plugin processes ahead of the first query or import. It is registered during `setup` and runs once the main
-//! window reported its first paint (`window_ready`), each task on its own background thread, so it never competes
-//! with the window's start; if no paint is reported within [`FALLBACK`] (a start in the tray, a page that is reloaded
-//! by the watchdog), it runs then.
+//! Start-up work that the first window does not need (Paddock rules 10 and 16): the store worker and the icon. It is registered
+//! during the start and runs once the main window has drawn its first picture, each task on its own background thread, so it never
+//! competes with the window's start. If there is no picture within [`FALLBACK`] (a start in the tray), it runs then.
 
 use crate::app::App;
 use std::sync::Mutex;

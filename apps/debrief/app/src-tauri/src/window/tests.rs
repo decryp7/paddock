@@ -3,6 +3,7 @@
 use super::*;
 use crate::app::{Page as _, To};
 use crate::desk::{Opening, System};
+use crate::startup_timings::{Mark, StartupTimings};
 use crate::test_support::test_app_on;
 use crate::window_prefs::{OpenFilesIn, SharedPrefs};
 use crate::windows::{Windows, MAIN};
@@ -363,6 +364,10 @@ fn debrief_starts_with_its_window_and_its_icon_and_an_end_writes_that_it_ended_w
         cx.run_until_parked();
         icon.view.borrow().is_some()
     });
+    let report = cx.read(|cx| desk::app(cx).state::<StartupTimings>().report());
+    let reached: Vec<_> = report.marks.iter().map(|at| at.mark).collect();
+    let begun = [Mark::ProcessStart, Mark::SetupDone, Mark::WindowCreated, Mark::FirstPaint];
+    assert_eq!(reached, begun, "the other points wait for the events");
     let changed = cx.update(|cx| {
         let values = serde_json::json!({ "openFilesIn": "currentWindow" });
         paddock_desktop::settings::change(crate::window_prefs::WINDOW_SECTION, values, cx)

@@ -1,48 +1,37 @@
-//! Start-up timings (Paddock rule 16): when the process started, setup finished, the main window was created, its
-//! page started loading and painted, reported ready, loaded the workspace and became interactive. Logged once per
-//! start as one structured "Startup timings" line, readable with the `startup_timings` command. Nothing checks
-//! them against budgets since the benchmark went with the web app (roadmap 1706).
+//! Start-up timings (Paddock rule 16): when the process started, setup finished, the main window was created and drew its first
+//! picture, when its work was loaded and when the person could work. Logged once per start as one structured "Startup timings" line.
 //!
-//! The marks are milliseconds since the process start (the first line of [`crate::run`]). The page's marks are sent
-//! as wall-clock times (`performance.timeOrigin + …`), so its first paint counts from when it happened, not from when
-//! its message arrived; a time that cannot be right (before the process, in the future) is replaced by the arrival
-//! time. Only the main window's first page counts; a reloaded page's marks are ignored.
+//! The marks are milliseconds since the process start (the first line of `main`). Only the first time of a mark counts.
 //!
 //! [`Timeline`] is pure (times are passed in); [`StartupTimings`] is the service around it.
 
 use crate::app::App;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 /// A point of the start, in the order it normally happens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mark {
     ProcessStart,
-    /// `setup` returned: the event loop runs, the window's assets can be served.
+    /// The services are made.
     SetupDone,
     WindowCreated,
-    /// The main window's page started loading.
-    PageLoad,
-    /// The page's first contentful paint (the splash or the shell).
+    /// The main window drew its first picture.
     FirstPaint,
-    /// The shell rendered and called `window_ready` (ADR 0058).
-    WindowReady,
-    /// The first workspace summary was applied.
+    /// What the main window opens at the start is loaded.
     WorkspaceLoaded,
-    /// The loaded workspace was painted: the user can work.
+    /// It is drawn: the person can work.
     FirstInteractive,
 }
 
 impl Mark {
-    pub const ALL: [Mark; 8] = [
+    pub const ALL: [Mark; 6] = [
         Mark::ProcessStart,
         Mark::SetupDone,
         Mark::WindowCreated,
-        Mark::PageLoad,
         Mark::FirstPaint,
-        Mark::WindowReady,
         Mark::WorkspaceLoaded,
         Mark::FirstInteractive,
     ];
@@ -52,30 +41,9 @@ impl Mark {
             Mark::ProcessStart => "processStart",
             Mark::SetupDone => "setupDone",
             Mark::WindowCreated => "windowCreated",
-            Mark::PageLoad => "pageLoad",
             Mark::FirstPaint => "firstPaint",
-            Mark::WindowReady => "windowReady",
             Mark::WorkspaceLoaded => "workspaceLoaded",
             Mark::FirstInteractive => "firstInteractive",
-        }
-    }
-}
-
-/// The marks the page reports (`startup_mark`); the others are Rust's own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PageMark {
-    FirstPaint,
-    WorkspaceLoaded,
-    FirstInteractive,
-}
-
-impl From<PageMark> for Mark {
-    fn from(m: PageMark) -> Mark {
-        match m {
-            PageMark::FirstPaint => Mark::FirstPaint,
-            PageMark::WorkspaceLoaded => Mark::WorkspaceLoaded,
-            PageMark::FirstInteractive => Mark::FirstInteractive,
         }
     }
 }
@@ -178,44 +146,30 @@ impl Timeline {
     }
 }
 
-/// A page's wall-clock time (epoch ms) as ms since the process start; the arrival time when it cannot be right.
-pub fn page_time(at_epoch_ms: f64, process_epoch_ms: f64, now_ms: u64) -> u64 {
-    let ms = at_epoch_ms - process_epoch_ms;
-    // One second of slack for clock granularity between the page's and the process's clocks.
-    if !ms.is_finite() || ms < -1000.0 || ms > now_ms as f64 + 1000.0 {
-        return now_ms;
-    }
-    (ms.max(0.0) as u64).min(now_ms)
-}
-
 /// When the process started: set by the first line of `run`, else when first asked (tests).
-static PROCESS_START: OnceLock<(Instant, SystemTime)> = OnceLock::new();
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 
 /// Remembers the process start. Call first thing in `run`.
 pub fn process_started() {
-    let _ = PROCESS_START.get_or_init(|| (Instant::now(), SystemTime::now()));
+    let _ = PROCESS_START.get_or_init(Instant::now);
 }
 
-fn process_start() -> (Instant, SystemTime) {
-    *PROCESS_START.get_or_init(|| (Instant::now(), SystemTime::now()))
+fn process_start() -> Instant {
+    *PROCESS_START.get_or_init(Instant::now)
 }
 
 /// The start's timeline.
 pub struct StartupTimings {
     t0: Instant,
-    epoch0_ms: f64,
     timeline: Mutex<Timeline>,
 }
 
 impl Default for StartupTimings {
     fn default() -> Self {
-        let (t0, wall) = process_start();
-        let epoch0_ms = wall.duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0);
         let mut timeline = Timeline::default();
         timeline.mark(Mark::ProcessStart, 0);
         StartupTimings {
-            t0,
-            epoch0_ms,
+            t0: process_start(),
             timeline: Mutex::new(timeline),
         }
     }
@@ -231,21 +185,10 @@ impl StartupTimings {
         f(&mut crate::sync::lock(&self.timeline))
     }
 
-    /// Records one of Rust's marks now.
+    /// Records `mark` now.
     pub fn mark(&self, mark: Mark) {
         let ms = self.now_ms();
-        self.record(mark, ms);
-    }
-
-    /// Records a page's mark sent as a wall-clock time.
-    pub fn page_mark(&self, mark: PageMark, at_epoch_ms: f64) {
-        let ms = page_time(at_epoch_ms, self.epoch0_ms, self.now_ms());
-        self.record(mark.into(), ms);
-    }
-
-    fn record(&self, mark: Mark, ms: u64) {
-        let log = self.with(|t| t.mark(mark, ms) && t.take_log());
-        if log {
+        if self.with(|t| t.mark(mark, ms) && t.take_log()) {
             self.log();
         }
     }
@@ -267,9 +210,7 @@ impl StartupTimings {
         log::info!(
             SetupDoneMs = at(Mark::SetupDone),
             WindowCreatedMs = at(Mark::WindowCreated),
-            PageLoadMs = at(Mark::PageLoad),
             FirstPaintMs = at(Mark::FirstPaint),
-            WindowReadyMs = at(Mark::WindowReady),
             WorkspaceLoadedMs = at(Mark::WorkspaceLoaded),
             FirstInteractiveMs = at(Mark::FirstInteractive),
             Steps = steps.as_str();
@@ -279,29 +220,15 @@ impl StartupTimings {
     }
 }
 
-/// Records Rust mark `mark` now, when the app manages the timings.
+/// Records `mark` now.
 pub fn mark(app: &App, mark: Mark) {
     let t = app.state::<StartupTimings>();
     t.mark(mark);
 }
 
-/// The main window's page reached `mark` at `atEpochMs` (wall clock). Marks of other windows and repeats are ignored.
-pub async fn startup_mark(window: &str, timings: &StartupTimings, mark: PageMark, at_epoch_ms: f64) -> crate::CmdResult<()> {
-    if window == crate::windows::MAIN {
-        timings.page_mark(mark, at_epoch_ms);
-    }
-    Ok(())
-}
-
-/// This start's timings so far.
-pub async fn startup_timings(timings: &StartupTimings) -> crate::CmdResult<StartupReport> {
-    Ok(timings.report())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::Now as _;
 
     fn full() -> Timeline {
         let mut t = Timeline::default();
@@ -322,7 +249,7 @@ mod tests {
     #[test]
     fn the_timeline_is_logged_once_when_complete() {
         let mut t = Timeline::default();
-        for m in &Mark::ALL[..7] {
+        for m in &Mark::ALL[..5] {
             t.mark(*m, 1);
             assert!(!t.take_log(), "logged before {m:?} was the last mark");
         }
@@ -334,7 +261,7 @@ mod tests {
     #[test]
     fn the_report_lists_marks_in_order_and_steps_as_they_ran() {
         let mut t = Timeline::default();
-        t.mark(Mark::WindowReady, 500);
+        t.mark(Mark::FirstPaint, 500);
         t.mark(Mark::ProcessStart, 0);
         t.steps_from(10);
         t.step("logging", 25);
@@ -342,7 +269,7 @@ mod tests {
         let r = t.report();
         assert_eq!(
             r.marks.iter().map(|m| m.mark).collect::<Vec<_>>(),
-            vec![Mark::ProcessStart, Mark::WindowReady]
+            vec![Mark::ProcessStart, Mark::FirstPaint]
         );
         assert_eq!(r.steps, vec![StepTook { step: "logging", ms: 15 }, StepTook { step: "ai", ms: 55 }]);
         assert!(!r.complete);
@@ -351,18 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn page_times_count_from_the_process_start_and_impossible_ones_use_the_arrival() {
-        let p = 1_700_000_000_000.0;
-        assert_eq!(page_time(p + 420.0, p, 600), 420);
-        assert_eq!(page_time(p - 200.0, p, 600), 0, "clock granularity before the start");
-        assert_eq!(page_time(p - 5000.0, p, 600), 600, "before the process: the arrival");
-        assert_eq!(page_time(p + 9000.0, p, 600), 600, "in the future: the arrival");
-        assert_eq!(page_time(f64::NAN, p, 600), 600);
-        assert_eq!(page_time(p + 900.0, p, 600), 600, "never after the arrival");
-    }
-
-    #[test]
-    fn the_report_serializes_as_the_ui_expects() {
+    fn the_report_names_marks_and_steps() {
         let mut t = Timeline::default();
         t.mark(Mark::FirstInteractive, 7);
         t.steps_from(0);
@@ -372,34 +288,5 @@ mod tests {
             v,
             serde_json::json!({ "marks": [{ "mark": "firstInteractive", "ms": 7 }], "steps": [{ "step": "menu", "ms": 3 }], "complete": false })
         );
-        let m: PageMark = serde_json::from_value(serde_json::json!("workspaceLoaded")).unwrap();
-        assert_eq!(Mark::from(m), Mark::WorkspaceLoaded);
-        assert!(
-            serde_json::from_value::<PageMark>(serde_json::json!("setupDone")).is_err(),
-            "Rust's own marks are not the page's"
-        );
-    }
-
-    #[test]
-    fn only_the_main_windows_page_marks_count() {
-        let app = crate::test_support::test_app(None);
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
-        startup_mark("w2", app.state(), PageMark::FirstPaint, now).now().unwrap();
-        assert_eq!(
-            startup_timings(app.state())
-                .now()
-                .unwrap()
-                .marks
-                .iter()
-                .filter(|m| m.mark == Mark::FirstPaint)
-                .count(),
-            0
-        );
-        startup_mark(crate::windows::MAIN, app.state(), PageMark::FirstPaint, now)
-            .now()
-            .unwrap();
-        let r = startup_timings(app.state()).now().unwrap();
-        assert!(r.marks.iter().any(|m| m.mark == Mark::FirstPaint));
-        assert!(r.marks.iter().any(|m| m.mark == Mark::ProcessStart && m.ms == 0));
     }
 }
