@@ -368,12 +368,12 @@ moved_to = "nothing: no page spec is left. Rule 49 stays; no check asks whether 
 [[retired]]
 id = "C07"
 commit = "3909849cf0"
-moved_to = "the release workflow of an app (.gitea/workflows/dyno-release.yml): the tag names the version, the bundler compares it with every finished program (crates/paddock-bundle/src/windows.rs, crates/paddock-bundle/src/installer.rs), and nothing is signed without every gate; conformance/ci/request-tag.mjs refuses a tag for an app without a bundle.toml"
+moved_to = "the release workflow of every app (.gitea/workflows/app-release.yml): the tag names the version, the bundler compares it with every finished program (crates/paddock-bundle/src/windows.rs, crates/paddock-bundle/src/installer.rs), and nothing is signed without every gate; conformance/ci/request-tag.mjs refuses a tag for an app without a bundle.toml"
 
 [[retired]]
 id = "C08"
 commit = "3909849cf0"
-moved_to = "the release workflow of an app (.gitea/workflows/dyno-release.yml): name, version and signature of every file before it is published, then each address that installed copies download from, and latest.json read back last. No app carries a copy of the publishing scripts any more"
+moved_to = "the release workflow of every app (.gitea/workflows/app-release.yml): name, version and signature of every file before it is published, then each address that installed copies download from, and latest.json read back last. No app carries a copy of the publishing scripts any more"
 
 [[retired]]
 id = "C48"
@@ -561,3 +561,10 @@ reason = "Report-only until 2027-01-06 (decision 932 of 2026-12-23; the end date
 owner = "ER-21 class: a fixture builds its git repository once per test (trial::world 17 gits, green::train_g_shape 14: 710 s of train n's Windows job; user decision 74; perf/slow-git-tests-fixture)"
 since = 2026-11-26
 approved = "user"
+
+[[register_growth]]
+check = "C155"
+by = "user"
+date = "2027-01-02"
+count = 1
+digest = "b71d25a1d43a019ec8aec118898a33e03fb924baf27ef6a1f1cac036e7c95385"

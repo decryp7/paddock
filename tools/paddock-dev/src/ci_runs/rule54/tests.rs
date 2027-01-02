@@ -1,5 +1,5 @@
 // ci-runs-reader: the tests of ./dev ci rule54 read recorded run shapes of its own dispatches
-use super::real::{active_text, make_throwaway};
+use super::real::{Switch, active_text, make_throwaway};
 use super::*;
 use crate::ci_runs::held_dispatch::Sent;
 use crate::ci_runs::testutil::Fake;
@@ -628,13 +628,13 @@ fn the_release_workflows_come_from_each_apps_declared_contract() {
 }
 
 /// `landing-held` stops when one contract can't be read, so the repository's own are read here as they are. An app releases nothing until its GPUI version
-/// (roadmap 1706), and Dyno's is the first. Debrief still has a workflow of its own, so its contract says that this one releases nothing.
+/// (roadmap 1706), and Dyno's is the first. No other app releases anything, whether its contract says so or names no release workflow at all.
 #[test]
 fn the_repositorys_own_contracts_say_which_app_releases_something() {
     let read = releases(&Checkout(repo_root())).unwrap();
     assert_eq!(read.workflows.keys().map(String::as_str).collect::<Vec<_>>(), ["dyno"]);
     assert!(read.workflows["dyno"].takes_gates, "`ci rule54` can leave the gates out");
-    assert_eq!(read.nothing.keys().map(String::as_str).collect::<Vec<_>>(), ["debrief"]);
+    assert!(!read.nothing.contains_key("dyno"), "{:?}", read.nothing);
 }
 
 /// One app `a` with this contract, and `workflow` as the text of a.yml and a-release.yml.
@@ -752,12 +752,12 @@ fn the_throwaway_is_named_by_the_branch_its_tip_and_its_app_set() {
 fn the_throwaway_file_makes_exactly_the_asked_apps_active_and_keeps_the_user_decision() {
     let original = crate::active_apps::TEST_FIXTURE.to_string();
     let apps: Vec<String> = ["dyno", "pitcrew"].iter().map(|s| s.to_string()).collect();
-    let text = active_text(&original, &apps).unwrap();
+    let text = active_text(&original, Switch::Only(&apps)).unwrap();
     let set = crate::active_apps::ActiveApps::parse(&text).unwrap();
     assert_eq!(set.active, apps.iter().cloned().collect());
     assert_eq!(set.by, "user", "the approval stays as the user wrote it; nothing is approved here");
     assert!(
-        active_text("active = []", &apps).is_err(),
+        active_text("active = []", Switch::Only(&apps)).is_err(),
         "a file the accessor refuses is refused, not rewritten"
     );
 }
@@ -1525,7 +1525,7 @@ pub(super) fn repo_with(apps: &[&str], active: &[&str]) -> tempfile::TempDir {
     let active: Vec<String> = active.iter().map(|a| a.to_string()).collect();
     std::fs::write(
         work.join(crate::active_apps::FILE),
-        active_text(crate::active_apps::TEST_FIXTURE, &active).unwrap(),
+        active_text(crate::active_apps::TEST_FIXTURE, Switch::Only(&active)).unwrap(),
     )
     .unwrap();
     git_in(work, &["add", "-A"]);

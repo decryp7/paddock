@@ -18,7 +18,7 @@ use dyno_core::power::PowerView;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, LostEvents, Reply, Request};
 use dyno_core::settings::Settings;
 use dyno_core::time::Timestamp;
-use dyno_core::widgets::popover_values::{Navigate, Page, PopoverNoticeKind};
+use dyno_core::widgets::popover_values::{Page, PopoverNoticeKind};
 use dyno_core::widgets::{DynoSurface, JsonOnLink, Metric, ReadingQuery, Thresholds};
 use dyno_core::wol::WolView;
 use paddock_health::notify::os::OsLevel;
@@ -470,9 +470,9 @@ fn a_question_without_an_answer_is_asked_again() {
 #[test]
 fn a_navigation_is_told_and_kept_until_the_main_window_takes_it() {
     let s = stage();
-    s.shell.navigate(Navigate::Page(Page::Alarms));
-    assert!(matches!(s.front.take()[..], [Push::Navigate(Navigate::Page(Page::Alarms))]));
-    assert_eq!(s.shell.take_navigation(), Some(Navigate::Page(Page::Alarms)));
+    s.shell.navigate(Page::Alarms);
+    assert!(matches!(s.front.take()[..], [Push::Navigate(Page::Alarms)]));
+    assert_eq!(s.shell.take_navigation(), Some(Page::Alarms));
     assert_eq!(s.shell.take_navigation(), None);
 }
 
@@ -837,6 +837,13 @@ fn what_the_slow_widgets_show_is_asked_for_again_after_a_push() {
             s.front.told.lock().unwrap().iter().any(|p| matches!(p, Push::PopoverValues(_)))
         });
         assert!(!s.shell.popover_refresh_wanted());
+        // While a test holds the agent back, only the windows hear of it.
+        *s.shell.shut.lock().unwrap() = true;
+        s.front.take();
+        push(&s.shell, job());
+        assert!(!s.shell.popover_refresh_wanted(), "held back: {what}");
+        assert_eq!(s.front.take().len(), 1, "{what}");
+        *s.shell.shut.lock().unwrap() = false;
         push(&s.shell, job());
         assert!(s.shell.popover_refresh_wanted(), "after {what}");
     }
@@ -1115,7 +1122,7 @@ fn an_entry_of_the_tray_menu_reaches_the_agent() {
         assert!(agent.asked().contains(&want), "{want:?}");
     }
     chosen(crate::wol_menu::MANAGE, &s.shell);
-    assert!(matches!(s.front.take()[..], [Push::Navigate(Navigate::Page(Page::Power))]));
+    assert!(matches!(s.front.take()[..], [Push::Navigate(Page::Power)]));
     assert_eq!(chosen(crate::quit::QUIT_STOP_ID, &s.shell), Some(Act::QuitAndStop));
     assert_eq!(agent.asked().len(), 4);
 }

@@ -12,7 +12,7 @@
 use crate::mask::Secrets;
 use crate::timefmt::oneline;
 use paddock_env::Login;
-use paddock_env::secret_names::says_secret;
+use paddock_env::secret_names::{is_sign_in_header, mask_sign_in, says_secret};
 use std::fmt;
 use std::path::Path;
 
@@ -447,6 +447,8 @@ enum Next {
     Shown,
     /// It is the value of a name that says secret.
     Hidden,
+    /// It is the value of a sign-in header, or its scheme: then the secret is the word after it.
+    Header,
     /// It goes on up to this quotation mark.
     Until(char),
 }
@@ -466,10 +468,12 @@ impl Words {
     fn word(&mut self, word: &str) -> String {
         match std::mem::take(&mut self.next) {
             Next::Shown => {}
-            Next::Hidden => {
+            now @ (Next::Hidden | Next::Header) => {
                 let scheme = word.to_ascii_lowercase();
                 let quote = word.chars().next().filter(|c| matches!(c, '"' | '\''));
-                if matches!(scheme.as_str(), "bearer" | "basic" | "token") {
+                if matches!(scheme.as_str(), "bearer" | "basic" | "token")
+                    || (now == Next::Header && is_scheme(word))
+                {
                     self.next = Next::Hidden;
                 } else if let Some(q) = quote
                     && !word[1..].contains(q)
@@ -488,19 +492,25 @@ impl Words {
         let word = without_logins(word);
         if let Some(end) = named_value(&word) {
             let (name, value) = word.split_at(end);
+            let header = is_sign_in_header(name.trim_end_matches("%3A").trim_end_matches("%3a"));
             if value
                 .trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
                 .is_empty()
             {
-                self.next = Next::Hidden;
+                self.next = if header { Next::Header } else { Next::Hidden };
                 return word;
             }
             // A scheme alone (`Authorization:Bearer`): the secret is the next word.
             if matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "bearer" | "basic" | "token"
-            ) {
+            ) || (header && is_scheme(value.trim()))
+            {
                 self.next = Next::Hidden;
+            } else if let Some(q) = value.chars().next().filter(|c| matches!(c, '"' | '\''))
+                && !value[1..].contains(q)
+            {
+                self.next = Next::Until(q);
             }
             return format!("{name}{HIDDEN}");
         }
@@ -548,8 +558,13 @@ fn named_value(word: &str) -> Option<usize> {
         let name = before.rfind(|c| !part(c)).map_or(before, |at| {
             &before[at + before[at..].chars().next().map_or(1, char::len_utf8)..]
         });
-        says_secret(name).then_some(i + len)
+        (says_secret(name) || is_sign_in_header(name)).then_some(i + len)
     })
+}
+
+/// Whether `word` can be the scheme of a sign-in header: letters, digits and `-`. Each such word counts, known or not.
+fn is_scheme(word: &str) -> bool {
+    word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// `word` without the name and password in any address in it.
@@ -603,6 +618,7 @@ const LOGIN_FLAGS: &[&str] = &[
 
 /// One line of a program's output.
 fn line(text: &str) -> String {
+    let (text, _) = mask_sign_in(text, HIDDEN);
     let (mut state, mut call) = (Words::default(), false);
     let words = text.split_whitespace().map(|w| {
         call |= LOGIN_FLAGS.contains(&base(w));

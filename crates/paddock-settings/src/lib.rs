@@ -9,8 +9,8 @@
 //!   size, string list) and [`SettingsSection::check`], which refuses a defective schema at registration.
 //! - [`values`]: [`validate`] and [`sanitize`] turn untrusted JSON into [`ValidValues`] (parse, don't validate), with one
 //!   [`FieldError`] per refused field; [`ValidValues::decode`] gives the app its own typed struct.
-//! - [`file`](mod@file): the versioned `settings.json`, read once (missing, damaged, newer or unreadable: defaults and one
-//!   [`LoadProblem`]; damaged and newer files are kept aside) and written atomically.
+//! - [`file`](mod@file): the versioned `settings.json`, read once (missing: defaults; damaged, newer, of another form or
+//!   unreadable: defaults and one [`LoadProblem`]; all but the unreadable one are kept aside) and written atomically.
 //! - [`service`]: [`Settings`], the registry of the shell's and the app's sections ([`Configurable`]); every change is
 //!   validated, applied, saved and announced to a [`ChangeSink`] in one place.
 //! - [`shell`]: the shell's own sections ([`shell::appearance`]).
@@ -43,7 +43,7 @@ pub mod values;
 pub use file::{
     FILE_NAME, FORMAT_VERSION, LoadProblem, LoadProblemKind, MAX_FILE_BYTES, SettingsFile,
 };
-pub use format::{format_bytes, format_ms};
+pub use format::Measure;
 pub use schema::{
     EnumOption, FieldKind, MAX_DESCRIPTION_LEN, MAX_FIELDS, MAX_ID_LEN, MAX_ITEM_LEN,
     MAX_LABEL_LEN, MAX_LIST_ITEMS, MAX_OPTIONS, MAX_PATH_LEN, MAX_PATTERN_LEN, MAX_TEXT_LEN,

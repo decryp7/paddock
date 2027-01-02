@@ -100,9 +100,289 @@ pub fn says_secret(name: &str) -> bool {
         })
 }
 
+/// The ends of the names of headers whose whole value signs somebody in, without their `-` and `_`.
+const SIGN_IN: [&str; 4] = [
+    "AUTHORIZATION",
+    "WWWAUTHENTICATE",
+    "PROXYAUTHENTICATE",
+    "COOKIE",
+];
+
+/// Whether `name` is such a header (`Proxy-Authorization`, `WWW-Authenticate`, `Set-Cookie`), also as the name of a field (`WwwAuthenticate`).
+pub fn is_sign_in_header(name: &str) -> bool {
+    let up: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    SIGN_IN.iter().any(|end| up.ends_with(end))
+}
+
+/// `text` with the whole value of each [sign-in header](is_sign_in_header) replaced by `mask`, and how many pieces that were.
+///
+/// In a plain line (`Cookie: a=1`) the value goes up to its closing quotation mark, and without one to the end of the line: what stands in it
+/// depends on the scheme (`Negotiate`, `NTLM`, `Digest` with its list, one not known here), so no word of it is read.
+///
+/// In a structured line (JSON, also as a text inside another, or a program's debug output) the line goes from its first brace to its end, and a
+/// mark says how many characters that were. Name and value are not paired there: what stands beside them is lost, and no secret stays.
+///
+/// Only one line is looked at, and only names. Not seen:
+/// - a value on another line than its name (`"name": "Cookie",` and below it `"value": "a=1"`), or in front of the line's first brace
+/// - a name in a list without a brace before it, where no comma and quoted value follow (`["a=1", "Cookie"]`)
+/// - a name without quotation marks as a field's value (`Header { name: Cookie, value: "a=1" }`)
+/// - attributes without a brace before them (`<h name="Cookie" value="a=1"/>`)
+///
+/// Whether a value is a string, a number or a list doesn't matter behind a brace.
+pub fn mask_sign_in(text: &str, mask: &str) -> (String, u32) {
+    let (mut out, mut count) = (String::with_capacity(text.len()), 0);
+    for whole in text.split_inclusive('\n') {
+        let line = whole.trim_end_matches(['\n', '\r']);
+        let (plain, structured) = line.split_at(structure_with_a_name(line).unwrap_or(line.len()));
+        let mut at = 0;
+        while let Some((from, to)) = next_value(&plain[at..]) {
+            out.push_str(&plain[at..at + from]);
+            out.push_str(mask);
+            count += 1;
+            at += to;
+        }
+        out.push_str(&plain[at..]);
+        if !structured.is_empty() {
+            let hidden = structured.chars().count();
+            out.push_str(&format!(
+                "{mask} (sign-in data and what stood beside it, {hidden} characters)"
+            ));
+            count += 1;
+        }
+        out.push_str(&whole[line.len()..]);
+    }
+    (out, count)
+}
+
+/// Where the structured part of `line` begins, when the quoted name of a sign-in header stands in it: at the first brace, or at the start of the
+/// line when such a name is a field's value (`"name": "Cookie"`) and no brace stands before it.
+///
+/// A text that only ends in such a name counts too, on purpose: `error: "no such cookie"` goes whole. A name and a sentence can't be told apart
+/// here, and hiding too much is the safe side.
+fn structure_with_a_name(line: &str) -> Option<usize> {
+    let brace = line.find('{');
+    line.match_indices(['"', '\'']).find_map(|(at, _)| {
+        // The last word in front of the mark that closes: a longer name counts by its end (`http.request.header.cookie`).
+        let before = line[..at].trim_end_matches('\\');
+        let begins = last_word(before);
+        looked_at(at + 1 - begins);
+        if !is_sign_in_header(&before[begins..]) {
+            return None;
+        }
+        let opens = line[..begins].rfind(['"', '\'']).unwrap_or(0);
+        brace
+            .filter(|&brace| brace < begins)
+            .or_else(|| is_a_fields_value(&line[..opens]).then_some(0))
+    })
+}
+
+/// Where the word that `text` ends with begins.
+fn last_word(text: &str) -> usize {
+    text.trim_end_matches(in_a_name).len()
+}
+
+fn in_a_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+}
+
+/// Whether a quoted word behind `before` is the value of a field: `"name": "Cookie"`.
+fn is_a_fields_value(before: &str) -> bool {
+    before
+        .trim_end_matches(['"', '\'', '\\'])
+        .trim_end()
+        .ends_with(':')
+}
+
+/// Where the value of the first sign-in header in `line` that has its value behind it begins and ends, without its quotation marks.
+fn next_value(line: &str) -> Option<(usize, usize)> {
+    line.match_indices([':', '=', ',']).find_map(|(at, mark)| {
+        let before = line[..at].trim_end();
+        let name = before.trim_end_matches(['"', '\'', '\\']);
+        let begins = last_word(name);
+        // A comma stands behind a name only in a list such as `("Cookie", "a=1")`.
+        if mark == "," && name.len() == before.len() {
+            return None;
+        }
+        looked_at(at + 1 - begins);
+        if !is_sign_in_header(&name[begins..]) {
+            return None;
+        }
+        let value = line[at + 1..].trim_start();
+        let from = line.len() - value.len();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let (from, to) = match quote {
+            Some(quote) => (
+                from + 1,
+                closing(value, quote).map_or(line.len(), |end| from + end),
+            ),
+            None => (from, line.len()),
+        };
+        (from < to).then_some((from, to))
+    })
+}
+
+/// Where the `quote` that `value` begins with is closed: one behind a `\` belongs to the value.
+fn closing(value: &str, quote: char) -> Option<usize> {
+    let mut escaped = false;
+    value.char_indices().skip(1).find_map(|(at, c)| {
+        looked_at(1);
+        let here = !escaped && c == quote;
+        escaped = !escaped && c == '\\';
+        here.then_some(at)
+    })
+}
+
+/// Counts the bytes that the masking looks at, for the test that a long line is read once. Nothing outside the tests.
+#[cfg_attr(not(test), expect(unused_variables, reason = "only the tests count"))]
+fn looked_at(bytes: usize) {
+    #[cfg(test)]
+    tests::LOOKED_AT.set(tests::LOOKED_AT.get() + bytes);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_secret_name, says_secret};
+    use super::{is_secret_name, is_sign_in_header, mask_sign_in, says_secret};
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static LOOKED_AT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn a_long_line_is_read_once_however_many_names_it_has() {
+        let filler = "x".repeat(130);
+        for one in [
+            r#"{\"name\": \"Cookie\", \"value\": \"a=1\", \"u\": \"@\"},"#,
+            r#"{"name": "Cookie", "value": "a=1", "u": "@"},"#,
+            r#"("Cookie", "a=1", '@'), "#,
+            r#"Cookie="a=1"; u="@"; "#,
+        ] {
+            let line = one.replace('@', &filler).repeat(30_000);
+            assert!(line.len() > 4_000_000);
+            LOOKED_AT.set(0);
+            let (masked, count) = mask_sign_in(&line, "***");
+            assert!(count > 0 && !masked.contains("a=1"), "{one}");
+            let bytes = LOOKED_AT.get();
+            // Once for a quoted name, once for a plain one and once up to the closing mark.
+            assert!(
+                (1..=3 * line.len()).contains(&bytes),
+                "{one}: {bytes} of {}",
+                line.len()
+            );
+        }
+    }
+
+    #[test]
+    fn a_structured_line_goes_from_its_first_brace() {
+        for (before, hidden) in [
+            ("", r#"{"authorization": "Negotiate a\"b c", "x": 1}"#),
+            ("", r#"{\"Authorization\": \"NTLM abc\"}"#),
+            (
+                "sent ",
+                r#"{"a": "b"} [{"name": "Authorization", "value": "Digest a"}, {"x": "y"}]"#,
+            ),
+            (
+                "it's Header ",
+                r#"{ name: "Cookie", value: Some("a=\"1\"") }, "x""#,
+            ),
+            ("", r#"{'value': "a='1'", 'name': 'Cookie'}"#),
+            ("", r#"{"name": "set-cookie", "n": 1, "value": "cut off"#),
+            ("", r#""value": "no brace", "name": "Cookie""#),
+            ("", r#"{"a": "{\"value\": \"b\", \"name\": \"Cookie\"}"}"#),
+            (
+                "",
+                r#"{\"value\": \"SECRET\", \"meta\": {\"k\":1}, \"name\": \"Cookie\"}"#,
+            ),
+            ("", r#"{"names": ["a", "Cookie"], "values": [1, 2]}"#),
+            ("\u{e4} ", "{\"\u{f6}\": \"COOKIE\"}"),
+            ("", r#"{"name":"http.request.header.cookie","value":"a=1"}"#),
+            ("", r#"{"value":"a=1","key":"HTTP Cookie"}"#),
+            ("", r#""key": "HTTP Cookie", "value": "a=1""#),
+        ] {
+            let text = format!("{before}{hidden}\r\nnext");
+            let characters = hidden.chars().count();
+            let want = format!(
+                "{before}*** (sign-in data and what stood beside it, {characters} characters)\r\nnext"
+            );
+            assert_eq!(mask_sign_in(&text, "***"), (want.clone(), 1), "{text}");
+            assert_eq!(
+                mask_sign_in(&want, "***"),
+                (want, 0),
+                "a second time changes nothing"
+            );
+        }
+        let both = mask_sign_in(r#"Cookie: a=1 {"name": "Cookie"}"#, "***");
+        let want = "Cookie: ****** (sign-in data and what stood beside it, 18 characters)";
+        assert_eq!(both, (want.to_string(), 2));
+    }
+
+    #[test]
+    fn a_sign_in_header_is_known_by_its_name() {
+        for n in [
+            "Authorization",
+            "Proxy-Authorization",
+            "HTTP_AUTHORIZATION",
+            "WWW-Authenticate",
+            "WwwAuthenticate",
+            "cookie",
+            "Set-Cookie",
+        ] {
+            assert!(is_sign_in_header(n), "{n}");
+        }
+        for n in ["authenticate", "Author", "Cookies", "WWW-Authenticated", ""] {
+            assert!(!is_sign_in_header(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn the_value_of_a_sign_in_header_goes_whole() {
+        for (text, want) in [
+            ("Authorization: Negotiate YII+x/y==", "Authorization: ***"),
+            (
+                "< WWW-Authenticate: NTLM TlRM==\r\n< Date: today",
+                "< WWW-Authenticate: ***\r\n< Date: today",
+            ),
+            (
+                "Authorization: Digest username=\"a b\", realm=\"c d\", response=\"e\"",
+                "Authorization: ***",
+            ),
+            (
+                "Authorization: Invented-7 one two three",
+                "Authorization: ***",
+            ),
+            ("Cookie: a=1; b=2", "Cookie: ***"),
+            (
+                r#"[("Authorization", "NTLM abc"), ("Accept", "x")]"#,
+                r#"[("Authorization", "***"), ("Accept", "x")]"#,
+            ),
+            ("proxy_authorization=NTLM abc", "proxy_authorization=***"),
+            ("Authorization: \"cut off", "Authorization: \"***"),
+            (
+                "\u{e4}Authorization: \u{f6} \u{fc}",
+                "\u{e4}Authorization: ***",
+            ),
+        ] {
+            assert_eq!(mask_sign_in(text, "***"), (want.to_string(), 1), "{text}");
+        }
+        let two = mask_sign_in("Cookie: a\nCookie: b\n", "***");
+        assert_eq!(two, ("Cookie: ***\nCookie: ***\n".to_string(), 2));
+        for text in [
+            "",
+            "Authorization:",
+            "the authorization, when it fails",
+            "authorization failed: no right",
+            "author: me",
+            "Cookies: none",
+            r#"{"name": "Accept", "value": "x"}"#,
+            r#"the header "Cookie" is missing {1}"#,
+        ] {
+            assert_eq!(mask_sign_in(text, "***"), (text.to_string(), 0), "{text}");
+        }
+    }
 
     #[test]
     fn the_name_of_a_value_in_a_text_is_judged_by_its_words() {

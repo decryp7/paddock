@@ -7,12 +7,12 @@
 //!
 //! 1. libduckdb: the version `crates/debrief-store-duck/scripts/fetch-libduckdb.sh` pins (its `VERSION=`), fetched by that same script
 //!    (pinned SHA-256 per platform, checked before unpacking) into `<build folder>/libduckdb`, unless that folder already holds a verified
-//!    copy whose header says the pinned version (the check `libduckdb-env.sh`'s `header_version` makes). A copy of another version, or
+//!    copy whose header fits the pinned version ([`header_fits`]). A copy of another version, or
 //!    none, is fetched again; nothing is trusted that cannot confirm itself (ER-33).
 //! 2. `cargo build -p debrief-store-worker -p debrief-plugins` in `apps/debrief`, through `run` (ER-24), into the
 //!    worktree's recorded build folder (`./dev worktree build-dir debrief`, ER-51) handed to cargo as configuration, never as
-//!    `CARGO_TARGET_DIR` (sccache). A queue for the slot costs minutes on a busy machine (measured: 1293 s for a build that had nothing to
-//!    do), so a build that cannot have anything to do is not queued: after a good build a stamp in the build folder records the library
+//!    `CARGO_TARGET_DIR` (sccache). On a busy machine a step waits before it starts, so a build that cannot have anything to do is not
+//!    started: after a good build a stamp in the build folder records the library
 //!    and packages, dated just before the build started, and the build is skipped only while both binaries exist, the stamp says the same
 //!    and no file of the app, `crates/`, the lock or the toolchain pin is newer than the stamp (the same mtime test cargo makes; a file it
 //!    cannot read, or no stamp, builds). Anything else goes to cargo.
@@ -146,7 +146,7 @@ pub fn pinned_version(script: &str) -> Result<String, String> {
 
 /// `MAJOR.MINOR.PATCH` of the library a header folder holds: `duckdb_v2.h` (`DUCKDB_V2_API_VERSION_*`, DuckDB 2.x, whose `duckdb.h`
 /// still names the stable C API's version) else `duckdb.h` (`DUCKDB_API_VERSION_*`).
-/// The same rule as `header_version` in `scripts/ci/libduckdb-env.sh`.
+/// Read as `header_version` in `scripts/ci/libduckdb-env.sh` reads it.
 ///
 /// # Errors
 /// Why the version is not known: there is no header, it cannot be read, or it does not name all three parts.
@@ -168,8 +168,21 @@ pub fn header_version(dir: &Path) -> Result<String, String> {
     Ok(format!("{}.{}.{}", part("MAJOR")?, part("MINOR")?, part("PATCH")?))
 }
 
+/// Whether a library whose header says `header` can be the pinned release: the first two numbers are the same.
+///
+/// The header names the version of the interface, not of the library: DuckDB 2.0.1 ships a header that says 2.0.0. The exact release is
+/// held by the check sum that the pin script compares before it writes `.verified`, and by the version in the folder's name.
+pub fn header_fits(header: &str, pinned: &str) -> bool {
+    let series = |v: &str| {
+        let mut parts = v.splitn(3, '.');
+        let first_two = (parts.next()?.to_owned(), parts.next()?.to_owned());
+        parts.next().map(|_| first_two)
+    };
+    series(header).is_some_and(|h| series(pinned) == Some(h))
+}
+
 /// The verified libduckdb folder of version `version` already under `cache` (`<cache>/<version>/<asset>/` holding `.verified` and a
-/// header of that version), if there is one. A copy that cannot be looked at is not used, and a warning says why. `fetch-libduckdb.sh` looks at
+/// header that fits it, [`header_fits`]), if there is one. A copy that cannot be looked at is not used, and a warning says why. `fetch-libduckdb.sh` looks at
 /// `.verified` alone: it fetches a copy again whose `.verified` can't be seen, and leaves one whose header can't be read.
 pub fn present_lib(cache: &Path, version: &str) -> Option<PathBuf> {
     let folder = cache.join(version);
@@ -192,7 +205,10 @@ pub fn present_lib(cache: &Path, version: &str) -> Option<PathBuf> {
         .iter()
         .map(std::fs::DirEntry::path)
         .filter(|p| verified(p))
-        .filter(|p| or_warn(header_version(p), "the version of a copy of libduckdb is not known").as_deref() == Some(version))
+        .filter(|p| {
+            or_warn(header_version(p), "the version of a copy of libduckdb is not known")
+                .is_some_and(|header| header_fits(&header, version))
+        })
         .collect();
     found.sort();
     found.into_iter().next()
@@ -297,11 +313,11 @@ pub fn libduckdb(places: &Places, steps: &dyn Steps) -> Result<(String, PathBuf,
                 .with_hint("Run the script by hand and read its message.")
             })?;
             let got = header_version(&dir);
-            if got.as_ref() != Ok(&version) {
+            if !got.as_ref().is_ok_and(|header| header_fits(header, &version)) {
                 return Err(CliError::failure(format!(
-                    "The libduckdb in {} is {}, not the pinned {version}: tests would run against another DuckDB than the app ships.",
+                    "The header of the libduckdb in {} says {}, not the pinned {version}: tests would run against another DuckDB than the app ships.",
                     dir.display(),
-                    got.unwrap_or_else(|why| format!("of no known version ({why})"))
+                    got.unwrap_or_else(|why| format!("no known version ({why})"))
                 ))
                 .with_hint("Delete that folder and run it again."));
             }

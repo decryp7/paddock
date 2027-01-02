@@ -1,13 +1,14 @@
 //! The open alarms, and beside them the details of one.
 
-use super::asks::{changed, hears, Follows, Open, Stats, MOST};
+use super::asks::{acknowledging, changed, hears, shelving, Follows, Open, Stats, MOST};
 use super::details::{Details, Wants};
 use super::list::{columns, own_rules, List, FIRST};
 use super::model::waits;
-use crate::data;
+use crate::data::{self, changing, Asked};
 use crate::pages::lines::answered;
 use crate::pages::parts::{column, note, row, said, Tone};
-use crate::pages::told::{Does, Newer, Told};
+use crate::pages::told::{Newer, Told};
+use crate::pages::trouble;
 use dyno_core::alarms::{Alarm, AlarmStats, ShelveFor};
 use dyno_core::protocol::Request;
 use dyno_core::settings::Settings;
@@ -18,11 +19,11 @@ use gpui::press::Still;
 use gpui::table::{Event, Table};
 use gpui::theme::Theme;
 use gpui::{
-    div, px, AnyElement, AnyWindowHandle, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    div, px, AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Render, SharedString, Styled, Subscription, Window,
 };
 use paddock_desktop::state::Instead;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 /// From this width of the window on the details stand beside the list, below that under it.
 const BESIDE: f32 = 1_100.0;
@@ -36,9 +37,8 @@ pub(super) struct Active {
     details: Option<(Entity<Details>, Subscription)>,
     /// Notes that were begun and not added, by the number of their alarm.
     drafts: HashMap<u64, SharedString>,
-    does: Does,
-    /// What the person clicked while the agent was at the one before.
-    next: VecDeque<Request>,
+    /// Why the last change didn't work.
+    problem: Option<SharedString>,
     /// What the person should know: the alarm that they looked at is over.
     says: Option<SharedString>,
     settings: Entity<Told<Settings>>,
@@ -50,8 +50,9 @@ pub(super) struct Active {
 impl Active {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page = cx.weak_entity();
-        let table = cx.new(|cx| Table::new(List::new(page), columns(), cx).sorted(FIRST));
         let (open, stats) = (Follows::shared(Open, cx), Follows::shared(Stats, cx));
+        let asked = open.read(cx).asked.clone();
+        let table = cx.new(|cx| Table::new(List::new(page, asked), columns(), cx).sorted(FIRST));
         let settings = Told::<Settings>::kept(cx);
         let mut tab = Self {
             _hears: [
@@ -65,13 +66,12 @@ impl Active {
             settings,
             window: window.window_handle(),
             drafts: HashMap::new(),
-            next: VecDeque::new(),
             _sees: [hears(&open, Self::came, cx), hears(&stats, |_, _| {}, cx)],
             open,
             stats,
             table,
             details: None,
-            does: Does::default(),
+            problem: None,
             says: None,
         };
         tab.came(cx);
@@ -160,25 +160,35 @@ impl Active {
         }
     }
 
-    /// One after the other, each click in its turn.
-    pub(super) fn does(&mut self, request: Request, cx: &mut Context<Self>) {
-        if !self.does.begins() {
-            return self.next.push_back(request);
-        }
-        let begun = data::act(request, changed, cx);
-        let then = |tab: &mut Self, _, cx: &mut Context<Self>| {
-            // A rule without an open alarm sends no news.
-            tab.open.update(cx, Follows::again);
-            tab.stats.update(cx, Follows::again);
-            if let Some(why) = &mut tab.does.problem {
-                if !std::mem::take(&mut tab.next).is_empty() {
-                    why.push_str(" What you clicked after that was not done either.");
+    /// The open alarms, which know what of them is being changed.
+    fn asked<'a>(&self, cx: &'a App) -> &'a Entity<Asked<Open>> {
+        &self.open.read(cx).asked
+    }
+
+    fn is_at_rest(&self, name: &str, cx: &App) -> bool {
+        self.asked(cx).read(cx).is_at_rest(name)
+    }
+
+    /// Each click goes to the agent at once. Only what it changes is off until the list shows it.
+    fn sends(&mut self, names: Vec<SharedString>, request: Request, cx: &mut Context<Self>) {
+        self.problem = None;
+        let asked = self.asked(cx).clone();
+        let sent = data::act(request, changed, cx);
+        let sent = changing::sends(&asked, names, sent, cx);
+        cx.spawn(async move |tab, cx| {
+            let outcome = sent.await;
+            // conformance: dropped-error — the person left the page; the agent has done it or has refused it
+            let _ = tab.update(cx, |tab: &mut Self, cx| {
+                // A rule without an open alarm sends no news.
+                tab.stats.update(cx, Follows::again);
+                if let Some(why) = outcome.problem() {
+                    tab.problem = Some(trouble::said(why).into());
                 }
-            } else if let Some(next) = tab.next.pop_front() {
-                tab.does(next, cx);
-            }
-        };
-        Does::waits(begun, |tab: &mut Self| &mut tab.does, then, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// A note that was begun is there again when the person comes back to its alarm.
@@ -190,25 +200,31 @@ impl Active {
         }
     }
 
-    #[cfg(test)]
-    pub fn problem(&self) -> Option<String> {
-        self.does.problem.clone()
-    }
-
-    pub fn acknowledges(&mut self, ids: Vec<u64>, cx: &mut Context<Self>) {
-        self.does(Request::AcknowledgeAlarms { ids }, cx);
+    /// Those that are being acknowledged already are left out.
+    pub fn acknowledges(&mut self, mut ids: Vec<u64>, cx: &mut Context<Self>) {
+        ids.retain(|id| self.is_at_rest(&acknowledging(*id), cx));
+        if !ids.is_empty() {
+            let names = ids.iter().copied().map(acknowledging).collect();
+            self.sends(names, Request::AcknowledgeAlarms { ids }, cx);
+        }
     }
 
     pub fn shelves(&mut self, id: u64, until: ShelveFor, cx: &mut Context<Self>) {
-        self.does(Request::ShelveAlarm { id, until }, cx);
+        self.turns(shelving(id), Request::ShelveAlarm { id, until }, cx);
     }
 
     pub fn unshelves(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.does(Request::UnshelveAlarm { id }, cx);
+        self.turns(shelving(id), Request::UnshelveAlarm { id }, cx);
     }
 
     pub fn mutes(&mut self, rule: String, muted: bool, cx: &mut Context<Self>) {
-        self.does(Request::MuteRule { rule, muted }, cx);
+        self.turns(rule.clone().into(), Request::MuteRule { rule, muted }, cx);
+    }
+
+    fn turns(&mut self, name: SharedString, request: Request, cx: &mut Context<Self>) {
+        if self.is_at_rest(&name, cx) {
+            self.sends(vec![name], request, cx);
+        }
     }
 
     fn closes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -242,7 +258,7 @@ impl Active {
         let label = format!("Acknowledge {which} ({})", number(waiting.len()));
         let all = (!waiting.is_empty()).then(|| {
             Button::new("acknowledge-all", Kind::Main, label)
-                .off(self.does.now)
+                .off(!waiting.iter().any(|id| self.is_at_rest(&acknowledging(*id), cx)))
                 .on_click(cx.listener(move |tab, _, _, cx| tab.acknowledges(waiting.clone(), cx)))
         });
         column(t.space.s2)
@@ -318,9 +334,9 @@ pub(super) fn unread(reasons: &[String], cx: &gpui::App) -> Option<gpui::Statefu
 impl Render for Active {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide = f32::from(window.viewport_size().width) >= BESIDE;
-        let problem = self.does.problem.clone().map(|why| {
+        let problem = self.problem.clone().map(|why| {
             let gone = cx.listener(|tab: &mut Self, _, _, cx| {
-                tab.does.problem = None;
+                tab.problem = None;
                 cx.notify();
             });
             note("alarms-problem", Tone::Danger, why, cx).child(IconButton::new("dismiss", IconName::Close, "Dismiss").on_click(gone))

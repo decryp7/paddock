@@ -385,11 +385,7 @@ mod in_a_window {
 
     /// The page asks again every three seconds. The agent keeps its look at the system for a moment.
     fn later(stage: &Stage, what: &str, holds: impl Fn() -> bool) {
-        stage.until(what, || {
-            stage.cx.executor().advance_clock(EACH);
-            stage.cx.run_until_parked();
-            holds()
-        });
+        stage.until_later(EACH, what, holds);
     }
 
     #[gpui::test]
@@ -530,8 +526,7 @@ mod in_a_window {
         stage.until("the last one is answered", || !is_out());
         let asked = left();
         for _ in 0..5 {
-            stage.cx.executor().advance_clock(EACH);
-            stage.cx.run_until_parked();
+            stage.later(EACH);
             assert!(!is_out() && left() == asked, "nobody asks");
         }
     }

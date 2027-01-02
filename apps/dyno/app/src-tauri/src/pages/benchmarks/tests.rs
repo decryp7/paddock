@@ -1,6 +1,8 @@
+use super::asks::Adapters;
 use super::choice::{about, drive_facts, drive_of, has_before, Drive, LongWrite, Name, No, On, Picked, Preset, Start};
 use super::results::*;
 use crate::app::tests::Stage;
+use crate::data::asked::Heard;
 use crate::data::{self, Answer};
 use crate::link::ports::Launcher;
 use crate::pages::parts::Tone;
@@ -820,10 +822,7 @@ fn page_with(stage: &Stage, launcher: Arc<Measures>) -> Page {
 
 /// Time passes until this holds: the page looks at a run once a second.
 fn while_it_runs(stage: &Stage, what: &str, holds: impl Fn() -> bool) {
-    stage.until(what, || {
-        stage.cx.executor().advance_clock(Duration::from_secs(1));
-        holds()
-    });
+    stage.until_later(Duration::from_secs(1), what, holds);
 }
 
 #[gpui::test]
@@ -1073,11 +1072,11 @@ fn a_folder_is_on_the_drive_that_failed(cx: &mut TestAppContext) {
     stage.until("the page has the other list", || main.shows(&format!("drive {}", system.id)));
     main.click("folder 0");
     stage.until("the dialog is open", || stage.cx.did_prompt_for_paths());
-    stage.cx.simulate_path_prompt_response(|_| None);
+    stage.chooses(|cx| cx.simulate_path_prompt_response(|_| None));
     main.click("folder 0");
     stage.until("another one is open", || stage.cx.did_prompt_for_paths());
     assert_eq!(runs_of(&stage).len(), 1);
-    stage.cx.simulate_path_prompt_response(|_| Some(vec![folder]));
+    stage.chooses(|cx| cx.simulate_path_prompt_response(|_| Some(vec![folder])));
     while_it_runs(&stage, "it was tested there", || main.shows("Run 1 (Tests)"));
     assert_eq!(runs_of(&stage)[0].results[0].device.as_deref(), Some("Work"));
 }
@@ -1098,7 +1097,7 @@ fn a_folder_can_be_on_the_drive_with_the_system(cx: &mut TestAppContext) {
     stage.until("the drives are there", || main.shows(&format!("drive {}", system.id)));
     main.click("preset Quick").click("folder 0");
     stage.until("the dialog is open", || stage.cx.did_prompt_for_paths());
-    stage.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
+    stage.chooses(|cx| cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()])));
     while_it_runs(&stage, "it was tested there", || main.shows("Run 1 (Tests)"));
     let result = &runs_of(&stage)[0].results[0];
     assert!(matches!(result.status, BenchStatus::Done { .. }), "{result:?}");
@@ -1134,7 +1133,7 @@ fn a_drive_that_comes_while_the_page_asks_is_seen_too(cx: &mut TestAppContext) {
     let (asked, goes_on) = stage.agent.drives_held(vec![OnWork::system()]);
     main.click("benchmarks");
     stage.until("the form is there", || main.shows("preset Full"));
-    main.click("preset Full");
+    stage.meanwhile(&goes_on, || main.click("preset Full"));
     stage.until("the page asks", || asked.load(Ordering::SeqCst));
     let mut cx = stage.cx.clone();
     let hears = cx.new(|cx| {
@@ -1243,8 +1242,18 @@ fn another_agent_is_asked_for_the_adapters_too(cx: &mut TestAppContext) {
     stage.until("the adapters are there", || main.shows("Made-up Y (discrete)"));
     main.click("adapter 1");
     lists(Err("The made-up program ended.".into()));
+    stage.cx.update(|cx| cx.set_global(Heard::default()));
+    let asked = || {
+        let heard = stage.cx.update(|cx| cx.global::<Heard>().asked.clone());
+        heard.iter().filter(|one| **one == std::any::type_name::<Adapters>()).count()
+    };
     another_agent(&stage);
-    stage.until("the page says why it can't list them", || main.shows("adapters-again"));
+    // The page offers it also before it asks: as long as no agent answers, and until it hears of the new one. Only the answer to that one
+    // question leaves the button there.
+    stage.until("the page asked the other agent", || asked() > 0);
+    stage.rests();
+    assert!(main.shows("adapters-again"), "the page says why it can't list them");
+    assert_eq!(asked(), 1, "it asks a new agent once");
     assert!(main.shows(unknown));
     lists(Ok(vec![adapter(0, "Made-up Y"), adapter(1, "Made-up Z")]));
     main.click("adapters-again");
@@ -1258,14 +1267,14 @@ fn the_runs_are_saved_where_the_person_says(cx: &mut TestAppContext) {
     let main = OnWork::page(&stage, false, &OnWork::system(), vec![OnWork::system()]);
     main.click("export-csv");
     stage.until("the dialog is open", || stage.cx.did_prompt_for_new_path());
-    stage.cx.simulate_new_path_selection(|_| None);
+    stage.chooses(|cx| cx.simulate_new_path_selection(|_| None));
     main.click("export-csv");
     stage.until("another one is open", || stage.cx.did_prompt_for_new_path());
     assert!(!main.shows("benchmarks-say"), "a closed dialog needs no words");
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let file = tmp.path().join("runs.csv");
     let to = file.clone();
-    stage.cx.simulate_new_path_selection(move |_| Some(to));
+    stage.chooses(|cx| cx.simulate_new_path_selection(move |_| Some(to)));
     stage.until("the page says where", || main.shows("benchmarks-say"));
     assert!(std::fs::read_to_string(file).unwrap().contains("Run 1"));
 }
@@ -1286,7 +1295,7 @@ fn only_the_runs_that_are_ticked_are_saved(cx: &mut TestAppContext) {
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let file = tmp.path().join("runs.json");
     let to = file.clone();
-    stage.cx.simulate_new_path_selection(move |_| Some(to));
+    stage.chooses(|cx| cx.simulate_new_path_selection(move |_| Some(to)));
     stage.until("the page says where", || main.shows("benchmarks-say"));
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     let saved = saved.to_string();

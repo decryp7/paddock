@@ -30,8 +30,9 @@
 version = 1
 
 [planner]
-# The contract phases that lint and format a project: a test-only change keeps them beside its affected tests.
-lint_phases = ["fmt", "lint"]
+# The contract phases that a test-only change keeps beside its affected tests: lint and format, and the tool's tests that read the contracts
+# (conformance's `toolTests`), which no test file of conformance stands for.
+lint_phases = ["fmt", "lint", "toolTests"]
 
 [[project]]
 id = "crates"
@@ -232,7 +233,8 @@ reaches = ["project:tools"]
 
 [[input]]
 name = "changelogs"
-files = ["apps/*/CHANGELOG.md", "crates/*/CHANGELOG.md"]
+# Only Pitwall still compiles its changelog in. In every other app it is prose, and a word in it builds nothing.
+files = ["apps/pitwall/CHANGELOG.md"]
 reaches = ["owner"]
 
 [[input]]
@@ -404,7 +406,7 @@ node = "none"
 
 [ci]
 setup_only = ["setup-rust", "build-jobs", "node-caches", "dev-tool-cache", "sccache-stats", "cache-report"]
-release_actions = ["keychain"]
+release_actions = ["keychain", "minisign"]
 # A check a release job runs (a `run:` step: the release preflight, a conformance check) is a gate of the release: the app's smoke
 # set and these contract phases, never the installers; the steps that use a release action build them (rule 54 narrowed, user
 # decision 2026-11-23).
@@ -425,7 +427,6 @@ plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/
 plan = ["everything"]            # the plan job runs on every change
 gitleaks = ["conformance"]       # the secret scan runs for `conformance` by choice
 quick = ["conformance"]          # the short checks run on every change; their C99 step is derived (c99)
-test-cache-shadow = ["crates"]   # the shadow report reads the crates workspace's test cache
 dev-tool-prebuild = ["paddock-dev"] # the Windows ./dev built early: an optional job with no plan output (ADR 0126)
 
 [hash]

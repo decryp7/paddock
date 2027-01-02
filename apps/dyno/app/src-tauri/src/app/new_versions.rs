@@ -50,9 +50,8 @@ impl NewVersions {
         updates::section(&self.channels)
     }
 
-    /// Begins to look for them, as the settings say, and gives About what `facts` makes of the records.
-    pub(super) fn start(self, facts: impl FnOnce(Arc<RecordStore>) -> Result<About>, cx: &mut App) -> Result<()> {
-        let facts = facts(self.records.clone())?;
+    /// Begins to look for them, as the settings say. The About window shows `facts`.
+    pub(super) fn start(self, facts: About, cx: &mut App) -> Result<()> {
         updates::start(self.config, self.downloader, self.records, facts, cx)
     }
 }

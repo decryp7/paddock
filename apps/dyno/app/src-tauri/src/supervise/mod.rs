@@ -185,6 +185,7 @@ pub fn run_owner<M: Machine>(
     mut execute: impl FnMut(M::Command) + Send + 'static,
     mut on_step: impl FnMut(&M::Snapshot) + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
+    // thread: the owner of a machine; whoever waits for it follows its transitions.
     std::thread::Builder::new().name(name.into()).spawn(move || {
         let _closing = CloseOnDrop(transitions.clone());
         while let Ok(event) = events.recv() {
@@ -211,6 +212,7 @@ pub fn spawn_ticker<E: Send + 'static, S: Clone + Send + 'static>(
     tick: impl Fn() -> E + Send + 'static,
     transitions: Transitions<S>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
+    // thread: it only beats for the owner.
     std::thread::Builder::new().name(name.into()).spawn(move || {
         loop {
             // pace: how often the world is looked at.

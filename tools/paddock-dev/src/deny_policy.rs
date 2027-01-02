@@ -14,7 +14,8 @@
 //! (ER-33: nothing here can loosen a run by being skipped).
 //!
 //! The kind comes from the run's event and ref, never from a machine fact (ER-62): the planner's `PLAN_RELEASE` or a tag ref is strict,
-//! everything else (the nightly included) warns. `dev ci deny-flags` prints the flags for the CI steps
+//! everything else (the nightly included) warns. Each job of ci.yml with a `cargo deny` gets `PLAN_RELEASE` (roadmap 2027).
+//! `dev ci deny-flags` prints the flags for the CI steps
 //! (`cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}`: with no tool the step stays strict).
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 

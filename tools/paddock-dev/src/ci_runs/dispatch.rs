@@ -30,7 +30,7 @@
 //! trial or a stress run. The wait covers the whole landing, its local checks and its CI run, up to `--max`, and is logged with the
 //! first and the last run it waited behind and for how long.
 
-use super::client::{Client, RunInfo};
+use super::client::{Client, RunInfo, RunnerInfo};
 use crate::health::{Health, Ready, wait_held};
 use crate::http::Http;
 use crate::land_hold::Landing;
@@ -59,31 +59,44 @@ impl RunnerClass {
     }
 }
 
-/// The first runner class of `wanted` whose runners the server lists and none of them is online, with their names (user decision 393).
-/// `Err` says why the list of the runners cannot be read: then, and for a class that no runner serves, nothing stops (ER-33 reads it the
-/// other way for a pass).
-fn offline_class(
-    http: &mut dyn Http,
-    target: &Target<'_>,
-    wanted: &BTreeSet<RunnerClass>,
-) -> Result<Option<(RunnerClass, String)>, String> {
+/// Why a runner class of a dispatch may have nobody to run its jobs.
+enum Nobody {
+    /// The server calls every runner of the class offline; their names.
+    Offline(String),
+    /// No runner of the class is known to be there, and why that is not "offline".
+    NotKnown(String),
+}
+
+/// Each runner class of `wanted` of which no runner is known to be there. `Err` says why the list of the runners cannot be read.
+fn nobody_for(http: &mut dyn Http, target: &Target<'_>, wanted: &BTreeSet<RunnerClass>) -> Result<Vec<(RunnerClass, Nobody)>, String> {
     if wanted.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let runners = Client::new(http, target.server, target.repo, target.token).runners()?;
     let runners = runners.ok_or("the server does not list its runners")?;
-    Ok(wanted.iter().find_map(|class| {
+    let missing = wanted.iter().filter_map(|class| {
         let key = match class {
             RunnerClass::Macos => "macos",
             RunnerClass::Windows => "windows",
         };
-        let of: Vec<_> = runners
+        let of: Vec<&RunnerInfo> = runners
             .iter()
             .filter(|r| r.labels.iter().any(|l| l.to_ascii_lowercase().contains(key)))
             .collect();
-        (!of.is_empty() && of.iter().all(|r| r.offline()))
-            .then(|| (*class, of.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")))
-    }))
+        let names = |of: &[&RunnerInfo]| of.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ");
+        let silent: Vec<&RunnerInfo> = of.iter().copied().filter(|r| r.status.is_empty()).collect();
+        let nobody = if of.is_empty() {
+            Nobody::NotKnown(format!("the server lists no {} runner", class.name()))
+        } else if of.iter().all(|r| r.offline()) {
+            Nobody::Offline(names(&of))
+        } else if of.iter().all(|r| r.offline() || r.status.is_empty()) {
+            Nobody::NotKnown(format!("the server gives no state for {}", names(&silent)))
+        } else {
+            return None;
+        };
+        Some((*class, nobody))
+    });
+    Ok(missing.collect())
 }
 
 /// Reads a workflow file of the repository by its file name (`dyno.yml`); `None` when it is not there.
@@ -203,6 +216,8 @@ struct LandingFirstProbe<'a, 'b> {
     read: ReadWorkflow<'a>,
     /// Whether a landing on this machine is coming ([`crate::land_hold`]).
     local: &'a LocalLanding,
+    /// The time now, for [`super::forgotten`].
+    now: fn() -> i64,
     /// The first and the last thing the dispatch waited behind (for the wait's log line).
     behind: Option<String>,
     behind_last: Option<String>,
@@ -260,8 +275,10 @@ impl Probe for LandingFirstProbe<'_, '_> {
                 self.workflow
             )),
             Some((r, note)) => {
+                // A run that stands still holds all the same: it hasn't ended. Only the one that is waited for is asked about.
+                let still = super::forgotten::told(self.client, r, (self.now)()).map_or_else(String::new, |s| format!(". {s}"));
                 let line = format!(
-                    "{} run {} ({}, {}) on {} goes first{note}",
+                    "{} run {} ({}, {}) on {} goes first{note}{still}",
                     super::role::of_run(r).name(),
                     r.id,
                     r.workflow(),
@@ -390,11 +407,6 @@ pub enum Dispatched {
         /// The run that held it at the end.
         last: String,
     },
-    /// A runner class the workflow needs has no runner online (user decision 393): nothing was dispatched and nothing waited for.
-    RunnerOffline {
-        /// The offline runners of that class, by name.
-        runners: String,
-    },
     /// Gitea stayed down for `--max` ([`crate::health`]); nothing was dispatched.
     ServiceDown {
         /// What was down at the end, with the cause.
@@ -460,26 +472,27 @@ pub fn run(
             _ => {}
         }
     }
-    let offline = offline_class(http, target, &wanted).unwrap_or_else(|why| {
-        paddock_cli::note(
-            log,
-            &format!(
-                "::warning::dispatch: whether a runner for {} is offline is not known: {why}. The dispatch goes on.",
-                req.workflow
-            ),
-        );
-        None
+    let not_known = |why: &str| {
+        format!(
+            "::warning::dispatch: whether a runner for {} is offline is not known: {why}. The dispatch goes on.",
+            req.workflow
+        )
+    };
+    let missing = nobody_for(http, target, &wanted).unwrap_or_else(|why| {
+        paddock_cli::note(log, &not_known(&why));
+        Vec::new()
     });
-    if let Some((class, runners)) = offline {
-        paddock_cli::note(
-            log,
-            &format!(
-                "::error::dispatch: not dispatching {}: runner offline: {runners} (the {} runner; the server lists it offline). Nothing would finish: bring it back online (Gitea's Actions settings, or the machine), then dispatch again.",
+    // The user's decision of 1 January 2027 (roadmap 2036): warn and go on.
+    for (class, nobody) in missing {
+        let line = match nobody {
+            Nobody::NotKnown(why) => not_known(&why),
+            Nobody::Offline(runners) => format!(
+                "::warning::dispatch: {}: every {} runner is offline ({runners}). The dispatch goes on, and the jobs wait, at most until the longest time is over. Next step: bring the runner back (the machine, or Gitea's Actions settings).",
                 req.workflow,
                 class.name()
             ),
-        );
-        return Ok(Dispatched::RunnerOffline { runners });
+        };
+        paddock_cli::note(log, &line);
     }
     if !super::role::of_dispatch(&req.git_ref, req.landing).goes_first() {
         match yield_to_landings(http, target, req, &Classified { classes: &wanted, read }, clock, log, health)? {
@@ -592,6 +605,7 @@ pub fn yield_to_landings(
         wanted: wanted.clone(),
         read,
         local: &req.local_landing,
+        now: super::forgotten::now,
         behind: None,
         behind_last: None,
     };
@@ -1214,6 +1228,7 @@ mod tests {
                 "jobs:\n  t:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    runs-on: ${{ matrix.os }}\n"
                     .into(),
             ),
+            "both.yml" => Some("jobs:\n  a:\n    runs-on: windows-latest\n  b:\n    runs-on: macos-latest\n".into()),
             "caller.yml" => Some("jobs:\n  c:\n    uses: ./.gitea/workflows/mac.yml\n".into()),
             "planned.yml" => Some(
                 "jobs:\n  t:\n    needs: [plan]\n    strategy:\n      matrix:\n        include: \"${{ fromJSON(needs.plan.outputs.crate_legs) }}\"\n    runs-on: \"${{ matrix.os }}\"\n"
@@ -1228,7 +1243,10 @@ mod tests {
             ),
             "run-test.yml" => Some(include_str!("../../../../.gitea/workflows/run-test.yml").into()),
             "bench.yml" => Some(include_str!("../../../../.gitea/workflows/debrief-bench.yml").into()),
-            "debrief.yml" => Some(include_str!("../../../../.gitea/workflows/debrief.yml").into()),
+            "linux-and-mac.yml" => Some(
+                "on:\n  workflow_dispatch:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo windows-latest\n  b:\n    needs: a\n    runs-on: macos-latest\n    steps:\n      - run: echo windows-latest\n"
+                    .into(),
+            ),
             _ => None,
         }
     }
@@ -1414,25 +1432,49 @@ mod tests {
         ]})
     }
 
-    /// User decision 393: a workflow that needs a runner class whose runners are all offline says so up front, naming the runner, and
-    /// sends nothing, instead of waiting behind queued jobs.
+    /// Decision of 1 January 2027 (roadmap 2036), which changes decision 393: when all runners of a system are offline the dispatch names them, says
+    /// what happens now and is sent. One that is still there is enough for no word.
     #[test]
-    fn a_dispatch_for_a_runner_class_that_is_offline_names_the_runner_and_sends_nothing() {
-        let mut http = Script::new(vec![runs(&[])]);
-        http.runners = Some(runners_listing("offline"));
-        let (r, log, t) = go(&mut http, "matrix.yml", "10m");
-        assert_eq!(r.unwrap(), Dispatched::RunnerOffline { runners: "win-1".into() }, "{log}");
-        assert!(log.contains("runner offline: win-1") && log.contains("Windows"), "{log}");
-        assert!(!log.contains("secret-token"));
-        assert!(http.posts.is_empty() && t == Duration::ZERO, "nothing sent, nothing waited: {log}");
-        // A Mac workflow is unaffected by the Windows runner.
-        let mut mac = Script::new(vec![runs(&[]), runs(&[])]);
-        mac.runners = Some(runners_listing("offline"));
-        assert!(matches!(go(&mut mac, "mac.yml", "10m").0.unwrap(), Dispatched::Yes { .. }));
+    fn a_dispatch_warns_when_all_runners_of_a_system_are_offline_names_them_and_sends() {
+        let mac_and_windows = |second: &str, mac: &str| {
+            let mut list = runners_listing("offline");
+            list["total_count"] = json!(4);
+            list["runners"][2]["status"] = json!(mac);
+            let more = json!({"id": 35, "name": "win-2", "status": second, "labels": [{"name": "windows-latest"}]});
+            list["runners"].as_array_mut().unwrap().push(more);
+            list
+        };
+        let asked = |workflow: &str, list: Value| {
+            let mut http = Script::new(vec![runs(&[]), runs(&[])]);
+            http.runners = Some(list);
+            let (r, log, t) = go(&mut http, workflow, "10m");
+            assert_eq!(r.unwrap(), SENT, "{log}");
+            assert!(http.posts.len() == 1 && t == Duration::ZERO, "sent at once: {log}");
+            assert!(!log.contains("secret-token"));
+            log
+        };
+        let log = asked("matrix.yml", mac_and_windows("offline", "online"));
+        for part in [
+            "::warning::",
+            "win-1, win-2",
+            "Windows",
+            "the jobs wait, at most until the longest time is over",
+            "Next step: bring",
+        ] {
+            assert!(log.contains(part), "{part}: {log}");
+        }
+        assert!(!log.contains("mac-1"), "{log}");
+        let log = asked("matrix.yml", mac_and_windows("online", "online"));
+        assert!(!log.contains("offline"), "one Windows runner is there: {log}");
+        // A state that the answer doesn't give is not "there" and not "offline".
+        let log = asked("matrix.yml", mac_and_windows("", "online"));
+        assert!(log.contains("is not known: the server gives no state for win-2."), "{log}");
+        assert!(!log.contains("every Windows runner is offline"), "{log}");
+        let log = asked("both.yml", mac_and_windows("offline", "offline"));
+        assert!(log.contains("mac-1") && log.contains("win-1, win-2"), "each system is named: {log}");
     }
 
-    /// Positive control (ER-33): an online runner, a runner list that cannot be read and a class with no runner at all never stop a
-    /// dispatch; only a runner the server lists as offline does.
+    /// Nothing of this stops a dispatch: an online runner, a runner list that cannot be read (said in the log), a class with no runner at all.
     #[test]
     fn a_runner_that_is_online_or_unknown_never_stops_a_dispatch() {
         let mut online = Script::new(vec![runs(&[]), runs(&[])]);
@@ -1454,10 +1496,9 @@ mod tests {
         no_windows.runners = Some(
             json!({"total_count": 1, "runners": [{"id": 31, "name": "linux-1", "status": "online", "labels": [{"name": "ubuntu-latest"}]}]}),
         );
-        assert!(matches!(
-            go(&mut no_windows, "matrix.yml", "10m").0.unwrap(),
-            Dispatched::Yes { .. }
-        ));
+        let (sent, log, _) = go(&mut no_windows, "matrix.yml", "10m");
+        assert!(matches!(sent.unwrap(), Dispatched::Yes { .. }));
+        assert!(log.contains("is not known: the server lists no Windows runner."), "{log}");
     }
 
     #[test]
@@ -1558,6 +1599,35 @@ mod tests {
         }
         assert!(log.contains("waiting for the landing run of linux.yml to finish"), "{log}");
         assert_eq!(http.posts.len(), 1);
+    }
+
+    /// Run 15278 as its server left it (roadmap 2039): it holds a trial as before, and the line says that it stands still and what to do.
+    #[test]
+    fn a_landing_run_that_the_server_forgot_still_holds_and_is_named_with_the_way_out() {
+        let text = std::fs::read(super::super::replay::dir_of("server-forgot-a-job").join("jobs-15278.json")).unwrap();
+        let jobs: Value = serde_json::from_slice(&text).unwrap();
+        for (later, says) in [
+            (None, "start one small run"),
+            (Some("success"), "The server works again. End it: `./dev ci cancel 15278 --force`"),
+        ] {
+            let mut list = landing_run(15278, "linux.yml", "in_progress");
+            list["workflow_runs"][0]["created_at"] = json!("2027-01-01T04:43:48Z");
+            if let Some(end) = later {
+                let run = json!({"id": 15284, "path": "other.yml@refs/heads/main", "event": "push", "status": "completed", "conclusion": end,
+                    "created_at": "2027-01-01T05:20:00Z"});
+                list["workflow_runs"].as_array_mut().unwrap().insert(0, run);
+                list["total_count"] = json!(2);
+            }
+            let mut http = Script::new(vec![list]);
+            http.jobs = vec![(15278, vec![jobs.clone()].into())];
+            let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
+            assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }), "{log}");
+            assert!(
+                log.contains("Run 15278 stands still since 04:48 UTC") && log.contains(says),
+                "{log}"
+            );
+            assert!(http.posts.is_empty());
+        }
     }
 
     #[test]
@@ -1955,8 +2025,8 @@ mod tests {
         );
         // debrief-bench.yml is all ubuntu-latest and its steps mention macOS and Windows.
         assert!(c("bench.yml").is_empty());
-        // debrief.yml has a macos-latest job and none on Windows.
-        assert_eq!(c("debrief.yml"), BTreeSet::from([RunnerClass::Macos]));
+        // A Mac job beside a Linux job counts, and the Windows in a step of it does not.
+        assert_eq!(c("linux-and-mac.yml"), BTreeSet::from([RunnerClass::Macos]));
     }
 
     #[test]

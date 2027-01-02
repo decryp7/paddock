@@ -12,7 +12,7 @@ use paddock_desktop::notices::{self, FakeToaster, SharedOsSettings, SystemClock}
 use paddock_desktop::settings::store::{FieldKind, SectionOwner, SettingField, Settings, SettingsSection};
 use paddock_desktop::updates::{self, Channel, Installer, Installs, Product, UpdateKey, UpdaterConfig};
 use paddock_desktop::windows::{Ended, Follows, LastWork};
-use paddock_desktop::{about, app, dialogs, save, settings, system, windows};
+use paddock_desktop::{about, app, browser, dialogs, save, settings, system, windows};
 use paddock_download::{Config, Downloader, Get, HttpConfig, HttpTransport, ProxyMode, Response, Transport, TransportError};
 use paddock_updater::packaging::Packaging;
 use paddock_updater::record::FailedInstall;
@@ -147,6 +147,19 @@ impl Render for Main {
 /// A folder of the test's own, gone with its last holder.
 type Folder = Rc<dyn AsRef<Path>>;
 
+/// What a program says of itself.
+fn demo() -> app::Spec {
+    let list = "https://updates.test/we/ours/releases/download/paddock-demo-latest/latest.json";
+    app::Spec {
+        id: "demo",
+        name: "Demo",
+        version: "1.0.0",
+        accent: Accent::GRAPHITE,
+        schemes: &[],
+        updates: updates::Published::new("test.demo", Some(text("key.pub").leak()), list),
+    }
+}
+
 struct App {
     cx: TestAppContext,
     shelf: Arc<Shelf>,
@@ -166,6 +179,7 @@ fn until(page: &Page, name: &str) {
 }
 
 impl App {
+    /// Without `installs` it is what every program does with its [`app::Spec`]. No package of ours holds a test, so that copy only tells.
     fn new(cx: &TestAppContext, installs: bool) -> Self {
         Self::in_folder(cx, installs, Rc::new(paddock_testkit::tempdir()))
     }
@@ -182,23 +196,23 @@ impl App {
             disk_reserve: 0,
             ..Config::default()
         }));
+        let real = (!installs).then(|| updates::config(&demo(), (*folder).as_ref().join("cache")).unwrap());
         let channel = |id, label| Channel::new(id, label, &format!("https://updates.test/{id}/latest.json"));
-        let channels = vec![channel("stable", "Stable"), channel("beta", "Beta")];
+        let channels = if installs {
+            vec![channel("stable", "Stable"), channel("beta", "Beta")]
+        } else {
+            updates::channels(&demo())
+        };
         let key = UpdateKey::parse(&text("key.pub")).unwrap();
         let section = updates::section(&channels);
-        let mut config = UpdaterConfig::new(
+        let config = UpdaterConfig::new(
             Product::new("Demo").unwrap(),
             "1.0.0",
             Some(key),
             channels,
             (*folder).as_ref().join("cache"),
         );
-        config.releases_page = Some("https://releases.test/".into());
-        let how = if installs {
-            Installs::With(installer.clone())
-        } else {
-            Installs::OnlyTells
-        };
+        let config = real.unwrap_or_else(|| updates::Config::of_test(config, Installs::With(installer.clone())));
         let records = Arc::new(RecordStore::new(Some((*folder).as_ref())));
         let toaster = Arc::<FakeToaster>::default();
         let system = toaster.clone();
@@ -224,8 +238,8 @@ impl App {
                 clock: Arc::new(SystemClock),
             };
             notices::start(program, system, cx);
-            let about = About::new("Demo", "1.0.0", records.clone());
-            updates::start(updates::Config::of_test(config, how), downloader, records, about, cx).unwrap();
+            let about = About::new("Demo", "1.0.0");
+            updates::start(config, downloader, records, about, cx).unwrap();
             drop(windows::show("main", paddock_desktop::frame::window_options(), cx, |_, cx| {
                 cx.new(|_| Main)
             }));
@@ -517,16 +531,17 @@ fn the_next_start_tells_of_the_failed_install_before_anybody_asks(cx: &mut TestA
 }
 
 #[gpui::test]
-fn a_copy_that_cannot_install_leads_to_the_releases(cx: &mut TestAppContext) {
+fn a_copy_that_cannot_install_leads_to_the_page_of_the_new_version(cx: &mut TestAppContext) {
     let app = App::new(cx, false);
     app.release("9.9.9", "update.bin.sig");
     app.page.click("updates-check");
-    app.until("updates-releases");
+    app.until("Version 9.9.9 is available.");
     assert!(!app.page.shows("updates-download"));
-    let opened = app.cx.clone().update(|cx| paddock_desktop::browser::pretend(None, cx));
-    app.page.click("updates-releases");
+    assert!(app.page.shows("Open the page of 9.9.9"));
+    let opened = app.cx.clone().update(|cx| browser::pretend(None, cx));
+    app.page.click("updates-page");
     app.cx.run_until_parked();
-    assert_eq!(*opened.lock().unwrap(), ["https://releases.test/"]);
+    assert_eq!(*opened.lock().unwrap(), ["https://updates.test/we/ours/releases/tag/demo-v9.9.9"]);
 }
 
 #[gpui::test]
@@ -998,4 +1013,24 @@ fn a_download_that_fails_behind_another_window_is_told(cx: &mut TestAppContext) 
     until(&main, "Version 9.9.9 is available.");
     app.page.click("updates-download");
     until(&main, "Version 9.9.9 could not be downloaded.");
+}
+
+/// A program hands over its [`app::Spec`] and nothing more, and the About window leads to the page of its own release. The list is asked for by
+/// nobody: the automatic check is off until the settings say otherwise.
+#[gpui::test]
+fn about_leads_to_the_release_of_the_running_version(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let fetched = folder.path().join("updates");
+    let spec = demo();
+    let cx = start(cx, Look::new(Accent::GRAPHITE), move |cx| {
+        let (config, about) = (updates::config(&spec, fetched).unwrap(), About::new(spec.name, spec.version));
+        updates::start(config, updates::downloader().unwrap(), Arc::new(RecordStore::new(None)), about, cx).unwrap();
+        drop(paddock_desktop::about::show(cx));
+    });
+    cx.run_until_parked();
+    let opened = cx.clone().update(|cx| browser::pretend(None, cx));
+    let page = Page::new("about", cx.read(|cx| windows::get("about", cx)).unwrap(), &cx);
+    page.click("news");
+    cx.run_until_parked();
+    assert_eq!(*opened.lock().unwrap(), ["https://updates.test/we/ours/releases/tag/demo-v1.0.0"]);
 }

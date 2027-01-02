@@ -11,8 +11,8 @@
 #   what        one line: what is generated and what makes it stale.
 #   check       the program and its arguments as an array (no shell unless the entry names `sh -c`). Exit status 0 = current.
 #               It must change nothing in the tree.
-#   build       the program and its arguments that compile what `check` runs (`cargo test --no-run` with the check's package,
-#               targets and features, without its test filter). Required when `check` is `cargo test`, `cargo run` or
+#   build       the program and its arguments that compile what `check` runs (`cargo nextest run --no-run` with the check's package,
+#               targets and features, without its test filter). Required when `check` is `cargo nextest run`, `cargo test`, `cargo run` or
 #               `cargo bench`. `gen check` runs it first, as a phase with its own bound and logged duration, so a cold build never
 #               counts against the check's hang guard; a check that still compiles afterwards is warned about.
 #   regenerate  the command that fixes drift, as the text the error shows. `none: <what to do instead>` when no command can.
@@ -30,11 +30,9 @@
 #               entry are its declared inputs: the code and data it reads and the test files themselves; a test (`tree_every_file_with_a_golden_test_...`
 #               in src/generators/tests.rs) fails when a file holding a golden test is marked by no golden entry. Default false.
 #   outputs     globs of the files it writes: what C116 matches generated files against. May be empty for a check only.
-#   cost        "fast" (no compile and no download: a script over files, or a tool that reads its lockfile; run four at a time, never
-#               queued for the heavy slot) or "heavy" (a build, the network or a long tool; one at a time, through the slot). Measured
-#               on 2026-11-25 under a 1-minute load of about 29: `cargo metadata --locked` took 0.3 to 1.4 s per workspace and
-#               `./dev locks guard` 8 s, so the lockfile entries and the shared-crate features are fast; queued as heavy, such sub-second
-#               rows waited minutes behind compiles.
+#   cost        "fast" (no compile and no download: a script over files, or a tool that reads its lockfile) or "heavy" (a build, the
+#               network or a long tool). All checks start together; only the heavy ones of one `cwd` run one after another, in the order
+#               of this file, because they build in one folder, which cargo locks. The merge check leaves the heavy ones to the push.
 #   manual      instead of `check`: why there is no automatic check (needs the network, a download, a person). Such an entry never
 #               runs and never fails; `gen check` names it with its regenerate command when its paths change, and C116 counts its
 #               outputs as covered. Keep these few: each one is a known gap.
@@ -189,7 +187,9 @@ what = "apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about
 check = ["sh", "-c", "command -v cargo-about >/dev/null 2>&1 && [ \"$(RUSTUP_AUTO_INSTALL=0 cargo about --version | awk '{print $2}')\" = 0.9.2 ] || { echo 'cargo-about 0.9.2 is not installed (this check never installs it)' >&2; exit 6; }; bash scripts/notices.sh debrief --check"]
 regenerate = "bash scripts/notices.sh debrief   # then commit the file"
 reads = ["script:scripts/notices.sh"]
-paths = ["apps/debrief/Cargo.lock", "apps/debrief/paddock.ci.json", "apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
+# CI makes an app's licence list only when its entry is due (roadmap 2065), so `paths` names every file the list is made from; the test
+# `tree_every_file_a_licence_list_is_made_from_makes_its_entry_due` finds one that is missing.
+paths = ["apps/debrief/Cargo.lock", "apps/debrief/paddock.ci.json", "apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs", "apps/debrief/**/Cargo.toml", "crates/**/Cargo.toml", "kit/**/Cargo.toml", "apps/debrief/about*.toml", "templates/repo/about.toml", "conformance/src/util/fs.mjs", "rust-toolchain.toml", ".gitea/actions/app-gates/action.yml"]
 outputs = ["apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"
 needs = ["cargo-about"]
@@ -200,7 +200,7 @@ what = "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about ov
 check = ["sh", "-c", "command -v cargo-about >/dev/null 2>&1 && [ \"$(RUSTUP_AUTO_INSTALL=0 cargo about --version | awk '{print $2}')\" = 0.9.2 ] || { echo 'cargo-about 0.9.2 is not installed (this check never installs it)' >&2; exit 6; }; bash scripts/notices.sh dyno --check"]
 regenerate = "bash scripts/notices.sh dyno   # then commit the file"
 reads = ["script:scripts/notices.sh"]
-paths = ["apps/dyno/Cargo.lock", "apps/dyno/paddock.ci.json", "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
+paths = ["apps/dyno/Cargo.lock", "apps/dyno/paddock.ci.json", "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs", "apps/dyno/**/Cargo.toml", "crates/**/Cargo.toml", "kit/**/Cargo.toml", "apps/dyno/about*.toml", "templates/repo/about.toml", "conformance/src/util/fs.mjs", "rust-toolchain.toml", ".gitea/actions/app-gates/action.yml"]
 outputs = ["apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"
 needs = ["cargo-about"]
@@ -211,7 +211,7 @@ what = "apps/pitwall/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about
 check = ["sh", "-c", "command -v cargo-about >/dev/null 2>&1 && [ \"$(RUSTUP_AUTO_INSTALL=0 cargo about --version | awk '{print $2}')\" = 0.9.2 ] || { echo 'cargo-about 0.9.2 is not installed (this check never installs it)' >&2; exit 6; }; bash scripts/notices.sh pitwall --check"]
 regenerate = "bash scripts/notices.sh pitwall   # then commit the file"
 reads = ["script:scripts/notices.sh"]
-paths = ["apps/pitwall/Cargo.lock", "apps/pitwall/paddock.ci.json", "apps/pitwall/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
+paths = ["apps/pitwall/Cargo.lock", "apps/pitwall/paddock.ci.json", "apps/pitwall/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs", "apps/pitwall/app/src-tauri/resources/microsoft-vc-redist.md", "apps/pitwall/**/Cargo.toml", "crates/**/Cargo.toml", "kit/**/Cargo.toml", "apps/pitwall/about*.toml", "templates/repo/about.toml", "conformance/src/util/fs.mjs", "rust-toolchain.toml", ".gitea/actions/app-gates/action.yml"]
 outputs = ["apps/pitwall/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"
 needs = ["cargo-about"]
@@ -230,8 +230,8 @@ cost = "heavy"
 [[generator]]
 id = "per-machine-installer"
 what = "The Windows per-machine installer include and its stop-image list, generated by paddock-service from each app's windows/per-machine.json"
-check = ["cargo", "test", "-p", "paddock-service", "--lib", "per_machine"]
-build = ["cargo", "test", "--no-run", "-p", "paddock-service", "--lib"]
+check = ["cargo", "nextest", "run", "--no-tests=fail", "-p", "paddock-service", "--lib", "per_machine"]
+build = ["cargo", "nextest", "run", "--no-run", "-p", "paddock-service", "--lib"]
 regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run -p paddock-service --lib per_machine   # in crates"
 cwd = "crates"
 paths = ["crates/paddock-service/**", "crates/paddock-setup/nsis/**", "apps/*/app/src-tauri/windows/**"]
@@ -274,8 +274,8 @@ cost = "fast"
 [[generator]]
 id = "ci-run-golden"
 what = "tools/paddock-dev/tests/golden/ci-run/commands.tsv, every command CI's root jobs and app legs run, from the CI model over the contracts and workflows (the conformance line's `--only` value is `$ONLY`, so a new check changes no row; its other arguments stay literal); a contract or job that gains or loses a command leaves it stale"
-check = ["cargo", "test", "--lib", "ci_run::tests::tree_the_contracts_run_exactly_the_commands_in_the_golden"]
-build = ["cargo", "test", "--no-run", "--lib"]
+check = ["cargo", "nextest", "run", "--no-tests=fail", "--lib", "--test", "it", "ci_run::tests::tree_the_contracts_run_exactly_the_commands_in_the_golden"]
+build = ["cargo", "nextest", "run", "--no-run", "--lib", "--test", "it"]   # with what the next two entries run: one build, its parts side by side
 regenerate = "PADDOCK_UPDATE_GOLDEN=1 cargo nextest run --lib --no-capture ci_run::tests::tree_the_contracts_run_exactly_the_commands_in_the_golden   # in tools/paddock-dev; it prints the rows it adds and removes (refused under CI=true)"
 cwd = "tools/paddock-dev"
 golden = true
@@ -288,8 +288,8 @@ drift_marker = ["test result: FAILED"]
 [[generator]]
 id = "planner-golden"
 what = "the planner's recorded answers (tools/paddock-dev/tests/golden/: cases.json, ci-cases.json, ci-jobs.json, expected/, rules/content.json) against `./dev plan` and the repository model on the committed fixture repositories, and the CI jobs table; a change to the planner, the model or the files they read leaves an answer stale (trial 9360)"
-check = ["cargo", "test", "--test", "it", "golden", "--", "plan_graph_ci::", "repo_graph_net::recorded_content_rules"]
-build = ["cargo", "test", "--no-run", "--test", "it"]
+check = ["cargo", "nextest", "run", "--no-tests=fail", "--test", "it", "golden", "plan_graph_ci::", "repo_graph_net::recorded_content_rules"]
+build = ["cargo", "nextest", "run", "--no-run", "--test", "it"]
 regenerate = "PADDOCK_GOLDEN_BLESS=1 cargo nextest run --test it -E 'test(golden) | test(plan_graph_ci::) | test(repo_graph_net::recorded_content_rules)'   # in tools/paddock-dev; review the diff, commit it (refused under CI)"
 cwd = "tools/paddock-dev"
 golden = true
@@ -318,8 +318,8 @@ drift_marker = ["test result: FAILED"]
 [[generator]]
 id = "ci-host-golden"
 what = "the literal answers of the host steps of `dev ci` (tools/paddock-dev/tests/it/host_steps_golden.rs, the Windows twin of the parity tests); a change to the code of either leaves a literal stale"
-check = ["cargo", "test", "--test", "it", "host_steps_golden"]
-build = ["cargo", "test", "--no-run", "--test", "it"]
+check = ["cargo", "nextest", "run", "--no-tests=fail", "--test", "it", "host_steps_golden"]
+build = ["cargo", "nextest", "run", "--no-run", "--test", "it"]
 regenerate = "none: the answers are literals in the two test files; read the diff of the failing case and edit the literal when the new answer is the intended one (the parity cases in host_steps.rs show the script's answer)"
 cwd = "tools/paddock-dev"
 golden = true

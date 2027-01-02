@@ -197,7 +197,7 @@ fn an_empty_query_a_symbol_query_and_a_huge_query_are_safe() {
         1,
         "a limit of 0 is raised to 1"
     );
-    assert!(c.search("builder", 10_000).matches.len() <= MAX_MATCHES);
+    assert_eq!(c.search("builder", 10_000).matches.len(), 2);
 }
 
 #[test]
@@ -383,7 +383,7 @@ fn counters_are_found_through_typos_plurals_and_separators() {
 }
 
 #[test]
-fn counters_results_are_capped() {
+fn as_many_results_come_as_were_asked_for() {
     let c = counters();
     assert_eq!(ids(&c, "e", 2).len(), 2);
     assert_eq!(ids(&c, "e", 0).len(), 1);
@@ -391,7 +391,8 @@ fn counters_results_are_capped() {
         .map(|i| Entry::new(format!("id{i:03}"), "x").fields(&["x"]))
         .collect();
     let big = Catalogue::text(many).unwrap();
-    assert_eq!(big.search("x", 10_000).matches.len(), MAX_MATCHES);
+    assert_eq!(big.search("x", 50).matches.len(), 50);
+    assert_eq!(big.search("x", big.len()).matches.len(), 400);
     let first: Vec<String> = ids(&big, "x", 10);
     assert_eq!(
         first,
@@ -523,7 +524,7 @@ proptest! {
     fn search_never_panics_is_bounded_and_deterministic(q in ".{0,400}", limit in 0usize..100) {
         let c = programs();
         let a = c.search(&q, limit);
-        prop_assert!(a.matches.len() <= MAX_MATCHES && a.matches.len() <= limit.max(1));
+        prop_assert!(a.matches.len() <= limit.max(1));
         prop_assert_eq!(&a, &c.search(&q, limit));
         prop_assert!(a.matches.windows(2).all(|w| w[0].score >= w[1].score));
         if let Some(cl) = &a.clarify {
@@ -537,7 +538,7 @@ proptest! {
         let c = Catalogue::new(entries).unwrap();
         for n in &names {
             if squash(n).is_empty() { continue; }
-            let s = c.search(n, MAX_MATCHES);
+            let s = c.search(n, c.len());
             prop_assert!(!s.matches.is_empty(), "{n:?} finds nothing");
             prop_assert!(s.matches.iter().any(|m| m.how <= How::Joined), "{n:?}: {:?}", s.matches);
         }

@@ -6,6 +6,7 @@ use crate::{layout, menus};
 use gpui::base::FocusTrapElement;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::{Icon, IconName};
+use gpui::first::First;
 use gpui::focus::{self, Held};
 use gpui::keys;
 use gpui::menu;
@@ -95,7 +96,7 @@ impl Thing {
 /// Which things are shown, by their place in the list.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Found {
-    places: Vec<usize>,
+    places: First<usize>,
     /// How many of them, at the beginning, were used lately.
     lately: usize,
     /// None of them is what was typed; they are close to it.
@@ -110,9 +111,8 @@ fn find(things: &[Thing], asked: &str, lately: &[String]) -> Found {
         let lately = places.len();
         let others: Vec<_> = (0..things.len()).filter(|i| !places.contains(i)).collect();
         places.extend(others);
-        places.truncate(MOST.1);
         return Found {
-            places,
+            places: First::of(places, MOST.1),
             lately,
             guessed: false,
         };
@@ -126,30 +126,30 @@ fn find(things: &[Thing], asked: &str, lately: &[String]) -> Found {
         }
     });
     let matches = match Catalogue::text(entries.collect()) {
-        Ok(all) => all.search(asked, MOST.1).matches,
+        Ok(all) => all.search(asked, things.len()).matches,
         Err(e) => {
             log::error!("nothing can be found in the command palette: {e}");
             return Found::default();
         }
     };
-    let mut found = Found {
-        guessed: !matches.is_empty() && matches.iter().all(|m| m.how == How::Typo),
-        places: matches.iter().filter_map(|m| place(&m.id)).collect(),
-        lately: 0,
-    };
+    let mut guessed = !matches.is_empty() && matches.iter().all(|m| m.how == How::Typo);
+    let mut places: Vec<_> = matches.iter().filter_map(|m| place(&m.id)).collect();
     // The search looks inside a word from three letters on. Some scripts put no space between words, and one letter can be a word there.
     if !asked.is_ascii() {
         let wanted = asked.to_lowercase();
         let inside: Vec<_> = (0..things.len())
-            .filter(|i| things[*i].label.to_lowercase().contains(&wanted) && !found.places.contains(i))
+            .filter(|i| things[*i].label.to_lowercase().contains(&wanted) && !places.contains(i))
             .collect();
-        if found.guessed && !inside.is_empty() {
-            found = Found::default();
+        if guessed && !inside.is_empty() {
+            (guessed, places) = (false, Vec::new());
         }
-        found.places.extend(inside);
-        found.places.truncate(MOST.1);
+        places.extend(inside);
     }
-    found
+    Found {
+        places: First::of(places, MOST.1),
+        lately: 0,
+        guessed,
+    }
 }
 
 /// What was typed, short enough to be said again.
@@ -335,7 +335,7 @@ impl Palette {
     }
 
     fn go(&mut self, by: isize, around: bool, cx: &mut Context<Self>) {
-        let many = self.found.places.len() as isize;
+        let many = self.found.places.shown().len() as isize;
         if many > 0 {
             let to = self.now as isize + by;
             self.now = if around { to.rem_euclid(many) } else { to.clamp(0, many - 1) } as usize;
@@ -345,7 +345,7 @@ impl Palette {
     }
 
     fn accept(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let thing = self.found.places.get(row).map(|i| &self.things[*i]).filter(|t| !t.off);
+        let thing = self.found.places.shown().get(row).map(|i| &self.things[*i]).filter(|t| !t.off);
         let Some(does) = thing.map(|t| t.does.clone()) else { return };
         self.close(window, cx);
         match does {
@@ -366,7 +366,7 @@ impl Palette {
 
     fn row(&self, row: usize, asked: &str, cx: &Context<Self>) -> AnyElement {
         let look = Theme::get(cx);
-        let (c, thing, now) = (look.colors, &self.things[self.found.places[row]], row == self.now);
+        let (c, thing, now) = (look.colors, &self.things[self.found.places.shown()[row]], row == self.now);
         let quiet = if thing.off { c.text_subtle.opacity(0.75) } else { c.text_muted };
         let mark = HighlightStyle {
             font_weight: Some(FontWeight::SEMIBOLD),
@@ -379,7 +379,7 @@ impl Palette {
         };
         let marks = marks(asked, &thing.label).into_iter().map(|range| (range, mark));
         let label = StyledText::new(thing.label.clone()).with_highlights(marks);
-        let id = format!("palette-{}", thing.id());
+        let (id, off) = (format!("palette-{}", thing.id()), thing.off);
         let icon = match &thing.icon {
             Some(icon) => Some(icon.clone()),
             None => thing.checked.then(|| Icon::new(IconName::Check)),
@@ -387,7 +387,7 @@ impl Palette {
         let accepts = cx.listener(move |palette: &mut Self, _: &gpui::ClickEvent, window, cx| palette.accept(row, window, cx));
         div()
             .id(SharedString::from(id.clone()))
-            .debug_selector(move || id)
+            .debug_selector(move || menu::said(&id, off))
             .relative()
             .flex()
             .flex_none()
@@ -448,7 +448,7 @@ impl Palette {
         };
         let lately = self.found.lately;
         // One child for each row, so that scrolling to one finds it.
-        let rows = (0..self.found.places.len()).map(|row| {
+        let rows = (0..self.found.places.shown().len()).map(|row| {
             let above = match row {
                 0 if lately > 0 => Some(t("palette-lately")),
                 _ if row == lately && lately > 0 => Some(t("palette-others")),
@@ -521,6 +521,7 @@ impl Palette {
             .child(field)
             .children(says)
             .child(list)
+            .children(self.found.places.below(cx))
             .focus_trap("palette-trap", &self.trap);
         div()
             .id("palette-scrim")
@@ -582,7 +583,7 @@ mod tests {
     fn found(asked: &str, lately: &[&str]) -> (Vec<String>, bool) {
         let (things, lately) = (things(), lately.iter().map(|&id| id.into()).collect::<Vec<String>>());
         let found = find(&things, asked, &lately);
-        (found.places.iter().map(|i| things[*i].id().into()).collect(), found.guessed)
+        (found.places.shown().iter().map(|i| things[*i].id().into()).collect(), found.guessed)
     }
 
     #[test]
@@ -614,6 +615,29 @@ mod tests {
         let (ids, _) = found("", &["compact", "gone in this version", "report"]);
         assert_eq!(ids, ["compact", "report", "settings", "dark", "overview", "open"]);
         assert_eq!(find(&things(), "", &["dark".into()]).lately, 1);
+    }
+
+    /// By the search, by a part of a word in a script without spaces, by both, and without a text.
+    #[test]
+    fn what_was_cut_is_counted() {
+        let thing = |n: usize| Thing {
+            does: Does::Command(format!("id{n}")),
+            group: None,
+            label: if n < 60 {
+                format!("设置 {n}")
+            } else {
+                format!("打开设置{n} report")
+            },
+            keys: String::new(),
+            checked: false,
+            off: false,
+            icon: None,
+        };
+        let things: Vec<_> = (0..312).map(thing).collect();
+        for (asked, all) in [("", 312), ("report", 252), ("设置", 312), ("id", 0)] {
+            let found = find(&things, asked, &[]).places;
+            assert_eq!((found.shown().len(), found.all()), (all.min(MOST.1), all), "{asked}");
+        }
     }
 
     #[test]

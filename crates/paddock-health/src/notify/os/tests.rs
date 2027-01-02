@@ -225,8 +225,8 @@ fn a_shown_toast_carries_the_title_body_count_and_labelled_buttons() {
     };
     assert_eq!(toast, r.toaster.shown()[0]);
     assert_eq!(
-        (toast.notice, toast.cause.as_str(), toast.title.shown()),
-        (NoticeId(7), "health:engine", "Title")
+        (toast.tag.to_string().as_str(), toast.title.shown()),
+        ("7:health:engine", "Title")
     );
     assert_eq!(toast.body, "The engine stopped.  Choose Repair.");
     assert_eq!(
@@ -458,10 +458,13 @@ fn permission_and_subscription_go_through_the_port() {
     r.toaster.set_permission(Permission::Denied);
     assert_eq!(r.notifier.toaster().permission(), Permission::Denied);
     assert!(
-        !r.toaster.click(Click {
-            notice: NoticeId(1),
-            target: Target::Toast
-        }),
+        !r.toaster.click(NoticeId(1), Target::Toast),
+        "no such toast"
+    );
+    r.notifier
+        .offer(&notice(3, "c", NoticeSeverity::Error), false);
+    assert!(
+        !r.toaster.click(NoticeId(3), Target::Toast),
         "nobody listens yet"
     );
     let got = Arc::new(Mutex::new(Vec::new()));
@@ -469,12 +472,10 @@ fn permission_and_subscription_go_through_the_port() {
     r.notifier
         .toaster()
         .subscribe(Arc::new(move |c| g.lock().unwrap().push(c)));
-    let click = Click {
-        notice: NoticeId(3),
-        target: Target::Button(Slot::Secondary),
-    };
-    assert!(r.toaster.click(click));
-    assert_eq!(*got.lock().unwrap(), [click]);
+    let target = Target::Button(Slot::Secondary);
+    assert!(r.toaster.click(NoticeId(3), target));
+    let tag = r.toaster.shown()[0].tag.clone();
+    assert_eq!(*got.lock().unwrap(), [Click { tag, target }]);
     struct Bare;
     impl Toaster for Bare {
         fn show(&self, _: &OsToast) -> Result<(), ToastError> {
@@ -494,6 +495,30 @@ fn permission_and_subscription_go_through_the_port() {
     assert_eq!(r.toaster.request_permission(), Permission::Granted);
     r.toaster.open_system_settings().unwrap();
     assert_eq!(r.toaster.settings_opened(), 1);
+}
+
+#[test]
+fn a_tag_names_one_message_of_one_window_and_comes_back_as_it_went() {
+    let of = |id, window: Option<&str>| {
+        let mut n = notice(id, "disk: full", NoticeSeverity::Error);
+        n.link.window = window.map(Into::into);
+        n.scope = match window {
+            Some(_) => NoticeScope::Project,
+            None => NoticeScope::App,
+        };
+        Tag::of(&n)
+    };
+    let all = [of(1, None), of(2, None), of(1, Some("7")), of(1, Some("8"))];
+    for (i, tag) in all.iter().enumerate() {
+        assert_eq!(Tag::from_text(&tag.to_string()).as_ref(), Some(tag));
+        assert_eq!(all.iter().filter(|t| *t == tag).count(), 1, "{i}");
+    }
+    assert_eq!(all[0].cause(), all[1].cause());
+    assert_ne!(all[0].cause(), all[2].cause());
+    assert_ne!(all[2].cause(), all[3].cause());
+    for bad in ["", "1", ":c", "x:c", "-1:c"] {
+        assert_eq!(Tag::from_text(bad), None, "{bad:?}");
+    }
 }
 
 #[test]
@@ -603,7 +628,7 @@ fn quiet_hours_end_with_one_digest_of_what_was_held_and_it_is_not_repeated() {
     let digest = notice_with(50, DIGEST_CAUSE, NoticeSeverity::Info, |n| n.body("3 held"));
     assert!(r.notifier.send_digest(&digest, false).shown());
     assert_eq!(r.toaster.shown().len(), 1);
-    assert_eq!(r.toaster.shown()[0].cause, DIGEST_CAUSE);
+    assert_eq!(r.toaster.shown()[0].tag, Tag::of(&digest));
     assert_eq!(r.notifier.pending_digest(), None, "once");
 }
 

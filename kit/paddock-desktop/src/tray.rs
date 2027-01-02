@@ -18,11 +18,11 @@ pub use paddock_window::tray::{QUIT_ID, SHOW_ID, TrayEntry, TrayView, check, dis
 pub use popover::like;
 pub use popover::{Popover, close_popover};
 
-use crate::windows;
+use crate::last_window;
+use crate::windows::{self, By};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, DisplayId, Global, QuitMode, Result, Task};
-use paddock_window::close::{CloseDecision, OnClose, decide_close};
 use paddock_window::tray::{Click, TrayAction, action_of, left_click, validate};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -129,7 +129,8 @@ struct Tray {
 impl Global for Tray {}
 
 /// Shows the icon that `make` gives, once per program, or these items from the first moment. When the system can't show it, the program is told
-/// in the log only, and [`is_shown`] is false. From now on the program ends with its last window only when there is no icon.
+/// in the log only, and [`is_shown`] is false. From now on the program ends with its last window only when there is no icon, unless it says
+/// otherwise ([`windows::on_last_close`]).
 pub fn start(view: &TrayView, items: Vec<Item>, program: Program, cx: &mut App, make: impl FnOnce(Events, &App) -> Rc<dyn Icon>) {
     let (tell, told) = unbounded();
     let items = items::check(&items).map(|()| items).unwrap_or_else(|e| {
@@ -150,15 +151,7 @@ pub fn start(view: &TrayView, items: Vec<Item>, program: Program, cx: &mut App, 
     }
     look_soon(cx);
     cx.set_quit_mode(QuitMode::Explicit);
-    cx.on_window_closed(|cx, _| {
-        let popover = windows::get(popover::NAME, cx);
-        let others = cx.windows().iter().filter(|w| Some(**w) != popover).count();
-        if decide_close(OnClose::Tray, others, is_shown(cx), false) == CloseDecision::Quit {
-            let program = cx.global::<Tray>().program.clone();
-            (program.quit)(cx);
-        }
-    })
-    .detach();
+    last_window::watch(cx);
     cx.on_app_quit(|cx| {
         // Windows leaves the icon of a program that ended until the pointer touches it.
         cx.global::<Tray>().icon.remove();
@@ -237,7 +230,7 @@ fn now_shown(cx: &App) -> Result<()> {
 /// The way back to a program without a window whose icon can't be seen: macOS calls it when the person clicks the program in the Dock.
 pub fn reopen(cx: &mut App) {
     if let Some(program) = cx.try_global::<Tray>().map(|t| t.program.clone()) {
-        (program.show)(cx);
+        windows::for_a_person(By::Dock, cx, |cx| (program.show)(cx));
     }
 }
 
@@ -246,9 +239,20 @@ pub fn is_shown(cx: &App) -> bool {
     cx.try_global::<Tray>().is_some_and(|t| t.icon.is_shown())
 }
 
-/// Whether the program has an icon, shown or not. Then the tray decides what the last window's end means.
+/// Whether the program has an icon, shown or not.
 pub(crate) fn is_there(cx: &App) -> bool {
     cx.has_global::<Tray>()
+}
+
+/// What ends a program that has an icon.
+pub(crate) fn quit_step(cx: &App) -> Option<impl FnOnce(&mut App) + use<>> {
+    let program = cx.try_global::<Tray>()?.program.clone();
+    Some(move |cx: &mut App| (program.quit)(cx))
+}
+
+/// The window of the popover, which is none of the program's windows.
+pub(crate) fn popover_window(cx: &App) -> Option<gpui::AnyWindowHandle> {
+    windows::get(popover::NAME, cx)
 }
 
 fn happened(event: &Event, cx: &mut App) {
@@ -256,12 +260,12 @@ fn happened(event: &Event, cx: &mut App) {
     match event {
         Event::Click | Event::ClickOn(_) => match left_click(program.popover.is_some(), std::env::consts::OS) {
             Click::Popover => popover::toggle(event.item(), cx),
-            Click::Show => (program.show)(cx),
+            Click::Show => windows::for_a_person(By::Icon, cx, |cx| (program.show)(cx)),
             // The icon opens it.
             Click::Menu => {}
         },
         Event::Menu(id) => {
-            match action_of(id) {
+            windows::for_a_person(By::Menu, cx, |cx| match action_of(id) {
                 TrayAction::Show => (program.show)(cx),
                 TrayAction::ShowWindow(name) => {
                     if !windows::to_front(&name, cx) {
@@ -270,7 +274,7 @@ fn happened(event: &Event, cx: &mut App) {
                 }
                 TrayAction::Quit => (program.quit)(cx),
                 TrayAction::NewWindow | TrayAction::App(_) => (program.act)(id, cx),
-            }
+            });
             // The system turns the tick of an entry by itself, whatever the program made of the click.
             if let Err(e) = now_shown(cx) {
                 log::warn!("the tray's menu could not be renewed: {e:#}");

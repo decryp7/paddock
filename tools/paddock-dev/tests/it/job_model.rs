@@ -28,10 +28,10 @@ fn real_model() -> JobModel {
 #[test]
 fn a_new_workspace_needs_a_declaration_and_no_new_tool() {
     // The page of the run needs every job.
-    let needs = "needs: [plan, paddock-dev,";
+    let needs = "needs: [plan, app,";
     let real = ci_text();
     assert_eq!(real.matches(needs).count(), 1, "the place that this test changes");
-    let ci = real.replace(needs, "needs: [plan, new-place, paddock-dev,")
+    let ci = real.replace(needs, "needs: [plan, new-place, app,")
         + "\n  new-place:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.new_place == 'true' }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./dev ci run new-place fmt\n";
     let inputs = std::fs::read_to_string(root().join("docs/repo-graph.toml")).unwrap();
     let with = format!("{inputs}\n[[project]]\nid = \"new-place\"\nfolder = \"new-place\"\n");
@@ -88,7 +88,7 @@ fn every_job_but_the_plan_needs_the_plan_and_asks_rerun_jobs_for_itself() {
 fn the_inputs_file_declares_what_no_condition_shows() {
     let d = declared();
     assert_eq!(d.projects["plan"], ["everything"]);
-    assert!(d.projects.contains_key("gitleaks") && d.projects.contains_key("test-cache-shadow") && d.projects.contains_key("quick"));
+    assert!(d.projects.contains_key("gitleaks") && d.projects.contains_key("quick"));
 }
 
 /// The probe that the check sees what it checks (ER-33): on the real tree it reads ci.yml's jobs and the action files, the model builds

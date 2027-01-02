@@ -51,6 +51,15 @@ fn get(r: &Rig, url: &str) -> Result<Response, NetError> {
 }
 
 #[test]
+fn a_late_answer_is_waited_for_in_a_test() {
+    let policy = Policy::default();
+    assert_eq!(
+        (policy.connect_timeout, policy.timeout),
+        (paddock_testkit::HANG_GUARD, paddock_testkit::HANG_GUARD)
+    );
+}
+
+#[test]
 fn an_https_request_to_a_public_host_goes_out_as_asked() {
     let r = rig(
         Policy::default(),

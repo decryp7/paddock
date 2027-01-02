@@ -118,6 +118,7 @@ hand, once per OS, on the release build. Use a VM or a machine you may put to sl
 | 29 | Dark and light themes, system switch | Follows the OS; no unreadable text |
 | 30 | Resize to the minimum (900 x 600) | No clipped controls |
 | 30a | macOS and Windows: click the icon; choose Customize widgets… | The popup opens at the icon and closes on a click beside it; the chosen widgets are in it |
+| 30b | macOS and Windows: open and close the popup ten times in a row, over a window with a plain bright background; once with the system's light look and once with the dark one | The popup is never empty. Only the card is seen: above, below and beside it stand no strip, no shadow and no line around the free space. No test sees this, because it needs a real screen |
 
 ## Safety and robustness
 
@@ -147,5 +148,5 @@ first and nothing comes along.
 
 | # | Steps | Expected |
 | --- | --- | --- |
-| 44 | macOS, Windows and Debian or Ubuntu, each: remove Dyno 1.1.0 as the [user guide](user-guide.md#coming-from-dyno-110) says, with its files; install and open Dyno | Nothing of Dyno 1.1.0 is left after the removal; Dyno starts empty, says nothing about a damaged file, and nothing sleeps, wakes or starts at login until it is switched on |
-| 45 | The same, but leave the files of Dyno 1.1.0 where they are | Dyno starts empty and says at most once that a settings file is damaged; the old file lies beside it under another name |
+| 44 | macOS, Windows and Debian or Ubuntu, each: remove Dyno 1.1.0 as the [user guide](user-guide.md#coming-from-dyno-110) says, with its files; install and open Dyno | Nothing of Dyno 1.1.0 is left after the removal; Dyno starts empty, says nothing about old settings, and nothing sleeps, wakes or starts at login until it is switched on |
+| 45 | The same, but leave the files of Dyno 1.1.0 where they are | Dyno starts empty. On macOS and Windows it says at most once that these settings have a form that this version doesn't use, and the old file is kept as `settings.json.old-form`. On Linux it says nothing and the old files stay as they are: the folders differ |

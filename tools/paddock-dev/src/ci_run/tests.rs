@@ -25,6 +25,7 @@ impl Repo {
         let mut args = RunArgs {
             project: project.into(),
             phase: phase.into(),
+            then: Vec::new(),
             keep_going: false,
             kind: paddock_run::programs::Work::Other,
             obey_file_rights: false,
@@ -87,7 +88,6 @@ impl Records for Stuck {
                 after: Duration::from_secs(1800),
             }),
             quiet: None,
-            peak: None,
             silent: false,
             took: std::time::Duration::ZERO,
         })
@@ -352,12 +352,33 @@ fn a_contract_line_sees_no_credential_of_the_job() {
     );
 }
 
+/// More than one phase: the next one starts when the one before it was green, and its failure is the answer.
+#[test]
+fn the_phases_after_the_first_run_in_order_and_a_red_one_ends_them() {
+    let r = Repo::new(
+        "tools",
+        r#"{"good": ["echo one"], "bad": ["echo two", "exit 7"], "last": ["echo three"]}"#,
+    );
+    let then = |phases: &[&str]| {
+        let phases: Vec<String> = phases.iter().map(|p| p.to_string()).collect();
+        move |a: &mut RunArgs| a.then = phases
+    };
+    let (code, out) = r.run("tools", "good", then(&["last"]), &[]);
+    let (one, three) = (out.find("echo one"), out.find("echo three"));
+    assert!(code == 0 && one.is_some() && one < three, "{out}");
+    let (code, out) = r.run("tools", "good", then(&["bad", "last"]), &[]);
+    assert!(code == 7 && !out.contains("echo three"), "{code}: {out}");
+    let (code, out) = r.run("tools", "good", then(&["nope"]), &[]);
+    assert!(code == 1 && out.contains("has no phase `nope`"), "{code}: {out}");
+}
+
 #[test]
 fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
     let r = Repo::new("tools", &json(&["touch one", "touch two"]));
     let mut args = RunArgs {
         project: "tools".into(),
         phase: "checks".into(),
+        then: Vec::new(),
         keep_going: false,
         kind: paddock_run::programs::Work::Other,
         obey_file_rights: false,
@@ -381,6 +402,7 @@ fn a_stop_ends_the_line_that_runs() {
     let args = RunArgs {
         project: "tools".into(),
         phase: "checks".into(),
+        then: Vec::new(),
         keep_going: true,
         kind: paddock_run::programs::Work::Other,
         obey_file_rights: false,

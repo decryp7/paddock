@@ -6,6 +6,10 @@
   taken).
 - Amendment 2026-10-31 (generic tools `devkit`, `wiki`, `heavy`; extensibility; tool logging): **Accepted (2026-11-01, after independent review)**,
   section "Amendment (2026-10-31, Proposed amendment)". Its decisions were taken by the user on 2026-10-31 and 2026-11-01 (G.10).
+- Amendment proposed 2027-01-01: [a release compiles from the shared compile cache](amendments/0085-a-release-compiles-from-the-shared-cache-2027-01-01.md) (roadmap 2064). The sentences on a release's
+  compile cache are replaced there.
+- Amendment proposed 2027-01-01: [a release takes the finished `./dev` of main's store](amendments/0022-a-release-takes-the-finished-dev-2027-01-01.md) (roadmap 2066). It replaces "release and tag jobs always build
+  fresh" and the other sentences that a release builds `./dev` from source.
 - Amendment 2026-11-12 (CI steps as `./dev ci <step>`, docs/plans/ci-in-rust.md): decided by the user on 2026-11-12, section
   "Amendment (2026-11-12)".
 - Date: 2026-10-27

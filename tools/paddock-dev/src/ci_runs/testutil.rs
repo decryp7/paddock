@@ -320,6 +320,13 @@ impl Http for Fake {
         Ok(b.clone())
     }
 
+    fn get_from(&mut self, url: &str, token: &str, from: u64) -> Result<Vec<u8>, String> {
+        let text = self.get_text(url, token)?;
+        let rest = usize::try_from(from).ok().and_then(|from| text.as_bytes().get(from..));
+        rest.map(<[u8]>::to_vec)
+            .ok_or_else(|| format!("curl exited with 22: The requested URL returned error: 416 ({url})"))
+    }
+
     fn get_text(&mut self, url: &str, _token: &str) -> Result<String, String> {
         self.urls.push(url.to_string());
         // A raw file: its text, recorded as a JSON string.

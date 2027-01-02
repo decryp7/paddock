@@ -19,7 +19,7 @@
 //! A run that reuses another declares that it ran nothing (`PLAN_REUSE`, `dev plan --ci`), so the reader never counts it; the reused run is the one
 //! that decides the commit.
 
-use super::client::Client;
+use super::client::{Client, LOGS_TOGETHER, TimedJob};
 use super::job_record;
 use super::results;
 use super::verdict::{self, Verdict};
@@ -79,45 +79,49 @@ pub(super) fn clean_of_flaky(client: &mut Client, run: u64) -> Result<usize, Str
     let again = client.run(run).map_err(|e| format!("run {run} could not be read again: {e}"))?;
     let attempt = again.map_or(1, |r| r.run_attempt.max(1));
     let mut read = 0;
-    for job in jobs
+    let ran: Vec<&TimedJob> = jobs
         .iter()
         .filter(|j| !j.is_caller() && !j.never_ran() && j.outcome != JobOutcome::Skipped)
-    {
-        // "Is this job green" has one reader (ER-22): `job_record::finished`, the one landing-held and the fix items ask. A job whose own
-        // result record shows it finished and green (decision 172: run 10523's job 74443, a log cut at test 1411 of 1414) is complete: the
-        // cut log's missing test results are then no reason to run (its FLAKY tests are still looked for in what can be read).
-        let proved = match job_record::finished(client, run, attempt, job) {
-            job_record::Finish::Finished(Some(note)) => {
-                super::green::notice(&note);
-                true
-            }
-            job_record::Finish::Finished(None) => false,
-            job_record::Finish::Cut(why)
-            | job_record::Finish::NoLog(why)
-            | job_record::Finish::Unread(why)
-            | job_record::Finish::Failing(why) => return Err(format!("run {run}: not measured ({why})")),
-        };
-        match client.log(job.id) {
-            Ok(Some(log)) => {
-                read += 1;
-                // per-item: one named artifact lookup a job (the server has no bulk call by job); a run has a few dozen jobs.
-                let f = results::of_job(client, run, attempt, &job.name, &log).findings;
-                if let Some(why) = f.broken.as_ref().filter(|_| !proved) {
-                    return Err(format!(
-                        "run {run}: not measured (the test results of job {:?} cannot be read: {why})",
-                        job.name
-                    ));
+        .collect();
+    for some in ran.chunks(LOGS_TOGETHER) {
+        let logs = client.logs(&some.iter().map(|j| j.id).collect::<Vec<_>>());
+        for (job, log) in some.iter().zip(&logs) {
+            // "Is this job green" has one reader (ER-22): `job_record::finished`, the one landing-held and the fix items ask. A job whose own
+            // result record shows it finished and green (decision 172: run 10523's job 74443, a log cut at test 1411 of 1414) is complete: the
+            // cut log's missing test results are then no reason to run (its FLAKY tests are still looked for in what can be read).
+            let proved = match job_record::finished(client, run, attempt, job, log) {
+                job_record::Finish::Finished(Some(note)) => {
+                    super::green::notice(&note);
+                    true
                 }
-                if let Some(t) = f.flaky.iter().next() {
-                    return Err(format!(
-                        "job {:?} of run {run} has a FLAKY test ({t}), and tag.yml needs a run without one",
-                        job.name
-                    ));
+                job_record::Finish::Finished(None) => false,
+                job_record::Finish::Cut(why)
+                | job_record::Finish::NoLog(why)
+                | job_record::Finish::Unread(why)
+                | job_record::Finish::Failing(why) => return Err(format!("run {run}: not measured ({why})")),
+            };
+            match log {
+                Ok(Some(log)) => {
+                    read += 1;
+                    // per-item: one named artifact lookup a job (the server has no bulk call by job); a run has a few dozen jobs.
+                    let f = results::of_job(client, run, attempt, &job.name, log).findings;
+                    if let Some(why) = f.broken.as_ref().filter(|_| !proved) {
+                        return Err(format!(
+                            "run {run}: not measured (the test results of job {:?} cannot be read: {why})",
+                            job.name
+                        ));
+                    }
+                    if let Some(t) = f.flaky.iter().next() {
+                        return Err(format!(
+                            "job {:?} of run {run} has a FLAKY test ({t}), and tag.yml needs a run without one",
+                            job.name
+                        ));
+                    }
                 }
+                Ok(None) if proved => {}
+                Ok(None) => return Err(format!("job {:?} of run {run} has no log", job.name)),
+                Err(e) => return Err(format!("the log of job {:?} of run {run} could not be read: {e}", job.name)),
             }
-            Ok(None) if proved => {}
-            Ok(None) => return Err(format!("job {:?} of run {run} has no log", job.name)),
-            Err(e) => return Err(format!("the log of job {:?} of run {run} could not be read: {e}", job.name)),
         }
     }
     Ok(read)

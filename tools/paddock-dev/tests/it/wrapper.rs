@@ -494,6 +494,11 @@ pub(crate) fn run_wrapper_with_cargo(
     run_wrapper_args(f, home, &["hello"], extra_env, cargo)
 }
 
+/// Where `dev` looks for the kept compile cache in these tests: a folder that no machine has. Without the variable, and with an empty one too,
+/// it takes the machine's own `/sccache`, with a lock that real builds hold (ER-14).
+#[cfg(unix)]
+pub(crate) const NO_KEPT_CACHE: (&str, &str) = ("PADDOCK_SCCACHE_MOUNT", "/nonexistent/volume");
+
 /// [`run_wrapper_with_cargo`] with arguments of the test's own.
 #[cfg(unix)]
 fn run_wrapper_args(
@@ -516,6 +521,7 @@ fn run_wrapper_args(
         .env("CARGO_HOME", f.cargo_home.path())
         // The toolchain install lock lives in RUSTUP_HOME: never the user's.
         .env("RUSTUP_HOME", f.cargo_home.path().join("rustup"))
+        .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
         .env_remove("RUSTC")
         .env_remove("CARGO_BUILD_RUSTC")
         .env_remove("CARGO_TARGET_DIR")
@@ -530,6 +536,10 @@ fn run_wrapper_args(
         .env_remove("PADDOCK_DEV_SELFBUILD_CACHE");
     // The value `UNSET` removes the variable (a test of a variable the harness itself sets).
     for (k, v) in extra_env {
+        assert!(
+            *k != NO_KEPT_CACHE.0 || !(v.is_empty() || v == UNSET),
+            "{k} without a value is the machine's own /sccache: use NO_KEPT_CACHE"
+        );
         if v == UNSET {
             cmd.env_remove(k);
         } else {
@@ -1330,6 +1340,7 @@ fn on_a_ci_runner_the_tool_never_lives_on_the_kept_mount_and_an_explicit_home_st
             .env("CARGO_HOME", f.cargo_home.path())
             .env("RUSTC", &rustc)
             .env("GITHUB_ACTIONS", "true")
+            .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
             .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
             // The variable of the wrapper before ADR 0111: it names a mount that exists and is writable, and is now ignored.
             .env("PADDOCK_CI_MOUNT", &mount);
@@ -1520,6 +1531,7 @@ fn run_overlapping(rustcs: &[&str], expected: usize, shared_target: bool) -> (te
                 .env("CARGO_HOME", f.cargo_home.path())
                 .env("RUSTC", rustc)
                 .env("GITHUB_ACTIONS", "true")
+                .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
                 .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
                 .env("PADDOCK_DEV_HOME", mount.join("paddock-dev"))
                 .env("BARRIER", &barrier);
@@ -1641,6 +1653,7 @@ fn two_wrappers(one_hash: bool) {
             .env("CARGO_HOME", f.cargo_home.path())
             .env("RUSTC", &a)
             .env("GITHUB_ACTIONS", "true")
+            .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
             .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
             .env("PADDOCK_DEV_HOME", mount.join("paddock-dev"))
             .env(
@@ -1796,6 +1809,7 @@ fn a_ci_run_without_a_kept_mount_says_so() {
         .env("CARGO_HOME", f.cargo_home.path())
         .env("RUSTC", rustc)
         .env("GITHUB_ACTIONS", "true")
+        .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
         .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
         .env("PADDOCK_CI_MOUNT", scratch.path().join("missing"))
         .env_remove("PADDOCK_DEV_HOME")
@@ -3286,6 +3300,10 @@ Cache hits                            0
 Cache misses                          0
 ";
 
+/// Credentials that a job or a person's shell can hold: the store's read key under both its names, the runner's own, and the one that may write.
+#[cfg(unix)]
+const KEYS: [&str; 4] = ["PADDOCK_DEV_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "GITEA_TOKEN"];
+
 /// One run of the wrapper in a cold CI job (`GITHUB_ACTIONS`, a kept volume, a stand-in `sccache`) with a stand-in `cargo` that logs the
 /// compile-cache variables it was started with and its arguments. Returns (exit code, wrapper output, cargo's log, sccache's calls).
 #[cfg(unix)]
@@ -3318,15 +3336,15 @@ fn self_build(extra_env: &[(&str, String)], sccache_start_fails: bool, stats: &s
     ];
     env.extend(extra_env.iter().map(|(k, v)| (*k, v.clone())));
     let log = cargo_log.display().to_string();
+    let keys: String = KEYS.iter().map(|k| format!("{{env:{k}|no}},")).collect();
+    let line = format!("keys={keys} ")
+        + "wrapper={env:RUSTC_WRAPPER|unset} dir={env:SCCACHE_DIR|unset} jobs={env:CARGO_BUILD_JOBS|unset} incr={env:CARGO_INCREMENTAL|unset} args={args}\n";
     let (code, out, err) = run_wrapper_with_cargo(&f, &scratch.path().join("home"), &env, |c| {
         building(
             c,
             cargo_builds(
                 BUILD_FOLDER,
-                Actions::new().appends_with(
-                    &log,
-                    "wrapper={env:RUSTC_WRAPPER|unset} dir={env:SCCACHE_DIR|unset} jobs={env:CARGO_BUILD_JOBS|unset} incr={env:CARGO_INCREMENTAL|unset} args={args}\n",
-                ),
+                Actions::new().appends_with(&log, &line),
                 &built_tool("built-by-shim", "{env:PADDOCK_DEV_HASH}"),
             ),
         )
@@ -3359,6 +3377,24 @@ fn a_cold_self_build_in_a_ci_job_compiles_through_the_kept_local_sccache() {
         said.contains("compile cache") && said.contains("312 hits") && said.contains("1 misses"),
         "{said}"
     );
+}
+
+/// Cargo starts the build scripts of 356 foreign packages, and none of them needs a key: all packages are public. So no credential that somebody's
+/// shell or a job has reaches it, whichever way the tool builds itself.
+#[cfg(unix)]
+#[test]
+fn a_self_build_shows_no_key_to_cargo() {
+    let keys = || KEYS.map(|k| (k, format!("seen-{k}")));
+    for (way, more, seen) in [
+        ("with the compile cache", None, "wrapper=sccache"),
+        ("without it", Some((NO_KEPT_CACHE.0, NO_KEPT_CACHE.1.to_string())), "wrapper=unset"),
+        ("a fresh build", Some(("PADDOCK_DEV_FRESH", "1".to_string())), "wrapper=unset"),
+    ] {
+        let env: Vec<(&str, String)> = keys().into_iter().chain(more).collect();
+        let (_, said, cargo, _) = self_build(&env, false, SELF_BUILD_STATS);
+        assert!(cargo.contains(seen), "{way}: {cargo}{said}");
+        assert!(cargo.contains(&format!("keys={} ", "no,".repeat(KEYS.len()))), "{way}: {cargo}");
+    }
 }
 
 /// The server is gone at the end of the build: the build is as good as before, and nobody reads "0 hits".
@@ -3395,11 +3431,10 @@ fn the_compile_cache_does_not_change_the_hash() {
 #[cfg(unix)]
 #[test]
 fn an_explicit_wrapper_and_every_release_or_missing_volume_case_leave_the_build_as_it_was() {
-    let none = |s: &str| ("PADDOCK_SCCACHE_MOUNT", s.to_string());
     let cases: Vec<(&str, Vec<(&str, String)>)> = vec![
         ("explicit wrapper", vec![("RUSTC_WRAPPER", "/opt/my-wrapper".to_string())]),
         ("not a CI job", vec![("GITHUB_ACTIONS", "false".to_string())]),
-        ("no kept volume", vec![none("/nonexistent/volume")]),
+        ("no kept volume", vec![(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1.to_string())]),
         ("a release or rule 54 run", vec![("PADDOCK_DEV_DOWNLOAD", "0".to_string())]),
         ("a tag run", vec![("GITHUB_REF", "refs/tags/v1.2.3".to_string())]),
         ("a tag rehearsal", vec![("PADDOCK_TAG_REHEARSAL", "1".to_string())]),
@@ -3494,9 +3529,14 @@ fn a_host_job_keeps_the_tool_under_the_ci_homes_tools_folder_and_tells_its_later
     let tool = || built_tool("ran", "{env:PADDOCK_DEV_HASH}");
     let f = ci_checkout();
     let scratch = tempfile::tempdir().unwrap();
+    let of_a_release = scratch.path().join("home/.paddock-ci/tools/release-1-bundle.a");
+    std::fs::create_dir_all(&of_a_release).unwrap();
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(99 * 3600);
+    std::fs::File::open(&of_a_release).unwrap().set_modified(then).unwrap();
     let (code, out, err) = run_ci(&f, scratch.path(), &["hello"], &[], tool());
     assert_eq!(code, 0, "{err}");
     assert_eq!(out.trim(), "ran");
+    assert!(of_a_release.try_exists().unwrap(), "only a release removes what releases left");
     let home = scratch.path().join("home/.paddock-ci/tools/paddock-dev");
     assert!(
         home.join("bin").try_exists().unwrap(),
@@ -3539,8 +3579,108 @@ fn a_host_job_keeps_the_tool_under_the_ci_homes_tools_folder_and_tells_its_later
     }
 }
 
+/// Rule 78: on a host a release takes neither the tool nor the build folder that other jobs write to. Each job has its own, and every ./dev
+/// of that job finds them, in the step that made them too.
+#[cfg(unix)]
+#[test]
+fn a_release_on_a_host_builds_its_own_tool_in_new_folders_of_its_job() {
+    let said = |line: &'static str| built_tool(line, "{env:PADDOCK_DEV_HASH}");
+    for release in [
+        ("GITHUB_REF", "refs/tags/dyno-v1.0.0"),
+        ("PADDOCK_TAG_REHEARSAL", "1"),
+        ("PADDOCK_DEV_DOWNLOAD", "0"),
+    ] {
+        let f = ci_checkout();
+        let scratch = tempfile::tempdir().unwrap();
+        let tools = scratch.path().join("home/.paddock-ci/tools");
+        // A job without the read token leaves a tool of this very hash where a release would take it.
+        let no_token = [("GITHUB_TOKEN", UNSET), ("PADDOCK_DEV_TOKEN", UNSET)];
+        let (code, out, err) = run_ci(&f, scratch.path(), &["hello"], &no_token, said("another job's"));
+        assert_eq!((code, out.trim()), (0, "another job's"), "{err}");
+        assert!(tools.join("paddock-dev/bin-source").try_exists().unwrap());
+
+        let job = |temp: &str, line: &'static str| {
+            let temp = scratch.path().join(temp);
+            std::fs::create_dir_all(&temp).unwrap();
+            std::fs::write(scratch.path().join("github-env"), "").unwrap();
+            let extra = [
+                release,
+                ("RUNNER_TEMP", temp.to_str().unwrap()),
+                ("GITHUB_RUN_ID", "7"),
+                ("GITHUB_JOB", "bundle"),
+            ];
+            let (code, out, err) = run_ci(&f, scratch.path(), &["hello"], &extra, said(line));
+            assert_eq!(code, 0, "{release:?}: {err}");
+            let env = github_env(scratch.path());
+            let value = |name: &str| {
+                env.lines()
+                    .find_map(|l| l.strip_prefix(name))
+                    .expect("a folder for the later steps")
+                    .to_string()
+            };
+            (
+                out.trim().to_string(),
+                value("PADDOCK_DEV_HOME="),
+                value("PADDOCK_DEV_TARGET_DIR="),
+                temp,
+            )
+        };
+        let (out, home, target, temp) = job("one", "its own");
+        assert_eq!(out, "its own", "{release:?}: the tool of another job was taken");
+        assert!(
+            Path::new(&home).starts_with(&tools) && home.contains("/release-7-bundle."),
+            "{home}"
+        );
+        assert!(
+            Path::new(&target).starts_with(&temp),
+            "the build folder goes with the job: {target}"
+        );
+        let again = job("one", "built a second time");
+        assert_eq!(
+            (again.0.as_str(), again.1.as_str()),
+            ("its own", home.as_str()),
+            "one tool in one job"
+        );
+        let (out, other, ..) = job("two", "the second job's");
+        assert_eq!(out, "the second job's");
+        assert_ne!(other, home);
+    }
+    let f = ci_checkout();
+    let scratch = tempfile::tempdir().unwrap();
+    let tag = [("GITHUB_REF", "refs/tags/dyno-v1.0.0"), ("RUNNER_TEMP", "")];
+    let (code, _, err) = run_ci(&f, scratch.path(), &["hello"], &tag, said("x"));
+    assert!(
+        code == 2 && err.contains("RUNNER_TEMP") && err.contains("Next step:"),
+        "{code}: {err}"
+    );
+}
+
+/// What a release leaves goes with a later release, once it is a day old: a younger one may still be running.
+#[cfg(unix)]
+#[test]
+fn a_release_removes_the_tools_that_releases_left_more_than_a_day_ago() {
+    let f = ci_checkout();
+    let scratch = tempfile::tempdir().unwrap();
+    let tools = scratch.path().join("home/.paddock-ci/tools");
+    for (name, hours) in [("release-1-bundle.a", 25), ("release-2-bundle.b", 23), ("cargo-nextest", 99)] {
+        let dir = tools.join(name);
+        std::fs::create_dir_all(dir.join("bin-source")).unwrap();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+        std::fs::File::open(&dir).unwrap().set_modified(then).unwrap();
+    }
+    let temp = scratch.path().display().to_string();
+    let extra = [("GITHUB_REF", "refs/tags/dyno-v1.0.0"), ("RUNNER_TEMP", temp.as_str())];
+    let (code, _, err) = run_ci(&f, scratch.path(), &["hello"], &extra, built_tool("ran", "{env:PADDOCK_DEV_HASH}"));
+    assert_eq!(code, 0, "{err}");
+    let left = |name: &str| tools.join(name).try_exists().unwrap();
+    assert!(
+        !left("release-1-bundle.a") && left("release-2-bundle.b") && left("cargo-nextest"),
+        "{err}"
+    );
+}
+
 /// A job with no read token builds ./dev from source and never downloads it (its tool lives in `bin-source`); the tool it starts still
-/// sees the PADDOCK_DEV_DOWNLOAD the workflow set (nothing), so a release run is told by the workflow alone. With the token the job's
+/// sees the PADDOCK_DEV_DOWNLOAD the workflow set (nothing), so the missing token alone makes no release. With the token the job's
 /// answer is handed to the later steps, which then do not decide again.
 #[cfg(unix)]
 #[test]

@@ -787,7 +787,10 @@ impl<T: Tiles> Render for Board<T> {
         if empty || self.view.is_none() {
             self.tell(Vec::new(), window, cx);
         }
-        let dragged = self.drag.is_some().then(|| drag::follow(cx.entity(), Self::drag_to, Self::drop));
+        let dragged = self
+            .drag
+            .is_some()
+            .then(|| drag::follow(cx.entity(), |b, at, _, cx| b.drag_to(at, cx), |b, _, cx| b.drop(cx)));
         let scrolls = !empty && self.view.is_some();
         div()
             .id("board")

@@ -16,6 +16,7 @@ mod board;
 mod build_jobs;
 mod cache_audit;
 mod cancel;
+mod clippy_args;
 mod conformance_args;
 mod deny_flags;
 mod dev_tool_store;
@@ -33,7 +34,6 @@ mod nextest_exit;
 mod nightly_ack;
 mod old_versions;
 mod record_fixture;
-mod release_isolation;
 mod rerun_check;
 mod reuse;
 mod role;
@@ -57,6 +57,7 @@ mod triage;
 mod trial_prune;
 mod trial_verdict;
 mod verdict;
+mod windows_files;
 // generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/cmd_ci.rs"));
 

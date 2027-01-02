@@ -79,6 +79,12 @@ const TRIAL_NEEDS: &[(&str, &[&str])] = &[(
     &["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"],
 )];
 
+/// Which workflow an app had for itself on the day of the recorded trials: Debrief alone, `debrief.yml`. It is written down here and not
+/// read from today's contract, because a recorded run keeps the jobs of its day while the contract goes on (roadmap 2043).
+fn own_workflow_of_that_day(app: &str) -> Option<String> {
+    (app == "debrief").then(|| "debrief.yml".to_string())
+}
+
 /// One recorded shape and what every reader must answer on it.
 struct Shape {
     /// The folder below `tests/fixtures/runs`.
@@ -807,7 +813,6 @@ fn trial_of(s: &Shape, f: &mut Fake) -> verdict::Trial {
         .find(|(n, _)| *n == s.name)
         .map(|(_, a)| a.iter().map(|a| a.to_string()).collect())
         .unwrap_or_default();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     verdict::trial_with_own_workflows(
         &mut client(f),
         s.workflow,
@@ -815,7 +820,7 @@ fn trial_of(s: &Shape, f: &mut Fake) -> verdict::Trial {
         &member,
         &needs,
         None,
-        &|app| verdict::own_workflow(&root, app),
+        &own_workflow_of_that_day,
         &mut |_, _| s.touched.read(),
     )
 }
@@ -920,7 +925,6 @@ fn debrief_only_trial(running: bool) -> verdict::Trial {
         serde_json::from_slice(&std::fs::read(dir_of(name).join(format!("commit-{}.json", run["head_sha"].as_str().unwrap()))).unwrap())
             .unwrap();
     let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     verdict::trial_with_own_workflows(
         &mut client(&mut f),
         "ci.yml",
@@ -928,7 +932,7 @@ fn debrief_only_trial(running: bool) -> verdict::Trial {
         &member,
         &["debrief".to_string()],
         None,
-        &|app| verdict::own_workflow(&root, app),
+        &own_workflow_of_that_day,
         &mut |_, _| Some(Touched::default()),
     )
 }
@@ -1070,8 +1074,10 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
                 RUN_TEST_COUNTS_SHAPE,
                 RUN_TEST_NEW_STRESS20_SHAPE,
                 RUN_TEST_MASKED_SHAPE,
+                RUN_TEST_PAGE_SHAPE,
                 RUN_TEST_RED_SHAPE,
                 RUN_TEST_BLIND_SHAPE,
+                RUN_TEST_CLIPPY_SHAPE,
                 GREEN_BLIND_SHAPE,
             ]
             .map(str::to_string),
@@ -1079,6 +1085,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
         .chain(std::iter::once(AUDIT_SHAPE.to_string()))
         .chain(FIRST_RED_SHAPES.map(str::to_string))
+        .chain(std::iter::once(FORGOTTEN_SHAPE.to_string()))
         .collect();
     named.sort();
     named.dedup();
@@ -1087,6 +1094,11 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
 }
+
+/// The landing run 15278, whose last job the server never started (1 January 2027, roadmap 2039). `ci_runs/forgotten/tests.rs` and the tests of
+/// `ci cancel --force` ask it, and no verdict does: it has none. The jobs are recorded; the run's own answer and the list of runs are put together
+/// from what was read at the time, because nobody saved them.
+pub(super) const FORGOTTEN_SHAPE: &str = "server-forgot-a-job";
 
 /// Two trials that `ci_runs/first_red/tests.rs` plays back as they went (roadmap 1994): six real reds, and a server that was restarted. Then four
 /// runs that were stopped: two had shown a real red before, one a flaky test, one nothing.
@@ -1345,6 +1357,39 @@ fn a_recorded_run_whose_log_masks_the_names_of_its_tests_is_green() {
     assert!(r.stress.tests.keys().all(|(_, test)| !test.contains("***")), "{}", r.text());
 }
 
+/// A run whose tests have ended while the job `run page` still works (run 15297, caught live on 1 January 2027, red): the test job's log and
+/// its files are there, the run has no answer of its own yet. The server left `conclusion` out of the run and of the page's job.
+const RUN_TEST_PAGE_SHAPE: &str = "run-test-page-to-come";
+
+#[test]
+fn a_recorded_run_whose_page_is_still_made_gives_the_answer_of_its_tests() {
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_PAGE_SHAPE), "example/paddock");
+    let r = super::run_test::read(&mut client(&mut f), 15297, 1).unwrap();
+    assert_eq!(r.verdict, super::run_test::Verdict::Red, "{}", r.text());
+    assert_eq!(
+        r.job.as_deref(),
+        Some("run-test (ubuntu-latest)"),
+        "the tests' job, not the page's, which stands first"
+    );
+    assert!(r.page_to_come, "{}", r.text());
+    assert!(matches!(r.counts, super::run_test::Counts::Results), "{:?}", r.counts);
+    assert_eq!(r.stress.tests.len(), 1, "{}", r.text());
+    let ((binary, test), runs) = r.stress.tests.first_key_value().unwrap();
+    assert_eq!(
+        (binary.as_str(), test.as_str()),
+        (
+            "paddock-service",
+            "resume_tests::a_launchctl_that_gives_no_answer_is_not_known_and_never_no"
+        )
+    );
+    assert_eq!((runs.passed, runs.failures.len()), (0, 1));
+    assert!(
+        r.text().contains("https://gitea.invalid/example/paddock/actions/runs/15297"),
+        "{}",
+        r.text()
+    );
+}
+
 /// The live shape of `ci run-test --new --stress 20` (runs 11407 on Linux and 11406 on Windows, one new test each, `x20`): both
 /// are green, the results file names the one test once per iteration, in the form without a stress suffix, and the log counts 20 passes of it.
 const RUN_TEST_NEW_STRESS20_SHAPE: &str = "run-test-new-stress20";
@@ -1384,6 +1429,9 @@ fn a_recorded_red_stress_run_is_read_whole_by_the_reader_of_a_plain_run_too() {
     // The recorder keeps the end of each iteration, by which the failures are counted.
     assert_eq!(crate::log_text::plain(&log).matches("iteration 1/5: ").count(), 1);
 }
+
+/// Run 15592, Clippy over the kit; `run_test/clippy/tests.rs` reads it.
+pub(crate) const RUN_TEST_CLIPPY_SHAPE: &str = "run-test-clippy-green";
 
 /// Run 12634 (Linux, 20 tests): nextest passed all of them, but two could not look, because root may read every folder. Before roadmap 1784
 /// such a run was green.

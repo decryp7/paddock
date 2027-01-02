@@ -14,15 +14,13 @@
 //!
 //! `--ci` with `PLAN_SINCE_RUN` set (ci.yml's `since_run` input) writes the outputs of such a rerun instead: only the failed
 //! jobs run, a narrowed one only its failed tests ([`crate::plan_since`]). The run is read with `PLAN_TOKEN` or `GITEA_TOKEN`.
-//! `--ci --app <app>` with `PLAN_SINCE_RUN` (the `since_run` input of an app's own workflow, `debrief.yml`) does the same for
-//! a run of that workflow: `true` on stdout and the rerun's outputs ([`SincePlan::app_outputs`]) in `GITHUB_OUTPUT`;
-//! `PLAN_FULL` (`true` for a full manual run) must be set when the earlier run was full and a full-run job reruns.
+//! `--ci --app <app>` with `PLAN_SINCE_RUN` is refused: an app's own workflow always does all its work (roadmap 2043).
 //!
 //! Log lines of `--ci` go to standard error (the script printed them to standard output unless `--app` was given); the job log
 //! shows both streams.
 
 use crate::git::Git;
-use crate::host_tests::HostTests;
+use crate::host_tests::{HostTests, PartOnHost};
 use crate::http::Http;
 use crate::log_text::or_warn;
 use crate::plan::{Request, planned, planned_with_graph};
@@ -30,7 +28,7 @@ use crate::plan_ci::{
     BaseInput, MatrixOpts, USAGE, choose_base, ci_outputs, coverage_run, full_os, matrix, member_run, only_app, package_filters,
     parse_args, summary, workspace_legs,
 };
-use crate::plan_since::{APP_WORKFLOWS, GiteaRuns, SincePlan};
+use crate::plan_since::{GiteaRuns, SincePlan};
 use crate::run_scope::{ExpectedMap, PlannedLegs, Scope, ci_scope, expected_of, load_model, scope_of};
 use crate::wait::CurlHttp;
 use paddock_ci_config::jobs::{JobModel, WORKSPACE_JOBS, WorkspaceJob};
@@ -336,7 +334,9 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if let Some(run) = env("PLAN_SINCE_RUN").filter(|r| !r.trim().is_empty()) {
         return match app {
             None => since_ci(root, env, run.trim()),
-            Some(app) => since_app(root, env, app, run.trim()),
+            Some(app) => Err(fail(format!(
+                "PLAN_SINCE_RUN is set for {app}, and an app's own workflow takes no part of an earlier run. Next step: start its workflow again without since_run; a failed job of ci.yml: start ci.yml with since_run"
+            ))),
         };
     }
     let log = |l: &str| crate::log_text::eline(l);
@@ -408,6 +408,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // One planner (user decision 178, 2026-11-30): the graph's selection; docs/repo-graph.toml [planner] holds the lint phases.
     let planner = crate::repo_inputs::load_planner(root).map_err(fail)?;
     let reach_model = graph_reach(root, &history, &req, &graph);
+    // The files of the change, known only when there is a base and the model could be read.
+    let mut changed_since_base: Option<Vec<String>> = None;
     let planned = match &reach_model {
         Ok((world, reached)) => {
             let mut plan = crate::plan_graph::plan(reached, world, &graph, root, &planner.lint_phases);
@@ -418,6 +420,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             if let Some(line) = crate::plan_whole_tree::add_to_landing_plan(&mut plan, &changed, landing && plan_app.is_none()) {
                 log(&format!("::notice::{line}"));
             }
+            changed_since_base = (!req.all).then_some(changed);
             plan
         }
         // The model could not be built: every project in full (fail closed), said in the log.
@@ -474,6 +477,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         Some(p) => only_app(&planned, p),
         None => planned.clone(),
     };
+    let mut resumed: Vec<String> = Vec::new();
     if plan_app.is_none()
         && !full_check
         && let Some(b) = req.base.as_deref()
@@ -482,7 +486,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             paddock_repo_graph::History::file_at(&history, b, p).map_err(|e| e.to_string())
         })
         .map_err(fail)?;
-        for a in crate::active_apps::resume(&mut plan, &base_active, &inactive, &graph.apps) {
+        resumed = crate::active_apps::resume(&mut plan, &base_active, &inactive, &graph.apps);
+        for a in &resumed {
             log(&format!(
                 "resumed: {a} is active here and was not at the base {}; it is planned in full",
                 asked_for.base.as_deref().unwrap_or(b)
@@ -490,6 +495,18 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         }
     }
     crate::active_apps::apply(&mut plan, &inactive);
+    // An app's licence list only when something it is made from has changed (crate::plan_notices). A plan of everything says nothing of it, and then
+    // every list is made.
+    if let Some(changed) = changed_since_base.filter(|_| plan["all"] != true && !full_os(env)) {
+        let apps = crate::plan_notices::apps_with_a_list(&plan, &graph);
+        if !apps.is_empty() {
+            let looked = crate::plan_notices::look(root, &history, &graph, &changed);
+            for line in crate::plan_notices::annotate(&mut plan, &apps, &resumed, &looked, asked_for.base.as_deref().unwrap_or("the base"))
+            {
+                log(&line);
+            }
+        }
+    }
     let plan = plan;
     let narrow = (event == "pull_request" && plan_app.is_none())
         || member_run(
@@ -582,41 +599,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             };
             append(&path, &format!("### {app}\n\nBase: {reason}\n\n{verdict}\n"))?;
         }
-        // OS-scoped tests: the packages and filterset of the app's macOS leg of its own workflow (debrief.yml's `rust tests (macOS)`), from
-        // its `hostTests`; empty when it declares none, so the job tests everything as before. A rerun writes its own filter instead.
         if let Some(path) = env("GITHUB_OUTPUT") {
-            let host = crate::host_tests::read(
-                graph.config(app),
-                &format!("apps/{app}/paddock.ci.json"),
-                &graph.derived(&format!("apps/{app}")).map_err(|e| fail(e.to_string()))?,
-            )
-            .map_err(fail)?;
-            // A nightly or a tag run tests every package here too (`full_os` without PLAN_APP: the app's own workflow asks for it by name).
-            let full = env("PLAN_FULL_OS").is_some_and(|v| v == "true")
-                || env("PLAN_FULL").is_some_and(|v| v == "true")
-                || env("GITHUB_EVENT_NAME").as_deref() == Some("schedule")
-                || env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"));
-            let scope = host.filter(|_| !full).map(|h| h.scope("macos-latest")).unwrap_or_default();
-            append(
-                &path,
-                &format!(
-                    "host_packages_macos={}\nhost_filter_macos={}\ninactive={off}\n",
-                    scope.packages.join(" "),
-                    scope.filter
-                ),
-            )?;
-            // The graph's selection of an app with its own workflow (debrief.yml): affected tests run alone, and the run says it was
-            // partial so its old report-only line and its declared scope never count it complete.
-            if runs_it {
-                let dir = format!("apps/{app}");
-                let narrowed = plan["graph"].get(format!("app:{app}")).is_some();
-                let mut extra = crate::plan_graph::app_workflow_outputs(&plan, app, &graph, &dir)
-                    .map_err(|e| fail(e.to_string()))?
-                    .unwrap_or_default();
-                // A narrowed selection this workflow cannot carry runs it in full; only the affected tests it carries are partial.
-                extra.push(("partial".into(), (narrowed && !extra.is_empty()).to_string()));
-                append(&path, &extra.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>())?;
-            }
+            append(&path, &format!("inactive={off}\n"))?;
         }
         return Ok(Report::new(serde_json::json!({ "affected": runs_it }), runs_it.to_string()));
     }
@@ -626,7 +610,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs (the one function the rerun-everything plan uses too).
     let ws = workspace_legs_of(root, env, &graph, &plan, &log)?;
     outputs.extend(ws.outputs);
-    let (emitted_legs, workspace_oses, cache_reused) = (ws.emitted, ws.oses, ws.reused);
+    let (emitted_legs, workspace_oses, cache_reused, parts) = (ws.emitted, ws.oses, ws.reused, ws.parts);
     // Whether this run is OS-scoped: some leg tests only the packages with OS-specific code (declared in its scope line, `os_full`).
     let os_scoped = ws.host_scoped
         || legs
@@ -637,6 +621,10 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let [selection, partial] = crate::plan_graph::OUTPUTS;
     outputs.push((selection.into(), crate::plan_graph::selection_output(&plan).to_string()));
     outputs.push((partial.into(), (!smoke.is_empty() || !affected.is_empty()).to_string()));
+    outputs.push((
+        crate::plan_whole_tree::WHOLE_OUTPUT.into(),
+        crate::plan_whole_tree::runs_whole(&plan).to_string(),
+    ));
     // ADR 0113: the run declares its scope as data (what it ran, what a push to main does for this tree); `ci verdict` compares them.
     // A reused run (`PLAN_REUSE`, ci.yml's reuse step found a complete green run of this commit) runs no job: no job reads an empty
     // `rerun_jobs` as its own, and it declares that it ran nothing.
@@ -659,7 +647,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             &filters.iter().map(String::as_str).collect::<Vec<_>>(),
         )
     };
-    ran.os_full = !os_scoped;
+    ran.os_full = !os_scoped && parts.is_empty();
     if !reused {
         let (smoke, affected) = crate::plan_graph::partial_projects(&plan);
         ran.smoke = smoke;
@@ -727,6 +715,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         .with_base(need_base)
         .with_inactive(inactive.clone())
         .with_reused(cache_reused)
+        // A run that is OS-scoped for another reason too isn't "full but for these".
+        .with_parts(if os_scoped { Vec::new() } else { parts.clone() })
         .line();
     log(&scope_line);
     // The same line in the plan record's artifact: the plan job's log can be lost or cut short, the artifact is not.
@@ -746,6 +736,9 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     }
     if let Some(path) = env("GITHUB_STEP_SUMMARY") {
         append(&path, &summary(&plan, &reason, &legs, &graph.configs))?;
+        for p in &parts {
+            append(&path, &format!("\n{}\n", left_out_line(&p.job, &p.os, p.left_out.len())))?;
+        }
     }
     Ok(Report::new(
         serde_json::json!({ "base": base, "reason": reason, "apps": legs.len() }),
@@ -766,6 +759,71 @@ struct WorkspaceLegs {
     host_scoped: bool,
     /// The packages the test cache left out, by job.
     reused: BTreeMap<String, Vec<String>>,
+    /// The host legs of a full run that test only a part (`hostTests.fullRun`).
+    parts: Vec<PartOnHost>,
+}
+
+/// Each host leg that tests only a part in a full run by day, as the commit `rev` of the checkout at `root` says it: from its contracts and its
+/// code. What can't be read is an error, never "none".
+pub fn parts_at(root: &Path, rev: &str) -> Result<Vec<PartOnHost>, String> {
+    use paddock_repo_graph::model::extract::BulkRead;
+    let bulk = crate::repo_model::GitBulk::new(root, Some(rev));
+    let files = bulk.tracked_at(rev)?;
+    let contracts: Vec<String> = WORKSPACE_JOBS
+        .iter()
+        .map(|w| format!("{}/{}", w.dir, crate::ci_run::contract::FILE))
+        .collect();
+    let mut out = Vec::new();
+    for ((w, path), text) in WORKSPACE_JOBS.iter().zip(&contracts).zip(bulk.read_all(&contracts)) {
+        let Some(text) = text? else { continue };
+        let contract = crate::ci_run::contract::parse(path, &text)?;
+        // Only a workspace with the field is worth reading its code.
+        if contract["hostTests"]["fullRun"].is_null() {
+            continue;
+        }
+        let derived = crate::os_placement::derive(w.dir, &files, &bulk)?.derived;
+        let host = crate::host_tests::read(&contract, path, &derived)?;
+        if let Some((os, part)) = host.as_ref().and_then(HostTests::in_full_run) {
+            out.push(PartOnHost {
+                job: w.job.into(),
+                os: os.into(),
+                tested: part.scope(os).filter,
+                left_out: part.left_out(os, &derived),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// What the log and the summary say of a full run that leaves tests out.
+fn left_out_line(job: &str, os: &str, groups: usize) -> String {
+    format!("{job} on {os}: {groups} groups of tests stay out of this full run; the next nightly tests them")
+}
+
+/// What a full run that is not the scheduled nightly tests on one host of this workspace (`hostTests.fullRun`), with a line that says what
+/// stays out, and that list. `None`: the run is no full run, it is the nightly, or the workspace has no such entry.
+fn part_in_full_run(
+    env: &dyn Fn(&str) -> Option<String>,
+    host: Option<&HostTests>,
+    derived: &crate::host_tests::Derived,
+    job: &str,
+    log: &dyn Fn(&str),
+) -> Option<(String, HostTests, Vec<String>)> {
+    // A called workflow keeps the event of its caller, so the jobs of the scheduled nightly see `schedule`. Anything else, and no answer too,
+    // is a run by day.
+    let event = env("GITHUB_EVENT_NAME").unwrap_or_default();
+    let (os, part) = host?.in_full_run()?;
+    if event == "schedule" {
+        return None;
+    }
+    let out = part.left_out(os, derived);
+    log(&format!(
+        "{} ({} is not the scheduled nightly): {}",
+        left_out_line(job, os, out.len()),
+        if event.is_empty() { "an event that is not known" } else { &event },
+        out.join(" ")
+    ));
+    Some((os.to_string(), part, out))
 }
 
 /// The legs of the jobs of [`WORKSPACE_JOBS`] with what each runner tests (`hostTests` of their contracts), for `plan`.
@@ -778,6 +836,7 @@ fn workspace_legs_of(
 ) -> Result<WorkspaceLegs, CliError> {
     let mut outputs: Vec<(String, String)> = Vec::new();
     let mut host_scoped = false;
+    let mut parts: Vec<PartOnHost> = Vec::new();
     let os_runners = crate::plan_ci::os_legs();
     let mut workspace_oses: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
     // The test-result cache's plan (ADR 0116 §5): the packages each runner class skips, from the file `ci test-cache plan` wrote. No file,
@@ -802,10 +861,12 @@ fn workspace_legs_of(
     for w in &WORKSPACE_JOBS {
         let (key, workspace_dir) = (w.key(), w.dir);
         let contract = format!("{workspace_dir}/{}", crate::ci_run::contract::FILE);
-        let host = if full_os(env) {
-            None
-        } else {
-            read_host_tests(root, &contract, &graph.derived(workspace_dir).map_err(|e| fail(e.to_string()))?).map_err(fail)?
+        let derived = graph.derived(workspace_dir).map_err(|e| fail(e.to_string()))?;
+        let declared = read_host_tests(root, &contract, &derived).map_err(fail)?;
+        let (host, part) = match full_os(env) {
+            true if plan[key] == true => (None, part_in_full_run(env, declared.as_ref(), &derived, w.job, log)),
+            true => (None, None),
+            false => (declared, None),
         };
         host_scoped |= host.is_some();
         // The packages a member run reaches in this workspace (the plan's list, when the run is narrowed to it: the member filter is set).
@@ -817,6 +878,18 @@ fn workspace_legs_of(
         });
         let member = plan["filters"][key].as_str().unwrap_or("");
         let mut legs_of = workspace_legs(&os_runners, host.as_ref(), member, reached.as_deref());
+        if let Some((os, part, left_out)) = &part {
+            let own = workspace_legs(std::slice::from_ref(os), Some(part), member, reached.as_deref());
+            for (leg, own) in legs_of.iter_mut().filter(|l| l["os"] == os.as_str()).zip(own) {
+                parts.push(PartOnHost {
+                    job: w.job.into(),
+                    os: os.clone(),
+                    tested: own["test_filter"].as_str().unwrap_or("").into(),
+                    left_out: left_out.clone(),
+                });
+                *leg = own;
+            }
+        }
         legs_of =
             crate::plan_graph::narrow_workspace_legs(legs_of, plan, graph, w.project, workspace_dir).map_err(|e| fail(e.to_string()))?;
         // The Linux tests of the `crate` job run as parallel jobs of whole packages when coverage does not run (user decision 2026-11-26):
@@ -830,10 +903,10 @@ fn workspace_legs_of(
                 .collect();
             legs_of = crate::plan_ci::partition_linux_legs(legs_of, &packages, crate::plan_ci::LINUX_PARTITIONS);
         }
-        // paddock-dev is one package with about 2,700 tests: its Linux tests run as parallel nextest partitions (user decision 107a,
-        // 2026-11-27; it has no coverage run, so every run splits). A narrowed leg stays whole.
+        // paddock-dev is one package: its Linux tests run as parallel nextest partitions (it has no coverage run, so every run splits;
+        // how many and why: `TOOL_LINUX_PARTITIONS`). A narrowed leg stays whole.
         if key == "paddockDev" {
-            legs_of = crate::plan_whole_tree::partition_legs(plan, legs_of, crate::plan_ci::LINUX_PARTITIONS);
+            legs_of = crate::plan_whole_tree::partition_legs(plan, legs_of, crate::plan_ci::TOOL_LINUX_PARTITIONS);
         }
         // Packages with a valid pass of the same key are left out of the legs' tests (never the declared filter: the run stays whole).
         let applied = crate::test_cache::plan::apply(legs_of, w.job, &reuse_plan, key != "crates" || !coverage_run(env));
@@ -849,6 +922,7 @@ fn workspace_legs_of(
         oses: workspace_oses,
         host_scoped,
         reused: cache_reused,
+        parts,
     })
 }
 
@@ -983,92 +1057,6 @@ fn since_ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, run: &str) -> Res
         .filter(|n| *n > 0)
         .ok_or_else(|| fail(format!("PLAN_SINCE_RUN must be a run number, not {run:?}")))?;
     since_ci_with(root, env, id, read_since_run(root, env, id))
-}
-
-/// The workflow file of an app's own workflow (`workflow` of `apps/<app>/paddock.ci.json`), `None` for a leg of ci.yml.
-fn app_workflow(root: &Path, app: &str) -> Result<Option<String>, CliError> {
-    let path = root.join("apps").join(app).join("paddock.ci.json");
-    let text = std::fs::read_to_string(&path).map_err(|e| fail(format!("{} cannot be read: {e}", path.display())))?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| fail(format!("{} is not JSON: {e}", path.display())))?;
-    Ok(v["workflow"].as_str().map(str::to_string))
-}
-
-/// `--ci --app <app>` with `PLAN_SINCE_RUN`: a rerun of what failed in a run of the app's own workflow. `true` on stdout (the
-/// run is needed), the outputs and the summary to the files the workflow names; the log to standard error (standard output
-/// is the answer). Errors as [`since_ci`]: an unreadable or unfinished run, a run of another workflow, an app without its own
-/// workflow, or a full run's failure rerun in a run that is not full.
-fn since_app(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: &str, run: &str) -> Result<Report, CliError> {
-    let id: u64 = run
-        .parse()
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| fail(format!("PLAN_SINCE_RUN must be a run number, not {run:?}")))?;
-    let workflow = app_workflow(root, app)?.ok_or_else(|| {
-        fail(format!(
-            "{app} is a leg of ci.yml, not its own workflow: rerun ci.yml with since_run"
-        ))
-    })?;
-    // An inactive app reruns nothing (crate::active_apps), like its plan.
-    let set = crate::active_apps::ActiveApps::load(root).map_err(fail)?;
-    let tag = env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"));
-    if !crate::active_apps::own_full_run(env) && !tag && !set.active.contains(app) {
-        eprintln!(
-            "{app}: inactive ({} `active` does not name it): the rerun runs none of its jobs",
-            crate::active_apps::FILE
-        );
-        write_ci(
-            env,
-            &[("inactive".into(), "true".into())],
-            &format!("### Rerun of run {id} ({workflow})\n\nInactive: nothing runs (docs/ci-active-apps.toml).\n"),
-        )?;
-        return Ok(Report::new(
-            serde_json::json!({ "sinceRun": id, "inactive": true }),
-            "false".to_string(),
-        ));
-    }
-    since_app_with(env, app, &workflow, id, read_since_run(root, env, id))
-}
-
-fn since_app_with(
-    env: &dyn Fn(&str) -> Option<String>,
-    app: &str,
-    workflow: &str,
-    id: u64,
-    read: Result<SincePlan, String>,
-) -> Result<Report, CliError> {
-    let profile = APP_WORKFLOWS.iter().find(|a| a.file == workflow).ok_or_else(|| {
-        fail(format!(
-            "{workflow} ({app}) has no rerun of failures yet (plan_since::APP_WORKFLOWS)"
-        ))
-    })?;
-    let plan = read.map_err(|e| fail(format!("the rerun of run {id} cannot be planned: {e}")))?;
-    if plan.workflow != workflow {
-        return Err(fail(format!(
-            "run {id} is a run of {}; {workflow} reruns only its own runs (ci.yml takes its own since_run)",
-            plan.workflow
-        )));
-    }
-    if let Some(why) = &plan.everything {
-        eprintln!("::warning::dev plan --since-run {id}: {why}; this run tests everything");
-        write_ci(
-            env,
-            &[],
-            &format!("### Rerun of run {id} ({workflow})\n\nEverything runs: the rerun cannot be narrowed ({why}).\n"),
-        )?;
-        return Ok(Report::new(
-            serde_json::json!({ "sinceRun": id, "everything": why }),
-            "true".to_string(),
-        ));
-    }
-    if plan.needs_full() && env("PLAN_FULL").as_deref() != Some("true") {
-        return Err(fail(format!(
-            "run {id} was a full run and a job only a full run has, or one it changes, failed; dispatch the rerun with {}: true as well",
-            profile.full_input
-        )));
-    }
-    eprintln!("{:#}", plan.to_json());
-    write_ci(env, &plan.app_outputs(), &plan.summary())?;
-    Ok(Report::new(plan.to_json(), "true".to_string()))
 }
 
 fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, read: Result<SincePlan, String>) -> Result<Report, CliError> {
@@ -1224,7 +1212,6 @@ mod tests {
             reruns: Vec::new(),
             not_rerun: 0,
             everything: Some("a failed job this ci.yml cannot gate alone".into()),
-            full_ran: false,
             expected: ExpectedMap::new(),
         };
         since_ci_with(root, &env, 11180, Ok(plan)).unwrap_or_else(|e| panic!("{}", e.text()));
@@ -1266,7 +1253,6 @@ mod tests {
                 reruns: Vec::new(),
                 not_rerun: 0,
                 everything: Some("a failed job this ci.yml cannot gate alone".into()),
-                full_ran: false,
                 expected: ExpectedMap::new(),
             };
             since_ci_with(root, &env, 11180, Ok(plan)).unwrap_or_else(|e| panic!("{}", e.text()));
@@ -1307,7 +1293,6 @@ mod tests {
             }],
             not_rerun: 20,
             everything: None,
-            full_ran: false,
             expected: ExpectedMap::new(),
         };
         since_ci_with(root, &env, 11180, Ok(plan)).unwrap_or_else(|e| panic!("{}", e.text()));
@@ -1321,103 +1306,20 @@ mod tests {
         assert_eq!(get("any_app"), Some("true"), "{written}");
     }
 
-    fn debrief_plan(full_ran: bool, key: &str) -> SincePlan {
-        use crate::plan_since::{Leg, Rerun, Scope};
-        SincePlan {
-            run: 7961,
-            workflow: "debrief.yml".into(),
-            head: "h".into(),
-            reruns: vec![Rerun {
-                id: 1,
-                name: "x".into(),
-                key: Some(key.into()),
-                leg: Leg::default(),
-                scope: Scope::Tests {
-                    filter: "(binary_id(=a) & test(=b))".into(),
-                    tests: vec![],
-                },
-                vitest: vec![],
-            }],
-            not_rerun: 19,
-            everything: None,
-            full_ran,
-            expected: Default::default(),
+    /// A part of an app's own workflow never runs again alone: the request is refused before anything is read, and the message names both ways on.
+    #[test]
+    fn a_rerun_of_an_apps_own_workflow_is_refused_with_the_next_step() {
+        let nowhere = tempfile::tempdir().unwrap();
+        let since = |run: &'static str| move |k: &str| (k == "PLAN_SINCE_RUN").then(|| run.to_string());
+        for run in ["7961", "x"] {
+            let e = ci(nowhere.path(), &since(run), Some("debrief")).err().unwrap();
+            for part in ["PLAN_SINCE_RUN", "debrief", "start its workflow again without since_run", "ci.yml"] {
+                assert!(e.text().contains(part), "{part}: {}", e.text());
+            }
         }
-    }
-
-    #[test]
-    fn an_app_workflow_rerun_writes_its_outputs_and_answers_true() {
-        let dir = tempfile::tempdir().unwrap();
-        let output = dir.path().join("out");
-        let summary = dir.path().join("summary");
-        let (o, m) = (output.display().to_string(), summary.display().to_string());
-        let env = |k: &str| match k {
-            "GITHUB_OUTPUT" => Some(o.clone()),
-            "GITHUB_STEP_SUMMARY" => Some(m.clone()),
-            _ => None,
-        };
-        let r = since_app_with(&env, "debrief", "debrief.yml", 7961, Ok(debrief_plan(false, "rust-test-macos"))).unwrap();
-        assert_eq!(r.text, "true");
-        let out = std::fs::read_to_string(&output).unwrap();
-        assert!(out.contains("rerun_jobs=[\"rust-test-macos\"]\n"), "{out}");
-        assert!(out.contains("rust_test_macos_filter=(binary_id(=a) & test(=b))\n"), "{out}");
-        assert!(
-            std::fs::read_to_string(&summary)
-                .unwrap()
-                .contains("Rerun of run 7961 (debrief.yml)")
-        );
-    }
-
-    #[test]
-    fn an_app_workflow_rerun_refuses_another_workflows_run_and_a_full_runs_failure_in_a_run_that_is_not_full() {
-        let e = since_app_with(
-            &no_env,
-            "debrief",
-            "debrief.yml",
-            7,
-            Ok({
-                let mut p = debrief_plan(false, "crate");
-                p.workflow = "ci.yml".into();
-                p
-            }),
-        )
-        .err()
-        .unwrap();
-        assert!(e.text().contains("run 7 is a run of ci.yml"), "{}", e.text());
-        let e = since_app_with(&no_env, "debrief", "debrief.yml", 7, Ok(debrief_plan(true, "e2e")))
-            .err()
-            .unwrap();
-        assert!(e.text().contains("dispatch the rerun with bundles: true"), "{}", e.text());
-        let full = |k: &str| (k == "PLAN_FULL").then(|| "true".to_string());
-        assert!(since_app_with(&full, "debrief", "debrief.yml", 7, Ok(debrief_plan(true, "e2e"))).is_ok());
-        assert!(
-            since_app_with(&no_env, "debrief", "debrief.yml", 7, Ok(debrief_plan(true, "rust-test"))).is_ok(),
-            "a job a full run does not change reruns in any run"
-        );
-        let e = since_app_with(&no_env, "dyno", "dyno.yml", 7, Ok(debrief_plan(false, "x")))
-            .err()
-            .unwrap();
-        assert!(e.text().contains("has no rerun of failures yet"), "{}", e.text());
-        let e = since_app_with(&no_env, "debrief", "debrief.yml", 7, Err("run 7 is running".into()))
-            .err()
-            .unwrap();
-        assert!(e.text().contains("run 7 is running"), "{}", e.text());
-    }
-
-    #[test]
-    fn an_app_that_is_a_leg_of_ci_yml_is_told_to_rerun_ci_yml() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("apps/dyno")).unwrap();
-        std::fs::write(root.path().join("apps/dyno/paddock.ci.json"), r#"{"cargo": "."}"#).unwrap();
-        let e = since_app(root.path(), &no_env, "dyno", "7").err().unwrap();
-        assert!(e.text().contains("dyno is a leg of ci.yml"), "{}", e.text());
-        assert!(
-            since_app(root.path(), &no_env, "dyno", "x")
-                .err()
-                .unwrap()
-                .text()
-                .contains("must be a run number")
-        );
+        // Control: an empty number is no rerun, so the plan goes on (and says here that this is no repository).
+        let e = ci(nowhere.path(), &since(" "), Some("debrief")).err().unwrap();
+        assert!(!e.text().contains("PLAN_SINCE_RUN"), "{}", e.text());
     }
 
     #[test]

@@ -194,9 +194,9 @@ test('a release whose job unpacks other jobs\' artifacts beside its token is ref
 
 test('the unpacking check follows the workflow an app names and the ones it calls, and refuses what it cannot read', () => {
   const real = (p) => { try { return readFileSync(join(PADDOCK, p), 'utf8'); } catch { return null; } };
-  // An app has no release job until its GPUI version (roadmap 1706): Debrief's workflow unpacks nothing, and Dyno's is the first release.
-  for (const app of ['debrief', 'dyno']) assert.deepEqual(unpackingSteps(releaseWorkflow(app, real), real), [], app);
-  for (const app of ['pitcrew', 'pitwall', 'spotter']) assert.throws(() => unpackingSteps(releaseWorkflow(app, real), real), /is missing/, app);
+  // An app has no release workflow until its GPUI version (roadmap 1706); Dyno's is the first.
+  assert.deepEqual(unpackingSteps(releaseWorkflow('dyno', real), real), []);
+  for (const app of ['debrief', 'pitcrew', 'pitwall', 'spotter']) assert.throws(() => unpackingSteps(releaseWorkflow(app, real), real), /is missing/, app);
   assert.deepEqual(unpackingSteps(releaseWorkflow(null, real), real), [], 'publish.yml unpacks no file that another job made');
 
   const uses = (u) => `jobs:\n  a:\n    steps:\n      - uses: ${u}\n`;
@@ -351,6 +351,10 @@ test('P1-2: both jobs run only from main, the checker comes from main in its own
   assert.match(check, /\.\/dev check ipc-endpoints --root "\$target"/);
   // A `v*` tag: the versions are checked before the bot's job, which needs this one, makes the tag that can never be moved.
   assert.match(check, /\.\/dev packages publish --root "\$target" --versions/);
+  // What the tag releases is asked for known holes, at GitHub as the tag's run does, and red when it finds one or couldn't ask.
+  assert.match(check, /\.\/dev audit nightly --root "\$target" --only crates --enforce\n/);
+  assert.match(check, /\.\/dev audit nightly --root "\$target" --only "apps\/\$\{TAG%%-v\[0-9\]\*\}" --enforce\n/);
+  assert.doesNotMatch(code, /PADDOCK_ADVISORY_DB_URL/);
   assert.doesNotMatch(runBlocks(check), /\bcd "?\$target|working-directory: \$|npm |cargo /);
 });
 

@@ -1,17 +1,22 @@
 //! The workbench's panels: where they go, that what is in them goes along, and what a saved arrangement gives back.
 
 use gpui::component::IconName;
-use gpui::test_support::{Page, start};
+use gpui::test::TestWindowExt;
+use gpui::test_support::{Page, news, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    Styled, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
+    AnyWindowHandle, App, AppContext, Context, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, Modifiers, MouseButton,
+    ParentElement, Render, Styled, Task, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
 };
-use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Start};
-use paddock_desktop::windows;
+use paddock_desktop::beside::beside;
+use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Sizes, Start, Typed};
+use paddock_desktop::{dialogs, notices, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
 /// Counts the clicks on it.
 struct Counter {
@@ -49,6 +54,11 @@ impl Content for Counter {
         json!({ "clicks": self.clicks })
     }
 
+    /// Clicks are no text.
+    fn typed(&self, _: &App) -> Typed {
+        Typed::Nothing
+    }
+
     fn title(&self, _: &App) -> Option<gpui::SharedString> {
         self.name.clone().map(Into::into)
     }
@@ -69,25 +79,153 @@ impl Focusable for Text {
     }
 }
 
-impl Content for Text {}
+impl Content for Text {
+    fn typed(&self, _: &App) -> Typed {
+        Typed::Nothing
+    }
+}
+
+/// What the drafts of a test know: whether they can be saved, whether that takes [`A_WHILE`], and the names of those that were. With `waits`
+/// the next one is saved on another thread, once the test sends something.
+#[derive(Default)]
+struct Disk {
+    refuses: bool,
+    slow: bool,
+    waits: Option<Receiver<()>>,
+    saved: Vec<String>,
+}
+
+impl Global for Disk {}
+
+const A_WHILE: Duration = Duration::from_millis(100);
+
+/// A text with something unsaved in it, until it is written or given up. Each click on it types an "x". A memo is in no file.
+struct Draft {
+    in_file: bool,
+    /// How often it was saved: a state that is another one at each look, as in a panel that shows something live.
+    looks: Cell<u32>,
+    name: String,
+    text: String,
+    changed: bool,
+    focus: FocusHandle,
+}
+
+impl Render for Draft {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let typed = cx.listener(|draft, _, _, cx| {
+            draft.text.push('x');
+            draft.changed = true;
+            cx.notify();
+        });
+        let name = format!("text-{}-{}", self.name, self.text);
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_mouse_down(MouseButton::Left, typed)
+            .child(div().debug_selector(move || name).child("draft"))
+    }
+}
+
+impl Focusable for Draft {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Content for Draft {
+    fn save(&self, _: &App) -> Value {
+        self.looks.set(self.looks.get() + 1);
+        json!({ "looks": self.looks.get() })
+    }
+
+    fn typed(&self, _: &App) -> Typed {
+        match (self.changed, self.in_file) {
+            (false, _) => Typed::Nothing,
+            (true, true) => Typed::Unsaved(self.text.clone()),
+            (true, false) => Typed::OnlyHere(self.text.clone()),
+        }
+    }
+
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        self.text.clear();
+        self.changed = false;
+        cx.notify();
+    }
+
+    fn write(&mut self, cx: &mut Context<Self>) -> Task<bool> {
+        let (text, slow) = (self.text.clone(), cx.global::<Disk>().slow);
+        let waits = cx.global_mut::<Disk>().waits.take();
+        let written = waits.map(|waits| beside(cx, "saves", move || waits.recv().unwrap()));
+        // As with a real file: not at once.
+        cx.spawn(async move |draft, cx| {
+            if let Some(written) = written {
+                written.await.unwrap();
+            }
+            if slow {
+                cx.background_executor().timer(A_WHILE).await;
+            }
+            let write = |draft: &mut Self, cx: &mut Context<Self>| {
+                let disk = cx.global_mut::<Disk>();
+                if disk.refuses {
+                    return false;
+                }
+                disk.saved.push(draft.name.clone());
+                // What was typed since isn't in the file.
+                draft.changed = draft.text != text;
+                true
+            };
+            draft.update(cx, write).unwrap()
+        })
+    }
+
+    fn title(&self, _: &App) -> Option<gpui::SharedString> {
+        Some(self.name.clone().into())
+    }
+}
 
 const COUNTER: &str = "sample.counter";
 const TWO: &str = "sample.counter#two";
+
+const MEMO: &str = "sample.memo";
+/// It says how much room it wants and needs.
+const WIDE: &str = "sample.wide";
+
+fn draft(id: &'static str, in_file: bool) -> Kind {
+    Kind::new(id, "Draft", IconName::File, move |key, saved, _, cx| {
+        let name = key.unwrap_or("none").to_owned();
+        let draft = saved.typed.clone();
+        cx.new(|cx| Draft {
+            in_file,
+            looks: Cell::default(),
+            changed: draft.is_some() || in_file && !name.starts_with("clean"),
+            text: draft.unwrap_or_default(),
+            name,
+            focus: cx.focus_handle(),
+        })
+    })
+}
 
 fn kinds() -> Vec<Kind> {
     let text = |id, title: &'static str| Kind::new(id, title, IconName::Info, |_, _, _, cx| cx.new(|cx| Text(cx.focus_handle())));
     vec![
         Kind::new(COUNTER, "Counter", IconName::Info, |key, saved, _, cx| {
-            let (name, clicks) = (key.map(str::to_owned), saved["clicks"].as_u64().unwrap_or(0));
+            let (name, clicks) = (key.map(str::to_owned), saved.state["clicks"].as_u64().unwrap_or(0));
             cx.new(|cx| Counter {
                 clicks,
                 name,
                 focus: cx.focus_handle(),
             })
         }),
+        // One that begins with "clean" has nothing to lose.
+        draft("sample.draft", true).document(),
+        draft(MEMO, false),
         text("sample.files", "Files"),
         text("sample.log", "Log"),
         text("sample.hints", "Hints"),
+        text(WIDE, "Wide").sizes(Sizes {
+            wanted: Some((300.0, 200.0)),
+            least: (180.0, 250.0),
+        }),
     ]
 }
 
@@ -115,13 +253,23 @@ struct Bench {
     changes: Rc<Cell<u32>>,
 }
 
+fn started(cx: &TestAppContext) -> TestAppContext {
+    start(cx, Look::new(Accent::GRAPHITE), |cx| {
+        cx.set_global(Disk::default());
+        dock::start(kinds(), cx);
+    })
+}
+
 fn bench_with(cx: &TestAppContext, saved: Option<Value>) -> Bench {
-    let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| dock::start(kinds(), cx));
-    open(&cx, saved)
+    open(&started(cx), saved)
 }
 
 /// A second dock of the same program.
 fn open(cx: &TestAppContext, saved: Option<Value>) -> Bench {
+    open_with(cx, parts(), saved)
+}
+
+fn open_with(cx: &TestAppContext, parts: Vec<Start>, saved: Option<Value>) -> Bench {
     let cx = cx.clone();
     let name = format!("main-{}", cx.windows().len());
     let shown = name.clone();
@@ -129,7 +277,7 @@ fn open(cx: &TestAppContext, saved: Option<Value>) -> Bench {
     let made = dock.clone();
     drop(cx.update(|cx| {
         windows::show(shown, WindowOptions::default(), cx, move |window, cx| {
-            let dock = cx.new(|cx| Dock::new(parts(), saved.as_ref(), window, cx));
+            let dock = cx.new(|cx| Dock::new(parts, saved.as_ref(), window, cx));
             made.set(Some(dock.downgrade()));
             dock
         })
@@ -191,8 +339,32 @@ impl Bench {
         Page::new(id, self.window_of(id).expect("the panel has a window"), &self.cx)
     }
 
+    fn show(&self, id: &str) -> &Self {
+        self.act(|dock, window, cx| dock.show(id, window, cx));
+        self
+    }
+
+    /// A click with the middle button. `Page` has none yet.
+    fn click_middle(&self, name: &str) {
+        let at = self.page.bounds(name).unwrap().center();
+        let mut cx = VisualTestContext::from_window(self.page.window(), &self.cx);
+        cx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::default());
+        self.cx.run_until_parked();
+    }
+
+    /// The question that this window waits for.
+    fn question(&self, over: AnyWindowHandle) -> Option<Page> {
+        let dialog = self.cx.read(|cx| dialogs::blocking(over.window_id(), cx))?;
+        Some(Page::new("question", dialog, &self.cx))
+    }
+
+    fn saved_drafts(&self) -> Vec<String> {
+        self.cx.read(|cx| cx.global::<Disk>().saved.clone())
+    }
+
     fn width(&self, name: &str) -> f32 {
-        self.page.bounds(name).unwrap().size.width.into()
+        size_of(self, name).0
     }
 }
 
@@ -285,29 +457,865 @@ fn a_saved_arrangement_comes_back(cx: &mut TestAppContext) {
     assert_eq!(again.save(), saved);
 }
 
+/// A panel that the program no longer has, in the dock, behind its icon, and closed: it goes, and everything else stays.
 #[gpui::test]
 fn a_layout_with_a_missing_panel_opens(cx: &mut TestAppContext) {
     let first = bench(cx);
-    first.put("sample.log", Place::Hidden);
+    first.page.click("clicks-0");
+    first.act(|dock, window, cx| dock.show(TWO, window, cx));
+    first.put(TWO, Place::Closed).put("sample.log", Place::Hidden);
     let text = first.save().to_string();
     let text = text.replace("sample.files", "old.docked").replace("sample.log", "old.hidden");
-    let text = text.replace(
-        "\"id\":\"old.docked\",\"state\":null",
-        "\"id\":\"old.docked\",\"state\":{\"open\":[1,2]}",
-    );
-    assert!(text.contains("[1,2]"));
-    let saved: Value = serde_json::from_str(&text).unwrap();
-    let again = open(&first.cx, Some(saved.clone()));
+    let saved: Value = serde_json::from_str(&text.replace(TWO, "old.closed#two")).unwrap();
+    assert!(saved.to_string().contains("old.closed#two"));
+    let again = open(&first.cx, Some(saved));
+    for id in ["old.docked", "old.hidden", "old.closed#two"] {
+        assert_eq!(again.place(id), Place::Closed, "{id}");
+        // Nobody can open it either.
+        again.act(|dock, window, cx| dock.show(id, window, cx));
+        assert_eq!(again.place(id), Place::Closed, "{id}");
+    }
+    assert!(again.page.shows("clicks-1"));
+    assert_eq!(again.place("sample.hints"), Place::Hidden);
+    assert!(again.width("panel-sample.counter") > 1000.0, "the empty part gives its room away");
+    assert!(!again.save().to_string().contains("\"id\":\"old."));
+}
+
+/// One kind, many panels: each has its own key, its own place and its own state, closed and after a new start too.
+#[gpui::test]
+fn two_panels_of_one_kind_have_nothing_in_common(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    first.act(|dock, window, cx| dock.show(TWO, window, cx));
+    first.page.click("clickstwo-0");
+    first.put(TWO, Place::Hidden);
+    assert!(first.page.shows("clicks-0"));
+    assert_eq!([first.place(COUNTER), first.place(TWO)], [Place::Docked, Place::Hidden]);
+    let again = open(&first.cx, Some(first.save()));
+    assert_eq!([again.place(COUNTER), again.place(TWO)], [Place::Docked, Place::Hidden]);
+    again.page.click("hidden-sample.counter#two");
+    assert!(again.page.shows("clickstwo-1") && again.page.shows("clicks-0"));
+    again.put(TWO, Place::Closed);
+    assert_eq!([again.place(COUNTER), again.place(TWO)], [Place::Docked, Place::Closed]);
+}
+
+/// Each way a panel can have closed, and whether the program ended in between.
+#[gpui::test]
+fn a_closed_panel_opens_where_it_last_was(cx: &mut TestAppContext) {
+    let mut b = bench(cx);
+    for id in [COUNTER, "sample.files", "sample.log", "sample.hints"] {
+        for place in [Place::Docked, Place::Hidden, Place::PoppedOut] {
+            for restart in [false, true] {
+                b.put(id, place);
+                let before = b.page.bounds(&format!("panel-{id}"));
+                b.put(id, Place::Closed);
+                assert_eq!(b.place(id), Place::Closed);
+                if restart {
+                    let saved = b.save();
+                    b.close();
+                    b = open(&b.cx, Some(saved));
+                }
+                b.act(|dock, window, cx| dock.show(id, window, cx));
+                assert_eq!(b.place(id), place, "{id}, restart: {restart}");
+                if place == Place::Docked {
+                    assert_eq!(b.page.bounds(&format!("panel-{id}")), before, "{id}, restart: {restart}");
+                }
+            }
+        }
+        b.put(id, Place::Docked);
+    }
+}
+
+/// One that was never open: where the first arrangement has it.
+#[gpui::test]
+fn a_panel_of_the_first_arrangement_opens_in_its_part(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let before = b.page.bounds("panel-sample.files").unwrap();
+    b.put("sample.files", Place::Closed);
+    let mut saved = b.save();
+    saved["closed"] = json!([]);
+    let again = open(&b.cx, Some(saved));
+    assert_eq!(again.place("sample.files"), Place::Closed);
+    again.act(|dock, window, cx| dock.show("sample.files", window, cx));
+    assert_eq!(again.page.bounds("panel-sample.files"), Some(before));
+}
+
+const ONE: &str = "sample.draft#one";
+const OTHER: &str = "sample.draft#other";
+
+/// A way to close, as the person goes it. It gives the window that the question stands over.
+type Way = fn(&Bench) -> AnyWindowHandle;
+
+/// Every way in which [`ONE`] and maybe more panels close, whether [`OTHER`] goes too, and whether the main window does.
+fn ways() -> [(&'static str, Way, bool, bool); 9] {
+    [
+        (
+            "its menu",
+            |b| {
+                b.show(ONE).page.click("menu-sample.draft#one").press("up up up enter");
+                b.page.window()
+            },
+            false,
+            false,
+        ),
+        (
+            "a middle click on its tab",
+            |b| {
+                b.click_middle("tab-sample.draft#one");
+                b.page.window()
+            },
+            false,
+            false,
+        ),
+        (
+            "the keys of the program",
+            |b| {
+                b.show(ONE).act(|dock, window, cx| assert!(dock.close_current(window, cx)));
+                b.page.window()
+            },
+            false,
+            false,
+        ),
+        (
+            "all documents",
+            |b| {
+                b.popped_out(OTHER);
+                b.show(ONE).page.click("menu-sample.draft#one").press("up enter");
+                b.page.window()
+            },
+            true,
+            false,
+        ),
+        (
+            "both at once",
+            |b| {
+                b.act(|dock, window, cx| dock.close(&[ONE.into(), OTHER.into()], window, cx));
+                b.page.window()
+            },
+            true,
+            false,
+        ),
+        (
+            "the X of its own window",
+            |b| {
+                let out = b.popped_out(ONE);
+                assert!(!out.click_close());
+                out.window()
+            },
+            false,
+            false,
+        ),
+        (
+            "the first arrangement",
+            |b| {
+                b.act(|dock, window, cx| dock.reset(window, cx));
+                b.page.window()
+            },
+            true,
+            false,
+        ),
+        (
+            "the X of the main window",
+            |b| {
+                b.popped_out(OTHER);
+                assert!(!b.page.click_close());
+                b.page.window()
+            },
+            true,
+            true,
+        ),
+        (
+            "the end of the program",
+            |b| {
+                b.popped_out(OTHER);
+                // `end` and not `quit`: a program in memory can't go.
+                let main = b.page.window();
+                b.cx.clone()
+                    .update(|cx| windows::end(cx, move |cx| windows::close_window(main, cx)));
+                b.cx.run_until_parked();
+                b.page.window()
+            },
+            true,
+            true,
+        ),
+    ]
+}
+
+/// Every way, and every answer: one question, and with "no" nothing has changed.
+#[gpui::test]
+fn every_way_to_close_asks_once_for_what_is_unsaved(cx: &mut TestAppContext) {
+    let start = bench(cx);
+    for (name, way, both, whole) in ways() {
+        for (answer, refuses, closes) in [
+            ("escape", false, false),
+            ("save-panels", false, true),
+            ("save-panels", true, false),
+            ("discard-panels", false, true),
+        ] {
+            let case = format!("{name}, {answer}, the disk refuses: {refuses}");
+            start.cx.clone().update(|cx| {
+                cx.set_global(Disk {
+                    refuses,
+                    ..Disk::default()
+                })
+            });
+            let b = open(&start.cx, None);
+            b.show(ONE).show(OTHER).show("sample.draft#clean");
+            let over = way(&b);
+            let places = || [ONE, OTHER, COUNTER].map(|id| b.place(id));
+            let before = places();
+            assert!(
+                before.iter().all(|place| *place != Place::Closed),
+                "{case}: closed before the answer"
+            );
+            let question = b.question(over).unwrap_or_else(|| panic!("{case}: no question"));
+            match answer {
+                "escape" => drop(question.press("escape")),
+                button => drop(question.click(button)),
+            }
+            b.cx.run_until_parked();
+            let windows = b.cx.windows();
+            assert!(!windows.contains(&question.window()), "{case}: the question stays");
+            if closes && whole {
+                assert!(!windows.contains(&b.page.window()), "{case}: the main window stays");
+            } else {
+                assert!(b.question(b.page.window()).is_none(), "{case}: a second question");
+                let after = places();
+                let gone = |id: &str| closes && (id == ONE || both);
+                assert_eq!(after[0] == Place::Closed, gone(ONE), "{case}");
+                assert_eq!(after[1] == Place::Closed, gone(OTHER), "{case}");
+                if !closes {
+                    assert_eq!(after, before, "{case}: something moved");
+                }
+            }
+            let written: &[&str] = match (answer, refuses, both) {
+                ("save-panels", false, true) => &["one", "other"],
+                ("save-panels", false, false) => &["one"],
+                _ => &[],
+            };
+            let mut saved = b.saved_drafts();
+            saved.sort();
+            assert_eq!(saved, written, "{case}");
+            // Without the question this time, for the next round.
+            for window in b.cx.windows().into_iter().filter(|w| *w != start.page.window()) {
+                b.cx.clone().update(|cx| windows::close_window(window, cx));
+            }
+            b.cx.run_until_parked();
+        }
+    }
+}
+
+const CLEAN: &str = "sample.draft#clean";
+
+/// A document that had nothing unsaved when the person was asked about another one. It stands in a window of its own, and the person types in
+/// it before the answer. It is asked about too, and with "no" everything is as it was, also what the person wanted to discard at first.
+#[gpui::test]
+fn what_is_typed_during_the_question_is_asked_about_too(cx: &mut TestAppContext) {
+    let start = bench(cx);
+    for name in [
+        "all documents",
+        "the first arrangement",
+        "the X of the main window",
+        "the end of the program",
+    ] {
+        let b = open(&start.cx, None);
+        b.show(ONE).page.click("text-one-");
+        let out = b.show(CLEAN).popped_out(CLEAN);
+        let main = b.page.window();
+        let go = || match name {
+            "all documents" => b.act(|dock, window, cx| dock.close(&[ONE.into(), CLEAN.into()], window, cx)),
+            "the first arrangement" => b.act(|dock, window, cx| dock.reset(window, cx)),
+            "the X of the main window" => assert!(!b.page.click_close(), "{name}"),
+            _ => {
+                b.cx.clone()
+                    .update(|cx| windows::end(cx, move |cx| windows::close_window(main, cx)));
+                b.cx.run_until_parked();
+            }
+        };
+        go();
+        let first = b.question(main).unwrap_or_else(|| panic!("{name}: no question"));
+        out.click("text-clean-");
+        first.click("discard-panels");
+        b.cx.run_until_parked();
+        let second = b.question(main).unwrap_or_else(|| panic!("{name}: what was typed is lost"));
+        second.press("escape");
+        b.cx.run_until_parked();
+        assert_eq!([ONE, CLEAN].map(|id| b.place(id)), [Place::Docked, Place::PoppedOut], "{name}");
+        assert!(out.shows("text-clean-x") && b.page.shows("text-one-x"), "{name}: a text went");
+        go();
+        b.question(main)
+            .unwrap_or_else(|| panic!("{name}: no question the next time"))
+            .click("discard-panels");
+        b.cx.run_until_parked();
+        let windows = b.cx.windows();
+        assert!(!windows.contains(&out.window()), "{name}");
+        if windows.contains(&main) {
+            assert!(b.question(main).is_none(), "{name}");
+            assert_eq!([ONE, CLEAN].map(|id| b.place(id)), [Place::Closed; 2], "{name}");
+            b.close();
+        } else {
+            assert!(name.starts_with("the X") || name.starts_with("the end"), "{name}");
+        }
+    }
+}
+
+/// Saving takes a while, and nothing keeps the person from typing meanwhile.
+#[gpui::test]
+fn what_is_typed_while_it_is_saved_is_asked_about_too(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.cx.clone().update(|cx| cx.global_mut::<Disk>().slow = true);
+    b.show(ONE).put(ONE, Place::Closed);
+    let main = b.page.window();
+    b.question(main).expect("it is unsaved").click("save-panels");
+    b.cx.run_until_parked();
+    assert!(b.question(main).is_none() && b.saved_drafts().is_empty(), "it is being saved");
+    b.page.click("text-one-");
+    b.cx.executor().advance_clock(A_WHILE);
+    b.cx.run_until_parked();
+    assert_eq!((b.saved_drafts().len(), b.place(ONE)), (1, Place::Docked));
+    b.question(main).expect("what was typed since is unsaved").click("save-panels");
+    b.cx.run_until_parked();
+    b.cx.executor().advance_clock(A_WHILE);
+    b.cx.run_until_parked();
+    assert_eq!((b.saved_drafts().len(), b.place(ONE)), (2, Place::Closed));
+}
+
+/// Nobody was asked about it.
+#[gpui::test]
+fn a_panel_that_opens_during_the_question_stays(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(ONE).act(|dock, window, cx| dock.reset(window, cx));
+    let question = b.question(b.page.window()).expect("it is unsaved");
+    b.show(OTHER);
+    question.click("discard-panels");
+    b.cx.run_until_parked();
     assert_eq!(
-        [again.place("old.docked"), again.place("old.hidden")],
-        [Place::Docked, Place::Hidden]
+        [ONE, OTHER, COUNTER].map(|id| b.place(id)),
+        [Place::Closed, Place::Docked, Place::Docked]
     );
-    assert!(again.page.shows("missing-panel") && again.page.shows("clicks-0"));
-    // An older or newer version of the program finds what it saved.
-    assert_eq!(again.save(), saved);
-    again.put("old.docked", Place::Closed).put("old.hidden", Place::Closed);
-    assert_eq!(again.place("old.docked"), Place::Closed);
-    assert!(!again.page.shows("missing-panel"));
+    assert!(b.question(b.page.window()).is_none());
+}
+
+/// It closed by itself or with "reset", and the program ended in between or not.
+#[gpui::test]
+fn a_closed_panel_opens_with_what_was_in_it(cx: &mut TestAppContext) {
+    let start = bench(cx);
+    for resets in [false, true] {
+        for restart in [false, true] {
+            let case = format!("reset: {resets}, restart: {restart}");
+            let mut b = open(&start.cx, None);
+            b.show(TWO).page.click("clickstwo-0");
+            if resets {
+                b.act(|dock, window, cx| dock.reset(window, cx));
+            } else {
+                b.put(TWO, Place::Closed);
+            }
+            assert_eq!(b.place(TWO), Place::Closed, "{case}");
+            if restart {
+                let saved = b.save();
+                b.close();
+                b = open(&b.cx, Some(saved));
+            }
+            b.show(TWO);
+            assert!(b.page.shows("clickstwo-1"), "{case}");
+            b.close();
+        }
+    }
+    // One of the first arrangement, which comes back with "reset".
+    start.page.click("clicks-0");
+    start.put(COUNTER, Place::Closed).act(|dock, window, cx| dock.reset(window, cx));
+    assert!(start.page.shows("clicks-1"));
+}
+
+/// A log-off and a crash ask nobody. What the person gave up is really gone.
+#[gpui::test]
+fn a_draft_is_saved_until_it_is_given_up(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(ONE).page.click("text-one-");
+    let again = open(&b.cx, Some(b.save()));
+    again.show(ONE);
+    assert!(again.page.shows("text-one-x"));
+    again.put(ONE, Place::Closed);
+    again
+        .question(again.page.window())
+        .expect("a draft is unsaved")
+        .click("discard-panels");
+    again.cx.run_until_parked();
+    assert_eq!(again.place(ONE), Place::Closed);
+    again.show(ONE);
+    assert!(again.page.shows("text-one-"));
+}
+
+/// What the person says is about the text that they saw. What they type in the same panel before they answer is asked about too.
+#[gpui::test]
+fn only_what_was_asked_about_is_discarded(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let main = b.page.window();
+    let out = b.show(ONE).show(OTHER).popped_out(ONE);
+    b.act(|dock, window, cx| dock.close(&[ONE.into(), OTHER.into()], window, cx));
+    let question = b.question(main).expect("they are unsaved");
+    out.click("text-one-");
+    question.click("discard-panels");
+    b.cx.run_until_parked();
+    assert!(out.shows("text-one-x"), "it went without a question");
+    b.question(main).expect("what was typed since is unsaved").click("discard-panels");
+    b.cx.run_until_parked();
+    assert_eq!([ONE, OTHER].map(|id| b.place(id)), [Place::Closed; 2]);
+    b.show(ONE);
+    assert!(b.cx.windows().iter().all(|w| !Page::new("text", *w, &b.cx).shows("text-one-x")));
+}
+
+/// It closes without a question. Then so many documents close that the dock forgets where the first ones were, and the program starts
+/// again.
+#[gpui::test]
+fn text_of_its_own_outlives_the_limit_of_closed_panels(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(MEMO).page.click("text-none-");
+    b.put(MEMO, Place::Closed);
+    assert_eq!((b.place(MEMO), b.question(b.page.window()).is_none()), (Place::Closed, true));
+    for n in 0..65 {
+        let one = format!("sample.draft#clean{n}");
+        b.show(&one).put(&one, Place::Closed);
+    }
+    let saved = b.save();
+    let closed = saved["closed"].as_array().unwrap();
+    assert!(closed.len() == 64 && closed.iter().all(|one| one["id"] != MEMO), "the limit holds");
+    let again = open(&b.cx, Some(saved));
+    for b in [&b, &again] {
+        b.show(MEMO);
+        assert!(b.page.shows("text-none-x"));
+        // It is in the panel again and nowhere else.
+        assert!(b.save().get("drafts").is_none());
+    }
+}
+
+/// Half a mebibyte of text is there already. The person is asked before the next one closes, and "no" leaves it open.
+#[gpui::test]
+fn text_without_room_is_asked_about(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    let mut saved = first.save();
+    saved["drafts"] = json!({ "sample.memo#long": "x".repeat(512 * 1024) });
+    let b = open(&first.cx, Some(saved));
+    let main = b.page.window();
+    b.show(MEMO).page.click("text-none-");
+    for answer in ["escape", "discard-panels"] {
+        b.put(MEMO, Place::Closed);
+        let question = b.question(main).expect("there is no room for it");
+        assert!(!question.shows("save-panels"));
+        match answer {
+            "escape" => drop(question.press("escape")),
+            button => drop(question.click(button)),
+        }
+        b.cx.run_until_parked();
+        let stays = answer == "escape";
+        assert_eq!(
+            (b.place(MEMO) != Place::Closed, b.page.shows("text-none-x")),
+            (stays, stays),
+            "{answer}"
+        );
+    }
+    assert_eq!(b.save()["drafts"].as_object().unwrap().len(), 1);
+    b.show(MEMO);
+    assert!(b.page.shows("text-none-"));
+}
+
+/// A program without the panel keeps its text for one that has it.
+#[gpui::test]
+fn text_of_a_foreign_panel_is_there_when_the_program_has_it_again(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    first.show(MEMO).page.click("text-none-");
+    let renamed = |b: &Bench, from: &str, to: &str| -> Value { serde_json::from_str(&b.save().to_string().replace(from, to)).unwrap() };
+    let without = open(&first.cx, Some(renamed(&first, MEMO, "old.memo")));
+    assert_eq!(without.place(MEMO), Place::Closed);
+    let again = open(&first.cx, Some(renamed(&without, "old.memo", MEMO)));
+    again.show(MEMO);
+    assert!(again.page.shows("text-none-x"));
+}
+
+#[gpui::test]
+fn a_panel_that_cant_be_saved_comes_to_the_front(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.cx.clone().update(|cx| cx.global_mut::<Disk>().refuses = true);
+    b.show(ONE).show(CLEAN);
+    assert!(!b.page.shows("text-one-"));
+    b.put(ONE, Place::Closed);
+    b.question(b.page.window()).expect("it is unsaved").click("save-panels");
+    b.cx.run_until_parked();
+    assert!(b.page.shows("text-one-"));
+}
+
+/// The command comes from the window of the panel, and the dock is in another one.
+#[gpui::test]
+fn the_keys_close_a_panel_in_its_own_window(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let out = b.popped_out("sample.files");
+    out.click("panel-sample.files");
+    let closes = b.cx.clone().update_window(out.window(), |_, window, cx| {
+        b.dock.update(cx, |dock, cx| dock.close_current(window, cx))
+    });
+    assert!(closes.unwrap().unwrap());
+    b.cx.run_until_parked();
+    assert_eq!(b.place("sample.files"), Place::Closed);
+    assert!(!b.cx.windows().contains(&out.window()));
+}
+
+/// The one used last comes to the front only in the window whose panel closes. In another one it would take away what stands there.
+#[gpui::test]
+fn closing_a_panel_in_its_own_window_leaves_the_tabs_alone(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let [used, shown] = ["one", "two"].map(|key| format!("sample.draft#clean-{key}"));
+    let out = b.popped_out("sample.files");
+    b.act(|_, window, _| window.activate_window());
+    b.show(&used);
+    // Shown while the person is in the other window, so nobody has used it.
+    b.cx.clone()
+        .update_window(out.window(), |_, window, _| window.activate_window())
+        .unwrap();
+    b.cx.run_until_parked();
+    b.show(&shown);
+    let in_front = || (b.page.shows(&format!("panel-{used}")), b.page.shows(&format!("panel-{shown}")));
+    assert_eq!(in_front(), (false, true));
+    out.click("panel-sample.files");
+    let closes = b.cx.clone().update_window(out.window(), |_, window, cx| {
+        b.dock.update(cx, |dock, cx| dock.close_current(window, cx))
+    });
+    assert!(closes.unwrap().unwrap());
+    b.cx.run_until_parked();
+    assert_eq!(b.place("sample.files"), Place::Closed);
+    assert_eq!(in_front(), (false, true), "another tab came to the front");
+}
+
+#[gpui::test]
+fn nobody_is_asked_when_nothing_is_unsaved(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show("sample.draft#clean").put("sample.draft#clean", Place::Closed);
+    assert_eq!(b.place("sample.draft#clean"), Place::Closed);
+    b.show(ONE).put(ONE, Place::PoppedOut).put(ONE, Place::Docked);
+    assert!(b.question(b.page.window()).is_none(), "it only moved");
+    // A tool stays at a middle click.
+    b.show(TWO).click_middle(&format!("tab-{TWO}"));
+    assert_eq!(b.place(TWO), Place::Docked);
+    let out = b.popped_out("sample.files");
+    // As its X. The one of a window in memory can't be used: the window goes in that very step, and GPUI's test looks at it once more.
+    b.cx.clone().update(|cx| windows::ask_to_close(out.window(), cx));
+    b.cx.run_until_parked();
+    assert_eq!(b.place("sample.files"), Place::Closed);
+    assert!(!b.cx.windows().contains(&out.window()));
+}
+
+/// Not by its menu, not by the program, and not by a file.
+#[gpui::test]
+fn a_document_never_hides(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(ONE).put(ONE, Place::Hidden);
+    assert_eq!(b.place(ONE), Place::Docked);
+    // The first entry, a line, and "Close": a tool has "Hide" in between.
+    b.page.click("menu-sample.draft#one").press("down down enter").press("escape");
+    let question = b.question(b.page.window()).expect("the second entry closes");
+    question.press("escape");
+    b.put("sample.log", Place::Hidden);
+    let saved = b.save().to_string().replace("sample.log", OTHER);
+    let again = open(&b.cx, Some(serde_json::from_str(&saved).unwrap()));
+    assert_eq!(again.place(OTHER), Place::Docked);
+}
+
+#[gpui::test]
+fn the_others_close_and_this_one_stays(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let clean = ["one", "two", "three"].map(|key| format!("sample.draft#clean-{key}"));
+    for id in &clean {
+        b.show(id);
+    }
+    // One of them stands in a window of its own.
+    let out = b.popped_out(&clean[0]);
+    b.page.click(&format!("menu-{}", clean[2])).press("up up enter");
+    let places = || clean.each_ref().map(|id| b.place(id));
+    assert_eq!(places(), [Place::Closed, Place::Closed, Place::Docked]);
+    assert!(!b.cx.windows().contains(&out.window()));
+    assert_eq!(b.place(COUNTER), Place::Docked, "a tool stays");
+    // The program's command closes the one with the keyboard, and then there is none.
+    b.show(&clean[2]).act(|dock, window, cx| assert!(dock.close_current(window, cx)));
+    assert_eq!(places()[2], Place::Closed);
+}
+
+/// Not its neighbour in the tabs, which GPUI Kit would take.
+#[gpui::test]
+fn the_panel_used_before_gets_the_keyboard(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    // GPUI tells of the keyboard only in the window in front.
+    b.act(|_, window, _| window.activate_window());
+    let [one, two, three] = ["one", "two", "three"].map(|key| format!("sample.draft#clean-{key}"));
+    for id in ["sample.log", &one, &two, &three, "sample.log", &two] {
+        b.show(id);
+    }
+    b.page.click(&format!("menu-{two}")).press("up up up enter");
+    assert_eq!(b.place(&two), Place::Closed);
+    // `close_current` closes the one that has the keyboard.
+    for next in ["sample.log", &three, &one] {
+        b.act(|dock, window, cx| assert!(dock.close_current(window, cx), "no panel has the keyboard before {next}"));
+        assert_eq!(b.place(next), Place::Closed, "another panel had the keyboard");
+    }
+}
+
+/// The file is written on another thread. Until that has ended the window stands there, and then it closes by itself.
+#[gpui::test]
+fn a_window_closes_when_what_is_in_it_is_saved(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let (saves, waits) = channel();
+    b.cx.executor().allow_parking();
+    b.cx.clone().update(|cx| {
+        cx.set_global(news::Gate::default());
+        cx.global_mut::<Disk>().waits = Some(waits);
+    });
+    b.show(ONE);
+    let main = b.page.window();
+    b.cx.clone().update(|cx| windows::ask_to_close(main, cx));
+    b.cx.run_until_parked();
+    b.question(main).expect("it is unsaved").click("save-panels");
+    b.cx.run_until_parked();
+    assert!(b.question(main).is_none() && b.saved_drafts().is_empty(), "it is being saved");
+    assert!(b.cx.windows().contains(&main), "the window went before it was saved");
+    saves.send(()).unwrap();
+    news::rests(&b.cx);
+    assert_eq!(b.saved_drafts(), ["one"]);
+    assert!(!b.cx.windows().contains(&main));
+}
+
+/// Of two things, how far the second begins after the first ends.
+fn gap(page: &Page, first: &str, second: &str) -> (f32, f32) {
+    let [first, second] = [first, second].map(|name| page.bounds(name).unwrap_or_else(|| panic!("the page has no {name}")));
+    ((second.left() - first.right()).into(), (second.top() - first.bottom()).into())
+}
+
+#[gpui::test]
+fn a_tool_has_its_title_above_and_the_tabs_of_several_below(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let (title, title_two, tab, tab_two) = (
+        "title-sample.counter",
+        "title-sample.counter#two",
+        "tab-sample.counter",
+        "tab-sample.counter#two",
+    );
+    assert_eq!(gap(&b.page, title, "panel-sample.counter").1, 0.0);
+    let sides = |name| b.page.bounds(name).map(|at| (at.left(), at.right())).unwrap();
+    assert_eq!(sides(title), sides("panel-sample.counter"), "over the whole width");
+    assert!(!b.page.shows("tabs-below"), "one tool has no tab");
+    b.show(TWO);
+    assert!(b.page.shows(title_two) && !b.page.shows(title), "the title of the one in front");
+    assert_eq!(gap(&b.page, "panel-sample.counter#two", "tabs-below").1, 0.0);
+    assert!(gap(&b.page, tab, tab_two).0 >= 0.0);
+    b.page.click(tab);
+    assert!(b.page.shows(title) && b.page.shows("panel-sample.counter"));
+    assert_eq!(b.page.cut_off(), Vec::<String>::new());
+    // With a document among them they are documents: their tabs stand above.
+    b.show(CLEAN);
+    assert!(!b.page.shows("tabs-below") && !b.page.shows(title));
+    assert!(gap(&b.page, tab, &format!("panel-{CLEAN}")).1 >= 0.0);
+}
+
+/// GPUI Kit draws those of a document, in the row of its tabs, and the kit those of a tool.
+#[gpui::test]
+fn the_buttons_of_a_tool_are_as_big_as_those_of_a_document(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(CLEAN);
+    let size = |name| b.page.whole(name).size;
+    for own in ["larger-sample.log", "menu-sample.log"] {
+        assert_eq!(size(own), size("dock-tab-bar-zoom-control"), "{own}");
+    }
+    // One that slides in has such a title too.
+    b.put("sample.log", Place::Hidden).show("sample.log");
+    for own in ["dock-sample.log", "pop-out-sample.log"] {
+        assert_eq!(size(own), size("dock-tab-bar-zoom-control"), "{own}");
+    }
+}
+
+/// A line stands between two parts, and nothing else.
+#[gpui::test]
+fn there_is_no_gap_between_the_parts(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(CLEAN);
+    let (beside, _) = gap(&b.page, "panel-sample.files", &format!("panel-{CLEAN}"));
+    let (_, below) = gap(&b.page, &format!("panel-{CLEAN}"), "title-sample.log");
+    assert!((0.0..=1.0).contains(&beside) && (0.0..=1.0).contains(&below), "{beside} {below}");
+}
+
+#[gpui::test]
+fn a_title_that_is_too_long_ends_before_its_buttons(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let long = format!("{COUNTER}#{}", "long-name-".repeat(30));
+    b.put(COUNTER, Place::Closed).show(&long);
+    let (apart, _) = gap(&b.page, &format!("name-{long}"), &format!("menu-{long}"));
+    assert!((0.0..8.0).contains(&apart), "{apart}");
+    b.page.resize(700.0, 500.0);
+    assert_eq!(b.page.cut_off(), Vec::<String>::new());
+    b.page.point_at(&format!("name-{long}"), 0.0, 0.0);
+    b.cx.executor().advance_clock(Duration::from_secs(1));
+    b.cx.run_until_parked();
+    assert!(b.page.shows("whole-text"), "the whole title stands beside the pointer");
+}
+
+#[gpui::test]
+fn the_buttons_in_a_title_close_a_side_and_enlarge_a_panel(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    for (button, panel) in [("fold-left", "panel-sample.files"), ("fold-bottom", "panel-sample.log")] {
+        b.page.click(button);
+        assert!(!b.page.shows(panel), "{button}");
+        // A closed side at the bottom is GPUI Kit's strip, with its own button.
+        let again = if button == "fold-bottom" { "dock-toggle-Bottom" } else { button };
+        b.page.click(again);
+        assert!(b.page.shows(panel), "{button}");
+    }
+    assert!(!b.page.shows("fold-right"), "there is nothing at the right side");
+    b.page.click("larger-sample.log");
+    assert!(b.page.shows("panel-sample.log") && !b.page.shows("panel-sample.counter"));
+    b.page.click("smaller-sample.log");
+    assert!(b.page.shows("panel-sample.counter"));
+}
+
+/// A title takes what is dropped on it, and so do the tabs below. There the order changes too.
+#[gpui::test]
+fn a_panel_is_dragged_by_its_title_and_by_its_tab(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let drags = |what: &str, to: &str| {
+        let [from, to] = [what, to].map(|name| b.page.bounds(name).unwrap().center());
+        b.page.drag(what, (to.x - from.x).into(), (to.y - from.y).into());
+    };
+    b.show(TWO);
+    drags("tab-sample.counter#two", "title-sample.files");
+    assert!(
+        b.page.shows("title-sample.counter") && b.page.shows("title-sample.counter#two"),
+        "the one left behind is there too"
+    );
+    let after = |one: &str, other: &str| gap(&b.page, one, other).0 >= 0.0;
+    assert!(after("tab-sample.files", "tab-sample.counter#two"), "it comes last");
+    drags("tab-sample.counter#two", "tab-sample.files");
+    assert!(
+        after("tab-sample.counter#two", "tab-sample.files"),
+        "it takes the place of the other"
+    );
+}
+
+/// The part at the edge goes with its last panel, and another panel comes back to it. The middle keeps its last one.
+#[gpui::test]
+fn the_last_tool_of_an_edge_is_dragged_away_and_that_of_the_middle_is_not(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let drags = |what: &str, to: &str| {
+        let [from, to] = [what, to].map(|name| b.page.bounds(name).unwrap().center());
+        b.page.drag(what, (to.x - from.x).into(), (to.y - from.y).into());
+    };
+    let wide = |name: &str| b.width(name);
+    let before = wide("panel-sample.counter");
+    drags("title-sample.counter", "title-sample.files");
+    assert!(!b.page.shows("tabs-below"), "the middle has its panel still");
+    b.page.click("larger-sample.files");
+    b.page.drag("title-sample.files", 200.0, 100.0);
+    b.page.click("smaller-sample.files");
+    assert!(b.page.shows("title-sample.counter") && !b.page.shows("tabs-below"));
+    drags("title-sample.files", "title-sample.counter");
+    assert!(b.page.shows("tab-sample.files") && b.page.shows("tab-sample.counter"));
+    assert!(wide("tabs-below") > before + 200.0, "the left part is gone");
+    assert!(!b.page.shows("fold-left"));
+    // What is stored has no empty part either.
+    let again = open(&b.cx, Some(b.save()));
+    assert!(again.page.shows("tab-sample.files") && !again.page.shows("fold-left"));
+    // Its old place is known: hidden and shown again it is where it was dragged to.
+    b.put("sample.files", Place::Hidden).put("sample.files", Place::Docked);
+    assert_eq!(b.place("sample.files"), Place::Docked);
+}
+
+/// A title may be as long as a path.
+#[gpui::test]
+fn a_long_title_leaves_room_for_the_other_tabs(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let long = format!("sample.draft#clean-{}", "long-name-".repeat(20));
+    b.show(&long);
+    assert!(b.width(&format!("tab-{long}")) <= 200.0);
+    assert!(b.width(&format!("tab-{COUNTER}")) > 20.0);
+}
+
+/// The numbers of xorshift: the same ones in every run.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, most: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % most as u64) as usize
+    }
+}
+
+/// The ids of the panels in this part of a saved dock. A group or a split without one is a fault.
+fn ids_in(part: &Value, found: &mut Vec<String>) {
+    if let Some(id) = part.pointer("/info/panel/id") {
+        return found.push(id.as_str().unwrap().to_owned());
+    }
+    let children = part["children"].as_array().unwrap();
+    assert!(!children.is_empty(), "an empty group: {part}");
+    children.iter().for_each(|child| ids_in(child, found));
+}
+
+/// Every open panel stands exactly once, and no group is empty.
+fn assert_rule(b: &Bench, ids: &[&str], after: &str) {
+    let saved = b.save();
+    let mut found = Vec::new();
+    let center = &saved["dock"]["center"];
+    // The middle is there also without a panel.
+    if center.to_string().contains("\"id\":") {
+        ids_in(center, &mut found);
+    }
+    for edge in ["left_dock", "right_dock", "bottom_dock"] {
+        if !saved["dock"][edge].is_null() {
+            ids_in(&saved["dock"][edge]["panel"], &mut found);
+        }
+    }
+    let of = |list: &Value, id: &str| -> Vec<String> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|one| one.pointer(id).unwrap().as_str().unwrap().to_owned()).collect()
+    };
+    found.extend(of(&saved["away"], "/panel/id"));
+    let closed = of(&saved["closed"], "/id");
+    for id in ids {
+        let times = found.iter().filter(|f| f == id).count();
+        let is_open = b.place(id) != Place::Closed;
+        assert_eq!(times, usize::from(is_open), "{id} after {after}");
+        assert!(!is_open || !closed.iter().any(|c| c == id), "{id} is open and closed after {after}");
+    }
+    assert_eq!(found.iter().filter(|f| !ids.contains(&f.as_str())).count(), 0, "{found:?}");
+}
+
+#[gpui::test]
+fn after_every_change_each_panel_stands_once(cx: &mut TestAppContext) {
+    let ids = [COUNTER, TWO, "sample.counter#three", "sample.files", "sample.log", "sample.hints"];
+    let places = [Place::Docked, Place::Hidden, Place::PoppedOut, Place::Closed];
+    let mut numbers = Numbers(0x2027_0101);
+    let mut b = bench(cx);
+    let mut done = String::new();
+    for n in 0..300 {
+        let id = ids[numbers.below(ids.len())];
+        let what = match numbers.below(20) {
+            0 => {
+                b.act(|dock, window, cx| dock.reset(window, cx));
+                "reset".to_owned()
+            }
+            1 => {
+                let saved = b.save();
+                b.close();
+                b = open(&b.cx, Some(saved));
+                "a new start".to_owned()
+            }
+            2..8 => {
+                b.act(|dock, window, cx| dock.show(id, window, cx));
+                format!("show {id}")
+            }
+            _ => {
+                let to = places[numbers.below(places.len())];
+                b.put(id, to);
+                format!("put {id} {to:?}")
+            }
+        };
+        done = format!("{done}, {n}: {what}");
+        assert_rule(&b, &ids, &done);
+    }
 }
 
 /// Panels floated over the dock once.
@@ -337,8 +1345,8 @@ fn an_arrangement_that_cant_be_read_gives_the_first_one(cx: &mut TestAppContext)
     for bad in [
         Value::Null,
         json!("text"),
-        json!({ "version": 1 }),
-        json!({ "version": 1, "dock": [] }),
+        json!({ "version": 2 }),
+        json!({ "version": 2, "dock": [] }),
         other,
     ] {
         let bench = open(&first.cx, Some(bad.clone()));
@@ -446,7 +1454,7 @@ fn only_so_many_panels_get_a_window(cx: &mut TestAppContext) {
 #[gpui::test]
 fn reset_gives_the_first_arrangement_and_keeps_what_is_in_the_panels(cx: &mut TestAppContext) {
     let bench = bench(cx);
-    let start = bench.save();
+    let mut first = bench.save();
     bench.page.click("clicks-0");
     bench.popped_out(COUNTER);
     bench.put("sample.files", Place::Hidden).put("sample.log", Place::Closed);
@@ -454,8 +1462,14 @@ fn reset_gives_the_first_arrangement_and_keeps_what_is_in_the_panels(cx: &mut Te
     bench.act(|dock, window, cx| dock.reset(window, cx));
     assert!(bench.page.shows("clicks-1"));
     assert_eq!(bench.cx.windows(), [bench.page.window()]);
-    let clicked = start.to_string().replace("\"clicks\":0", "\"clicks\":1");
-    assert_eq!(bench.save().to_string(), clicked);
+    let mut now = bench.save();
+    // The one that isn't part of it is remembered without a place.
+    let closed = now["closed"].take();
+    first["closed"].take();
+    assert_eq!(closed.as_array().map(Vec::len), Some(1), "{closed}");
+    assert_eq!((&closed[0]["id"], &closed[0]["state"]), (&json!(TWO), &json!({ "clicks": 0 })));
+    let clicked = first.to_string().replace("\"clicks\":0", "\"clicks\":1");
+    assert_eq!(now.to_string(), clicked);
 }
 
 /// The middle as a split of the counter (left) and `#two` (right).
@@ -612,4 +1626,686 @@ fn nothing_is_left_after_20_rounds(cx: &mut TestAppContext) {
         bench.close();
         assert_eq!(cx.windows(), []);
     });
+}
+
+/// A dock whose left side has a panel that says how much room it wants and needs.
+fn measured(cx: &TestAppContext, named: f32, saved: Option<Value>) -> Bench {
+    let cx = started(cx);
+    let mut parts = parts();
+    (parts[0].size, parts[0].panels) = (named, vec![WIDE]);
+    open_with(&cx, parts, saved)
+}
+
+fn size_of(b: &Bench, name: &str) -> (f32, f32) {
+    let size = b.page.whole(name).size;
+    (size.width.into(), size.height.into())
+}
+
+fn is_near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 2.0
+}
+
+#[gpui::test]
+fn a_side_opens_as_wide_as_its_panel_wants(cx: &mut TestAppContext) {
+    for (named, wide) in [(0.0, 300.0), (220.0, 220.0), (60.0, 180.0)] {
+        let b = measured(cx, named, None);
+        let (width, _) = size_of(&b, "panel-sample.wide");
+        assert!(is_near(width, wide), "{named}: {width}");
+        b.close();
+    }
+}
+
+#[gpui::test]
+fn the_divider_of_a_side_stops_at_the_least_size_of_its_panel(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    b.page.drag("divider-left", 50.0, 0.0);
+    assert!(is_near(size_of(&b, "panel-sample.wide").0, 350.0), "it goes with the pointer");
+    b.page.hold("divider-left", -300.0, 0.0);
+    assert!(is_near(size_of(&b, "panel-sample.wide").0, 180.0), "also while it is dragged");
+    b.page.release();
+    assert!(is_near(size_of(&b, "panel-sample.wide").0, 180.0));
+    b.page.drag("divider-left", 2000.0, 0.0);
+    assert!(size_of(&b, "panel-sample.counter").0 > 98.0, "the middle keeps its least size too");
+}
+
+#[gpui::test]
+fn the_dividers_at_the_right_and_at_the_bottom_stop_too(cx: &mut TestAppContext) {
+    // The least height is meant for the whole part, its title included.
+    for (area, divider, by, least) in [
+        (Area::Right, "divider-right", (900.0, 0.0), 180.0),
+        (Area::Bottom, "divider-bottom", (0.0, 100.0), 250.0),
+    ] {
+        let of = |b: &Bench| {
+            let (wide, high) = size_of(b, "panel-sample.wide");
+            if area == Area::Right { wide } else { high }
+        };
+        let mut parts = parts();
+        parts.retain(|part| part.area == Area::Center);
+        parts.push(Start {
+            area,
+            size: 300.0,
+            panels: vec![WIDE],
+            hidden: false,
+        });
+        let b = open_with(&started(cx), parts, None);
+        let before = of(&b);
+        let (dx, dy) = if area == Area::Right { (-40.0, 0.0) } else { (0.0, -40.0) };
+        b.page.drag(divider, dx, dy);
+        assert!(
+            is_near(of(&b), before + 40.0),
+            "{divider} goes with the pointer: {before} {}",
+            of(&b)
+        );
+        b.page.hold(divider, by.0, by.1);
+        let held = of(&b);
+        assert!(
+            (least - 30.0..=least + 1.0).contains(&held),
+            "{divider} while it is dragged: {held}"
+        );
+        b.page.release();
+        let after = of(&b);
+        assert!((least - 30.0..=least + 1.0).contains(&after), "{divider} after that: {after}");
+        b.close();
+    }
+}
+
+/// Holds a title or a tab over the middle of a panel, and then over this guide.
+fn holds_over(b: &Bench, what: &str, over: &str, guide: &str) {
+    let [from, to] = [what, over].map(|name| b.page.bounds(name).unwrap().center());
+    b.page.hold(what, (to.x - from.x).into(), (to.y - from.y).into());
+    let guide = b.page.bounds(guide).unwrap_or_else(|| panic!("{guide} is shown"));
+    let way = guide.center() - to;
+    moves_on(b, way.x.into(), way.y.into());
+}
+
+fn docks(b: &Bench, what: &str, over: &str, guide: &str) {
+    holds_over(b, what, over, guide);
+    b.page.release();
+}
+
+/// Both have their least width.
+fn side_and_middle_fit(b: &Bench) {
+    let (side, middle) = (size_of(b, "panel-sample.wide").0, size_of(b, "panel-sample.counter").0);
+    assert!(side >= 178.0 && middle >= 98.0, "{side} {middle}");
+}
+
+/// Puts the log below the wide panel, as a group of its own.
+fn log_below_wide(b: &Bench) {
+    docks(b, "title-sample.log", "panel-sample.wide", "guide-bottom");
+}
+
+fn heights(b: &Bench) -> (f32, f32) {
+    (size_of(b, "panel-sample.wide").1, size_of(b, "panel-sample.log").1)
+}
+
+#[gpui::test]
+fn the_divider_between_two_groups_stops_at_the_least_size_of_each(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    let heights = || heights(&b);
+    let before = heights();
+    b.page.drag("divider-below", 0.0, 40.0);
+    let after = heights();
+    assert!(
+        is_near(after.0, before.0 + 40.0) && is_near(after.1, before.1 - 40.0),
+        "{before:?} {after:?}"
+    );
+    for (by, what) in [(2000.0, "the lower one"), (-2000.0, "the upper one")] {
+        let stops = |when: &str| {
+            let (upper, lower) = heights();
+            // A title stands above each panel.
+            let (least, whole) = if by > 0.0 { (100.0, lower) } else { (250.0, upper) };
+            assert!((least - 30.0..=least + 1.0).contains(&whole), "{what}, {when}: {upper} {lower}");
+        };
+        b.page.hold("divider-below", 0.0, by);
+        stops("while it is dragged");
+        b.page.release();
+        stops("after that");
+    }
+}
+
+#[gpui::test]
+fn sizes_come_back_and_a_window_that_was_small_forgets_none(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    b.page.drag("divider-left", 100.0, 0.0);
+    b.page.resize(360.0, 500.0);
+    side_and_middle_fit(&b);
+    let saved = b.save();
+    b.page.resize(1100.0, 760.0);
+    assert!(
+        is_near(size_of(&b, "panel-sample.wide").0, 400.0),
+        "the larger window has room again"
+    );
+    b.close();
+    let b = measured(cx, 0.0, Some(saved));
+    assert!(is_near(size_of(&b, "panel-sample.wide").0, 400.0), "and so has the next start");
+    b.page.resize(150.0, 300.0);
+    assert!(b.page.shows("panel-sample.wide"), "the side is still there");
+}
+
+#[gpui::test]
+fn two_groups_keep_their_proportion_through_a_window_that_was_small(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.page.drag("divider-below", 0.0, -60.0);
+    let before = heights(&b);
+    b.page.resize(1100.0, 400.0);
+    let small = heights(&b);
+    assert!(
+        small.0 >= 220.0 && small.0 < before.0,
+        "the upper one has its least size: {small:?}"
+    );
+    let saved = b.save();
+    b.page.resize(1100.0, 760.0);
+    let after = heights(&b);
+    assert!(is_near(after.0, before.0) && is_near(after.1, before.1), "{before:?} {after:?}");
+    b.close();
+    let after = heights(&measured(cx, 0.0, Some(saved)));
+    assert!(is_near(after.0, before.0) && is_near(after.1, before.1), "{before:?} {after:?}");
+}
+
+#[gpui::test]
+fn a_side_that_comes_into_a_small_window_leaves_the_middle_its_room(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    b.put(WIDE, Place::Hidden);
+    b.page.resize(360.0, 500.0);
+    b.put(WIDE, Place::Docked);
+    side_and_middle_fit(&b);
+}
+
+/// The group that comes back brings its old height along, and in a small window that leaves the other one too little.
+#[gpui::test]
+fn a_group_that_comes_back_into_a_small_window_leaves_the_other_its_room(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.page.drag("divider-below", 0.0, -400.0);
+    b.put("sample.log", Place::Hidden);
+    b.page.resize(1100.0, 400.0);
+    b.put("sample.log", Place::Docked);
+    let (upper, lower) = heights(&b);
+    assert!(upper >= 220.0 && lower > 40.0, "{upper} {lower}");
+}
+
+/// A dock with the middle and these sides, each with its panels.
+fn with_sides(cx: &TestAppContext, sides: &[(Area, f32, &[&'static str])]) -> Bench {
+    let mut parts = parts();
+    parts.retain(|part| part.area == Area::Center);
+    parts.extend(sides.iter().map(|(area, size, panels)| Start {
+        area: *area,
+        size: *size,
+        panels: panels.to_vec(),
+        hidden: false,
+    }));
+    open_with(&started(cx), parts, None)
+}
+
+/// Moves the pointer on by this much. The button stays down.
+fn moves_on(b: &Bench, dx: f32, dy: f32) {
+    let mut cx = VisualTestContext::from_window(b.page.window(), &b.cx);
+    let at = cx.update(|window, _| window.mouse_position());
+    cx.simulate_mouse_move(at + gpui::point(px(dx), px(dy)), MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.render_frame(cx));
+    b.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_divider_lets_go_when_a_panel_beside_it_closes(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.show("sample.files");
+    docks(&b, "tab-sample.files", "panel-sample.log", "guide-bottom");
+    let heights = || [WIDE, "sample.log"].map(|id| size_of(&b, &format!("panel-{id}")).1);
+    let tops = [WIDE, "sample.log", "sample.files"].map(|id| b.page.bounds(&format!("panel-{id}")).unwrap().top());
+    assert!(tops[0] < tops[1] && tops[1] < tops[2], "three below each other: {tops:?}");
+    b.page.hold("divider-below", 0.0, 10.0);
+    b.act(|dock, window, cx| dock.close(&["sample.files".into()], window, cx));
+    let closed = heights();
+    for by in [40.0, 400.0, -700.0] {
+        moves_on(&b, 0.0, by);
+        assert_eq!(heights(), closed, "nobody holds it any more");
+    }
+    b.page.release();
+    b.show("sample.files");
+    b.page.hold("divider-below", 0.0, 10.0);
+    b.act(|dock, window, cx| dock.close(&["sample.files".into()], window, cx));
+    b.show("sample.files");
+    let back = heights();
+    moves_on(&b, 0.0, 40.0);
+    assert_eq!(heights(), back, "three again, but not the same ones");
+    b.page.release();
+    b.act(|dock, window, cx| dock.close(&["sample.files".into()], window, cx));
+    let before = heights();
+    b.page.drag("divider-below", 0.0, 30.0);
+    assert!(is_near(heights()[0], before[0] + 30.0), "it can be taken again");
+}
+
+/// The side goes with its last panel. The one that comes back is another, though it stands at the same place.
+#[gpui::test]
+fn the_divider_of_a_side_lets_go_when_the_side_is_gone(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.page.hold("divider-left", 10.0, 0.0);
+    b.act(|dock, window, cx| dock.close(&["sample.files".into()], window, cx));
+    assert!(!b.page.shows("divider-left"));
+    moves_on(&b, 20.0, 0.0);
+    b.show("sample.files");
+    let back = b.width("panel-sample.files");
+    moves_on(&b, 60.0, 0.0);
+    assert!(is_near(b.width("panel-sample.files"), back), "nobody holds it any more");
+    b.page.release();
+    b.page.drag("divider-left", 40.0, 0.0);
+    assert!(is_near(b.width("panel-sample.files"), back + 40.0), "it can be taken again");
+}
+
+/// Panels that ask for no size stand where the arrangement puts them: the left part 220 wide, the lower one 160 high, and the middle has the rest.
+#[gpui::test]
+fn panels_without_sizes_stand_where_the_arrangement_says(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let at = |id: &str| {
+        let at = group_of(&b, id);
+        [at.left(), at.top(), at.size.width, at.size.height].map(f32::from)
+    };
+    assert_eq!(at("sample.files"), [0.0, 0.0, 220.0, 760.0]);
+    assert_eq!(at("sample.counter"), [220.0, 0.0, 846.0, 600.0]);
+    assert_eq!(at("sample.log"), [220.0, 600.0, 846.0, 160.0]);
+}
+
+/// "Larger" covers the other groups, and the window gets another size meanwhile.
+#[gpui::test]
+fn smaller_again_gives_each_group_its_least_size(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.page.drag("divider-below", 0.0, -60.0);
+    let before = heights(&b);
+    b.page.click("larger-sample.wide");
+    b.page.resize(1100.0, 400.0);
+    b.page.click("smaller-sample.wide");
+    let small = heights(&b);
+    assert!(small.0 >= 220.0, "the upper one has its least size: {small:?}");
+    b.page.click("larger-sample.wide");
+    b.page.resize(1100.0, 760.0);
+    b.page.click("smaller-sample.wide");
+    let after = heights(&b);
+    assert!(is_near(after.0, before.0) && is_near(after.1, before.1), "{before:?} {after:?}");
+}
+
+#[gpui::test]
+fn a_side_that_is_folded_in_a_small_window_forgets_nothing(cx: &mut TestAppContext) {
+    let b = measured(cx, 0.0, None);
+    log_below_wide(&b);
+    b.page.drag("divider-below", 0.0, -60.0);
+    b.page.drag("divider-left", 100.0, 0.0);
+    let (wide, before) = (size_of(&b, "panel-sample.wide").0, heights(&b));
+    b.page.resize(360.0, 400.0);
+    b.page.click("fold-left");
+    assert!(!b.page.shows("panel-sample.wide"));
+    b.page.resize(370.0, 410.0);
+    b.page.click("fold-left");
+    let saved = b.save();
+    b.page.resize(1100.0, 760.0);
+    let same = |b: &Bench, when: &str| {
+        let after = heights(b);
+        assert!(is_near(size_of(b, "panel-sample.wide").0, wide), "{when}");
+        assert!(
+            is_near(after.0, before.0) && is_near(after.1, before.1),
+            "{when}: {before:?} {after:?}"
+        );
+    };
+    same(&b, "in the large window");
+    b.close();
+    same(&measured(cx, 0.0, Some(saved)), "after the next start");
+}
+
+#[gpui::test]
+fn a_panel_that_leaves_in_a_small_window_comes_back_with_its_size(cx: &mut TestAppContext) {
+    for to in [Place::Hidden, Place::PoppedOut, Place::Closed] {
+        let b = measured(cx, 0.0, None);
+        b.page.drag("divider-left", 100.0, 0.0);
+        b.page.resize(360.0, 500.0);
+        assert!(size_of(&b, "panel-sample.wide").0 < 300.0);
+        b.put(WIDE, to);
+        b.page.resize(1100.0, 760.0);
+        if to == Place::Closed {
+            b.show(WIDE);
+        } else {
+            b.put(WIDE, Place::Docked);
+        }
+        let now = size_of(&b, "panel-sample.wide").0;
+        assert!(is_near(now, 400.0), "a side, {to:?}: {now}");
+        b.close();
+        let b = measured(cx, 0.0, None);
+        log_below_wide(&b);
+        b.page.drag("divider-below", 0.0, -60.0);
+        let before = heights(&b);
+        b.page.resize(1100.0, 400.0);
+        b.put("sample.log", to);
+        b.page.resize(1100.0, 760.0);
+        if to == Place::Closed {
+            b.show("sample.log");
+        } else {
+            b.put("sample.log", Place::Docked);
+        }
+        let after = heights(&b);
+        assert!(
+            is_near(after.0, before.0) && is_near(after.1, before.1),
+            "a group, {to:?}: {before:?} {after:?}"
+        );
+        b.close();
+    }
+}
+
+#[gpui::test]
+fn the_divider_between_two_groups_beside_each_other_stops_too(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    let mut saved = with_split(&first.save(), [500.0, 300.0]);
+    let text = saved["dock"]["center"]["children"][1].to_string().replace(TWO, WIDE);
+    saved["dock"]["center"]["children"][1] = serde_json::from_str(&text).unwrap();
+    let b = open(&first.cx, Some(saved));
+    let widths = || [COUNTER, WIDE].map(|id| size_of(&b, &format!("panel-{id}")).0);
+    let before = widths();
+    b.page.drag("divider-beside", -40.0, 0.0);
+    let after = widths();
+    assert!(
+        is_near(after[0], before[0] - 40.0) && is_near(after[1], before[1] + 40.0),
+        "{before:?} {after:?}"
+    );
+    b.page.drag("divider-beside", 2000.0, 0.0);
+    assert!(is_near(widths()[1], 180.0), "{:?}", widths());
+    b.page.drag("divider-beside", -2000.0, 0.0);
+    assert!(is_near(widths()[0], 100.0), "{:?}", widths());
+}
+
+/// Nobody sees the one behind, but a click on its tab shows it.
+#[gpui::test]
+fn a_side_has_room_for_the_panel_behind_too(cx: &mut TestAppContext) {
+    let b = with_sides(cx, &[(Area::Left, 300.0, &["sample.files", WIDE])]);
+    assert!(b.page.shows("panel-sample.files") && !b.page.shows("panel-sample.wide"));
+    b.page.drag("divider-left", -900.0, 0.0);
+    assert!(is_near(size_of(&b, "panel-sample.files").0, 180.0));
+}
+
+#[gpui::test]
+fn two_sides_share_a_small_window_as_they_shared_the_large_one(cx: &mut TestAppContext) {
+    let b = with_sides(
+        cx,
+        &[(Area::Left, 400.0, &["sample.files"]), (Area::Right, 200.0, &["sample.hints"])],
+    );
+    let widths = || ["sample.files", "sample.hints"].map(|id| size_of(&b, &format!("panel-{id}")).0);
+    let before = widths();
+    assert!(is_near(before[0], 400.0) && is_near(before[1], 200.0), "{before:?}");
+    b.page.resize(460.0, 500.0);
+    let [left, right] = widths();
+    let middle = size_of(&b, "panel-sample.counter").0;
+    assert!(left > right + 40.0 && right >= 98.0 && middle >= 98.0, "{left} {right} {middle}");
+    b.page.resize(1100.0, 760.0);
+    assert_eq!(widths(), before);
+}
+
+/// Far below its least height it closes. Its strip follows the pointer, and only then it opens.
+#[gpui::test]
+fn the_part_at_the_bottom_closes_and_opens_with_its_divider(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let middle = || size_of(&b, "panel-sample.counter").1;
+    let open = middle();
+    b.page.drag("divider-bottom", 0.0, 155.0);
+    assert!(!b.page.shows("panel-sample.log"), "it is closed");
+    let closed = middle();
+    assert!(closed > open + 100.0, "{open} {closed}");
+    b.page.drag("divider-bottom", 0.0, -2.0);
+    assert!(
+        !b.page.shows("panel-sample.log") && (middle() - closed).abs() < 4.0,
+        "a small step doesn't open it"
+    );
+    b.page.drag("divider-bottom", 0.0, -120.0);
+    assert!(b.page.shows("panel-sample.log"));
+    let now = middle();
+    assert!(
+        (closed - 130.0..closed - 110.0).contains(&now),
+        "it goes with the pointer: {closed} {now}"
+    );
+}
+
+#[gpui::test]
+fn a_file_with_a_damaged_size_still_opens(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    for sizes in [[0.0, 300.0], [-40.0, 300.0], [1e30, 1.0]] {
+        let b = open(&first.cx, Some(with_split(&first.save(), sizes)));
+        for id in [COUNTER, TWO] {
+            let wide = size_of(&b, &format!("panel-{id}")).0;
+            assert!((98.0..1100.0).contains(&wide), "{sizes:?} {id}: {wide}");
+        }
+        b.close();
+    }
+}
+
+/// The place of a whole group, its title included.
+fn group_of(b: &Bench, id: &str) -> gpui::Bounds<gpui::Pixels> {
+    let [title, panel] = ["title", "panel"].map(|part| b.page.bounds(&format!("{part}-{id}")).unwrap());
+    title.union(&panel)
+}
+
+fn is_there(a: gpui::Bounds<gpui::Pixels>, b: gpui::Bounds<gpui::Pixels>) -> bool {
+    let near = |a: gpui::Pixels, b: gpui::Pixels| (a - b).abs() < px(3.0);
+    near(a.left(), b.left()) && near(a.right(), b.right()) && near(a.top(), b.top()) && near(a.bottom(), b.bottom())
+}
+
+/// The shade is the place that the panel takes, for each guide.
+#[gpui::test]
+fn a_panel_docks_where_the_shade_was(cx: &mut TestAppContext) {
+    for guide in [
+        "guide-left",
+        "guide-right",
+        "guide-top",
+        "guide-bottom",
+        "guide-edge-left",
+        "guide-edge-right",
+        "guide-edge-top",
+        "guide-edge-bottom",
+    ] {
+        // The group from which it comes stays, so the others keep their places.
+        let b = with_sides(cx, &[(Area::Right, 300.0, &["sample.hints", "sample.files"])]);
+        holds_over(&b, "tab-sample.files", "panel-sample.counter", guide);
+        let shade = b.page.bounds("shade").unwrap();
+        assert!(b.page.shows("dragged"), "{guide}");
+        b.page.release();
+        assert!(!b.page.shows("shade") && !b.page.shows("dragged"), "{guide}");
+        let now = group_of(&b, "sample.files");
+        assert!(is_there(now, shade), "{guide}: {shade:?} {now:?}");
+        b.close();
+    }
+}
+
+/// A part that is folded opens when something is let go at its edge, and there the shade was.
+#[gpui::test]
+fn a_panel_docks_in_a_folded_part_where_the_shade_was(cx: &mut TestAppContext) {
+    for (area, edge) in [(Area::Left, "left"), (Area::Bottom, "bottom")] {
+        let b = with_sides(
+            cx,
+            &[
+                (area, 300.0, &["sample.log"]),
+                (Area::Right, 300.0, &["sample.hints", "sample.files"]),
+            ],
+        );
+        b.page.click(&format!("fold-{edge}"));
+        assert!(!b.page.shows("panel-sample.log"), "{edge}");
+        holds_over(&b, "tab-sample.files", "panel-sample.counter", &format!("guide-edge-{edge}"));
+        let shade = b.page.bounds("shade").unwrap();
+        b.page.release();
+        let now = group_of(&b, "sample.files");
+        assert!(is_there(now, shade), "{edge}: {shade:?} {now:?}");
+        assert!(b.page.shows("panel-sample.log"), "{edge}");
+        b.close();
+    }
+}
+
+/// The program closes the other document while this one is dragged. The middle keeps its last panel then too.
+#[gpui::test]
+fn what_changed_during_the_drag_is_asked_again(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let [one, two] = ["sample.draft#clean1", "sample.draft#clean2"];
+    b.show(one).show(two);
+    b.act(|dock, window, cx| dock.close(&["sample.counter".into(), one.into()], window, cx));
+    b.show(one);
+    holds_over(&b, &format!("tab-{one}"), &format!("panel-{one}"), "guide-right");
+    b.act(|dock, window, cx| dock.close(&[two.into()], window, cx));
+    // Beside every guide: it would get a window.
+    moves_on(&b, 60.0, 60.0);
+    b.page.release();
+    assert_eq!(b.place(one), Place::Docked);
+}
+
+/// The program gives the panel a window while the person drags it to an edge where nothing stands. It is in one place only then.
+#[gpui::test]
+fn a_panel_that_got_a_window_during_the_drag_stays_there(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    holds_over(&b, "title-sample.files", "panel-sample.counter", "guide-edge-right");
+    b.act(|dock, window, cx| dock.put("sample.files", Place::PoppedOut, window, cx));
+    b.page.release();
+    assert_eq!(b.place("sample.files"), Place::PoppedOut);
+    assert!(!b.page.shows("panel-sample.files"), "not in the dock as well");
+}
+
+#[gpui::test]
+fn a_title_takes_all_its_tabs_along_and_a_tab_goes_alone(cx: &mut TestAppContext) {
+    let b = with_sides(cx, &[(Area::Left, 300.0, &["sample.files", "sample.log", "sample.hints"])]);
+    b.page.click("tab-sample.log");
+    // One window holds one panel, so all three stay when they are let go beside the guides.
+    b.page.drag("title-sample.log", 400.0, 300.0);
+    assert_eq!(b.place("sample.log"), Place::Docked);
+    docks(&b, "title-sample.log", "panel-sample.counter", "guide-right");
+    assert!(!b.page.shows("fold-left"), "nothing is left at the left");
+    assert!(b.page.shows("panel-sample.log"), "the one in front stays in front");
+    let left = |id: &str| b.page.bounds(&format!("tab-{id}")).unwrap().left();
+    assert!(left("sample.files") < left("sample.log") && left("sample.log") < left("sample.hints"));
+    docks(&b, "tab-sample.files", "panel-sample.counter", "guide-edge-left");
+    assert!(b.page.shows("panel-sample.files") && b.page.shows("fold-left"));
+    assert!(
+        b.page.shows("tab-sample.log") && b.page.shows("tab-sample.hints"),
+        "the others stay"
+    );
+}
+
+/// Documents stand in the middle only. Their tabs change their order along the row.
+#[gpui::test]
+fn a_document_docks_in_the_middle_only(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let [one, two] = ["sample.draft#clean1", "sample.draft#clean2"];
+    b.show(one).show(two);
+    let left = |id: &str| b.page.bounds(&format!("tab-{id}")).unwrap().left();
+    assert!(left(one) < left(two));
+    b.page.drag(&format!("tab-{two}"), f32::from(left(one) - left(two)), 4.0);
+    assert!(left(two) < left(one), "along the row");
+    let tab = format!("tab-{two}");
+    let [from, to] = [&tab, "panel-sample.files"].map(|name| b.page.bounds(name).unwrap().center());
+    b.page.hold(&tab, (to.x - from.x).into(), (to.y - from.y).into());
+    assert!(!b.page.shows("guide-join") && !b.page.shows("guide-edge-left"), "not over a tool");
+    b.page.press("escape").release();
+    assert_eq!(b.place(two), Place::Docked);
+    docks(&b, &tab, &format!("panel-{two}"), "guide-right");
+    assert!(b.page.shows(&format!("panel-{one}")) && b.page.shows(&format!("panel-{two}")));
+}
+
+#[gpui::test]
+fn escape_and_a_lost_button_change_nothing(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    for way in ["escape", "lost"] {
+        let before = b.save();
+        holds_over(&b, "title-sample.files", "panel-sample.counter", "guide-left");
+        if way == "escape" {
+            b.page.press("escape");
+        } else {
+            let mut cx = VisualTestContext::from_window(b.page.window(), &b.cx);
+            let at = cx.update(|window, _| window.mouse_position());
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+        }
+        assert!(!b.page.shows("shade") && !b.page.shows("dragged"), "{way}");
+        b.page.release();
+        assert_eq!(b.save(), before, "{way}");
+    }
+}
+
+/// Beside the guides, and with the key also on one of them.
+#[gpui::test]
+fn a_panel_let_go_beside_the_guides_gets_a_window_there(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let main = b.page.frame();
+    b.page.drag("title-sample.files", 250.0, 200.0);
+    assert_eq!(b.place("sample.files"), Place::PoppedOut);
+    let own = Page::new("own", b.window_of("sample.files").unwrap(), &b.cx).frame();
+    assert!(
+        own.left() > main.left() + px(200.0) && own.top() > main.top() + px(150.0),
+        "{main:?} {own:?}"
+    );
+    b.put("sample.files", Place::Docked);
+    holds_over(&b, "title-sample.files", "panel-sample.counter", "guide-left");
+    let mut cx = VisualTestContext::from_window(b.page.window(), &b.cx);
+    let key = b.cx.read(Modifiers::secondary_key);
+    cx.simulate_modifiers_change(key);
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(!b.page.shows("guide-left") && !b.page.shows("shade"));
+    let at = cx.update(|window, _| window.mouse_position());
+    cx.simulate_mouse_up(at, MouseButton::Left, key);
+    b.cx.run_until_parked();
+    assert_eq!(b.place("sample.files"), Place::PoppedOut);
+}
+
+#[gpui::test]
+fn a_double_click_with_the_key_gives_a_panel_its_window(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let twice = |key: Modifiers| {
+        let at = b.page.bounds("name-sample.files").unwrap().center();
+        let mut cx = VisualTestContext::from_window(b.page.window(), &b.cx);
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: key,
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: key,
+                click_count,
+            });
+        }
+        b.cx.run_until_parked();
+        b.place("sample.files")
+    };
+    assert_eq!(twice(Modifiers::default()), Place::Docked, "a plain one does nothing");
+    assert_eq!(twice(b.cx.read(Modifiers::secondary_key)), Place::PoppedOut);
+}
+
+/// The person works in the window of a panel. A message for the window of its dock is seen from there, and one for another window isn't.
+#[gpui::test]
+fn the_window_of_a_panel_stands_for_the_window_of_its_dock(cx: &mut TestAppContext) {
+    let bench = bench(cx);
+    let other = open(&bench.cx, None);
+    assert!(other.page.window() != bench.page.window());
+    let system = Arc::new(notices::FakeToaster::default());
+    let program = notices::Program {
+        show: Box::new(|_| {}),
+        actions: vec![],
+        settings: notices::SharedOsSettings::new(notices::OsSettings::default()),
+        list: None,
+        file: None,
+        clock: Arc::new(notices::SystemClock),
+    };
+    let toaster = system.clone();
+    bench.cx.update(|cx| notices::start(program, toaster, cx));
+    let panel = bench.popped_out("sample.log").window();
+    bench
+        .cx
+        .update(|cx| panel.update(cx, |_, window, _| window.activate_window()))
+        .unwrap();
+    bench.cx.run_until_parked();
+    for (window, shown) in [("main-0", 0), ("main-1", 1)] {
+        let (scope, severity) = (notices::NoticeScope::App, notices::NoticeSeverity::Error);
+        let new = notices::NewNotice::new(window, "app", severity, "It is done", scope);
+        bench.cx.update(|cx| {
+            let window = windows::opening(window, cx).unwrap();
+            notices::post_in(window, new, cx);
+        });
+        assert_eq!(system.shown().len(), shown, "{window}");
+    }
 }

@@ -35,8 +35,8 @@ pub(crate) struct Args {
     /// merge carries a `Reverted:` line for each file the revert changed, so the merge check accepts the re-add.
     #[arg(long, value_name = "REVERT", requires = "trial")]
     reland: Vec<String>,
-    /// With --trial: apps (comma separated) to switch on in the trial's own `docs/ci-active-apps.toml`, so their app legs run in this
-    /// one `ci.yml` trial on every OS (user decision 306: a member that reaches an inactive app through a shared crate or its inputs).
+    /// With --trial: apps (comma separated) to switch on in the trial's own `docs/ci-active-apps.toml`, beside those that are active already,
+    /// so their app legs run in this one `ci.yml` trial on every OS: for an app whose turn comes. A waiting app that the branch only reaches stays off; its weekly run tests it.
     /// The trial merge keeps its two parents; its tree differs from the merge only in that file. Nothing of the branch is changed.
     #[arg(long, value_name = "APPS", value_delimiter = ',', requires = "trial")]
     activate: Vec<String>,
@@ -294,10 +294,6 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                 }
             }
         }
-        Ok(dispatch::Dispatched::RunnerOffline { runners }) => {
-            Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
-                .with_hint("Bring the runner back online (the ::error:: line above names it), then dispatch again."))
-        }
         Ok(dispatch::Dispatched::ServiceDown { last }) => Err(CliError::failure(format!("not dispatched: {last}."))
             .with_hint("Wait until Gitea answers (the ::error:: line above names it), then dispatch again.")),
         Ok(dispatch::Dispatched::StillBusy { last }) => Err(CliError::failure(format!("not dispatched: {last}.")).with_hint(
@@ -356,8 +352,6 @@ fn wait_for_turn(
             Err(CliError::failure(format!("not dispatched: {last}."))
                 .with_hint("The queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --to-end --max <duration>`), then dispatch again."))
         }
-        Ok(Err(dispatch::Dispatched::RunnerOffline { runners })) => Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
-            .with_hint("Bring the runner back online, then dispatch again.")),
         Ok(Err(dispatch::Dispatched::Yes { .. })) => unreachable!("wait_turn never sends"),
         Err(e) => {
             eprintln!("::error::dispatch: {e}");

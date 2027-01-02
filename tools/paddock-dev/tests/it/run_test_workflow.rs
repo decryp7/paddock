@@ -3,7 +3,10 @@
 //! under the `ci` profile with no retry, and the artifact has the name the report looks for. Read through the YAML parser, not text
 //! matching (ER-42).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::ci_runs::run_test::{ARTIFACT, INPUTS, WORKFLOW};
+use paddock_dev::ci_runs::run_test::{
+    ARTIFACT, INPUTS, TEST_JOB, WORKFLOW,
+    clippy::{LOOKS, LOOKS_LEFT_OUT, MEMBERS},
+};
 use std::sync::LazyLock;
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -86,8 +89,18 @@ fn problems(text: &str) -> Vec<String> {
     for (_, job) in jobs {
         let mut all = Vec::new();
         strings(&job, &mut all);
+        if !job["name"].as_str().is_some_and(|n| n.starts_with(TEST_JOB)) {
+            p.push(format!(
+                "the name of the test job does not begin with {TEST_JOB:?}, by which the report asks for it"
+            ));
+        }
         let env = &job["env"];
-        for (input, var) in [("workspace", "WORKSPACE"), ("filter", "FILTER"), ("stress", "STRESS")] {
+        for (input, var) in [
+            ("workspace", "WORKSPACE"),
+            ("filter", "FILTER"),
+            ("stress", "STRESS"),
+            ("clippy", "CLIPPY"),
+        ] {
             if env[var].as_str() != Some(&format!("${{{{ inputs.{input} }}}}")) {
                 p.push(format!("job env {var} is not the input {input}"));
             }
@@ -167,6 +180,10 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
             real.replacen(&format!("name: {ARTIFACT}"), "name: results", 1),
             "uploads the artifact",
         ),
+        (
+            real.replacen("name: run-test (${{", "name: tests (${{", 1),
+            "the name of the test job does not begin",
+        ),
         (real.replacen("\npermissions:\n  contents: read\n", "\n", 1), "permissions are"),
         (
             real.replacen("\npermissions:\n  contents: read\n", "\npermissions:\n  contents: write\n", 1),
@@ -201,6 +218,9 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
 // build flags of a workspace's tests live once, in its contract (`nextestArgs`, read by `contract::nextest_args`), and every leg that
 // runs those tests, and run-test, splices `./dev ci nextest-args --workspace <ws>`: none names a build flag of its own.
 
+/// The step of `app-gates` that runs an app's Rust checks and tests.
+const APP_TESTS: &str = "Rust (${{ inputs.app }}; fmt, clippy, tests on the mock runtime, deny)";
+
 /// One leg that runs a workspace's tests: the file, the job (`None` for a composite action), the step's name and the `--workspace`
 /// value its `ci nextest-args` call names.
 const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
@@ -211,18 +231,8 @@ const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
         "crates",
     ),
     (".gitea/workflows/ci.yml", Some("paddock-dev"), "Tests", "tools/paddock-dev"),
-    (
-        ".gitea/actions/app-gates/action.yml",
-        None,
-        "Rust (${{ inputs.app }}; fmt, clippy, tests on the mock runtime, deny)",
-        "\"$CARGO_DIR\"",
-    ),
-    (
-        ".gitea/workflows/run-test.yml",
-        Some("run-test"),
-        "Tests (stress)",
-        "\"$WORKSPACE\"",
-    ),
+    (".gitea/actions/app-gates/action.yml", None, APP_TESTS, "\"$CARGO_DIR\""),
+    (".gitea/workflows/run-test.yml", Some("run-test"), "Tests", "\"$WORKSPACE\""),
 ];
 
 /// Roadmap 1784: Debrief's tests find in run-test what its own CI gives them. Without the step they linked the image's DuckDB, another
@@ -265,11 +275,45 @@ fn debriefs_tests_get_its_own_duckdb_display_and_browser_opt_in() {
     );
 }
 
+/// On Linux the tests take the browser of the CI image. Is it the build that is pinned? That is asked in the job itself, before the tests, wherever
+/// they run: no change of a pin starts a test that compares the two texts.
+#[test]
+fn tests_start_only_with_the_browser_that_is_pinned() {
+    let debrief = "../../conformance/ci/install-test-browser.mjs --installed \"${CHROMIUM_TEST_PATH:-}\" --rust-source app/src-tauri/src/browser/runtime.rs";
+    let shared = " conformance/ci/install-test-browser.mjs --installed \"${CHROMIUM_TEST_PATH:-}\" --catalogue crates/paddock-chromium/src/chromium.toml";
+    let asked = |text: &str, job: &str, question: &str| {
+        let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+        let steps = doc["jobs"][job]["steps"].as_vec().unwrap();
+        let run = |s: &Yaml| s["run"].as_str().unwrap_or_default().to_string();
+        let starts_tests = |s: &Yaml| {
+            s["uses"].as_str() == Some("./.gitea/actions/app-gates")
+                || ["cargo nextest run", "ci run crates coverage"].iter().any(|t| run(s).contains(t))
+        };
+        let tests = steps.iter().position(starts_tests).expect("no step runs the tests");
+        steps[..tests].iter().any(|s| run(s).contains(question))
+    };
+    for (file, job, question) in [
+        ("ci.yml", "app", debrief),
+        ("debrief.yml", "rust-test", debrief),
+        ("run-test.yml", "run-test", debrief),
+        ("ci.yml", "crate", shared),
+        ("ci.yml", "crates", shared),
+    ] {
+        let text = read_real(&format!(".gitea/workflows/{file}"));
+        assert!(
+            asked(&text, job, question),
+            "{file}, job {job}: no step before the tests asks `{question}`"
+        );
+        let planted = text.replace(question, "true");
+        assert!(!asked(&planted, job, question), "{file}: a missing question is not seen");
+    }
+}
+
 /// What is wrong with how the workflow asks which tests could not look (`paddock_env::not_measured`): the tests step makes the file empty and
 /// names it to the tests, and the step after it hands the same file to the one reader, whenever the tests ran.
 fn not_measured_problems(text: &str) -> Vec<String> {
     let of = |step: &str| step_script(text, Some("run-test"), step).unwrap_or_default();
-    let (tests, collect) = (of("Tests (stress)"), of("Collect the results"));
+    let (tests, collect) = (of("Tests"), of("Collect the results"));
     let file = format!("\"$RUNNER_TEMP/run-test-results/{}\"", paddock_env::not_measured::FILE_NAME);
     let mut p = Vec::new();
     let named = tests.find(&format!("export {}={file}", paddock_env::not_measured::VAR));
@@ -282,6 +326,64 @@ fn not_measured_problems(text: &str) -> Vec<String> {
         p.push("the step after the tests does not read the file".into());
     }
     p
+}
+
+/// The tests of an installer and a package look only when the tools that make them are there. Which steps may hold the key that fetches them:
+/// `job_credentials.rs`.
+#[test]
+fn the_shared_crates_get_the_packing_tools_before_the_first_build() {
+    let step = "./dev bundle tools \"$RUNNER_TEMP/packing-tools\"";
+    let w = workflow();
+    let doc = &YamlLoader::load_from_str(&w).unwrap()[0];
+    let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
+    let at = |text: &str| steps.iter().position(|s| s["run"].as_str().is_some_and(|run| run.contains(text)));
+    let fetch = at(step).expect("no step fetches them");
+    let when = steps[fetch]["if"].as_str().unwrap();
+    assert!(
+        when.contains("inputs.workspace == 'crates'") && when.contains("runner.os != 'macOS'"),
+        "{when}"
+    );
+    assert!(fetch < at("cargo nextest list").unwrap());
+    assert!(
+        std::fs::read_to_string(repo_root().join(".gitea/workflows/ci.yml"))
+            .unwrap()
+            .contains(step),
+        "ci.yml fetches them another way"
+    );
+}
+
+/// A store without one tool takes away only the tests that need it. Any other failed step before the tests still keeps them from starting.
+#[test]
+fn a_packing_tool_that_cannot_be_had_stops_no_other_test() {
+    use paddock_ci_config::expr::{Tri, Val, condition};
+    let doc = &YamlLoader::load_from_str(&workflow()).unwrap()[0];
+    let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
+    let named = |name: &str| steps.iter().find(|s| s["name"].as_str() == Some(name)).unwrap();
+    let fetch = named("Fetch the packing tools");
+    assert_eq!(fetch["id"].as_str(), Some("packing"));
+    assert!(fetch["continue-on-error"].is_badvalue(), "a tool that is missing would not be seen");
+    // The reader takes every job for one where nothing failed, so the two functions become values here.
+    let when = named("Tests")["if"].as_str().unwrap();
+    let when = when
+        .replace("success()", "(env.GOOD == '1')")
+        .replace("failure()", "(env.BAD == '1')");
+    let runs = |good: &str, bad: &str, packing: &str, clippy: &str| {
+        let value = |name: &str| match name {
+            "env.GOOD" => Val::Str(good.into()),
+            "env.BAD" => Val::Str(bad.into()),
+            "steps.packing.outcome" => Val::Str(packing.into()),
+            "inputs.clippy" => Val::Str(clippy.into()),
+            "env.PADDOCK_JOB_ABORTED" => Val::Str(String::new()),
+            _ => Val::Unknown,
+        };
+        condition(&when, &value).0
+    };
+    assert_eq!(runs("1", "", "success", ""), Tri::Yes);
+    assert_eq!(runs("", "1", "failure", ""), Tri::Yes, "the fetch failed");
+    assert_eq!(runs("", "1", "skipped", ""), Tri::No, "a step before it failed");
+    assert_eq!(runs("", "1", "success", ""), Tri::No, "a step after it failed");
+    assert_eq!(runs("", "", "failure", ""), Tri::No, "the run was cancelled");
+    assert_eq!(runs("1", "", "skipped", "kit"), Tri::No, "a run of Clippy");
 }
 
 #[test]
@@ -300,6 +402,92 @@ fn a_test_that_could_not_look_is_asked_for_and_read() {
     }
 }
 
+/// What is wrong with the step that looks with Clippy (roadmap 2086).
+fn clippy_problems(text: &str) -> Vec<String> {
+    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+    let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
+    let of = |name: &str| {
+        steps
+            .iter()
+            .find(|s| s["name"].as_str() == Some(name))
+            .expect("a step of that name")
+    };
+    let (look, tests, collect) = (of("Clippy"), of("Tests"), of("Collect the results"));
+    let script = look["run"].as_str().unwrap();
+    let when = |s: &Yaml| s["if"].as_str().unwrap_or_default().to_string();
+    let wanted = [
+        (
+            "its looks are not the push check's",
+            script.contains("ci clippy-args --workspace \"$WORKSPACE\" --packages \"$CLIPPY\""),
+        ),
+        (
+            "the packages are not where the command reads them",
+            script.contains(&format!(
+                "cargo metadata --locked --no-deps --format-version 1 > \"$results/{MEMBERS}\" || exit 1"
+            )),
+        ),
+        (
+            "the looks are not where the command reads them",
+            script.contains(&format!("> \"$results/{LOOKS}\" || exit 1")),
+        ),
+        (
+            "an answer is not where the command reads it",
+            script.contains("> \"$results/$look.json\" < /dev/null || red=1"),
+        ),
+        (
+            "the results are not in the artifact's folder",
+            script.contains("results=\"$RUNNER_TEMP/run-test-results\""),
+        ),
+        (
+            "why Windows is left out is not where the command reads it",
+            script.contains(&format!("> \"$results/{LOOKS_LEFT_OUT}\"")),
+        ),
+        (
+            "a look for Windows without Microsoft's files is not red",
+            script.contains("clippy-windows*) red=1; continue ;;"),
+        ),
+        ("a red look ends green", script.trim_end().ends_with("exit \"$red\"")),
+        (
+            "a build script sees a credential",
+            look["env"]["ACTIONS_RUNTIME_TOKEN"].as_str() == Some("")
+                && script.contains("env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN \"$dev\" ci step "),
+        ),
+        ("it runs for tests too", when(look).contains("success() && inputs.clippy != ''")),
+        (
+            "the tests run for it too",
+            when(tests).contains("inputs.clippy == ''") && when(collect).contains("inputs.clippy == ''"),
+        ),
+    ];
+    wanted
+        .iter()
+        .filter(|(_, right)| !right)
+        .map(|(what, _)| what.to_string())
+        .collect()
+}
+
+#[test]
+fn clippy_runs_with_the_push_checks_arguments_and_its_findings_go_to_the_command() {
+    let w = workflow();
+    assert_eq!(clippy_problems(&w), Vec::<String>::new());
+    for (part, without) in [
+        ("ci clippy-args --workspace", "ci other-args --workspace"),
+        (LOOKS, "x.txt"),
+        (MEMBERS, "x.json"),
+        (LOOKS_LEFT_OUT, "x-left-out.txt"),
+        ("clippy-windows*) red=1; continue ;;", "clippy-windows*) continue ;;"),
+        ("$look.json\" < /dev/null || red=1", "$look.json\" < /dev/null"),
+        ("exit \"$red\"", "exit 0"),
+        ("\"$dev\" ci step --name \"Clippy", "X=1 \"$dev\" ci step --name \"Clippy"),
+        ("success() && inputs.clippy != ''", "success()"),
+        (") && inputs.clippy == '' && env", ") && env"),
+    ] {
+        assert!(w.contains(part), "{part}: the file moved on");
+        assert_eq!(clippy_problems(&w.replace(part, without)).len(), 1, "{part}");
+    }
+    let check = step_script(&w, Some("run-test"), "Check the inputs").unwrap();
+    assert!(check.contains("Clippy runs on linux, not on $OS"), "{check}");
+}
+
 /// A complete run of paddock-dev is green only when every test looked. The Mac's toolchain lacks llvm-tools, so there one can't.
 #[test]
 fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
@@ -313,7 +501,8 @@ fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
         tests.contains("--kind test --obey-file-rights ${must[@]+\"${must[@]}\"} -- "),
         "{tests}"
     );
-    for text in [&ci, &workflow()] {
+    let (_, job) = ci.split_once("\n  paddock-dev:\n").unwrap();
+    for text in [job, &workflow()] {
         let components = text.lines().find(|l| l.trim_start().starts_with("components:")).unwrap();
         assert!(
             components.contains("runner.os == 'Windows' && ") && components.contains("llvm-tools' || '"),
@@ -322,7 +511,7 @@ fn paddock_devs_tests_must_look_on_linux_and_windows_and_get_what_they_need() {
     }
 }
 
-/// In these four places paddock-dev's tests and those of the shared crates run without root's right to pass over file rights. Whether the
+/// In these places the tests of paddock-dev, the shared crates and the apps run without root's right to pass over file rights. Whether the
 /// system then refuses is for the tests to find out (`paddock_testkit::file_rights_hold`).
 #[test]
 fn the_tests_of_a_lost_right_can_look_in_every_place() {
@@ -330,12 +519,18 @@ fn the_tests_of_a_lost_right_can_look_in_every_place() {
     for script in [ci("paddock-dev", "Tests"), ci("crate", "Tests (workspace, every feature)")] {
         assert!(script.contains("--kind test --obey-file-rights "), "{script}");
     }
+    let app = step_script(&read_real(".gitea/actions/app-gates/action.yml"), None, APP_TESTS).unwrap();
+    assert!(
+        app.contains("if [ \"$kind\" = test ]; then rights=(--obey-file-rights); fi")
+            && app.contains("--kind \"$kind\" ${rights[@]+\"${rights[@]}\"} -- "),
+        "{app}"
+    );
     let coverage = ci("crates", "Coverage (>= 90 % lines; 99 % security target report-only)");
     assert!(
         coverage.contains("./dev ci run crates coverage --kind test --obey-file-rights"),
         "{coverage}"
     );
-    let stress = step_script(&workflow(), Some("run-test"), "Tests (stress)").unwrap();
+    let stress = step_script(&workflow(), Some("run-test"), "Tests").unwrap();
     assert!(
         stress.contains("tools/paddock-dev:*|crates:*) rights=(--obey-file-rights);;"),
         "{stress}"
@@ -460,7 +655,7 @@ fn read_real(file: &str) -> String {
 /// What is wrong with the list that `ci run-test --new` reads ([`paddock_dev::nextest_list`]): it is made before the tests run, of the same
 /// workspace, flags, profile and filter, into the file that the tool looks for, and a list that fails ends the step.
 fn list_problems(text: &str) -> Vec<&'static str> {
-    let tests = step_script(text, Some("run-test"), "Tests (stress)").unwrap();
+    let tests = step_script(text, Some("run-test"), "Tests").unwrap();
     let lines: Vec<&str> = tests.lines().collect();
     let at = |what: &str| lines.iter().position(|l| l.contains(what) && !l.trim_start().starts_with('#'));
     let (Some(list), Some(run)) = (at("cargo nextest list"), at("cargo nextest run")) else {
@@ -503,7 +698,7 @@ fn list_problems(text: &str) -> Vec<&'static str> {
     }
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
     let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
-    let step = steps.iter().find(|s| s["name"].as_str() == Some("Tests (stress)")).unwrap();
+    let step = steps.iter().find(|s| s["name"].as_str() == Some("Tests")).unwrap();
     if step["env"]["MAY_RUN"].as_str() != Some("${{ inputs.may_run }}") {
         out.push("MAY_RUN is not the input");
     }
@@ -580,8 +775,8 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
         // run-test's tests see the download credential.
         (
             ".gitea/workflows/run-test.yml",
-            "-u PADDOCK_DEV_TOKEN ",
-            "",
+            "-u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN \"${PADDOCK_WORKSPACE",
+            "-u BUILD_INPUTS_TOKEN \"${PADDOCK_WORKSPACE",
             "its tests see PADDOCK_DEV_TOKEN",
         ),
     ];
@@ -754,7 +949,7 @@ fn the_results_step_reads_the_workspaces_nextest_folder_and_the_test_step_remove
         !collect.contains("PADDOCK_BUILD_FOLDER/nextest") && !collect.contains("target/nextest/ci/junit.xml"),
         "{collect}"
     );
-    let tests = step_script(&workflow(), Some("run-test"), "Tests (stress)").unwrap();
+    let tests = step_script(&workflow(), Some("run-test"), "Tests").unwrap();
     let (rm, run) = (tests.find("rm -f target/nextest/ci/junit.xml"), tests.find("cargo nextest run"));
     assert!(rm.is_some() && run.is_some() && rm < run, "{tests}");
 }
@@ -785,9 +980,9 @@ fn collect_problems(text: &str) -> Vec<String> {
     // The flag expands from `TESTS_RAN`, which reads the outcome of the step with `id: tests`: lose either and `--expect-report` never expands.
     if !steps
         .iter()
-        .any(|s| s["id"].as_str() == Some("tests") && s["name"].as_str() == Some("Tests (stress)"))
+        .any(|s| s["id"].as_str() == Some("tests") && s["name"].as_str() == Some("Tests"))
     {
-        out.push("`Tests (stress)` has no `id: tests`".into());
+        out.push("`Tests` has no `id: tests`".into());
     }
     if step["env"]["TESTS_RAN"].as_str() != Some("${{ steps.tests.outcome != 'skipped' && 'yes' || '' }}") {
         out.push("the step's `TESTS_RAN` is not the outcome of `steps.tests`".into());
@@ -878,18 +1073,16 @@ fn rehearsal_problems(text: &str) -> Vec<String> {
     let input = &doc["on"]["workflow_dispatch"]["inputs"]["rehearsal"];
     want(input["default"].as_bool() == Some(false), "the input is off by default");
     want(
-        job["env"]["PADDOCK_DEV_DOWNLOAD"].as_str()
-            == Some("${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true) && '0' || '' }}"),
-        "./dev is built from source",
-    );
-    want(
         job["env"]["PADDOCK_TAG_REHEARSAL"].as_str() == Some("${{ inputs.rehearsal == true && '1' || '' }}"),
         "the job says that it is a rehearsal",
     );
     let steps = job["steps"].as_vec().cloned().unwrap_or_default();
     for s in &steps {
         if let Some(t) = s["env"]["PADDOCK_DEV_TOKEN"].as_str() {
-            want(t.contains("inputs.rehearsal != true &&"), "no step holds the download credential");
+            want(
+                t == "${{ secrets.BUILD_INPUTS_TOKEN }}",
+                "every step that makes ./dev may ask main's store, as a release's does",
+            );
         }
         if s["uses"].as_str().is_some_and(|u| u.ends_with("/kept-clone")) {
             want(
@@ -920,15 +1113,18 @@ fn rehearsal_problems(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_rehearsal_takes_the_release_path_with_no_credential_and_nothing_to_publish() {
+fn a_rehearsal_takes_the_release_path_and_has_no_credential_to_publish() {
     let real = workflow();
     assert_eq!(rehearsal_problems(&real), Vec::<String>::new());
     // Positive controls: each part taken out is named.
     let cases = [
         ("        default: false\n", "        default: true\n", "off by default"),
-        (" || inputs.rehearsal == true) && '0'", ") && '0'", "from source"),
         ("inputs.rehearsal == true && '1' || ''", "''", "says that it is"),
-        ("inputs.rehearsal != true && secrets", "secrets", "download credential"),
+        (
+            "PADDOCK_DEV_TOKEN: ${{ secrets.",
+            "PADDOCK_DEV_TOKEN: ${{ inputs.rehearsal != true && secrets.",
+            "ask main's store",
+        ),
         ("          fresh: ", "          stale: ", "made anew"),
         (
             "success() && inputs.rehearsal == true }}\n        env:",
@@ -994,7 +1190,7 @@ fn an_app_is_prepared_before_its_tests_as_in_its_own_leg() {
     let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
     let at = |name: &str| steps.iter().position(|s| s["name"].as_str() == Some(name));
     let prepare = at("Prepare the app").expect("no step prepares the app");
-    assert!(at("Check the inputs").unwrap() < prepare && prepare < at("Tests (stress)").unwrap());
+    assert!(at("Check the inputs").unwrap() < prepare && prepare < at("Tests").unwrap());
     // After a step that failed it doesn't run, and when it fails the tests don't.
     assert_eq!(
         steps[prepare]["if"].as_str(),
@@ -1049,33 +1245,32 @@ fn the_step_prepares_what_the_contract_declares_and_says_when_it_cannot_know() {
 #[test]
 fn the_proof_step_refuses_a_job_that_ran_as_a_branch_does() {
     let step = "The release path was taken";
-    let source = "/h/bin-source/ab/paddock-dev";
-    let linux = [("RUNNER_OS", "Linux"), ("RUNNER_TEMP", "/t"), ("SCCACHE_DIR", "/t/sccache")];
+    let source = "/h/bin-release/ab/paddock-dev";
+    let linux = [("RUNNER_OS", "Linux"), ("PADDOCK_BUILD_FOLDER", "/t/build-run-test")];
     let with = |more: &[(&'static str, &'static str)]| [&linux[..], more].concat();
     let (ok, said) = run_step(step, source, &linux);
-    assert!(ok && said.contains("release path taken on Linux"), "{said}");
-    let windows = [
-        ("RUNNER_OS", "Windows"),
-        ("SCCACHE_DIR", "D:\\ci\\sccache-s1"),
-        ("PADDOCK_DEV", "D:\\ci\\bin-source\\ab\\paddock-dev.exe"),
-    ];
-    assert!(run_step(step, "unused", &windows).0, "a host's kept folder is its slot's");
-    let (ok, said) = run_step(step, "unused", &[&windows[..], &[("PADDOCK_CI_SLOT", "s1")]].concat());
-    assert!(ok && said.contains("sccache-s1, kept by slot s1 for every job"), "{said}");
+    assert!(
+        ok && said.contains("release path taken on Linux") && said.contains("cache is on"),
+        "{said}"
+    );
+    let (ok, said) = run_step(step, source, &with(&[("PADDOCK_SCCACHE_STATE", "off:start-failed-twice")]));
+    assert!(ok && said.contains("cache is off:start-failed-twice"), "{said}");
+    let host = |tool| with(&[("RUNNER_OS", "Windows"), ("PADDOCK_DEV", tool)]);
+    let own = host("D:\\ci\\tools\\release-7-run-test.aB1\\bin-release\\ab\\paddock-dev.exe");
+    assert!(run_step(step, "unused", &own).0);
+    let shared = host("D:\\ci\\tools\\paddock-dev\\bin-release\\ab\\paddock-dev.exe");
     for (tool, env, want) in [
-        ("/h/bin/ab/paddock-dev", with(&[]), "not one built from source"),
+        ("/h/bin/ab/paddock-dev", with(&[]), "not one of a release alone"),
         (
             source,
             with(&[("PADDOCK_DEV", "/h/bin/ab/paddock-dev")]),
-            "not one built from source",
+            "not one of a release alone",
         ),
-        (source, with(&[("PADDOCK_S3_GUARD_PORT", "4711")]), "shared S3 store"),
-        (source, with(&[("SCCACHE_DIR", "/sccache/sccache-s1")]), "not a folder of this job"),
-        (source, with(&[("SCCACHE_DIR", "")]), "cannot be told"),
+        ("unused", shared, "that other jobs write to"),
         (
             source,
-            with(&[("PADDOCK_CI_LANE_ROOT", "/sccache/lanes")]),
-            "a lane of the shared mount",
+            with(&[("PADDOCK_BUILD_FOLDER", "/ci/target-run-test-s1")]),
+            "not build-run-test",
         ),
     ] {
         let (ok, said) = run_step(step, tool, &env);
@@ -1215,7 +1410,7 @@ fn the_input_check_refuses_a_rehearsal_that_is_none_and_one_on_a_tag() {
         ("GITHUB_REF", "refs/heads/x"),
     ];
     let with = |more: &[(&'static str, &'static str)]| [&base[..], more].concat();
-    let on = [("REHEARSAL", "true"), ("PADDOCK_TAG_REHEARSAL", "1"), ("PADDOCK_DEV_DOWNLOAD", "0")];
+    let on = [("REHEARSAL", "true"), ("PADDOCK_TAG_REHEARSAL", "1")];
     let check = |env: &[(&str, &str)]| run_step("Check the inputs", "unused", env);
     assert!(check(&base).0);
     assert!(check(&with(&[("REHEARSAL", "false")])).0);
@@ -1223,7 +1418,6 @@ fn the_input_check_refuses_a_rehearsal_that_is_none_and_one_on_a_tag() {
     assert!(ok && said.contains("REHEARSAL"), "{said}");
     for (more, want) in [
         (vec![on[0]], "not a release's"),
-        (vec![on[0], on[1]], "not a release's"),
         ([&on[..], &[("GITHUB_REF", "refs/tags/v1.0.0")]].concat(), "real tag"),
     ] {
         let (ok, said) = check(&with(&more));

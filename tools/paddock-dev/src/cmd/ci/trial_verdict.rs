@@ -21,7 +21,7 @@ pub(crate) struct Args {
     /// The member's head, the full 40-hex commit id: only a trial merge of exactly this head counts.
     #[arg(long)]
     member_sha: String,
-    /// Apps (comma separated) whose legs the trial's declared scope must hold: a trial made with `--activate` for them (user decision 306).
+    /// Apps (comma separated) whose legs the trial's declared scope must hold: a trial made with `--activate` for them.
     /// A green trial that has no leg of one of them is not measured.
     #[arg(long, value_name = "APPS", value_delimiter = ',')]
     needs_apps: Vec<String>,

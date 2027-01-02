@@ -395,6 +395,11 @@ impl Closer {
     pub(super) fn close(&self) {
         paddock_proc::cleanup::logged("shutting the socket down", self.0.shutdown(Shutdown::Both));
     }
+
+    /// The facts the kernel holds about the other end.
+    pub(super) fn raw_peer(&self) -> Result<crate::identity::RawPeer, crate::identity::PeerError> {
+        super::unix_peer::raw_peer(&self.0)
+    }
 }
 
 /// The connected peer's process id, from the kernel.
@@ -612,6 +617,18 @@ mod tests {
                 .expect("a write on a draining socket waits for room");
         }
         assert_eq!(drain.join().unwrap(), 1 << 20);
+    }
+
+    /// A peer asks through its closer: what the system doesn't say is an error there too.
+    #[test]
+    fn a_closer_without_an_answer_from_the_system_gives_an_error() {
+        let not_a_socket = UnixStream::from(std::os::fd::OwnedFd::from(
+            std::fs::File::open("/dev/null").unwrap(),
+        ));
+        assert!(matches!(
+            Closer(not_a_socket).raw_peer(),
+            Err(crate::identity::PeerError::Unreadable { .. })
+        ));
     }
 
     /// On every Unix: a timed read times out, a read with no timeout wakes when data arrives, a clone shares the

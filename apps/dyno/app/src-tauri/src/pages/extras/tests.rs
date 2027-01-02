@@ -151,10 +151,7 @@ fn what_was_read_is_there_when_the_person_comes_back(cx: &mut TestAppContext) {
     assert!(is_read(), "so a reading is seen here");
     drop(goes_on);
     // With other tools the agent begins anew: it gives its saved list, and the page asks once more for the one of now.
-    stage.until("it has ended", || {
-        stage.cx.executor().advance_clock(std::time::Duration::from_secs(2));
-        !is_read()
-    });
+    stage.until_later(std::time::Duration::from_secs(2), "it has ended", || !is_read());
 }
 
 /// Somebody removes a program and wants to see it gone (381). The agent keeps a list for ten minutes, but not for this question.
@@ -194,8 +191,7 @@ fn a_saved_list_gives_way_to_the_one_of_now(cx: &mut TestAppContext) {
         held.have_begun() && main.shows("3\u{a0}programs") && is_old()
     });
     drop(goes_on);
-    stage.until("the new list is there", || {
-        stage.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    stage.until_later(std::time::Duration::from_secs(2), "the new list is there", || {
         main.shows("2\u{a0}programs")
     });
     assert!(!is_old() && main.shows("software-time"));
@@ -224,7 +220,7 @@ fn the_software_is_searched_and_its_report_is_saved_only_where_the_person_says(c
     main.click("export").click("Markdown (readable)");
     stage.until("the system is asked where", || stage.cx.did_prompt_for_new_path());
     assert!(main.shows("Saving…"));
-    stage.cx.simulate_new_path_selection(|_| None);
+    stage.chooses(|cx| cx.simulate_new_path_selection(|_| None));
     stage.until("nothing was saved", || main.shows("Export report…"));
     assert!(!main.shows("file-saved") && !main.shows("file-refused"));
 
@@ -232,7 +228,7 @@ fn the_software_is_searched_and_its_report_is_saved_only_where_the_person_says(c
     let wanted = tmp.path().join("software.md");
     main.click("export").click("Markdown (readable)");
     stage.until("the system is asked again", || stage.cx.did_prompt_for_new_path());
-    stage.cx.simulate_new_path_selection(|_| Some(wanted.clone()));
+    stage.chooses(|cx| cx.simulate_new_path_selection(|_| Some(wanted.clone())));
     stage.until("it is said where it is", || main.shows("file-saved"));
     assert!(std::fs::read_to_string(&wanted).unwrap().contains("plotter"));
     let there: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().path()).collect();
@@ -252,7 +248,7 @@ fn another_connection_begins_no_job_again(cx: &mut TestAppContext) {
     stage.cx.update(crate::data::again);
     let ask = || stage.link().call(dyno_core::protocol::Request::Maintenance);
     stage.until("the agent is there again", || stage.link().connection() != before && ask().is_ok());
-    stage.cx.run_until_parked();
+    stage.rests();
     // The agent answers in the order it was asked, so a job begun by now is in its list.
     ask().unwrap();
     assert_eq!(begun(), 1);
@@ -274,12 +270,12 @@ fn files_are_looked_for_in_the_chosen_folder_only(cx: &mut TestAppContext) {
     assert!(main.shows("no-folder") && !looks(), "nothing is looked for without a folder");
     main.click("choose-folder");
     stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
-    stage.cx.simulate_path_prompt_response(|_| None);
-    stage.cx.run_until_parked();
+    stage.chooses(|cx| cx.simulate_path_prompt_response(|_| None));
+    stage.rests();
     assert!(main.shows("no-folder") && !looks());
     main.click("choose-folder");
     stage.until("the system is asked again", || stage.cx.did_prompt_for_paths());
-    stage.cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()]));
+    stage.chooses(|cx| cx.simulate_path_prompt_response(|_| Some(vec![folder.clone()])));
     stage.until("it looked", || main.shows("no-files"));
     // A file without a content on the disk is large at once.
     let large = std::fs::File::create(folder.join("large.bin")).unwrap();
@@ -310,7 +306,7 @@ fn maintenance_windows_are_saved_into_the_settings_of_now(cx: &mut TestAppContex
     main.click("from-1").press("secondary-a backspace").type_text("25:00");
     assert!(main.shows("windows-wrong"));
     main.click_off("save-windows");
-    stage.cx.run_until_parked();
+    stage.rests();
     assert!(!saved().maintenance.enabled, "a wrong time is not saved");
 
     main.press("secondary-a backspace").type_text("21:30");
@@ -371,7 +367,7 @@ fn windows_that_were_changed_elsewhere_can_be_taken(cx: &mut TestAppContext) {
     };
     stage.link().call(request).unwrap();
     // Nobody tells the page; it asks each minute.
-    stage.cx.executor().advance_clock(super::maintenance::EACH);
+    stage.later(super::maintenance::EACH);
     stage.until("the page says so", || main.shows("changed-elsewhere"));
     assert!(main.shows("from-1"), "what the person made stays");
     main.click("discard");
@@ -403,7 +399,7 @@ fn a_press_on_a_window_that_went_removes_no_other(cx: &mut TestAppContext) {
     stage.until("the windows are read", || there(1) && there(2));
     main.hold("remove-window-1", 0.0, 0.0);
     changes([3, 4]);
-    stage.cx.executor().advance_clock(super::maintenance::EACH);
+    stage.later(super::maintenance::EACH);
     stage.until("the others are there", || there(3) && there(4));
     main.release();
     assert!(there(3) && there(4));
@@ -436,7 +432,7 @@ fn a_folder_that_dyno_can_not_use_says_why(cx: &mut TestAppContext) {
     main.click("tab-files").click("choose-folder");
     stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
     let folder = std::ffi::OsString::from_vec(b"/made/\xff".to_vec());
-    stage.cx.simulate_path_prompt_response(|_| Some(vec![folder.into()]));
+    stage.chooses(|cx| cx.simulate_path_prompt_response(|_| Some(vec![folder.into()])));
     stage.until("it is said", || main.shows("folder-refused"));
     assert!(main.shows("no-folder"));
 }
@@ -458,7 +454,7 @@ fn another_search_takes_the_place_of_the_one_that_waits(cx: &mut TestAppContext)
     main.resize(1200.0, 1000.0);
     main.click("extras").click("tab-files").click("Large files").click("choose-folder");
     stage.until("the system is asked for a folder", || stage.cx.did_prompt_for_paths());
-    stage.cx.simulate_path_prompt_response(|_| Some(vec![tmp.path().to_path_buf()]));
+    stage.chooses(|cx| cx.simulate_path_prompt_response(|_| Some(vec![tmp.path().to_path_buf()])));
     let searches = || {
         let all = shared.jobs.statuses();
         let ours = dyno_core::jobs::JobKind::FindFiles.slug();
@@ -556,10 +552,7 @@ fn a_saved_list_that_can_not_be_read_again_says_why(cx: &mut TestAppContext) {
     stage.until("another agent answers", || stage.link().connection() != gone && stage.agent.runs());
     stage.agent.tools("linux", Tools::new([]));
     main.click("Try again");
-    stage.until("it says so", || {
-        stage.cx.executor().advance_clock(std::time::Duration::from_secs(2));
-        main.shows("software-reason")
-    });
+    stage.until_later(std::time::Duration::from_secs(2), "it says so", || main.shows("software-reason"));
     assert!(main.shows("3\u{a0}programs") && main.shows("software-above"));
 }
 
@@ -597,8 +590,7 @@ fn a_version_that_is_cut_shows_itself_whole(cx: &mut TestAppContext) {
     let whole = |away: f32| {
         let row = main.bounds("row-0").unwrap();
         main.point_at("row-0", f32::from(row.size.width) * away, 0.0);
-        stage.cx.executor().advance_clock(std::time::Duration::from_secs(2));
-        stage.cx.run_until_parked();
+        stage.later(std::time::Duration::from_secs(2));
         main.shows("whole-text")
     };
     assert!(!whole(-0.45), "the name has room");

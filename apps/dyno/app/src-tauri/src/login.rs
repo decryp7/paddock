@@ -51,29 +51,16 @@ pub trait AgentService: paddock_service::login::LoginService + Send {
     }
 }
 
-/// What the shared service manager says, in the link's words. A manager whose system says nothing about the job reads as "does not
-/// supervise", and then Quit would end the agent of a service. So the job is asked about once more, as before a stop, where the unknown is kept.
+/// What the shared service manager says, in the link's words.
 ///
 /// # Errors
-/// Whether a service is installed, or runs the agent, is not known, and why.
+/// Whether a service is installed, runs the agent or is about to, is not known, and why. Quit would take a "no" as leave to end the agent.
 #[cfg(any(unix, test))]
 fn state_of(manager: &mut paddock_service::Manager) -> Result<ServiceState, String> {
-    let installed = manager.installed()?;
-    let mut supervises = manager.supervises();
-    if installed && !supervises {
-        let job = manager.stop_mechanism().map_err(|why| {
-            // Its text tells how to stop the service, and nobody wants that here.
-            log::debug!(Error = why.0.as_str(); "The job of the agent service could not be asked about");
-            "The system did not say whether the service runs.".to_string()
-        })?;
-        // It answers now. It may have been silent a moment ago. Silent, one answer and silent again still reads as "does not supervise": that
-        // needs two failures around a good answer.
-        supervises = job.is_some() && manager.supervises();
-    }
     Ok(ServiceState {
-        installed,
-        supervises,
-        pending: manager.pending(),
+        installed: manager.installed()?,
+        supervises: manager.supervises()?,
+        pending: manager.pending()?,
     })
 }
 
@@ -250,6 +237,7 @@ impl SwitchWorker {
             }
         }
         let (busy, queue, slot, waiting) = (self.busy.clone(), self.queued.clone(), self.cancel.clone(), self.waiting.clone());
+        // thread: the change is a job, and the windows hear of jobs through the bridge.
         let spawned = std::thread::Builder::new().name("dyno-login-switch".into()).spawn(move || {
             let mut next = Some(change);
             while let Some(change) = next.take() {
@@ -839,7 +827,8 @@ mod mac {
                 crate::logging::info(&format!("agent service: {step}"))
             }) {
                 Ok(held) => Ok(held),
-                Err(_) if m.pending() => {
+                // When that is not known, the error stays the answer.
+                Err(_) if m.pending() == Ok(true) => {
                     crate::logging::info("agent service: registered again; the link waits for it to answer");
                     Ok(true)
                 }
@@ -1536,11 +1525,15 @@ mod tests {
             assert_eq!(supervises(vec![refused]), Ok(false), "launchd can't start it");
             let not_known = Err("The system did not say whether the service runs.".to_string());
             assert_eq!(supervises(vec![no_answer.clone()]), not_known);
-            assert_eq!(
-                supervises(vec![no_answer.clone(), no_answer, runs]),
-                Ok(true),
-                "it was silent for a moment"
-            );
+            // One question of a state is enough to be silent: it is not known, or known from the others, and never "no".
+            for quiet in 0..4 {
+                let mut answers = vec![runs.clone(); 4];
+                answers[quiet] = no_answer.clone();
+                let said = supervises(answers);
+                assert!(said == Ok(true) || said == not_known, "{quiet}: {said:?}");
+            }
+            let between = vec![no_answer.clone(), runs, no_answer];
+            assert_ne!(supervises(between), Ok(false), "silent, an answer, silent");
         }
 
         #[test]

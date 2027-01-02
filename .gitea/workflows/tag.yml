@@ -8,7 +8,8 @@
 #
 # Two jobs. `check` runs the checker from the DISPATCH ref's checkout (main, in `trusted/`) and reads the tag's commit only as
 # data: `git show <sha>:path` for the version source and paddock.ci.json, and a `git archive` extraction for the tag gates, which
-# the main-built ./dev reads. No script of the tagged tree is ever run. `push` is a fresh container with no checkout and the bot's
+# the main-built ./dev reads. No script of the tagged tree is run, but `cargo deny` works inside it: cargo follows its `.cargo/config.toml`
+# and `rust-toolchain.toml`, which can name programs. The commit is on main already, so that is accepted. `push` is a fresh container with no checkout and the bot's
 # token, which is the only place the token exists. Checked, each failing with one ::error:: and the next step
 # (conformance/ci/request-tag.mjs):
 #   - the tag's name; the sha is on origin/main or origin/release/*; it is not a skip-ci commit (ER-16); the tag does not exist;
@@ -77,7 +78,7 @@ jobs:
       contents: read
       actions: read
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     env:
       TAG: ${{ inputs.tag }}
       SHA: ${{ inputs.sha }}
@@ -116,6 +117,9 @@ jobs:
       # The gates read the tagged commit as data: an extracted archive (no hooks, no checkout), looked at by the ./dev built from main.
       # For a `v*` tag that is `./dev packages publish --versions`. publish.yml asks the same again when the tag is already there: a crate
       # changed under a published version would be left out of the release, and the tag could not be used again.
+      # Each tag asks for the known holes of what it releases (`audit nightly --only`), because the tag's own run asks for them and a tag never moves.
+      # The list comes from GitHub, as in that run, and not from our mirror, which can be a day behind: so its address is not passed here.
+      # If GitHub can't be reached, no tag is made: run the workflow again.
       - name: Tag gates
         shell: bash
         working-directory: trusted
@@ -130,11 +134,13 @@ jobs:
             git -c core.hooksPath=/dev/null -C "$target" fetch -q "$GITHUB_WORKSPACE/trusted" '+refs/remotes/origin/*:refs/remotes/origin/*' '+refs/tags/v*:refs/tags/v*'
             git -c core.hooksPath=/dev/null -C "$target" update-ref --no-deref HEAD "$SHA"
             ./dev packages publish --root "$target" --versions
+            ./dev audit nightly --root "$target" --only crates --enforce
             exit 0
           fi
           git -c core.hooksPath=/dev/null -C "$target" fetch -q "$GITHUB_WORKSPACE/trusted" main:refs/remotes/origin/main
           ./dev gates ratchet --root "$target" --release-tag "$TAG"
           ./dev check ipc-endpoints --root "$target" --tag "$TAG"
+          ./dev audit nightly --root "$target" --only "apps/${TAG%%-v[0-9]*}" --enforce
 
   # The bot's push: a fresh container, no checkout of any tree, nothing of the repository to run. It fetches the sha with the job's
   # own read token, makes the annotated tag and pushes it with the bot's token. Hooks are off for every git command.
@@ -146,7 +152,7 @@ jobs:
     permissions:
       contents: read
     container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+      image: dev.decryptology.net/decryp7/paddock-ci:v5
     env:
       TAG: ${{ inputs.tag }}
       SHA: ${{ inputs.sha }}

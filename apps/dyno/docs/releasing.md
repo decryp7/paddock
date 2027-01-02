@@ -1,7 +1,8 @@
 # Releasing Dyno
 
-A `dyno-v*` tag on `main` starts [.gitea/workflows/dyno-release.yml](../../../.gitea/workflows/dyno-release.yml). It tests, builds, signs, checks and publishes.
-Started by hand, the same workflow is a rehearsal: it goes the same way with a throw-away key and publishes nothing. Without `gates=true` it leaves out the first two jobs of this list.
+A `dyno-v*` tag on `main` starts [.gitea/workflows/dyno-release.yml](../../../.gitea/workflows/dyno-release.yml). That file only calls [app-release.yml](../../../.gitea/workflows/app-release.yml), which is the same for every app: it tests, builds, signs, checks and publishes.
+Started by hand, the same workflow is a rehearsal: it has a throw-away key, publishes nothing, and builds in the folders that other jobs use as well. With `as_tag=true` it builds the packages as a tag does:
+in new, empty folders and with a `./dev` that main published, or one made in the same job when there is none (rule 78). Both compile from the shared compile cache. Without `gates=true` it leaves out the first two jobs of this list.
 
 | Job | What it does | What it lacks |
 |---|---|---|
@@ -91,9 +92,13 @@ In this order. What people look at comes first, because every later change is a 
 1. In [CHANGELOG.md](../CHANGELOG.md), join `[Unreleased]` with the version's section: `## [1.2.0] - <date>`. It becomes the text of the
    release's page and of "What's new". Somebody who didn't write it reads it, and compares it, the feature list and the manuals with the code. It
    names no roadmap number and no name that only the code knows. `./dev branches open` shows no repair of Dyno that hasn't landed.
-2. Set the version in `apps/dyno/Cargo.toml` and renew the lock files. `active` in [docs/ci-active-apps.toml](../../../docs/ci-active-apps.toml) names `dyno`; without it CI
+2. Set the version in `apps/dyno/Cargo.toml` and run `./dev locks sync`, then `./dev locks guard`: they take every lock file, those of the fuzz programs too, which
+   Dyno's own build doesn't touch. `active` in [docs/ci-active-apps.toml](../../../docs/ci-active-apps.toml) names `dyno`; without it CI
    does nothing for Dyno, and the release ends red. The last nightly is green.
 3. **Dress rehearsal:** `./dev ci dispatch dyno-release.yml --ref <branch> --input gates=true --max 30m`. Every job but `publish` has to be green.
+   In the first release after a change to how a tag builds (rule 78) add `--input as_tag=true`: otherwise the tag itself is the first to build that way, and a fault there uses up the version number.
+   A rehearsal never gets the key for updates, its password or the public key, so it can't show that these three arrive: only a tag reads them. A test compares their names on the whole way
+   (`tools/paddock-dev/tests/it/app_release.rs`). If one is missing on a tag all the same, nothing is published, and the next try needs a new version number.
 4. Go through the checks by hand below, with the packages of that rehearsal. A failure blocks the tag. Measure the overhead numbers in [architecture.md](architecture.md) again on a quiet
    machine (roadmap G13), and look whether the pictures in `docs/screenshots/window` still show the pages as they are.
 5. **The release commit.** The branch holds the newest `main`, and `docs/gates.toml` has no `[[register_growth]]` block that `main` has too (`./dev land` would take it out in a commit of its own). Set the
@@ -166,7 +171,7 @@ to keep its bytes:
 5. Record the submission ids, the date and Microsoft's determination in the release log (the release's engineering notes, as `release-1.1.0-engineering-notes.md` was) when
    it arrives (days, not hours). Also read VirusTotal's tags for both files ("obfuscated", "detect-debug-environment") and note them.
 
-<!-- paddock:block releasing rev=d67637e1 -->
+<!-- paddock:block releasing rev=c34b99ba -->
 ## Releasing from a tag
 
 Releases are made by CI from the tag `dyno-vX.Y.Z`, never from a workstation (rule 9). A local build for you to try is
@@ -183,7 +188,7 @@ fine; it is never published.
    the tag is new, that the version matches, that the changelog has the version's notes and that the app's workflow is green on exactly that commit, then the release
    bot pushes an annotated tag. Tag protection refuses any other pusher. This is a guard rail against mistakes, not a security boundary: any repo writer can
    dispatch from their own ref and repo secrets reach non-fork runs (single-user setup, ER-37). Only a full CI run counts (a
-   push to main, or a run whose plan job logged `plan mode: full=true`), and the commit must be on `main` or `release/*`. The tag workflow runs the gates
+   push to main, or a run that covered what a push to main does), and the commit must be on `main` or `release/*`. The tag workflow runs the gates
    again, builds the installers on all platforms, verifies the macOS bundle (`codesign --verify --deep --strict` on the .app
    and the DMG), publishes the release with its notes and `latest.json`.
 4. After the release: install the published build (not the CI artifact) and go through the hand list of the release.

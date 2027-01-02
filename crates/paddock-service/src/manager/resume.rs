@@ -46,10 +46,13 @@ impl Manager {
 
     /// Whether the OS starts the job now and restarts it, so the app must wait for it instead of running its own agent
     /// ([`supervises`]).
-    pub fn supervises(&mut self) -> bool {
+    ///
+    /// # Errors
+    /// The OS didn't say, so it is not known; the text says why.
+    pub fn supervises(&mut self) -> Result<bool, String> {
         let inspection = self.backend.inspect();
-        if !supervises(&inspection) {
-            return false;
+        if !supervises(&inspection, self.backend.mechanism())? {
+            return Ok(false);
         }
         // Attempts used up and nothing answers: held. The wait that remains ends in a hold, so nothing will start it.
         // A record that cannot be used does not say that they are: then the plan below answers.
@@ -60,17 +63,17 @@ impl Manager {
             .is_ok_and(|rec| rec.attempts_of(&self.version) >= crate::plan::MAX_ATTEMPTS)
             && !((self.answers)() || inspection.job == Job::Running)
         {
-            return false;
+            return Ok(false);
         }
         // A held service (its attempts are used up) is not supervised: nothing will start it, so the app must not wait.
-        !matches!(
+        Ok(!matches!(
             self.check(),
             crate::plan::Plan::Leave(
                 crate::plan::Hold::Unanswered(_)
                     | crate::plan::Hold::Refused(_)
                     | crate::plan::Hold::RegisterFailed(_)
             )
-        )
+        ))
     }
 
     /// The job a stop can name, while the OS holds it. The registration is not touched by the stop

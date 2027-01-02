@@ -1546,7 +1546,7 @@ fn run_chain(w: &World, evs: &[Ev]) -> World {
 }
 
 /// What the app would see of a state: the plan of a start, `pending()` and `supervises()`.
-fn observe(w: &World) -> (Plan, bool, bool) {
+fn observe(w: &World) -> (Plan, Result<bool, String>, Result<bool, String>) {
     let rec = RecordFile::memory();
     rec.store(&w.rec)
         .expect("the memory store takes the first write");
@@ -1578,7 +1578,7 @@ fn state_checks(w: &World) -> Vec<Viol> {
                 format!("plan {plan:?}; Repair {repair}, update {update}"),
             ));
         }
-        if supervises {
+        if supervises == Ok(true) {
             v.push(("a held job is supervised", format!("plan {plan:?}")));
         }
     }
@@ -1606,7 +1606,7 @@ fn state_checks(w: &World) -> Vec<Viol> {
         }
     }
     // `pending()` is false in a state with no way forward: where a start and a long wait change nothing.
-    if pending {
+    if pending == Ok(true) {
         let round = run_chain(w, &[Ev::Start, Ev::Wait]);
         if key(&round) == key(w) {
             v.push((
@@ -2746,7 +2746,7 @@ fn replay_one_path_from_the_environment() {
         );
     }
     let (plan, pending, supervises) = observe(&w);
-    println!("plan {plan:?} pending {pending} supervises {supervises}");
+    println!("plan {plan:?} pending {pending:?} supervises {supervises:?}");
     for (k, why) in state_checks(&w) {
         println!("  STATE VIOLATION {k}: {why}");
     }

@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- "What's new" in the menu and in About opens the page of your version in the browser. Dyno has no window of its own for it any more, and nothing opens by itself after an update.
+- The page Past messages shows the messages in groups by what they are about. You can choose some groups, or only what is unread, and a message in the corner leads to its place there.
+- Where no icon can be shown, closing the main window quits Dyno also while the settings are open. The window stays open when Dyno doesn't quit after all.
+- On Windows, the installer no longer installs over Dyno 1.1.0. It asks you to uninstall the older Dyno first, and leaves that one as it is. An update from 1.2.1 or later works as before.
+- When Dyno finds a settings file from an older version, it says so. Before, it called the file damaged. Dyno keeps the file beside its own as `settings.json.old-form` and begins with the defaults.
+
+### Fixed
+
+- On a Mac, Dyno's window could open or stay behind the window of another program when you clicked "Open Dyno" or another entry in the menu bar. Now it stands in front.
+- When Dyno can't install a new version by itself, a button now opens the page of that version, where you can download it.
+- Quit: when the system didn't say whether the service of Dyno's agent runs, Dyno could take that for a no and end the measuring. Now it goes on with what it knew before, and asks again.
+- On Windows, when you turn on the administrator readings, Dyno checks that Windows took over how the helper starts and restarts. If not, Dyno removes the helper's service again and says why.
+- In the file for a problem report, sign-in data from web requests is now hidden also where its name and its value stand apart.
+
 ## [1.2.3] - 2027-01-02
 
 You still have Dyno 1.1.0? Uninstall it first; the user guide has the steps, under "Coming from Dyno 1.1.0". What is new since then stands under 1.2.1.

@@ -1,7 +1,10 @@
 use crate::check::c202::types;
+use crate::ci_runs::role;
 use crate::cmd::{Flow, Io};
+use crate::run_step::after_room;
 use paddock_cli::Exit;
 use std::path::PathBuf;
+use std::process::Command;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
 pub const ORDER: u32 = 65;
@@ -17,7 +20,8 @@ pub(crate) struct Args {
     /// Read the GPUI kit (`kit`) instead of the shared crates.
     #[arg(long, conflicts_with = "tool")]
     kit: bool,
-    /// The build folder of this run alone (default: `dropped-errors` in the folder that cargo has for that workspace).
+    /// The build folder (default: `dropped-errors` in the folder that cargo has for that workspace, so that it can run beside another Clippy).
+    /// After a Clippy it may be that one's folder: then the crates of others aren't built again.
     /// In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`, with `--tool` `paddock-dev` for `crates`.
     #[arg(long)]
     target_dir: Option<PathBuf>,
@@ -42,7 +46,10 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
         (_, true) => types::Area::Kit,
         _ => types::Area::Crates,
     };
-    let done = types::command(area, root, target_dir, windows, &types::start);
+    // CI starts this look beside a whole Clippy (roadmap 1924), so what compiles waits for room first; not in a run that goes first.
+    let first = role::of_env(&crate::process_env::var).goes_first();
+    let start = |c: Command| types::start(if first { c } else { after_room(c) });
+    let done = types::command(area, root, target_dir, windows, &start);
     // CI shows a line as an annotation only when `::error::` begins it.
     if let Err(e) = &done
         && e.exit == Exit::NotMeasured

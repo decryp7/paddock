@@ -31,7 +31,6 @@
 //!   nor a lockfile without that change in the same commit ([`locks_guard`], report-only).
 //! - `ci stable-workspace|node-caches|host-tools|sccache-stats|build-folder|prune-folder|prune-agent-builds|
 //!   host-cleanup`: the host-runner steps of the kit, which the actions of the same names run ([`ci_host`], docs/plans/ci-in-rust.md WP-4). Every deletion goes through its guarded remove.
-//! - `ci release-isolation setup|record|verify`: a tag build reads nothing kept ([`release_isolation`], ADR 0085).
 //! - `disk check|report|scan|clean|adopt|record`: free-space check, usage tracking (owner records and a SQLite index) and clean-up
 //!   of merged and stale-pushed folders ([`disk`]).
 //! - `debrief test-setup`: libduckdb, the store worker and the plugins for Debrief's host tests, as CI's `rust tests` job has them
@@ -75,6 +74,7 @@ pub mod ci_server;
 pub mod ci_setup_rust;
 pub mod ci_setup_windows;
 pub mod ci_tool;
+pub mod clippy_forms;
 pub mod cmd;
 pub mod cmd_scan;
 pub mod completion;
@@ -110,7 +110,6 @@ pub mod land_hold;
 pub mod lessons_driver;
 pub mod lists_driver;
 pub mod load;
-pub mod locks;
 pub mod locks_guard;
 pub mod log_text;
 pub mod look;
@@ -131,6 +130,7 @@ pub mod plan_cargo_lock;
 pub mod plan_ci;
 pub mod plan_cmd;
 pub mod plan_gitea;
+pub mod plan_notices;
 pub mod plan_repo;
 pub mod plan_since;
 pub mod plan_whole_tree;
@@ -142,7 +142,6 @@ pub mod probe;
 pub mod process_env;
 pub mod registers;
 pub mod registrations;
-pub mod release_isolation;
 pub mod repo_inputs;
 pub mod repo_root;
 pub mod rfc3339;
@@ -175,12 +174,14 @@ pub mod worktree;
 // The modules written as `<name>.rs` beside a `<name>/` folder of submodules (no mod.rs): a `#[path]` file would look for its submodules
 // beside it, so these are declared here, plainly.
 pub mod bundle;
+pub mod ci_windows_files;
 pub mod debrief_test_setup;
 pub mod deps_cache;
 pub mod health;
 pub mod kept_folders;
 pub mod leg_first;
 pub mod local_sccache;
+pub mod locks;
 pub mod mutants_gate;
 pub mod plan_first;
 pub mod plan_graph;

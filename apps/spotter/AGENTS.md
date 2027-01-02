@@ -7,7 +7,7 @@ the part of the app that is not its window (`app/src-tauri`: start, tray, notifi
 until the GPUI version there is no program to start, and `app/src` is deleted with the other web folders. It is part of the Paddock suite and is local only: no
 cloud, no telemetry. See README.md, `docs/adr/` and `docs/suite-lessons.md` (follow every lesson in it).
 
-<!-- paddock:block rules rev=e1462240 -->
+<!-- paddock:block rules rev=e143b236 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -57,7 +57,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     Hooks and gates are never bypassed: no `--no-verify`, `-n`, `LEFTHOOK=0` or `LEFTHOOK_EXCLUDE`; fix the failure or stop and report (ER-39; the rule `no-hook-bypass` of `.agent-commands.toml` refuses these for agents; 2026-11-12). Generated files (SVGs, lockfiles, synced copies) are regenerated from their source, never hand-edited, and CI checks they match (ER-40). Checks run on every change that could bring in their class, not only when their own files change; conformance runs on every change: CI plans its job for every change (`conformance always runs` in `./dev plan`), and the push gate runs the conformance row and the conformance tests on every push (ER-41; user, 2026-11-14).
 9. **Releases only from a tag in CI**, never from a local machine; a local build for the user to try is fine but is never
    published. Never tag a `[skip ci]` commit.
-    A tag or landing counts only a complete CI run on that exact commit, not a skipped run, a failed-only rerun or an in-place retry; `./dev ci verdict` is the one reader (ER-15; 2026-11-12). One retry is accepted: a job whose first attempt is a proven lost report, i.e. the attempt's own step records all say success, its own log has no `Failure - `/`Job failed` line and ends with the container clean-up, yet the job was marked failed (the runner's final report was lost); the reader reads that proof from the attempt and prints one `::notice::` line per job, and a failing, cancelled or missing step or an unreadable log still blocks (user decision 137, 2026-11-28). A job that failed with its log missing, or with its log and the server's step records both showing every step passed (runs 9502 and 9501: the work finished, the result or log was lost) is read through its own result record, the artifact `job-record-<job>-a<attempt>` that the `job-record` action (the last step of every graded job of ci.yml) uploads: a record whose job status and every recorded step are success counts as a proven lost report (one `::notice::` line; for the deciding run and a trial as well as for an earlier attempt), a record with a failing step is red, a record that is missing, expired or unreadable stays not measured, and a log that shows a failure is never overridden by a record (user decision 172, 2026-11-29; `ci_runs/job_record.rs`).
+    A tag or landing counts only a complete CI run on that exact commit, not a skipped run, a failed-only rerun or an in-place retry; `./dev ci verdict` is the one reader (ER-15; 2026-11-12). One retry is accepted: a job whose first attempt is a proven lost report, i.e. the attempt's own step records all say success, its own log has no `Failure - `/`Job failed` line and ends with the container clean-up, yet the job was marked failed (the runner's final report was lost); the reader reads that proof from the attempt and prints one `::notice::` line per job, and a failing, cancelled or missing step or an unreadable log still blocks (user decision 137, 2026-11-28). A job that failed with its log missing, or with its log and the server's step records both showing every step passed (runs 9502 and 9501: the work finished, the result or log was lost) is read through its own result record, the artifact `job-record-<job>-a<attempt>` that the `job-record` action (the last step of every graded job of ci.yml) uploads: a record whose job status and every recorded step are success counts as a proven lost report (one `::notice::` line; for the deciding run and a trial as well as for an earlier attempt), a record with a failing step is red, a record that is missing, expired or unreadable stays not measured, and a log that shows a failure is never overridden by a record (user decision 172, 2026-11-29; `ci_runs/job_record.rs`). Exception since 1 January 2027: on Windows the developer tool's tests without a sign of a system run only in the scheduled nightly (`hostTests.fullRun`, amendment to ADR 0080). A run without them still counts for a tag.
 
 121. **Finish before you start** (user, 2026-12-17 and 2026-12-22; decisions 546, 547, 709, 909, 928 and 929; ER-1, ER-56). One item building, one in review,
     one landing; only planning runs ahead. Several agents may share the item: their side branches merge into its branch and never land
@@ -271,7 +271,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     the failed tests before it. Use "rerun failed jobs" on the same commit (`POST /api/v1/repos/{owner}/{repo}/actions/runs/{run}/rerun-failed-jobs`) only after
     a proven infrastructure fault, never to turn a red test green (ER-10, ER-12). Nothing lands without a complete green run on the final tree (ER-8); that run
     catches anything a fix broke elsewhere. A run by hand with `since_run` = the failed run's id repeats only what failed (`./dev plan --since-run
-    <id>` shows the plan; a full `debrief.yml` run's failures also need `bundles: true`); it never counts for a landing.
+    <id>` shows the plan; only `ci.yml` takes it, every other workflow starts again whole); it never counts for a landing.
     *Why:* CI runners are the scarcest resource, and every wasted run delays a release.
     (j) Every merge into a branch that lands runs at merge time the checks that fail only on combined code (workspace-hack, publish dry run, conformance), not first in the full run (ER-8; 2026-11-12).
     (k) A test that fails and then passes on its one retry (FLAKY) blocks the landing only when the landed change touches the test
@@ -374,7 +374,10 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     slow rows of this Mac are not read since decision 550): the complete green `ci.yml` run, whose declared scope shows the app's legs ran
     (`verdict::apps_tested_by`), and the green or accepted rule 54 record; either red refuses, either missing or unfinished is not held,
     and a gates-off record of an app the counting run did not test is not held. Any other app gets `gates=true`. *Why:* each release gate repeated the tests of the same commit's counting run.
-    (a4) (user decision 382, 2026-12-11) The landing's counting full `ci.yml` run tests the apps the branch reaches, an inactive one
+    (a4) (user decision 382, 2026-12-11; **replaced for waiting apps by decision 2060 of 2027-01-01:** during development only the
+    foundation and the active apps are built and tested, a waiting app once a week, and in full before the first change at its turn.
+    What follows is off while the foundation phase of (a5) is set; its code goes before the phase ends.)
+    The landing's counting full `ci.yml` run tests the apps the branch reaches, an inactive one
     included: the planner switches on, for a landing run (its dispatch token says so, and `PLAN_LANDING_BASE` is set), every inactive app the diff
     reaches, as a trial with `--activate` does (decision 306). A rule 54 record of such an app with `gates=false` (installers only)
     is then held by `landing-held`, because its tests are the counting run's: the run's declared scope names its `app <app> (...)`
@@ -390,10 +393,13 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     [docs/ci-rule54.toml](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/ci-rule54.toml) (the one switch; remove its keys to ask the full rule again), a landing's rule 54 asks
     no app; the product apps' gates run once a week on main while they are inactive (decision 892 of 2026-12-22; `weekly-apps.yml`, a
     failure there is a fix item of the app) and in the nightly while they are active (decision 410: a red one then stops the line). While the phase is set, a landing run switches on only the phase's apps among the inactive apps it reaches, so (a4)
-    applies to the demos alone and the products' legs run in the nightly while active, else in the weekly run (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
-    switched on`). **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). That an inactive app's
-    security tests run in the push check when a shared input they read changes is decided (user decision 447; it widens decision 270's
-    text-audit mechanism), not built yet: roadmap 1899. Until then only the declared `textAudits` run on a push. The ADRs that assumed a product release build per train or member are named in
+    applies to none today and the products' legs run in the nightly while active, else in the weekly run (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
+    switched on`). No trial switches a waiting app on because
+    the branch reaches it, and no push check builds one (decision 2060 of 2027-01-01, in place of 306, 218 and 229;
+    [the amendment](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/amendments/rule-54-only-the-app-in-work-2027-01-01.md)).
+    **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). Of an inactive app
+    a push runs only the declared `textAudits` (decision 270). Its security tests run in the weekly run: that a push runs them too
+    (decision 447) was never built and is dropped (decision of 1 January 2027, roadmap 1899). The ADRs that assumed a product release build per train or member are named in
     [the amendment](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md); what they decided is unchanged.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule
     skips its gates only when a green `ci.yml` run on the same commit covered every gate it would run, compared job by
@@ -469,19 +475,25 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     check for no-click paths.
 
 ### Release builds (user, 2026-11-10 and 2026-11-12; ADR 0085)
-78. **A tag run reads no state that a non-tag run can write.** It builds from folders it creates, without a compile cache,
+78. **A tag run reads no state that a non-tag run can write, except the compile cache and main's finished `./dev`.** It builds in folders it creates,
+    compiles from the shared compile cache as every run does ([amendment to ADR 0085](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/amendments/0085-a-release-compiles-from-the-shared-cache-2027-01-01.md)),
     with signing keys only after the install step, and with bundler tools fetched from pinned URLs and SHA-256 values; a
     check fails it otherwise. The real updater key reaches a step only on the app's release tag (`refs/tags/<app>-v`), and
     inside it the command that packs and signs the app and the pre-sign `sign` process (Dyno's macOS helper) only, in their environment, never in a command line, an install
     step, a prepare command or any other command that the packing starts before it signs; a dispatch, nightly or branch run signs with a throw-away key made in the job, and a tag never
     does. Enforced today, and nothing more:
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (today
-    the one step of `dyno-release.yml` that signs).
+    the one step of `app-release.yml` that signs).
     (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
+    (c) `./dev ci build-folder`: a release builds in a folder that its own job makes, and the job stops when something is in it at the start.
+    (d) `dev` (`release_folders`, `download_any`): a release takes `./dev` from main's store alone ([amendment to ADR 0022](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/amendments/0022-a-release-takes-the-finished-dev-2027-01-01.md)), else it
+    builds it. On a host runner it lies in new folders of its own job, and no finished one of another job is taken.
+    A rehearsal of an app goes this way only with `as_tag`: once before the first tag after a change to it.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
     tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned and a tag
     reads no kept copy of them, every `.sig` fits the build's one public key, and `paddock-setup.exe` carries that same key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
-    Not yet enforced: the build folder, `CARGO_HOME`, the compile cache, the kept clone of a host runner and cargo build
+    Not yet enforced: `CARGO_HOME`, the toolchains and tools that a host runner keeps, its kept clone in the jobs that test a tag (the packages come
+    from a new one) and cargo build
     scripts that still run with the key inside the command that packs and signs the app; they follow with release mode (ADR 0085 WP-1 to WP-3).
     *Why:* on 2026-11-10 synthetic experiments showed that a branch run can poison what a later tag run reads (an sccache
     entry, a kept build folder, the cargo registry), and every rule 54 dispatch had given the updater key to `npm ci`
@@ -576,7 +588,7 @@ Amendments of the same date, no new number: Windows tests run only on CI's own r
     enabled only from `[dev-dependencies]` (a self dev-dependency for a crate's own integration tests) or a test target's
     `required-features`; production wiring that needs the same seam calls a crate-private function, never the public hook. C170
     (`./dev check test-features`, in the conformance job on every change it plans) proves that no released binary, each app's
-    package, every program that is packed with it and `paddock-setup`, is built with a test feature (`cargo tree -e normal`; it also
+    package, every program that is packed with it, `paddock-setup` and `./dev`, is built with a test feature (`cargo tree -e normal`; it also
     flags a stray `testing`; report-only until its first green run, ER-41). *Why:* on 2026-11-25 `paddock_ipc::Host::with_clock`
     was public with no gate, and an ADR draft copied that pattern for the privileged dyno-helper daemon; a shipped hook is an
     API anyone linking the crate can call.
@@ -858,6 +870,17 @@ line by line): a time compared as `now > until`, one in a program's arguments wi
 `Instant::now().checked_add(..)`, a pause times a count of tries, a constant handed to a function of our own (it says why where it stands), and whether the reason is a good one. It replaces
 the time limits of about 100 program calls and answers a class that came back again and again (ER-12): a busy machine turned "slow" into "failed". Status: proposed (roadmap 1807, decision of
 27 December 2026; roadmap 1855).
+
+139. **A window test goes through the kit's gate, and never waits by a count, a pause or a clock that it moves by itself** (ER-12). What another
+thread brings to a window stands at a gate, and only the test lets it in (`gpui::test_support::news`). (a) A test that looks before it has waited sees the old state
+at every run, on every machine; it waits with `until`. (b) A step that acts, such as a click, first lets in everything that is on its way. What is to be seen
+meanwhile stands in `news::meanwhile`, beside the answer that the test holds back. (c) Before a test says that something does NOT happen, it
+calls `rests()`. (d) In a program's tests the clock moves only with `later` or `until_later`; the kit's own tests of its parts still move it by hand. (e) In the program, work on another thread brings something to a window only through
+`paddock_desktop::beside`, and a question to a person stands in `asks_person`; any other thread says on the line before why it is none of that, `// thread: <why>`. (f) A
+picture test names the page that it means (`Meant::Page`), and the program says which one it shows; a window without a list of pages is named by a part of it (`Meant::Part`). *Why:* Dyno's window tests failed now and then, each
+time at another place, because an answer came a moment later than the test thought ([lessons.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/lessons.md#a-window-test-saw-an-answer-only-when-the-machine-was-fast-2026-12-31-roadmap-2041-er-12-er-21)).
+Check: Clippy refuses `advance_clock` in Dyno (`apps/dyno/clippy.toml`), and its test `work_for_a_window_goes_through_the_one_door` finds a thread without a reason; each app takes
+both when its windows move to the kit. Review reads (b), (c) and (f). Status: proposed (roadmap 2041, decision of 1 January 2027).
 <!-- /paddock:block rules -->
 
 ## Security and robustness (untrusted pages and feeds)

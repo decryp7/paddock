@@ -9,6 +9,7 @@
 use crate::error::{DownloadError, TransportError, TransportErrorKind};
 use crate::proxy::{ProxyRules, ProxyScheme, ProxyServer};
 use crate::transport::{Get, Headers, Response, Transport};
+use paddock_env::hang_guard::at_most;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
@@ -56,8 +57,8 @@ impl Default for HttpConfig {
         HttpConfig {
             proxy: ProxyMode::System,
             user_agent: concat!("paddock-download/", env!("CARGO_PKG_VERSION")).to_string(),
-            connect_timeout: Duration::from_secs(30),
-            response_timeout: Duration::from_secs(60),
+            connect_timeout: at_most(Duration::from_secs(30)),
+            response_timeout: at_most(Duration::from_secs(60)),
             max_redirects: 10,
         }
     }

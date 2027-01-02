@@ -4,6 +4,145 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A program that has ended counts as ended while the system still lists it (roadmap 2131)
+
+- `paddock_startup::lifecycle::os_probe` asks `paddock_proc` whether the program of the last run still runs, and no longer reads the system's list by itself. So Dyno's agent reports an unclean end
+  also when the old agent is still listed: as a zombie, or on Windows while another program holds a handle to it. `paddock-startup` needs `sysinfo` no longer.
+
+### Clippy on the Linux CI machine instead of the Mac (roadmap 2086)
+
+- `./dev ci run-test --clippy --workspace <ws> [--package <name>]... --ref <branch> --max <time>` looks at a pushed branch with Clippy on the Linux machine, with exactly the push check's
+  arguments and in its forms (the kit with and without `test-support`). It goes on after the first package with a finding. The report begins with what was asked for, each part with its
+  answer: looked at, not reached, or not looked at and why (the code for macOS, and for Windows until the image has cargo-xwin). Then each finding with file and line. Exit 5 with findings, 6 when a part has no answer.
+  It counts for no push and no landing.
+- The arguments stand in one place, `clippy_forms`; the push check and the new command `./dev ci clippy-args` read them there.
+
+### CI checks our Windows code on Linux too (roadmap 2062)
+
+- `./dev ci windows-files <folder>...` gives a job on CI's Linux machine Microsoft's SDK and C library, so that `cargo xwin clippy` runs there. They lie once on the machine, in a folder named after
+  their versions. The first job that needs a version fetches it; a stopped or half fetch is never used, and without files the step is red. They never go into an image, an artifact or a store.
+
+### A full run by day can leave tests out on one system, and says which (roadmap 2074)
+
+- `hostTests.fullRun` of a contract names a system and the groups of tests that come back there. Every full run but the scheduled nightly then tests on that system what a landing tests, and those
+  groups. The plan, the run's summary and its scope line say what stays out. Before a tag it is compared with what the run's own commit allows. Only the user may add the field or take a group out.
+- Six groups of the tool's tests run on Windows and macOS again in every run: `build_jobs`, `ci_run`, and `job_record`, `results_adapt`, `results_find` and `step` of `ci_runs`.
+
+### The tool's contract tests run once in a run, not twice (roadmap 2065)
+
+- The job `conformance` built the tool's tests to run 28 of them, also when the jobs `paddock-dev` ran the tool's whole suite. These tests are a phase of their own now, `toolTests` of
+  `conformance/paddock.ci.json`, and the plan's output `paddock_dev_whole_legs` says when the whole suite runs anyway. A narrowed suite, a rerun and a plan that says nothing run the phase.
+- `./dev ci run <project> <phase> <more phases>` runs several phases in order. The push check's row `conformance-tests` uses it, so it runs the same tests as before.
+
+### The job that compared the test cache with the plan is gone (roadmap 2042)
+
+- `ci.yml` has no job `test cache (shadow report)` any more. The reuse of test results rests until 31 January 2027, decided by the user on 1 January 2027, and `docs/test-cache.toml` names
+  no run. A number may come back only after the key names every crate that a test is built from (roadmap 2075).
+
+### A dispatch goes on when all runners of a system are offline (roadmap 2036)
+
+- `./dev ci dispatch` and `./dev land` refused to start a run while every Windows or every macOS runner was offline. They now name these runners in a warning and start the run; its jobs wait
+  for the runner. One runner that is still there is enough for no warning. Decided by the user on 1 January 2027; it changes decision 393.
+
+### An app's licence list is made only when something it is made from has changed (roadmap 2065)
+
+- The step "Check the notices" of an app's Linux job runs when its entry `notices-<app>` in `docs/generators.toml` is due, the same question as the push check's. Else the plan's log says
+  that the list was not looked at, and since which commit. A release, a tag, the nightly, a run without a base and everything that cannot be read make it as before.
+- The entries now name every file the list is made from: the `Cargo.toml` of the app, the shared crates and the kit, the accepted licences, the pinned Rust version, and the step itself. A
+  test follows the app's crates and the script's imports, and finds a file that an entry misses. So a push that changes one of them looks at the list too.
+
+### A day that tested nothing hides no red test of the week (roadmap 2043)
+
+- `./dev ci fix-items --weekly` goes back over runs of `debrief.yml` that are known to have tested nothing, at most to the newest Sunday's run. Before, it read only the newest run, and now
+  that the workflow starts daily, Monday's empty run would have hidden Sunday's red tests. A run that cannot be read ends the search as not measured. `weekly-apps.yml` is read as before.
+
+### An app's own workflow takes no part of an earlier run (roadmap 2043)
+
+- `./dev plan --ci --app <app>` refuses `PLAN_SINCE_RUN` and names the next step: start the workflow again. Only `debrief.yml` could do it, and what is left of that workflow always does
+  all its work. `ci.yml` still takes `since_run`. The outputs `host_packages_macos`, `host_filter_macos`, `partial` and those with filters and shards of an app's own workflow are gone.
+
+### The developer tool's Linux tests run in two jobs (roadmap 1782)
+
+- The plan splits the Linux tests of `tools/paddock-dev` into 2 jobs instead of 3, so its packages are built once less in a run. The tests of `crates/` still run in 3.
+
+### A settings file of an older version is not called damaged (roadmap 2050)
+
+- `paddock-settings`: a file that is whole but has other fields than today's is a kind of its own, `LoadProblemKind::OtherForm`. The message says that the settings are probably from an
+  older version, and the file is kept as `settings.json.old-form`. Before, it was called damaged and kept as `settings.json.corrupt`. Dyno meets this with a file of 1.1.0.
+- `paddock-settings`: a file of a newer version that has more fields than we know is called newer. Before, it was called damaged.
+
+### A release compiles from the shared compile cache (roadmap 2064)
+
+- `./dev ci setup-rust`: a run for a tag, and a rehearsal `as_tag`, reads and writes the same compile cache as every other run. Its build folder is still new and empty.
+- `ci.yml` gets the cache's key from every workflow that calls it: the tests of a release, the nightly and the weekly runs. Before, they had only the cache of their own computer.
+  Conformance C141 checks it.
+- A release takes the `./dev` that main published for its commit, and builds it only when there is none (roadmap 2066). It never takes one of a branch, a landing run or another job
+  of the same computer. The jobs that publish crates or make a tag still build their own.
+- `./dev ci release-isolation` is gone. No workflow ever called it.
+
+### A release takes no build folder or `./dev` of another job (roadmap 2055)
+
+- `./dev ci build-folder`: in a run for a tag the folder is a new one in the job's temp folder, on every system. The job stops when something is in it and says what. Before,
+  Windows and the Mac built the packages in the kept folder that other jobs write to.
+- `./dev` itself is built in new folders of the job on Windows and the Mac as well. Before, it was built in a kept folder, and a finished one of the same inputs was taken from there.
+- `dyno-release.yml` has the choice `as_tag`: a rehearsal that builds the way a tag does. Without it a rehearsal uses the kept folder and a downloaded `./dev`, as
+  before. `./dev ci run-test --rehearsal` always goes the tag's way.
+
+### One release workflow for every app (roadmap 2013)
+
+- `.gitea/workflows/app-release.yml` tests, builds, signs, checks and publishes an app. `<app>-release.yml` only starts it and holds nothing but the app's name; Dyno's is the first.
+
+### Each heavy step waits for room by itself (roadmap 1775)
+
+- `paddock-run`: every step that compiles or tests looks at the processors, pauses a random 1 to 5 seconds, looks again and starts when both looks found idle time. Before, a program
+  waited once and then started all its steps together: 15 builds of one push, each with a thread for every processor. Of the steps of one program one looks at a time.
+- `paddock-run`: the waiting line in the state folder is gone, with `DEVKIT_RUN_FIRST` (work that goes first), `DEVKIT_RUN_WAIT_APART`, `DEVKIT_RUN_WAIT_MEMORY_GB` and the memory each
+  step once needed (`memory.tsv`). Free memory no longer decides; `run --look` shows it. New: `DEVKIT_RUN_WAIT_PAUSE`. The line at the end of a wait says what was in the way.
+- `dev ci step`, `dev ci run`: each heavy step of a CI job asks for room. Before, only the first one of a job did. The steps of a landing still start at once.
+- `paddock-run`: `cargo deny check` compiles nothing and no longer waits. `cargo install` compiles and waits.
+- `dev check dropped-errors` waits for room itself before its Clippy, so it does so beside another step of CI (`ci step --beside`), on the Mac and when it is called by hand.
+
+### The build folder of single test runs is emptied once a day (roadmap 1971)
+
+- `conformance/ci/kept-folders.txt`: `target-run-test-<slot>` goes whole with the first job after the day on which it was made, on the Mac and the Windows PC (decision of 1 January
+  2027). It holds only build output that is made again. A folder whose slot another job holds stays, and no other build folder goes this way.
+
+### One file that was packed as `.xz` (roadmap 2033)
+
+- `paddock-archive`: `expand_xz(archive, dest, limits, control)` unpacks it beside `dest` and moves it there when it is complete, so an old file stays until then.
+- `paddock-archive`: the limits and Cancel now hold while an `.xz` or `.tar.xz` is unpacked. Before, its whole content was in memory first, and a small file could ask for
+  gigabytes. One that needs more than 128 MiB of memory is refused. `.tar.xz` is no longer unpacked to a file of its own first, so the phase "Expanding" is gone.
+- `paddock-archive`: `lzma-rust2` takes the place of `lzma-rs`. It also reads programs that were packed with the filter for them (`xz --x86`).
+
+### An app's own service in the Windows installer (roadmap 2033)
+
+- `paddock-bundle`: `[windows.service]` in `bundle.toml` (`program`, `name`) is a service that runs from the app's folder. The first installation starts its program with `install`,
+  an uninstall with `uninstall`. An update has Windows stop the service by its name before the files and start it after them, so it asks nothing of the installed version. A service
+  that was switched off stays so. When it doesn't stop, no file is replaced; when it is missing or can't be started, the installer says so.
+- `paddock-bundle`: the installer for Windows refuses while an app from an older form of installer is there, and says to uninstall that one first. Nothing of it is touched (exit code 50).
+
+### A new Windows service is started only when its start and restarts read back right (roadmap 2033)
+
+- `paddock-service`: before the first start, the start kind, its delay and the restarts are read from the registry too, not only the command line. Another value, or one that can't be
+  read, is treated like a wrong command line: the service is deleted before it runs, and the error says what Windows holds. Windows is asked one question more for each new service.
+
+### A sign-in header is masked whole
+
+- `paddock-env`: `secret_names::mask_sign_in` masks the whole value of `Authorization`, `Proxy-Authorization`, `WWW-Authenticate`, `Proxy-Authenticate`, `Cookie` and `Set-Cookie` in a
+  text, whatever the scheme: `Negotiate`, `NTLM`, `Digest` or one that nobody knows here. The report of a problem (`paddock-diag`) and the run logs' masking (`paddock-run`) use it;
+  before, only the scheme's word or the first cookie went. What stands behind such a value in the same line goes too. `paddock-log` masks fields of these names.
+
+### A system service on the Mac can run as a person's account (roadmap 2033)
+
+- `paddock-service`: `SpecBuilder::launchd_user("ana")` writes the key `UserName` into the file of a launchd daemon. Without it the daemon runs as root, as before. Only for a system
+  service; systemd and Windows ignore it.
+
+### A handler can ask who is calling (roadmap 2033)
+
+- `paddock-ipc`: `caller_of(ctx.peer(), &rule)` gives a handler the account of the program that calls and whether it administers the machine, read from the system at each call and never
+  from a process id. When the system doesn't say, it gives an error. On Windows `is_admin()` is also yes for an administrator's program without raised rights, so a
+  change that needs raised rights asks there for `elevated() == Some(true)`. Until now only a server with a listener of its own could ask.
+
 ### A known hole in zbus 5 is repaired in four more lock files (roadmap 2028)
 
 - `zbus` and `zbus_macros` 5.19.3 in place of 5.19.2 in the lock files of Debrief, Pitcrew, Pitwall and Spotter (RUSTSEC-2026-0752, 31 December 2026). On Linux, a program that offers
