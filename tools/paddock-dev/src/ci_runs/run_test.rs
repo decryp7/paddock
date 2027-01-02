@@ -33,6 +33,8 @@ mod watch;
 mod work;
 
 use crate::ci_runs::client::{Client, RunInfo, TimedJob};
+use crate::ci_runs::dispatch_queue;
+use crate::ci_runs::held_dispatch::{HeldDispatch, Sent, dispatch_held};
 use crate::clippy_forms::Packages;
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
@@ -102,6 +104,13 @@ pub enum Os {
     Macos,
     /// The Windows runner.
     Windows,
+}
+
+/// The system that a run's title names (`run-test linux [dispatch ...]`, the workflow's `run-name`); `None` for a run of a branch from before
+/// that word, and for any other title.
+pub(super) fn os_of_title(title: &str) -> Option<Os> {
+    let word = title.strip_prefix("run-test ")?.split(' ').next()?;
+    [Os::Linux, Os::Macos, Os::Windows].into_iter().find(|os| os.input() == word)
 }
 
 impl Os {
@@ -1567,6 +1576,43 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
     start(a, watch::tests_of, |r| &r.verdict)
 }
 
+/// How often a run that waits for its turn looks: each look asks for the list of runs, and for the jobs of a landing while one goes.
+const TURN_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Sends the run to `os` and looks for it by its token. On Linux it takes its turn first, in the queue at `queue_root`: a landing needs that
+/// machine too. The Mac and Windows are asked for in the dispatch itself. The place is given back when this returns: the server's list has the
+/// run from then on, and a ticket that stays would count it twice.
+///
+/// # Errors
+/// The queue's folder isn't known, or no turn came before the command's end: nothing was sent.
+fn send(
+    http: &mut dyn crate::http::Http,
+    d: &HeldDispatch<'_>,
+    (os, queue_root): (Os, &dyn Fn() -> Result<std::path::PathBuf, paddock_cli::CliError>),
+    inputs: &[(String, String)],
+    clock: &mut dyn crate::wait::Clock,
+    mut health: Option<&mut crate::health::Health<'_>>,
+    log: &mut dyn std::io::Write,
+) -> Result<Result<Sent, String>, paddock_cli::CliError> {
+    let _turn = match os {
+        Os::Macos | Os::Windows => None,
+        Os::Linux => {
+            let line = dispatch_queue::Queue::new(dispatch_queue::Line::SingleRuns, queue_root()?);
+            let asks = dispatch_queue::Asks {
+                http: &mut *http,
+                target: &d.target,
+                clock: &mut *clock,
+                limit: d.until.on_clock(),
+                interval: TURN_INTERVAL,
+                log: &mut *log,
+                health: health.as_deref_mut(),
+            };
+            Some(dispatch_queue::take_turn(&line, d.git_ref, (WORKFLOW, d.git_ref), asks)?)
+        }
+    };
+    Ok(dispatch_held(http, d, WORKFLOW, inputs, clock, health, log))
+}
+
 /// Checks, dispatches through the held dispatch, prints `run <id>`, waits once within `--max` until the job is over and reads it with `follow`.
 fn start<R>(a: &RunTestArgs, follow: watch::Follow<R>, verdict: fn(&R) -> &Verdict) -> Result<(Request, Tool, R), paddock_cli::CliError> {
     use paddock_cli::CliError;
@@ -1624,7 +1670,7 @@ fn start<R>(a: &RunTestArgs, follow: watch::Follow<R>, verdict: fn(&R) -> &Verdi
         })
     };
     left(&begun.clock, "the dispatch")?;
-    let d = crate::ci_runs::held_dispatch::HeldDispatch {
+    let d = HeldDispatch {
         target: super::dispatch::Target {
             server: &a.server,
             repo: &a.repo,
@@ -1636,26 +1682,27 @@ fn start<R>(a: &RunTestArgs, follow: watch::Follow<R>, verdict: fn(&R) -> &Verdi
     };
     let mut reach = crate::health::CurlReach;
     let mut health = crate::health::Health::new(crate::health::real_services(&a.server, "run-test", false), &mut reach);
-    let sent = crate::ci_runs::held_dispatch::dispatch_held(
+    let sent = send(
         &mut begun.http,
         &d,
-        WORKFLOW,
+        (req.os, &dispatch_queue::queue_root),
         &inputs,
         &mut begun.clock,
         Some(&mut health),
         &mut std::io::stderr(),
-    );
+    )
+    .inspect_err(|_| end("not dispatched"))?;
     let run = match sent {
-        Ok(crate::ci_runs::held_dispatch::Sent::Yes { run }) => run,
-        Ok(crate::ci_runs::held_dispatch::Sent::Busy(why)) => {
+        Ok(Sent::Yes { run }) => run,
+        Ok(Sent::Busy(why)) => {
             end("not dispatched");
             return Err(CliError::failure(format!("not dispatched: {why}.")).with_hint("Run it again later or with a longer --max."));
         }
-        Ok(crate::ci_runs::held_dispatch::Sent::Refused { why, .. }) => {
+        Ok(Sent::Refused { why, .. }) => {
             end("not dispatched");
             return Err(CliError::refused(format!("not dispatched: {why}")).with_hint(hint));
         }
-        Ok(crate::ci_runs::held_dispatch::Sent::Lost(why)) => {
+        Ok(Sent::Lost(why)) => {
             end("not measured");
             return Err(crate::ci_runs::dispatch::perhaps_sent(&why));
         }

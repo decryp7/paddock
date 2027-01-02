@@ -1629,3 +1629,92 @@ fn every_status_line_of_every_recorded_log_is_read_by_a_reader() {
         unread.iter().take(8).cloned().collect::<Vec<_>>().join("\n")
     );
 }
+
+/// The server of one single run on Linux: it lists the run with its token once the dispatch was posted, and looks at the queue's folder then.
+struct LinuxServer {
+    tickets: std::path::PathBuf,
+    /// How many tickets were there when the run was sent.
+    at_the_dispatch: Option<usize>,
+    token: String,
+}
+
+impl crate::http::Http for LinuxServer {
+    fn get_json(&mut self, url: &str, _token: &str) -> Result<Value, String> {
+        assert!(url.contains("/actions/runs?"), "{url}");
+        let title = format!("run-test linux [dispatch {}]", self.token);
+        let run = json!({"id": 77, "path": "run-test.yml@refs/heads/fix/x", "status": "queued", "event": "workflow_dispatch", "display_title": title});
+        let runs = if self.at_the_dispatch.is_some() { vec![run] } else { vec![] };
+        Ok(json!({"total_count": runs.len(), "workflow_runs": runs}))
+    }
+    fn send_json(&mut self, _method: &str, url: &str, _token: &str, body: Option<&Value>) -> Result<Value, String> {
+        assert!(url.ends_with("/actions/workflows/run-test.yml/dispatches"), "{url}");
+        self.token = body.unwrap()["inputs"]["dispatch_id"].as_str().unwrap().to_string();
+        self.at_the_dispatch = Some(tickets(&self.tickets));
+        Ok(Value::Null)
+    }
+}
+
+fn tickets(folder: &std::path::Path) -> usize {
+    std::fs::read_dir(folder).unwrap().count()
+}
+
+/// Roadmap 2163: the run holds its place until the server lists it, and not longer: both together would count it twice.
+#[test]
+fn a_run_on_linux_gives_its_place_back_when_it_is_found() {
+    struct Still;
+    impl crate::wait::Clock for Still {
+        fn elapsed(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn sleep(&mut self, d: Duration) {
+            panic!("nothing holds it, so it waits for nothing: {d:?}");
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join(".gitea/workflows")).unwrap();
+    std::fs::write(
+        root.path().join(".gitea/workflows").join(WORKFLOW),
+        "on:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        default: \"\"\njobs:\n  t:\n    runs-on: ubuntu-latest\n",
+    )
+    .unwrap();
+    let below = root.path().join("queue");
+    let folder = below.join("single-runs");
+    let mut server = LinuxServer {
+        tickets: folder.clone(),
+        at_the_dispatch: None,
+        token: String::new(),
+    };
+    let d = HeldDispatch {
+        target: crate::ci_runs::dispatch::Target {
+            server: "https://gitea.invalid",
+            repo: "decryp7/paddock",
+            token: "t",
+        },
+        root: root.path(),
+        git_ref: "fix/x",
+        until: crate::wait::Until::test(Duration::from_secs(60)),
+    };
+    for (os, held) in [(Os::Linux, 1), (Os::Windows, 0)] {
+        server.at_the_dispatch = None;
+        let mut log = Vec::new();
+        let sent = send(&mut server, &d, (os, &|| Ok(below.clone())), &[], &mut Still, None, &mut log);
+        let log = String::from_utf8(log).unwrap();
+        assert!(matches!(sent, Ok(Ok(Sent::Yes { run: 77 }))), "{os:?}: {log}");
+        assert_eq!(server.at_the_dispatch, Some(held), "{os:?}: {log}");
+        assert_eq!(tickets(&folder), 0, "the server's list counts the run now");
+    }
+}
+
+#[test]
+fn a_title_says_the_system_of_its_run() {
+    for (title, os) in [
+        ("run-test linux [dispatch ab.part]", Some(Os::Linux)),
+        ("run-test macos [dispatch ab.part]", Some(Os::Macos)),
+        ("run-test windows [dispatch ab.part]", Some(Os::Windows)),
+        ("run-test [dispatch ab.part]", None),
+        ("run-test windowsish", None),
+        ("fix: run-test windows", None),
+    ] {
+        assert_eq!(os_of_title(title), os, "{title}");
+    }
+}

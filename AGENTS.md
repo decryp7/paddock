@@ -217,6 +217,7 @@ package.json     the one npm workspace and package-lock.json (conformance)
   while queued**: the wait ends only at its backstop (`TURN_BACKSTOP`, ER-32) and `--max` counts from the dispatch, as `./dev gen check` counts a
   generator's hang guard from its slot. Each trial holds one ticket file under `<lock root>/../ci-dispatch-queue` (`PADDOCK_CI_QUEUE_ROOT`) with a kernel
   lock for its whole life; a ticket whose lock is free belongs to a holder that ended and is removed by the next scan (ER-51). Do not dispatch a trial by a bare API call.
+  `./dev ci run-test` on Linux has a line of its own there (roadmap 2163): at most 4 such runs at once, and none starts while a landing still needs a place on that machine; this wait ends with `--max`.
 - **The foundation phase: minimum CI until the foundation is done (user decisions 431 and 432, 2026-12-16).** One switch, `phase = "foundation"` in
   [docs/ci-rule54.toml](docs/ci-rule54.toml) (read only through `rule54::Register`, with its apps, decision and day; remove the keys to ask the full rule 54 again).
   While it is set: a landing's rule 54 (`ci rule54 --train`, the planner's reach and `--all`) plans only the phase's apps (none since 23 December 2026, when the demos left CI), and the

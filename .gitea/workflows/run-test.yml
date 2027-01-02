@@ -18,8 +18,9 @@
 # tried on a branch, on each system, before a tag needs it. The
 # job names no signing or publishing secret and publishes nothing. The step `The release path was taken` fails a run that took another path.
 name: run-test
-# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
-run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51). It names the
+# system too: only the runs on Linux count against the limit there (roadmap 2163), and the list of runs doesn't show it otherwise.
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} {1} [dispatch {2}]', github.workflow, github.event.inputs.os, github.event.inputs.dispatch_id) || '' }}
 
 on:
   workflow_dispatch:

@@ -25,6 +25,9 @@
 //! The classes are the ones [`classes_of`] reads, the same reader that [`log_in_flight`] uses (one reader, ER-22), narrowed by the
 //! request's `os` input only for a job whose `runs-on` or matrix reads `inputs.os` ([`classes_for`]); they are computed once in [`run`].
 //!
+//! **Single test runs on Linux** have a limit and a line of their own before this wait ([`super::dispatch_queue::Line::SingleRuns`], roadmap 2163):
+//! the classes above say nothing of Linux.
+//!
 //! **What this does not do:** a run that is already on the runner is not stopped, and a dispatch that was sent before the landing began
 //! keeps its place; the guard keeps later dispatches off the runner while a landing is coming or running. A landing never waits for a
 //! trial or a stress run. The wait covers the whole landing, its local checks and its CI run, up to `--max`, and is logged with the

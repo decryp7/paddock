@@ -78,6 +78,11 @@ fn problems(text: &str) -> Vec<String> {
     if !doc["run-name"].as_str().is_some_and(|r| r.contains("inputs.dispatch_id")) {
         p.push("run-name does not show the dispatch_id (the tool finds its run by it)".into());
     }
+    // `run-test linux [dispatch ...]`: `dispatch_queue` counts the runs on Linux by this word.
+    let named = "format('{0} {1} [dispatch {2}]', github.workflow, github.event.inputs.os, github.event.inputs.dispatch_id)";
+    if !doc["run-name"].as_str().is_some_and(|r| r.contains(named)) {
+        p.push("run-name does not name the system".into());
+    }
     let mut jobs = doc["jobs"].as_hash().cloned().unwrap_or_default();
     // The job that makes the run's page calls a workflow of its own (workflow_steps.rs holds its form); the report leaves it out by its name.
     if jobs.remove(&page_job()).is_none() {

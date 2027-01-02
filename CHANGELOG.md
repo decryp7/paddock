@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Single test runs on Linux leave room for a landing (roadmap 2163)
+
+- `./dev ci run-test --os linux` takes its turn before it is sent: at most 4 such runs go at once, in the order of arrival, and none starts while
+  a landing or a run of rule 54 still needs a place on the Linux machine. It says what it waits for, and the wait ends with `--max`. On
+  2 January 2027 six of them held all six places, and a landing waited.
+- The title of such a run names the system (`run-test linux`).
+
 ### A single test on CI builds only its own package (roadmap 2167)
 
 - `./dev ci run-test --package <name>` works for tests too, and not only for Clippy. The job then builds only the tests of the named packages; give it again for another one. Without it everything of the
