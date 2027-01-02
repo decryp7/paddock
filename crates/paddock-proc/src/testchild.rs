@@ -150,7 +150,7 @@ pub fn with_ready_file(mode: Mode, ready: &std::path::Path) -> Command {
 /// A step whose programs each start the next one and end. The last of its [`LINKS`] stays and goes on adding points until it is told to stop,
 /// 60 s at most, so a chain that was missed is seen without many programs.
 pub struct Chain {
-    /// Each link adds a point, the one that ends the chain by itself an `E`, and one that can't start the next an `X` with the reason.
+    /// Who does something writes it at the end of this file, so it shows the order too ([`Story`]).
     links: std::path::PathBuf,
     stop: std::path::PathBuf,
     until: u64,
@@ -185,18 +185,162 @@ impl Chain {
             .env(STOP, &self.stop)
             .env(UNTIL, self.until.to_string())
             .env(LEFT, LINKS.to_string())
+            .envs(
+                HOLDS
+                    .get()
+                    .then(|| ("MEASURE_HOLD", self.links.with_extension("held"))),
+            )
             .stdout(std::process::Stdio::piped());
     }
 
-    fn links(&self) -> u64 {
-        std::fs::metadata(&self.links).map_or(0, |m| m.len())
+    fn story(&self) -> Story {
+        match std::fs::read_to_string(&self.links) {
+            Ok(text) => Story::read(&text),
+            // No link has come so far yet.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Story::default(),
+            Err(e) => panic!("the chain's file could not be read: {e}"),
+        }
     }
 
-    /// How the chain ended when nobody ended it.
-    fn own_end(&self) -> Option<String> {
-        let links = std::fs::read_to_string(&self.links).unwrap();
-        links.find(['E', 'X']).map(|at| links[at..].to_string())
+    fn links(&self) -> usize {
+        self.story().links
     }
+
+    /// The test begins to end the chain.
+    fn ends_now(&self) {
+        write_on(&self.links, "K").unwrap();
+    }
+}
+
+fn write_on(file: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let mut file = std::fs::File::options()
+        .append(true)
+        .create(true)
+        .open(file)?;
+    file.write_all(text.as_bytes())
+}
+
+/// What a [`Chain`]'s file tells. Each link adds a `.`, and the test a `K` before it ends the chain. A link that was told to stop adds an `E`, and
+/// one that can't start the next an `X`, the system's number for the reason, its words and a new line.
+#[derive(Debug, Default, PartialEq)]
+struct Story {
+    links: usize,
+    /// How the chain stopped by itself, if it did.
+    own_end: Option<OwnEnd>,
+}
+
+#[derive(Debug, PartialEq)]
+struct OwnEnd {
+    /// The test had begun to end the chain by then.
+    is_during: bool,
+    why: Why,
+}
+
+#[derive(Debug, PartialEq)]
+enum Why {
+    Told,
+    Refused(Option<i32>, String),
+}
+
+impl Story {
+    fn read(text: &str) -> Story {
+        let (mut story, mut is_during, mut rest) = (Story::default(), false, text);
+        while let Some(mark) = rest.chars().next() {
+            rest = &rest[mark.len_utf8()..];
+            let why = match mark {
+                '.' => {
+                    story.links += 1;
+                    continue;
+                }
+                // measure: a start was asked for, and answered.
+                'a' | 's' => continue,
+                'K' => {
+                    is_during = true;
+                    continue;
+                }
+                'E' => Why::Told,
+                'X' => {
+                    let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+                    let (code, words) = line.split_once(' ').unwrap_or((line, ""));
+                    rest = after;
+                    // A `-` stands there for an error without a number.
+                    Why::Refused(code.parse().ok(), words.to_owned())
+                }
+                other => panic!("a chain's file holds {other:?}: {text:?}"),
+            };
+            story.own_end.get_or_insert(OwnEnd { is_during, why });
+        }
+        story
+    }
+
+    /// Why this chain says nothing about its end: it stopped by itself. Windows refuses the next start ("Access is denied") when the new program
+    /// is ended while it is still being made, and its parent can say so before it is ended too. That is the end at work.
+    fn shows_nothing(&self, is_windows: bool) -> Option<String> {
+        const ACCESS_DENIED: i32 = 5;
+        let end = self.own_end.as_ref()?;
+        let why = match &end.why {
+            Why::Refused(Some(ACCESS_DENIED), _) if is_windows && end.is_during => return None,
+            Why::Refused(_, words) => format!("it could not start the next: {words}"),
+            Why::Told => "its time was over, or it was told to stop".to_owned(),
+        };
+        let when = if end.is_during { "during" } else { "before" };
+        Some(format!(
+            "the chain stopped by itself {when} its end, after {} links: {why}",
+            self.links
+        ))
+    }
+}
+
+#[test]
+fn a_chain_that_stopped_by_itself_says_when_and_why() {
+    let refused = |is_during, code, words: &str| {
+        Some(OwnEnd {
+            is_during,
+            why: Why::Refused(code, words.to_owned()),
+        })
+    };
+    let told = |is_during| {
+        Some(OwnEnd {
+            is_during,
+            why: Why::Told,
+        })
+    };
+    // What the file holds, the links, the own end, and whether the round still counts: on Windows, and elsewhere.
+    for (text, links, own_end, counts) in [
+        ("", 0, None, [true; 2]),
+        ("..K", 2, None, [true; 2]),
+        ("..K.", 3, None, [true; 2]),
+        (
+            "..KX5 No.\n",
+            2,
+            refused(true, Some(5), "No."),
+            [true, false],
+        ),
+        ("..X5 No.\nK", 2, refused(false, Some(5), "No."), [false; 2]),
+        (
+            "..KX8 Full.\n",
+            2,
+            refused(true, Some(8), "Full."),
+            [false; 2],
+        ),
+        ("..KX- Odd.\n.", 3, refused(true, None, "Odd."), [false; 2]),
+        ("..EK", 2, told(false), [false; 2]),
+        ("..KE", 2, told(true), [false; 2]),
+    ] {
+        let story = Story::read(text);
+        let seen = [true, false].map(|is_windows| story.shows_nothing(is_windows).is_none());
+        assert_eq!(
+            (story, seen),
+            (Story { links, own_end }, counts),
+            "{text:?}"
+        );
+    }
+    let why = |text| Story::read(text).shows_nothing(true).unwrap();
+    assert!(
+        why("..X5 No.\nK")
+            .contains("before its end, after 2 links: it could not start the next: No.")
+    );
+    assert!(why("...KX8 Full.\n").contains("during its end, after 3 links"));
 }
 
 /// Ends [`ROUNDS`] chains while they run, and sees that nobody goes on once that is done. `start` starts one.
@@ -238,13 +382,17 @@ pub fn chains_end_whole(mut start: impl FnMut(&Chain) -> crate::Supervised) {
     for round in 0..ROUNDS {
         let (chain, mut step, closed) = begin(&round.to_string());
         let (before, asked) = (chain.links(), std::time::Instant::now());
+        chain.ends_now();
+        if HOLDS.get() {
+            std::fs::write(chain.links.with_extension("held"), "").unwrap();
+            paddock_testkit::wait_for("the refused start", || chain.story().own_end);
+        }
         let left = step.kill();
         let took = asked.elapsed();
         println!(
             "round {round}: the end took {took:?}, from {before} links to {}",
             chain.links()
         );
-        on_their_way += usize::from(chain.links() < LINKS as u64);
         let missed = on(&chain, &closed);
         std::fs::write(&chain.stop, "").unwrap();
         closed.join().unwrap().unwrap();
@@ -253,22 +401,27 @@ pub fn chains_end_whole(mut start: impl FnMut(&Chain) -> crate::Supervised) {
             "round {round}: goes on after its end, which said {left:?}"
         );
         assert_eq!(left, crate::Leftover::Nobody, "round {round}");
-        assert_eq!(
-            chain.own_end(),
-            None,
-            "round {round}: over before its end, which shows nothing"
-        );
+        let story = chain.story();
+        if let Some(why) = story.shows_nothing(cfg!(windows)) {
+            panic!("round {round} shows nothing: {why}");
+        }
+        match &story.own_end {
+            Some(refused) => println!("round {round}: {refused:?}"),
+            None => on_their_way += usize::from(story.links < LINKS),
+        }
     }
     println!("{on_their_way} of {ROUNDS} chains were ended while they still started programs");
     // Positive control: a chain that nobody ends goes on until it is told to stop, and the same look sees it.
+    // measure: nobody lets the control go on, so it has no hold.
+    let held = HOLDS.replace(false);
     let (chain, mut step, closed) = begin("control");
-    assert!(on(&chain, &closed), "{:?}", chain.own_end());
+    assert!(on(&chain, &closed), "{:?}", chain.story());
     std::fs::write(&chain.stop, "").unwrap();
-    let end = paddock_testkit::wait_for("its own end", || chain.own_end());
-    assert_eq!(end, "E");
+    let end = paddock_testkit::wait_for("its own end", || chain.story().own_end);
+    assert_eq!(end.why, Why::Told);
     drop(step.kill());
     closed.join().unwrap().unwrap();
-    if on_their_way == 0 {
+    if on_their_way == 0 && !held {
         paddock_testkit::not_measured!(
             "every chain had reached its last link before its end",
             "give `testchild::LINKS` more links and `ROUNDS` fewer rounds"
@@ -436,12 +589,8 @@ fn helper_main() {
             };
             let mark = |text: &str| {
                 if let Some(links) = std::env::var_os(READY_FILE) {
-                    let mut file = std::fs::File::options();
-                    file.append(true).create(true);
-                    // silent: the test counts the links
-                    let _ = file
-                        .open(links)
-                        .and_then(|mut f| f.write_all(text.as_bytes()));
+                    // conformance: dropped-error — the test sees that the link is missing
+                    let _ = write_on(std::path::Path::new(&links), text);
                 }
             };
             // The last link stays.
@@ -455,8 +604,27 @@ fn helper_main() {
                 return;
             }
             mark(".");
-            if let Err(why) = child(Mode::Chain).env(LEFT, (left - 1).to_string()).spawn() {
-                mark(&format!("X {why}"));
+            // measure: the second link holds before its start until the test has begun the end, and then tells what Windows told on 2 January.
+            if let Some(held) =
+                std::env::var_os("MEASURE_HOLD").filter(|_| left == LINKS as u64 - 1)
+            {
+                while !std::path::Path::new(&held).exists() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let why = std::io::Error::from_raw_os_error(5);
+                mark(&format!("X5 {why}\n"));
+                return;
+            }
+            mark("a");
+            let started = child(Mode::Chain).env(LEFT, (left - 1).to_string()).spawn();
+            if started.is_ok() {
+                mark("s");
+            }
+            if let Err(why) = started {
+                let code = why
+                    .raw_os_error()
+                    .map_or("-".to_owned(), |code| code.to_string());
+                mark(&format!("X{code} {why}\n"));
             }
         }
         "print_env" => {
@@ -562,4 +730,62 @@ pub(crate) fn is_gone(id: ProcessId) -> bool {
         std::thread::yield_now();
     }
     true
+}
+
+thread_local! {
+    /// measure: whether the chains of this test have the hold.
+    pub static HOLDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// measure: ends chains at the moment in which the system lists a new program of theirs, until one of them tells that its start was refused.
+#[cfg(windows)]
+#[test]
+fn measure_a_chain_that_ends_while_a_link_starts_the_next() {
+    const MOST: usize = 60;
+    const SHORT: usize = 100;
+    const _: () = assert!(MOST * (SHORT + 2) < 10_000);
+    let dir = tempfile::tempdir().unwrap();
+    for round in 0..MOST {
+        let chain = Chain::new(dir.path(), &round.to_string());
+        let mut first = child(Mode::Chain);
+        chain.give(&mut first);
+        first.env(LEFT, SHORT.to_string());
+        let mut step = crate::Supervised::spawn(first).unwrap();
+        let mut output = step.take_stdout().unwrap();
+        let reader = std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
+        paddock_testkit::wait_for("the chain to run", || (chain.links() > 1).then_some(()));
+        let mut file = std::fs::File::options()
+            .append(true)
+            .open(&chain.links)
+            .unwrap();
+        step.measure_end_at_a_start(|| file.write_all(b"K").unwrap());
+        drop(step.kill());
+        reader.join().unwrap().unwrap();
+        let text = std::fs::read_to_string(&chain.links).unwrap();
+        let told = Story::read(&text).own_end;
+        println!("chain {round}: {text:?}");
+        if let Some(told) = told {
+            println!("chain {round} tells: {told:?}");
+            assert!(matches!(
+                told,
+                OwnEnd {
+                    is_during: true,
+                    why: Why::Refused(Some(5), _)
+                }
+            ));
+            return;
+        }
+    }
+    panic!("not measured: no link could tell of a refused start in {MOST} chains");
+}
+
+/// measure: the repaired test with the hold.
+#[test]
+fn measure_the_new_test_with_a_refused_start() {
+    HOLDS.set(true);
+    chains_end_whole(|chain| {
+        let mut first = child(Mode::Chain);
+        chain.give(&mut first);
+        crate::Supervised::spawn(first).unwrap()
+    });
 }

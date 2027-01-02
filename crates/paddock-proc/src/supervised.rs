@@ -1007,6 +1007,24 @@ impl Supervised {
         still.and(left)
     }
 
+    /// measure: ends the job as soon as it lists a program that it didn't list before. `begins` is called in front of that.
+    #[cfg(all(test, windows))]
+    pub(crate) fn measure_end_at_a_start(&self, begins: impl FnOnce()) {
+        let job = self.job.as_ref().unwrap();
+        let known = job.pids().unwrap();
+        paddock_testkit::wait_for("a new program of the job", || {
+            let asked = std::time::Instant::now();
+            while asked.elapsed() < Duration::from_millis(200) {
+                if job.pids().unwrap().iter().any(|pid| !known.contains(pid)) {
+                    return Some(());
+                }
+            }
+            None
+        });
+        begins();
+        job.terminate();
+    }
+
     /// Forgets the tree and ends what is left of its guarded group or job. Who still runs of that is the answer; `None` without either.
     fn release(&mut self) -> Option<Leftover> {
         // The memory watcher ends first: it ends the child by identity (`kill_tree`), which needs the guarded group's entry

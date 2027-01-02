@@ -381,4 +381,110 @@ mod tests {
         assert_eq!(few, Some(vec![1, 2, 3]));
         assert_eq!(pids_with(|_| Query::Failed), None);
     }
+
+    /// measure: a program outside the job starts one in it, and the job ends as soon as it lists that one. What does the start say? Both sides
+    /// take a number, so the order is known.
+    #[test]
+    fn measure_a_start_whose_job_ends_meanwhile() {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+        const MOST: u32 = 60;
+        for round in 0..MOST {
+            let job = Job::create(None).unwrap();
+            let (order, is_answered) = (AtomicU32::new(0), AtomicBool::new(false));
+            let (asked, answer, answered, ended) = std::thread::scope(|s| {
+                let ender = s.spawn(|| {
+                    while job.pids().unwrap().is_empty() && !is_answered.load(SeqCst) {
+                        std::hint::spin_loop();
+                    }
+                    let begins = order.fetch_add(1, SeqCst);
+                    job.terminate();
+                    (begins, order.fetch_add(1, SeqCst))
+                });
+                let asked = order.fetch_add(1, SeqCst);
+                let answer = start_in(&job);
+                let answered = order.fetch_add(1, SeqCst);
+                is_answered.store(true, SeqCst);
+                (asked, answer, answered, ender.join().unwrap())
+            });
+            println!(
+                "start {round}: asked {asked}, the end began {} and was done {}, answered {answered}: {answer:?}",
+                ended.0, ended.1
+            );
+            if let Err(why) = answer {
+                assert_eq!(why.raw_os_error(), Some(5));
+                assert!(asked < ended.0 && ended.0 < answered);
+                return;
+            }
+        }
+        panic!("not measured: no start was refused in {MOST}");
+    }
+
+    /// Starts this test binary in `job`, with a test that does nothing.
+    fn start_in(job: &Job) -> io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList,
+            EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTUPINFOEXW,
+            UpdateProcThreadAttribute,
+        };
+        let exe = std::env::current_exe().unwrap();
+        let mut line: Vec<u16> = [
+            std::ffi::OsStr::new("\""),
+            exe.as_os_str(),
+            std::ffi::OsStr::new("\" --exact testchild::helper_main"),
+        ]
+        .iter()
+        .flat_map(|part| part.encode_wide())
+        .chain([0])
+        .collect();
+        let handles = [job.0.as_raw_handle()];
+        let mut room = 0;
+        // SAFETY: the first call only says how much room a list of one needs. The list, the handle and the command line live until the end of this
+        // function, and both handles of the new program are closed once.
+        unsafe {
+            InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut room);
+            let mut list = vec![0_u64; room.div_ceil(8)];
+            let list = list.as_mut_ptr().cast();
+            assert!(InitializeProcThreadAttributeList(list, 1, 0, &raw mut room) != 0);
+            let set = UpdateProcThreadAttribute(
+                list,
+                0,
+                PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                handles.as_ptr().cast(),
+                std::mem::size_of_val(&handles),
+                std::ptr::null_mut(),
+                null(),
+            );
+            assert!(set != 0);
+            let mut start = STARTUPINFOEXW::default();
+            start.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            start.lpAttributeList = list;
+            let mut made = PROCESS_INFORMATION::default();
+            let ok = CreateProcessW(
+                null(),
+                line.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                null(),
+                null(),
+                (&raw const start).cast(),
+                &raw mut made,
+            );
+            let answer = if ok == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            };
+            DeleteProcThreadAttributeList(list);
+            if ok != 0 {
+                CloseHandle(made.hThread);
+                CloseHandle(made.hProcess);
+            }
+            answer
+        }
+    }
 }

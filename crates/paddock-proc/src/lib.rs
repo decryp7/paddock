@@ -96,6 +96,8 @@ mod watch;
 
 #[cfg(test)]
 mod testchild;
+#[cfg(test)]
+mod testchild_old;
 
 /// The effective user id of this process (Unix only), for checks that a file belongs to whoever runs the app.
 #[cfg(unix)]
