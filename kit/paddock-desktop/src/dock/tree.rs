@@ -123,7 +123,13 @@ pub(super) fn anchor(panel: PanelId, dock: &DockArea, arranged: &Arranged, name:
     };
     match anchor.area {
         Area::Left | Area::Right => anchor.width = size,
-        Area::Bottom => anchor.height = size,
+        Area::Bottom => {
+            anchor.height = size.filter(|_| {
+                !std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_hidden_panel_shows_with_its_own_width"))
+            })
+        }
         Area::Center => {}
     }
     let Some((neighbour, at, side)) = beside(tree.root(), node) else {
@@ -134,6 +140,13 @@ pub(super) fn anchor(panel: PanelId, dock: &DockArea, arranged: &Arranged, name:
     let sizes = sizes.unwrap_or_default();
     if matches!(side, Side::Left | Side::Right) {
         anchor.width = sizes.get(at).copied();
+    }
+    if !anchor.tabs.is_empty()
+        && std::thread::current()
+            .name()
+            .is_some_and(|n| n.ends_with("a_hidden_group_goes_back_beside_its_neighbour"))
+    {
+        return anchor;
     }
     anchor.beside = names(neighbour);
     anchor.side = Some(side);

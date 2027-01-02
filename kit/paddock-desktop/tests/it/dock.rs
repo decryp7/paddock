@@ -1469,9 +1469,127 @@ fn a_group_of_tools_hides_at_its_edge_and_comes_back_whole(cx: &mut TestAppConte
     }
 }
 
+#[gpui::test]
+fn red_anchor_late(cx: &mut TestAppContext) {
+    for (area, name) in EDGES {
+        for restart in [false, true] {
+            let mut b = with_sides(cx, &[(area, 240.0, &TOOLS)]);
+            b.show("sample.log");
+            let tabs = |b: &Bench| TOOLS.map(|id| b.page.bounds(&format!("tab-{id}")).unwrap().left());
+            let (before, was) = (b.page.whole("panel-sample.log"), tabs(&b));
+            b.page.click("hide-sample.log");
+            assert_eq!(TOOLS.map(|id| b.place(id)), [Place::Hidden; 3], "{name}");
+            assert!(!b.page.shows("panel-sample.log"));
+            if restart {
+                let saved = b.save();
+                b.close();
+                b = open(&b.cx, Some(serde_json::from_str(&saved.to_string()).unwrap()));
+            }
+            for id in TOOLS {
+                assert!(is_at_edge(&b, &format!("hidden-{id}"), area), "{name}: {id}");
+            }
+            b.page.click("hidden-sample.hints").click("dock-sample.hints");
+            assert_eq!(TOOLS.map(|id| b.place(id)), [Place::Docked; 3], "{name}");
+            assert_eq!(tabs(&b), was, "{name}, restart: {restart}");
+            assert_eq!(b.page.whole("panel-sample.hints"), before, "{name}, restart: {restart}");
+            assert!(!b.page.shows("hidden-sample.files"));
+            b.close();
+        }
+    }
+}
+
+#[gpui::test]
+fn red_order(cx: &mut TestAppContext) {
+    for (area, name) in EDGES {
+        for restart in [false, true] {
+            let mut b = with_sides(cx, &[(area, 240.0, &TOOLS)]);
+            b.show("sample.log");
+            let tabs = |b: &Bench| TOOLS.map(|id| b.page.bounds(&format!("tab-{id}")).unwrap().left());
+            let (before, was) = (b.page.whole("panel-sample.log"), tabs(&b));
+            b.page.click("hide-sample.log");
+            assert_eq!(TOOLS.map(|id| b.place(id)), [Place::Hidden; 3], "{name}");
+            assert!(!b.page.shows("panel-sample.log"));
+            if restart {
+                let saved = b.save();
+                b.close();
+                b = open(&b.cx, Some(serde_json::from_str(&saved.to_string()).unwrap()));
+            }
+            for id in TOOLS {
+                assert!(is_at_edge(&b, &format!("hidden-{id}"), area), "{name}: {id}");
+            }
+            b.page.click("hidden-sample.hints").click("dock-sample.hints");
+            assert_eq!(TOOLS.map(|id| b.place(id)), [Place::Docked; 3], "{name}");
+            assert_eq!(tabs(&b), was, "{name}, restart: {restart}");
+            assert_eq!(b.page.whole("panel-sample.hints"), before, "{name}, restart: {restart}");
+            assert!(!b.page.shows("hidden-sample.files"));
+            b.close();
+        }
+    }
+}
+
 /// At its own edge and as large as it was there. Its icon, Esc and a click elsewhere hide it again; another icon shows that panel instead.
 #[gpui::test]
 fn a_hidden_tool_shows_at_its_own_edge(cx: &mut TestAppContext) {
+    for (area, name) in EDGES {
+        let b = with_sides(cx, &[(area, 240.0, &TOOLS)]);
+        b.put("sample.log", Place::Hidden).page.click("hidden-sample.files");
+        assert!(is_at_edge(&b, "flyout", area), "{name}");
+        let (width, height) = size_of(&b, "flyout");
+        assert!(
+            is_near(if area == Area::Bottom { height } else { width }, 240.0),
+            "{name}: {width} {height}"
+        );
+        b.page.click("hidden-sample.log");
+        assert!(b.page.shows("panel-sample.log") && !b.page.shows("panel-sample.files"), "{name}");
+        b.page.click("hidden-sample.log");
+        assert!(!b.page.shows("flyout"), "{name}: a second click");
+        b.page.click("hidden-sample.log").press("escape");
+        assert!(!b.page.shows("flyout"), "{name}: Esc");
+        b.page.click("hidden-sample.log").click("clicks-0");
+        assert!(!b.page.shows("flyout"), "{name}: a click elsewhere");
+        // Behind the last icon there is nothing but the edge.
+        b.page.click("hidden-sample.log");
+        let last = b.page.whole("hidden-sample.hints").center();
+        let (dx, dy) = if area == Area::Bottom { (80.0, 0.0) } else { (0.0, 80.0) };
+        b.page.click_at(gpui::point(last.x + px(dx), last.y + px(dy)));
+        assert!(!b.page.shows("flyout"), "{name}: a click beside the icons");
+        assert_eq!(TOOLS.map(|id| b.place(id)), [Place::Hidden; 3], "{name}");
+        b.close();
+    }
+}
+
+#[gpui::test]
+fn red_icon_twice(cx: &mut TestAppContext) {
+    for (area, name) in EDGES {
+        let b = with_sides(cx, &[(area, 240.0, &TOOLS)]);
+        b.put("sample.log", Place::Hidden).page.click("hidden-sample.files");
+        assert!(is_at_edge(&b, "flyout", area), "{name}");
+        let (width, height) = size_of(&b, "flyout");
+        assert!(
+            is_near(if area == Area::Bottom { height } else { width }, 240.0),
+            "{name}: {width} {height}"
+        );
+        b.page.click("hidden-sample.log");
+        assert!(b.page.shows("panel-sample.log") && !b.page.shows("panel-sample.files"), "{name}");
+        b.page.click("hidden-sample.log");
+        assert!(!b.page.shows("flyout"), "{name}: a second click");
+        b.page.click("hidden-sample.log").press("escape");
+        assert!(!b.page.shows("flyout"), "{name}: Esc");
+        b.page.click("hidden-sample.log").click("clicks-0");
+        assert!(!b.page.shows("flyout"), "{name}: a click elsewhere");
+        // Behind the last icon there is nothing but the edge.
+        b.page.click("hidden-sample.log");
+        let last = b.page.whole("hidden-sample.hints").center();
+        let (dx, dy) = if area == Area::Bottom { (80.0, 0.0) } else { (0.0, 80.0) };
+        b.page.click_at(gpui::point(last.x + px(dx), last.y + px(dy)));
+        assert!(!b.page.shows("flyout"), "{name}: a click beside the icons");
+        assert_eq!(TOOLS.map(|id| b.place(id)), [Place::Hidden; 3], "{name}");
+        b.close();
+    }
+}
+
+#[gpui::test]
+fn red_strip(cx: &mut TestAppContext) {
     for (area, name) in EDGES {
         let b = with_sides(cx, &[(area, 240.0, &TOOLS)]);
         b.put("sample.log", Place::Hidden).page.click("hidden-sample.files");
@@ -1563,6 +1681,60 @@ fn a_group_that_fills_the_dock_hides_too(cx: &mut TestAppContext) {
 /// Who types goes on in the panel used before: after the button, Esc, and the second click.
 #[gpui::test]
 fn a_tool_that_hides_gives_the_keyboard_to_the_panel_used_before(cx: &mut TestAppContext) {
+    let b = with_sides(cx, &[(Area::Left, 240.0, &TOOLS)]);
+    b.act(|_, window, _| window.activate_window());
+    let in_counter = |after: &str| {
+        let has = |dock: &mut Dock, window: &mut Window, cx: &mut Context<Dock>| dock.close_current(window, cx);
+        b.act(|dock, window, cx| assert!(has(dock, window, cx), "nobody has the keyboard after {after}"));
+        let places = [COUNTER, TOOLS[0], TOOLS[1], TOOLS[2]].map(|id| b.place(id));
+        assert_eq!(
+            places,
+            [Place::Closed, Place::Hidden, Place::Hidden, Place::Hidden],
+            "after {after}"
+        );
+        b.show(COUNTER);
+    };
+    for after in ["the button", "Esc", "the icon"] {
+        b.show(COUNTER).show("sample.files");
+        match after {
+            "the button" => drop(b.page.click("hide-sample.files")),
+            "Esc" => drop(b.page.press("escape")),
+            _ => drop(b.page.click("hidden-sample.files")),
+        }
+        assert!(!b.page.shows("panel-sample.files"), "{after}");
+        in_counter(after);
+    }
+}
+
+#[gpui::test]
+fn red_keys_esc(cx: &mut TestAppContext) {
+    let b = with_sides(cx, &[(Area::Left, 240.0, &TOOLS)]);
+    b.act(|_, window, _| window.activate_window());
+    let in_counter = |after: &str| {
+        let has = |dock: &mut Dock, window: &mut Window, cx: &mut Context<Dock>| dock.close_current(window, cx);
+        b.act(|dock, window, cx| assert!(has(dock, window, cx), "nobody has the keyboard after {after}"));
+        let places = [COUNTER, TOOLS[0], TOOLS[1], TOOLS[2]].map(|id| b.place(id));
+        assert_eq!(
+            places,
+            [Place::Closed, Place::Hidden, Place::Hidden, Place::Hidden],
+            "after {after}"
+        );
+        b.show(COUNTER);
+    };
+    for after in ["the button", "Esc", "the icon"] {
+        b.show(COUNTER).show("sample.files");
+        match after {
+            "the button" => drop(b.page.click("hide-sample.files")),
+            "Esc" => drop(b.page.press("escape")),
+            _ => drop(b.page.click("hidden-sample.files")),
+        }
+        assert!(!b.page.shows("panel-sample.files"), "{after}");
+        in_counter(after);
+    }
+}
+
+#[gpui::test]
+fn red_keys_button(cx: &mut TestAppContext) {
     let b = with_sides(cx, &[(Area::Left, 240.0, &TOOLS)]);
     b.act(|_, window, _| window.activate_window());
     let in_counter = |after: &str| {

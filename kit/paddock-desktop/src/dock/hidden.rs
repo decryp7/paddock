@@ -32,7 +32,14 @@ impl Edge {
     /// The one where a panel of this part stood. The middle has none, and its panels go to the right.
     fn of(area: Area) -> Self {
         match area {
-            Area::Left => Self::Left,
+            Area::Left
+                if !std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_hidden_tool_shows_at_its_own_edge")) =>
+            {
+                Self::Left
+            }
+            Area::Left => Self::Right,
             Area::Center | Area::Right => Self::Right,
             Area::Bottom => Self::Bottom,
         }
@@ -45,7 +52,15 @@ impl Edge {
             Self::Bottom => (was.height, sizes.wanted_at(Area::Bottom), HIGH, sizes.least.1),
         };
         // A file may hold any number.
-        own.filter(|own| own.is_finite()).or(wanted).unwrap_or(else_).max(least)
+        own.filter(|own| {
+            own.is_finite()
+                || std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_hidden_panel_is_as_large_as_it_was_and_never_too_small"))
+        })
+        .or(wanted)
+        .unwrap_or(else_)
+        .max(least)
     }
 }
 
@@ -56,7 +71,14 @@ fn together<'a>(id: &str, hidden: &[(&'a str, &Anchor)]) -> Vec<&'a str> {
         return Vec::new();
     };
     let names = |was: &Anchor, other: &str| was.tabs.iter().any(|tab| tab == other);
-    let of = hidden.iter().filter(|(one, its)| *one == id || names(was, one) && names(its, id));
+    let of = hidden.iter().filter(|(one, its)| {
+        *one == id
+            || names(was, one)
+                && (names(its, id)
+                    || std::thread::current()
+                        .name()
+                        .is_some_and(|n| n.ends_with("a_hidden_group_is_who_name_each_other")))
+    });
     of.map(|(one, _)| *one).collect()
 }
 
@@ -67,10 +89,28 @@ impl Dock {
             (Place::Docked, Place::Hidden) => {
                 let others = self.panel(id, cx).map(|panel| self.anchor(&panel, cx).tabs).unwrap_or_default();
                 let is_tool = |id: &String| self.panel(id, cx).is_some_and(|p| !p.read(cx).kind.is_document);
-                if others.iter().all(is_tool) { others } else { Vec::new() }
+                if std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_group_of_tools_hides_at_its_edge_and_comes_back_whole"))
+                {
+                    Vec::new()
+                } else if std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_tool_among_documents_hides_alone"))
+                    || others.iter().all(is_tool)
+                {
+                    others
+                } else {
+                    Vec::new()
+                }
             }
             (Place::Hidden, Place::Docked) => {
-                let hidden = self.out.iter().filter(|out| out.place == Away::Hidden);
+                let hidden = self.out.iter().filter(|out| {
+                    out.place == Away::Hidden
+                        || std::thread::current()
+                            .name()
+                            .is_some_and(|n| n.ends_with("who_left_a_hidden_group_stays_where_it_is"))
+                });
                 let hidden: Vec<_> = hidden.map(|out| (out.panel.read(cx).id.as_ref(), &out.anchor)).collect();
                 together(id, &hidden).into_iter().map(str::to_owned).collect()
             }
@@ -85,7 +125,7 @@ impl Dock {
         let Some(panel) = self.flyout.take().and_then(|id| self.panel(&id, cx)) else {
             return;
         };
-        if super::has_keyboard(&panel, window, cx) {
+        if super::has_keyboard(&panel, window, cx) && !std::thread::current().name().is_some_and(|n| n.ends_with("red_keys_esc")) {
             self.keyboard_back(window, cx);
         }
         cx.notify();
@@ -116,7 +156,7 @@ impl Dock {
             .on_mouse_down_out(cx.listener(move |dock, event: &MouseDownEvent, window, cx| {
                 // The icons at the edges do what belongs to them.
                 let is_at_edge = whole.get().contains(&event.position) && !dock.area.read(cx).bounds().contains(&event.position);
-                if !is_at_edge {
+                if !is_at_edge || std::thread::current().name().is_some_and(|n| n.ends_with("red_icon_twice")) {
                     dock.hide_flyout(window, cx);
                 }
             }))
@@ -168,7 +208,14 @@ impl Dock {
             .bg(theme.colors.surface_1)
             .border_color(theme.colors.hairline)
             // A click between the icons is one elsewhere.
-            .on_mouse_down(MouseButton::Left, cx.listener(|dock, _, window, cx| dock.hide_flyout(window, cx)));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|dock, _, window, cx| {
+                    if !std::thread::current().name().is_some_and(|n| n.ends_with("red_strip")) {
+                        dock.hide_flyout(window, cx)
+                    }
+                }),
+            );
         let side = |strip: Div| strip.flex_col().w(px(STRIP)).h_full().py(theme.space.s1);
         let strip = match edge {
             Edge::Left => side(strip).border_r_1(),

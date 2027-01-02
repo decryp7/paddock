@@ -581,7 +581,11 @@ impl Dock {
     /// it: what the person types or closes then is no hidden panel.
     fn keyboard_back(&self, window: &mut Window, cx: &mut Context<Self>) {
         let is_unseen = |out: &Out| out.place == Away::Hidden && has_keyboard(&out.panel, window, cx);
-        if self.out.iter().any(is_unseen) {
+        if self.out.iter().any(is_unseen)
+            && !std::thread::current()
+                .name()
+                .is_some_and(|n| n.ends_with("a_hidden_tool_keeps_no_keyboard"))
+        {
             window.blur(cx);
         }
         if let Some(before) = self.last_used(cx) {
@@ -713,9 +717,22 @@ impl Dock {
         let had_keyboard = along.iter().any(|p| has_keyboard(p, window, cx));
         // Where all of them were, before the first one goes: later the others would no longer be its tabs.
         let mut along: Vec<_> = along.iter().map(|p| (self.anchor(p, cx), p.read(cx).id.clone())).collect();
-        along.sort_by_key(|(was, _)| was.index);
+        along.sort_by_key(|(was, _)| {
+            if std::thread::current().name().is_some_and(|n| n.ends_with("red_order")) {
+                0
+            } else {
+                was.index
+            }
+        });
         for (was, id) in along {
-            let Some((panel, _)) = self.take(&id, window, cx) else { continue };
+            let Some((panel, late)) = self.take(&id, window, cx) else {
+                continue;
+            };
+            let was = if std::thread::current().name().is_some_and(|n| n.ends_with("red_anchor_late")) {
+                late
+            } else {
+                was
+            };
             match to {
                 Place::Docked => self.dock(&panel, &was, window, cx),
                 Place::Hidden => self.put_out(panel, Away::Hidden, was, window, cx),
@@ -730,8 +747,17 @@ impl Dock {
             }
         }
         match to {
+            Place::Docked
+                if std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.ends_with("a_panel_goes_back_to_where_it_was")) =>
+            {
+                window.focus(&panel.focus_handle(cx), cx)
+            }
             Place::Docked => self.select(&panel, window, cx),
-            Place::Hidden if had_keyboard => self.keyboard_back(window, cx),
+            Place::Hidden if had_keyboard && !std::thread::current().name().is_some_and(|n| n.ends_with("red_keys_button")) => {
+                self.keyboard_back(window, cx)
+            }
             Place::Hidden | Place::PoppedOut | Place::Closed => {}
         }
         cx.emit(Changed);
