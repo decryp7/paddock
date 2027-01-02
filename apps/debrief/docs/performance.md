@@ -67,6 +67,33 @@ Machines: "Mac mini" is the M4 Pro, 14 cores, 64 GB, shared with other agents' b
 Read the numbers as indications and compare only within one run's A/B. Results recorded before the template existed miss
 some fields; "n/s" means the source does not state them.
 
+### 2027-01-02, what the worker keeps of freed memory: mimalloc 3.7.3's 2 MB areas (branch `fix/debrief-small-areas`, roadmap 2185)
+
+- **Commit:** 58e04edb27 on a measuring branch: Debrief with mimalloc 3.7.3, and in the second step one line more in `debrief_alloc::tune`
+  (`mi_option_allow_thp` = 1)
+- **Machine:** the Linux CI machine, 30 processors, CI run 16177; large pages `madvise`; other jobs ran beside it, the load was not noted
+- **Build:** release, libduckdb 2.0.0
+- **Corpus:** `/samples` × 20 (585,800 events)
+- **Command** (from `apps/debrief`, both builds one after the other in one job): `DEBRIEF_BENCH_COPIES=20 cargo nextest run --profile bench
+  --release -p debrief-store-worker --test it --no-capture --no-fail-fast -E 'test(=worker::imports_and_queries_within_the_budgets) +
+  test(=worker::low_memory_mode_imports_within_its_budget)'`
+- **Runs:** one for each build and mode. Run 16170 had measured the first line once before: 532 / 511 / 465 / 562 MB
+
+| Mode | Areas that go back | Import | Index and names | Idle | Querying |
+|---|---|---|---|---|---|
+| Normal | from 2 MB on (3.7.3's default) | 512 MB | 521 | 488 | 578 |
+| Normal | small ones too | 480 | 443 | 277 | 370 |
+| Low memory | from 2 MB on | 258 | 359 | 213 | 267 |
+| Low memory | small ones too | 255 | 354 | 211 | 276 |
+
+- **Cause:** with `mi_option_allow_thp` = 2, the default of 3.7.3, mimalloc purges only whole large pages, where the system offers them. Version
+  3.3.2, which Debrief had until 2 January 2027, used 1. Low memory mode gives each area back in the moment it is freed, so it
+  never had the fault. macOS and Windows have no such pages in mimalloc.
+- **Still over the budget:** querying, 370 against 320 MB. It was 400 to 407 MB in November (runs 8140, 8216, 8268, 8320).
+- **Not known:** whether the line costs time. Import and names took 9.0 and 52 s before, 12.1 and 96 s after. In low memory mode, where
+  the line changes nothing, the import took 12.1 and 6.2 s, so these times say nothing.
+- **Memory measure:** the worker process only (`paddock_proc::process_memory`, PSS on Linux), peaks sampled
+
 ### 2027-01-01, timeline: 50 lanes of 1,000 bars in one GPUI frame (branch `feat/debrief-first`, roadmap 1115 and 2072)
 
 - **Commit:** the kit at fd9f46b34a; a measuring program outside the repository, kept with the notes of the branch

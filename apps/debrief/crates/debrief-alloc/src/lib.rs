@@ -28,6 +28,10 @@ use std::os::raw::c_long;
 const PURGE_DELAY_MS: c_long = 10;
 /// Arenas wait this many times as long.
 const ARENA_PURGE_FACTOR: c_long = 10;
+/// Large pages are allowed, and what is freed in them goes back in small areas too. With 2, the default of 3.7.3, Linux gets
+/// back only whole areas of 2 MB: the store's worker then held 488 MB idle and 578 MB querying, against 277 and 370 MB with 1
+/// (docs/performance.md, "what the worker keeps of freed memory").
+const SPLIT_LARGE_PAGES: c_long = 1;
 
 /// mimalloc's statistics as text (`mi_stats_print_out`): what Debrief's Rust side has reserved and committed, for memory
 /// diagnostics (e.g. telling it apart from DuckDB's own allocator in a process).
@@ -57,12 +61,13 @@ pub fn release() {
     unsafe { sys::mi_collect(true) };
 }
 
-/// Sets the allocator's purge timing (see the module docs); call it first thing in `main`.
+/// Sets when and in how small areas freed memory goes back to the OS (see the module docs); call it first thing in `main`.
 pub fn tune() {
     // SAFETY: plain option setters of the linked mimalloc; any value is valid for these options.
     unsafe {
         sys::mi_option_set(sys::mi_option_purge_delay, PURGE_DELAY_MS);
         sys::mi_option_set(sys::mi_option_arena_purge_mult, ARENA_PURGE_FACTOR);
+        sys::mi_option_set(sys::mi_option_allow_thp, SPLIT_LARGE_PAGES);
     }
 }
 
@@ -90,14 +95,19 @@ mod tests {
         }
     }
 
+    fn large_pages() -> c_long {
+        // SAFETY: a plain option getter.
+        unsafe { sys::mi_option_get(sys::mi_option_allow_thp) }
+    }
+
     #[test]
     fn it_is_mimalloc_v3_and_the_tuning_applies() {
         // SAFETY: a plain call.
         assert_eq!(unsafe { sys::mi_version() } / 10_000, 3);
         // v3's own timing. Where it changes, the measurements behind `tune` are old.
-        assert_eq!(timing(), (1000, 4));
+        assert_eq!((timing(), large_pages()), ((1000, 4), 2));
         tune();
-        assert_eq!(timing(), (10, 10));
+        assert_eq!((timing(), large_pages()), ((10, 10), 1), "areas under 2 MB go back too");
         assert!(!stats_text().is_empty(), "mimalloc prints its statistics");
         purge_at_once();
         assert_eq!(timing(), (0, 1));
