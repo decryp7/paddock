@@ -27,7 +27,7 @@ use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::plan_gitea::workflow_jobs;
 use crate::run_scope::ExpectedMap;
-use paddock_ci_config::jobs::{PROJECT_OUTPUTS, SETUP_WINDOWS_JOB, SETUP_WINDOWS_OUTPUT, WORKSPACE_JOBS, setup_windows_legs};
+use paddock_ci_config::jobs::{PROJECT_OUTPUTS, SETUP_WINDOWS_JOB, SETUP_WINDOWS_OUTPUT, WORKSPACE_JOBS};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -817,7 +817,7 @@ impl SincePlan {
             })
             .collect();
         // Switched on by hand here: how much a rerun tests says nothing about whether this job failed.
-        out.push((SETUP_WINDOWS_OUTPUT.into(), setup_windows_legs(keys.contains(SETUP_WINDOWS_JOB))));
+        out.push((SETUP_WINDOWS_OUTPUT.into(), keys.contains(SETUP_WINDOWS_JOB).to_string()));
         let mut app_legs: Vec<Value> = Vec::new();
         for r in self.reruns.iter().filter(|r| r.key.as_deref() == Some("app")) {
             let matches = |l: &Value| {
@@ -1547,12 +1547,9 @@ mod tests {
         };
         let out = again("paddock-setup Windows tests");
         assert_eq!(out["rerun_jobs"], "[\"setup-windows-tests\"]");
-        assert_eq!(
-            (out["crates"].as_str(), out[SETUP_WINDOWS_OUTPUT].as_str()),
-            ("true", "[\"windows-latest\"]")
-        );
+        assert_eq!((out["crates"].as_str(), out[SETUP_WINDOWS_OUTPUT].as_str()), ("true", "true"));
         let other = again("crate (macos-latest)");
-        assert_eq!((other["crates"].as_str(), other[SETUP_WINDOWS_OUTPUT].as_str()), ("true", "[]"));
+        assert_eq!((other["crates"].as_str(), other[SETUP_WINDOWS_OUTPUT].as_str()), ("true", "false"));
     }
 
     #[test]

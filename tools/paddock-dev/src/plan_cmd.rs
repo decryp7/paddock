@@ -31,7 +31,7 @@ use crate::plan_ci::{
 use crate::plan_since::{GiteaRuns, SincePlan};
 use crate::run_scope::{ExpectedMap, PlannedLegs, Scope, ci_scope, expected_of, load_model, scope_of};
 use crate::wait::CurlHttp;
-use paddock_ci_config::jobs::{JobModel, SETUP_WINDOWS_OUTPUT, WORKSPACE_JOBS, WorkspaceJob, setup_windows_legs};
+use paddock_ci_config::jobs::{JobModel, SETUP_WINDOWS_OUTPUT, WORKSPACE_JOBS, WorkspaceJob};
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
 use paddock_repo_graph::GitHistory;
@@ -614,7 +614,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let mut plan = plan;
     plan["filters"] = package_filters(&plan, &graph, narrow);
     let mut outputs = ci_outputs(&plan, &legs);
-    outputs.push((SETUP_WINDOWS_OUTPUT.into(), setup_windows_legs(setup_windows(env))));
+    outputs.push((SETUP_WINDOWS_OUTPUT.into(), setup_windows(env).to_string()));
     // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs (the one function the rerun-everything plan uses too).
     let ws = workspace_legs_of(root, env, &graph, &plan, &log)?;
     outputs.extend(ws.outputs);
@@ -1127,7 +1127,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         let reason = format!("everything: the rerun of run {id} cannot be narrowed ({why})");
         eprintln!("base: {reason}");
         let mut outputs = ci_outputs(&everything, &legs);
-        outputs.push((SETUP_WINDOWS_OUTPUT.into(), setup_windows_legs(setup_windows(env))));
+        outputs.push((SETUP_WINDOWS_OUTPUT.into(), setup_windows(env).to_string()));
         // The `crate` and `paddock-dev` jobs are switched on by the same plan, so their matrices come from the one function the normal plan
         // uses; without them both jobs ran with an empty matrix and failed unstarted (run 11185, also on main).
         let ws = workspace_legs_of(root, env, &graph, &everything, &|l| crate::log_text::eline(l))?;

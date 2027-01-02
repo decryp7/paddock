@@ -264,7 +264,7 @@ pub fn test_outputs(ran: &Scope) -> Vec<(String, String)> {
         })
         .collect();
     out.push(("any_app".into(), (!ran.apps.is_empty()).to_string()));
-    out.push((jobs::SETUP_WINDOWS_OUTPUT.into(), jobs::setup_windows_legs(ran.os_full)));
+    out.push((jobs::SETUP_WINDOWS_OUTPUT.into(), ran.os_full.to_string()));
     out
 }
 

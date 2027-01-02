@@ -1713,7 +1713,7 @@ jobs:
   setup-windows-tests:
     name: paddock-setup Windows tests
     needs: [plan]
-    if: ${{ needs.plan.outputs.crates == 'true' && contains(fromJSON(needs.plan.outputs.setup_windows_legs || '[]'), 'windows-latest') && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["setup-windows-tests"]'), 'setup-windows-tests') }}
+    if: ${{ needs.plan.outputs.crates == 'true' && needs.plan.outputs.setup_windows_legs == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["setup-windows-tests"]'), 'setup-windows-tests') }}
     # `actions: read` is asked by the job of its page, which only makes one in a run of its own.
     permissions:
       contents: read
