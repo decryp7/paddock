@@ -742,11 +742,13 @@ fn warm_up_reports_a_worker_that_cannot_start() {
     assert!(w.warm_up().is_err());
 }
 
-/// What the worker computes takes as long as it takes: nothing moves but its processor time, for longer than it may stand still.
+/// What the worker computes counts as work, so the call waits for as long as it takes: nothing moves but its processor time. (That
+/// computing has no limit is in the tables beside `waiting::moved` and `worker_patience`. In Debrief a worker may stand still for twice
+/// `paddock_proc::STALL`, which are 10 minutes; only tests set less, with `impatient`.)
 #[cfg(debug_assertions)] // the hold is not compiled into a release build
 #[test]
 fn a_long_statement_is_waited_for() {
-    let (w, store, dir) = impatient("long");
+    let (w, store, dir) = held("long", None);
     let worker = paddock_proc::ProcessId::of(w.status().pid.unwrap()).expect("the worker runs");
     std::fs::write(dir.0.join("query"), "computes").unwrap();
     let (tx, ended) = std::sync::mpsc::channel();
@@ -754,10 +756,20 @@ fn a_long_statement_is_waited_for() {
         let _ = tx.send(QueryControl::new().scope(|| store.overview(&anything())).map(drop));
     });
     reaches("query", &dir, &ended);
-    let used = || paddock_proc::tree_progress(worker).expect("the worker runs").cpu_micros;
-    let before = used();
-    // One thread computes, so three seconds of work take longer than the two that the worker may stand still.
-    wait_beside(&ended, "the worker has computed", || used() - before > 3_000_000);
+    let used = || Progress {
+        io_bytes: 0,
+        ..paddock_proc::tree_progress(worker).expect("the worker runs")
+    };
+    let (mut looked, mut before) = (Instant::now(), used());
+    wait_beside(&ended, "a look sees that the worker computes", || {
+        if looked.elapsed() < ONE_LOOK {
+            return false;
+        }
+        let (now, passed) = (used(), looked.elapsed());
+        let works = debrief_ipc::waiting::moved(before, now, passed);
+        (looked, before) = (Instant::now(), now);
+        works
+    });
     std::fs::remove_file(dir.0.join("query")).unwrap();
     let answer = ended
         .recv_timeout(paddock_testkit::HANG_GUARD)
@@ -765,6 +777,10 @@ fn a_long_statement_is_waited_for() {
     assert!(answer.is_ok(), "{answer:?}");
     assert_eq!(worker.presence(), paddock_proc::Presence::Running);
 }
+
+/// As often as Debrief looks at a worker.
+#[cfg(debug_assertions)]
+const ONE_LOOK: Duration = Duration::from_secs(1);
 
 /// The project's file is a pipe that nobody writes to, so the worker waits for it and does nothing at all. It is ended, and the next call
 /// gets a fresh one.
@@ -825,8 +841,6 @@ fn the_threads_beside_a_query_use_less_than_what_counts_as_work() {
     });
     reaches("query", &dir, &ended);
     let used = || paddock_proc::tree_progress(worker).expect("the worker runs");
-    // As often as Debrief looks. This measures, and ends nothing.
-    const ONE_LOOK: Duration = Duration::from_secs(1);
     // What the worker still does because it has just started is no part of it: the half minute begins
     // again with a look that saw work.
     let (mut looked, mut before) = (Instant::now(), used());
