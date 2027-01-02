@@ -109,7 +109,7 @@ fn answers(s: &DuckStore) -> Vec<(&'static str, Value)> {
         ),
         ("scan", said(spoken(&mut Vec::new()))),
         ("search", said(s.search(&of(json!({ "text": "served", "limit": 50 }))))),
-        ("query", said(s.run_query(&question("level = 'Error' | sort by Elapsed desc")))),
+        ("query", said(s.run_query(&question("level = 'Error' | sort Elapsed desc")))),
         (
             "moment",
             said(s.moment(&MomentRequest {

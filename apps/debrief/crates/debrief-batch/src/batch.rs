@@ -434,6 +434,14 @@ mod tests {
             EventBatch::try_new(schema.clone(), bad_level),
             Err(BatchError::Row { row: 1, .. })
         ));
+        // An id that no event can have.
+        let past_the_last = with_column(
+            &b,
+            0,
+            Arc::new(arrow_array::UInt64Array::from(vec![0, EventId::LIMIT])),
+            Field::new("id", DataType::UInt64, false),
+        );
+        assert!(matches!(EventBatch::try_new(schema.clone(), past_the_last), Err(BatchError::Id(_))));
         // Wrong ts_state code.
         let bad_state = with_column(
             &b,

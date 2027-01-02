@@ -84,6 +84,15 @@ mod tests {
     }
 
     #[test]
+    fn an_event_that_cannot_be_read_now_keeps_the_stores_own_code() {
+        use debrief_core::ports::StoreError;
+        let busy = AiCmdError::from(NoSearch::Event(StoreError::Busy("import".into())));
+        assert_eq!(busy.code, AiErrorCode::Busy);
+        let nothing = AiCmdError::from(NoSearch::Nothing("only numbers".into()));
+        assert_eq!(nothing.code, AiErrorCode::NotFound);
+    }
+
+    #[test]
     fn library_errors_keep_their_kind_and_message() {
         let cases = [
             (AiError::Cancelled, AiErrorCode::Cancelled),
