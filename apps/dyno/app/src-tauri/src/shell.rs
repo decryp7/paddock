@@ -936,14 +936,6 @@ impl Shell {
 
     /// News of the agent about something that the popup's slow widgets show. The log names the first that came since they were asked for.
     fn popover_hears_of(&self, what: &str) {
-        // Held until the wish is there, so none comes after a test shut it.
-        #[cfg(test)]
-        let is_shut = lock(&self.shut);
-        #[cfg(test)]
-        if *is_shut {
-            logging::info(&format!("held back by the test: news of {what} for the popup"));
-            return;
-        }
         if !self.popover_refresh_wanted() {
             logging::debug(&format!("the popup is asked for again: news of {what}"));
         }
