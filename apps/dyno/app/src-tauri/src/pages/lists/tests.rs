@@ -698,6 +698,70 @@ mod in_a_window {
         assert!(matches!(status(&stage).lists[0].source, ListSource::Manual));
     }
 
+    fn holds(what: u8) {
+        dyno_agent::jobs::HOLDS.store(what, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// As the test was: the page is open and "Home" is typed, and only then what is held goes on.
+    fn goes_on_after_home(cx: &TestAppContext, what: u8, waits_for_the_agent: bool) {
+        holds(what);
+        let stage = Stage::new(cx);
+        let is_over = || {
+            let all = stage.agent.shared().jobs.statuses();
+            all.iter().any(|job| job.kind == JobKind::RebuildIntel.slug() && job.is_terminal())
+        };
+        if waits_for_the_agent {
+            stage.until("the agent has prepared its lists", is_over);
+        }
+        stage.rests();
+        typed(&stage, "Work", "9.9.9.9");
+        let main = stage.main();
+        main.resize(1200.0, 1600.0);
+        main.click("lists");
+        stage.until("the lists are there", || main.shows("What goes online"));
+        typed(&stage, "Home", "1.1.1.1");
+        let ended = listens(&stage);
+        holds(0);
+        stage.until("the windows have heard the end", || {
+            !stage.cx.read(|cx| ended.read(cx).ids.is_empty())
+        });
+        stage.rests();
+        assert!(!main.shows("Home"), "nothing has told the page yet");
+    }
+
+    #[gpui::test]
+    fn red_the_first_work_ends_after_home(cx: &mut TestAppContext) {
+        goes_on_after_home(cx, 1, false);
+    }
+
+    #[gpui::test]
+    fn red_the_end_is_told_after_home(cx: &mut TestAppContext) {
+        goes_on_after_home(cx, 2, true);
+    }
+
+    #[gpui::test]
+    fn green_the_first_work_is_late(cx: &mut TestAppContext) {
+        holds(1);
+        let lets_go = std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            holds(0);
+        });
+        let (stage, main) = stage(cx, &[("Work", "9.9.9.9")]);
+        lets_go.join().unwrap();
+        typed(&stage, "Home", "1.1.1.1");
+        stage.rests();
+        assert!(!main.shows("Home"), "nothing has told the page yet");
+    }
+
+    #[gpui::test]
+    fn green_the_end_is_told_late(cx: &mut TestAppContext) {
+        holds(3);
+        let (stage, main) = stage(cx, &[("Work", "9.9.9.9")]);
+        typed(&stage, "Home", "1.1.1.1");
+        stage.rests();
+        assert!(!main.shows("Home"), "nothing has told the page yet");
+    }
+
     /// The clock of the test stands still, so the page doesn't ask by itself here.
     #[gpui::test]
     fn what_a_job_has_done_is_there_at_its_end(cx: &mut TestAppContext) {
