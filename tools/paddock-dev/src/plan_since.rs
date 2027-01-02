@@ -51,8 +51,7 @@ pub const FIRST_STEP: &str = "Failed last time";
 /// coverage floor) ran after them and passed; otherwise the job is not measured (run 9001: the floor never ran after the FLAKY
 /// test, ER-33). `composite`: the step is a composite action that runs
 /// several commands and names each failed one in an `::error::failed (exit N): <command>` line (app-gates), so every such line
-/// must be a nextest run. Debrief's `Memory budget` is `continue-on-error` (it never fails the job, but the API may list it as
-/// failed). A failed `No temp folders left behind` check is not listed: the leaked folder may be
+/// must be a nextest run. A failed `No temp folders left behind` check is not listed: the leaked folder may be
 /// any test's, not only a failed one's, so the whole job reruns (run 7961 failed both steps and reruns whole).
 pub const TEST_STEPS: &[(&str, &str, &[&str], bool, StepFilter)] = &[
     (
@@ -1620,7 +1619,15 @@ mod tests {
         };
         let names: Vec<&str> = apps.iter().map(|(a, _)| *a).collect();
         let kinds: BTreeMap<&str, Vec<&str>> = names.iter().map(|a| (*a, vec!["rust"])).collect();
-        crate::plan_ci::matrix(&json!({"all": true, "apps": names, "kinds": kinds}), &graph, Default::default()).unwrap()
+        crate::plan_ci::matrix(
+            &json!({"all": true, "apps": names, "kinds": kinds}),
+            &graph,
+            crate::plan_ci::MatrixOpts {
+                systems: crate::plan_ci::Systems::All,
+                ..Default::default()
+            },
+        )
+        .unwrap()
     }
 
     #[test]

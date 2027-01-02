@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { main } from '../src/cli.mjs';
 import { leftOut, openTree } from '../src/util/fs.mjs';
-import { baselineGrowth, enforceShrinkOnly, growthDigest, reconcile, unmeasuredFinding } from '../src/util/baseline.mjs';
+import { baselineGrowth, enforceShrinkOnly, growthDigest, hasTheLastWord, isCi, reconcile, targetRef, unmeasuredFinding } from '../src/util/baseline.mjs';
 import { makeTempDir } from './helpers.mjs';
 
 const gitWith = (base) => (args) => {
@@ -139,4 +139,83 @@ test('a baseline that cannot be read is a not-measured error in CI, a warning ou
   assert.equal(unmeasuredFinding({ options: { ci: false } }, args).severity, 'warn');
   // The rest of the kinds are as before: an older format stays a warning in CI.
   assert.equal(unmeasuredFinding({ options: { ci: true } }, { ...args, g: { kind: 'unparsed', reason: 'x' } }).severity, 'warn');
+});
+
+test('target ref: the run\'s own, else PADDOCK_BASE_REF, else origin/main, and nothing else reads the variable', () => {
+  const saved = process.env.PADDOCK_BASE_REF;
+  try {
+    delete process.env.PADDOCK_BASE_REF;
+    assert.equal(targetRef({}), 'origin/main');
+    assert.equal(targetRef(undefined), 'origin/main');
+    process.env.PADDOCK_BASE_REF = 'origin/train/x';
+    assert.equal(targetRef({}), 'origin/train/x');
+    assert.equal(targetRef({ baseRef: 'topic' }), 'topic');
+  } finally {
+    if (saved === undefined) delete process.env.PADDOCK_BASE_REF;
+    else process.env.PADDOCK_BASE_REF = saved;
+  }
+  // A source audit over the host's own code (not declared data): outside util/baseline.mjs no code line names the variable (a read by
+  // `process.env.X`, `process.env['X']`, a destructuring or `env[...]` all name it), over src, bin and the CI scripts.
+  const offenders = [];
+  const walk = (dir) => {
+    for (const f of readdirSync(dir)) {
+      const p = join(dir, f);
+      if (f === 'node_modules' || f === 'test' || f === 'fixtures') continue;
+      if (statSync(p).isDirectory()) walk(p);
+      else if (/\.(?:mjs|js|cjs)$/.test(f) && !p.endsWith('conformance/src/util/baseline.mjs')) {
+        const code = readFileSync(p, 'utf8').split('\n').filter((l) => !/^\s*(?:\/\/|\*|\/\*)/.test(l)).map((l) => l.replace(/\s\/\/.*$/, ''));
+        if (code.some((l) => l.includes('PADDOCK_BASE_REF'))) offenders.push(p.slice(p.indexOf('conformance/')));
+      }
+    }
+  };
+  walk(new URL('..', import.meta.url).pathname);
+  assert.deepEqual(offenders, []);
+});
+
+test('target ref: an empty PADDOCK_BASE_REF or run ref is unset', () => {
+  const saved = process.env.PADDOCK_BASE_REF;
+  try {
+    process.env.PADDOCK_BASE_REF = '';
+    assert.equal(targetRef({}), 'origin/main');
+    assert.equal(targetRef({ baseRef: '' }), 'origin/main');
+    process.env.PADDOCK_BASE_REF = 'origin/train/x';
+    assert.equal(targetRef({ baseRef: '' }), 'origin/train/x');
+  } finally {
+    if (saved === undefined) delete process.env.PADDOCK_BASE_REF;
+    else process.env.PADDOCK_BASE_REF = saved;
+  }
+});
+
+test('growth: a target that cannot be seen is a warning locally and a not-measured error in CI and at a landing (ADR 0089)', () => {
+  const said = (kind) => unmeasuredFinding({ options: {} }, { id: 'CX', rule: 21, file: 'f.json', g: { kind, reason: 'no merge base' } });
+  const names = ['CI', 'GITEA_ACTIONS', 'GITHUB_ACTIONS', 'PADDOCK_APPROVAL_STAGE'];
+  const saved = names.map((k) => [k, process.env[k]]);
+  try {
+    for (const kind of ['no-base', 'unreadable']) {
+      for (const k of names) delete process.env[k];
+      assert.deepEqual([said(kind).severity, said(kind).unwaivable ?? false], ['warn', false], kind);
+      // Nobody judges after the landing, so it must see its target too, also where nothing says that this is CI.
+      for (const [name, value] of [['PADDOCK_APPROVAL_STAGE', 'landing'], ['CI', 'true']]) {
+        for (const k of names) delete process.env[k];
+        process.env[name] = value;
+        const f = said(kind);
+        assert.deepEqual([f.severity, f.unwaivable, f.outcome], ['error', true, 'not-measured'], `${kind}, ${name}`);
+        assert.match(f.message, /^not measured: the baseline's shrink-only rule cannot be checked/);
+        assert.match(f.fix, /ADR 0089/);
+      }
+    }
+    assert.match(said('no-base').fix, /\+refs\/heads\/main:refs\/remotes\/origin\/main.*in a shallow clone with `--unshallow`/);
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+  assert.equal(isCi({ CI: 'true' }), true);
+  assert.equal(isCi({ CI: 'false' }), false);
+  assert.equal(isCi({ GITEA_ACTIONS: 'true' }), true);
+  assert.equal(isCi({}), false);
+  assert.equal(hasTheLastWord({ PADDOCK_APPROVAL_STAGE: 'landing' }), true);
+  assert.equal(hasTheLastWord({ PADDOCK_APPROVAL_STAGE: 'branch-push' }), false);
+  assert.equal(hasTheLastWord({}), false);
 });

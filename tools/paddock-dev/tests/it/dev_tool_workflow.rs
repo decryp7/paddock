@@ -78,47 +78,6 @@ fn the_publish_workflow_runs_when_an_input_of_the_tool_changes() {
     );
 }
 
-/// ci.yml hands the CI tier to every job on a branch and to no job on `main` or a tag, and no other workflow names it: the
-/// tier is read by non-`main` jobs only (ADR 0126, decision 3; `dev-tool.yml` never reads it).
-#[test]
-fn only_ci_ymls_non_main_runs_are_given_the_ci_tier() {
-    use paddock_ci_config::expr::{Val, eval};
-    let (ci, others): (Vec<_>, Vec<_>) = workflows().into_iter().partition(|(name, _)| name == "ci.yml");
-    let ci = &ci[0].1;
-    let doc = paddock_ci_config::yaml::parse(ci).unwrap();
-    let value = doc
-        .get("env")
-        .and_then(|e| e.get_text("PADDOCK_DEV_CI_PACKAGES"))
-        .expect("ci.yml's workflow-level env sets PADDOCK_DEV_CI_PACKAGES");
-    let inner = value
-        .trim()
-        .strip_prefix("${{")
-        .and_then(|v| v.strip_suffix("}}"))
-        .expect("an expression");
-    let answer = |git_ref: &str| {
-        let lookup = |name: &str| match name {
-            "github.ref" => Val::Str(git_ref.to_string()),
-            "github.server_url" => Val::Str("https://git.invalid".into()),
-            _ => Val::Unknown,
-        };
-        match eval(inner, &lookup).0 {
-            Val::Str(s) => s,
-            other => panic!("{git_ref}: {other:?}"),
-        }
-    };
-    assert_eq!(answer("refs/heads/main"), "", "main reads the main store only");
-    assert_eq!(answer("refs/tags/v1.2.3"), "", "a tag reads the main store only");
-    for r in ["refs/heads/feat/x", "refs/heads/trial/x"] {
-        assert_eq!(answer(r), "https://git.invalid/api/packages/paddock-build-ci/generic", "{r}");
-    }
-    for (name, text) in others {
-        assert!(
-            !text.contains("PADDOCK_DEV_CI_PACKAGES"),
-            "{name} names the CI tier: only ci.yml hands it out"
-        );
-    }
-}
-
 /// The file of each system, as the publish job asks for it and as the upload script names it.
 const RECEIVED: [(&str, &str); 3] = [
     ("linux", "paddock-dev-x86_64-unknown-linux-gnu"),

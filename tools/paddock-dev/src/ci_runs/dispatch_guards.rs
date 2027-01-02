@@ -14,6 +14,9 @@ pub fn passed_over(conclusion: &str) -> bool {
 /// Jobs whose failure only restates other jobs' (the nightly's installers verdict): left out when another job failed too.
 const AGGREGATES: &[&str] = &["installers verdict"];
 
+/// What stands behind the name of a cancelled job in [`failed_jobs`].
+pub const CANCELLED: &str = " (cancelled: not measured)";
+
 /// The failed jobs of a finished run's job list: failures, and cancelled jobs marked as not measured; a reusable workflow's caller
 /// (it spans its children, which are listed) and an aggregate whose inputs also failed are left out.
 pub fn failed_jobs(jobs: &[TimedJob]) -> Vec<String> {
@@ -22,7 +25,7 @@ pub fn failed_jobs(jobs: &[TimedJob]) -> Vec<String> {
         .filter(|j| !j.is_caller())
         .filter_map(|j| match j.outcome {
             JobOutcome::Failed => Some((AGGREGATES.iter().any(|a| j.name.starts_with(a)), j.name.clone())),
-            JobOutcome::Cancelled => Some((false, format!("{} (cancelled: not measured)", j.name))),
+            JobOutcome::Cancelled => Some((false, format!("{}{CANCELLED}", j.name))),
             // A finished run's job: a pass, a skip (the gate or a failed need left it out), or a word the reader does not know.
             JobOutcome::Passed | JobOutcome::Skipped | JobOutcome::Unfinished | JobOutcome::Unknown(_) => None,
         })

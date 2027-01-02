@@ -48,3 +48,7 @@ they are asked again when the keys are removed. Nothing is deleted and no rule 5
 0022, 0035, 0039, 0044, 0052, 0085, 0089, 0116 and 0123 name rule 54 but do not rely on a build per train or member (history, what a tag proves, what a dispatch
 writes or reads, or the release-path definition), so they are unchanged. In particular 0085's rules for a rule 54 dispatch (never reading a cache a branch run can
 write) still bind each explicit dispatch, and the pre-tag full rule 54 is one. The amendments 0014, 0021, 0073-elevated-helper, 0085 and 0111 are the same.
+
+## Since 2 January 2027 (decision 2159)
+
+Where this record says that a red nightly "stops the line", it is now: a red job of the foundation holds every landing; one of the app in work holds only branches that change a file of that app.

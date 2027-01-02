@@ -4,8 +4,8 @@
 //! kinds come from the type: a new one doesn't compile until it has its facts here.
 
 use devkit_next::{
-    Active, CheckIn, CiServer, Clearance, Fact, Facts, Kind, Landing, Nightly, Record, RedRun,
-    Silence, Stage, Work, judge,
+    Active, AfterLanding, CheckIn, CiServer, Clearance, Fact, Facts, Kind, Landing, Nightly,
+    Record, RedRun, Silence, Stage, Work, judge,
 };
 
 use crate::due::due;
@@ -26,7 +26,8 @@ fn next(kind: Option<&Kind>) -> Option<Kind> {
             jobs: 1,
             holds: vec![],
         },
-        Some(Kind::Nightly { .. }) => Kind::Cleared {
+        Some(Kind::Nightly { .. }) => Kind::AfterLanding { run: 91, jobs: 1 },
+        Some(Kind::AfterLanding { .. }) => Kind::Cleared {
             entry,
             branch: "work/7".into(),
             commit: "1a2b3c4".into(),
@@ -86,6 +87,7 @@ fn quiet() -> Facts {
         }),
         landing: Fact::Is(Landing::None),
         nightly: Fact::Is(Nightly::Clear),
+        after_landing: Fact::Is(AfterLanding::Clear),
         server: Fact::HasNone,
         helpers: Fact::Is(1),
     }
@@ -108,12 +110,17 @@ fn stands(kind: &Kind, facts: &mut Facts) {
                 commit: "1a2b3c4".into(),
                 holds: Fact::Is(holds),
                 stopped: Fact::Is(stopped),
+                night: Fact::Is(Nightly::Clear),
             }),
         )
     };
     let entry = match kind {
         Kind::Nightly { .. } => {
             facts.nightly = Fact::Is(Nightly::Holds { run: 90, jobs: 1 });
+            return;
+        }
+        Kind::AfterLanding { .. } => {
+            facts.after_landing = Fact::Is(AfterLanding::Red { run: 91, jobs: 1 });
             return;
         }
         Kind::Ill { .. } => {
@@ -278,7 +285,7 @@ fn every_kind_is_said_within_a_set_time_whatever_the_trouble() {
         }
         last = Some(kind);
     }
-    assert_eq!((kinds, days), (9, 9 * 44));
+    assert_eq!((kinds, days), (10, 10 * 44));
     assert!(shut.is_empty(), "{} days:\n{}", shut.len(), shut.join("\n"));
     // One in 15 minutes is the most that the pause lets through.
     println!("the most in a day: {} wakings, {}", most.0, most.1);

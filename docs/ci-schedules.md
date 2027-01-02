@@ -5,8 +5,11 @@ runner. The fuzz and mutation matrices set no `strategy.max-parallel` (user deci
 runner's own capacity is the only number of jobs, and the stagger keeps the windows apart (trigger of the old cap: Debrief's fuzz run at 10:23
 local held every slot of the then three for about 30 minutes).
 
-**A landing in CI skips the night (user, 2026-11-12).** Every scheduled workflow first asks `./dev ci schedule-skip` (the
-`schedule-skip` action, or the `plan` action's step): while a landing's `workflow_dispatch` run (its role: a dispatch with `--landing`) is queued or in
+**The nightly gives way to nobody (decided by the user, 2 January 2027, roadmap 2144).** Landings and trials leave real Windows to it, so a night that tests nothing
+leaves Windows unseen. Only one thing skips it: main has not changed since the last fully green nightly.
+
+**A landing in CI skips every other scheduled run (user, 2026-11-12).** Each of them first asks `./dev ci schedule-skip` (the
+`schedule-skip` action): while a landing's `workflow_dispatch` run (its role: a dispatch with `--landing`) is queued or in
 progress, the scheduled run ends early with one `::notice::skipped: landing <branch> in CI ...` line, runs nothing and
 writes no green marker; it runs again on the next schedule after the landing. Such a run is not measured, never green
 (ADR 0093, amendment 2026-11-12). A workflow is never skipped twice in a row,
@@ -54,7 +57,14 @@ of the last fully tested commit asks the same reader about each of main's newest
 a skipped one blocks): each declared job and app leg has a job of its name that succeeded; a skipped or cancelled one makes the run
 partial, a missing one not measured, a failed one is the run's own red. The declared scope decides for every producer (decision 932 of 2026-12-23: no report-only phase, no register of first green scope runs); a run from before the scope line declared none, so it is not a complete run.
 
-**OS-scoped tests (2026-11-22).** Every run but the full ones tests, on the Windows and macOS legs, only the packages and paddock-dev
+**Real Windows is not in a landing (decided by the user, 2 January 2027, roadmap 2144).** A landing, a trial, a push to main and a run by hand without `os_full` have no Windows job. By day
+Linux reads the code for Windows (Clippy, dropped errors, each program alone); real Windows runs in `windows-main.yml` after each landing, in the nightly and before a release
+([amendment to ADR 0080](adr/amendments/0080-real-windows-at-night-2027-01-02.md)). A run without Windows is complete for a landing and never counts for a tag.
+The run after a landing measures from the last green run that really tested on Windows (its own or a night); a red, a cancelled and an empty one are passed over
+(`ci_runs/after_landing.rs`). Its red holds no landing: `./dev next` shows it, `./dev ci fix-items --nightly --run <run>` names its jobs, and `./dev ci nightly-ack "<job>"
+--fix-branch <branch> --run <run>` records a fix, which the next night counts too.
+
+**OS-scoped tests (2026-11-22).** Every run but the full ones tests, on the macOS legs (and on Windows in the run after a landing), only the packages and paddock-dev
 modules that a contract's `hostTests` names (code with OS-specific behaviour; conformance C155 keeps the lists honest); Linux tests
 everything. The nightly (`os_full`), a tag, a release's gates and an app's own gates (`PLAN_APP`) run every package on every OS
 (`plan_ci::full_os`), so the nightly is the full every-OS run of the ADR 0080 amendment (docs/adr/amendments/0080-os-scoped-placement-2026-11-22.md on docs/adr-audit-2026-11-22).
@@ -87,6 +97,7 @@ Typical durations are from the last five scheduled runs (Gitea API, 2026-11-06 t
 ran the same jobs).
 
 The Linux runner runs as many jobs at once as its own configuration says (`capacity`); no file here states the number, and each Rust job logs the lane (or that it has none), the cores and the memory it saw.
+`./dev ci run-test` takes at most 4 of these places and lets a landing go first (`SINGLE_CAP` in `tools/paddock-dev/src/ci_runs/dispatch_queue.rs`, measured against 6 places on 2 January 2027).
 
 | Workflow | Cron (UTC) | Local (UTC+8) | OS legs | Typical duration | Linux slots at most |
 | --- | --- | --- | --- | --- | --- |
@@ -177,9 +188,10 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
 - **Tags:** a tag of an app needs a full green run that planned the app (ER-15). tag.yml asks `./dev ci verdict --tag --app <app>`,
   which refuses a green run whose scope lists the app as inactive ("make it active, or tag after a nightly that ran it").
 
-**A red nightly** (the red-nightly hold, decision 932 of 2026-12-23): a red foundation job stops the next landing; a failure in any app, active or not, is that app's fix item (it blocks that app's tag through the rule above, never a landing).
-`active_apps::classify_nightly` sorts a nightly's failed jobs that way (an app's own workflow, a ci.yml `app <name> (...)` leg, a
-nightly `installers (<App>, ...)` job, none since roadmap 1706); the landing hold (`nightly_hold::latest_for_hold`) holds only on the jobs it names as blocking.
+**A red nightly** (the red-nightly hold, decision 932 of 2026-12-23): a red foundation job stops the next landing; a red job of the app in work holds only branches that change
+a file of that app, until its fix is recorded (decision 2159 of 2027-01-02). It also blocks that app's tag, through the rule above. A waiting app runs once a week, and its red holds no landing.
+`active_apps::app_of_job` says whose a failed job of a nightly is (an app's own workflow, a ci.yml `app <name> (...)` leg, a
+nightly `installers (<App>, ...)` job, none since roadmap 1706); the landing hold (`nightly_hold::latest_for_hold`) holds everybody on the foundation's jobs, and a branch that changes an app on that app's jobs too.
 
 **Making an app active** is one line: add it to `active`. The planner reads the set at the run's base too: an app active here and
 not at the base is planned in full, every leg and its Rust half, whatever else the change reached, so the activating commit's own run

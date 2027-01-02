@@ -316,8 +316,8 @@ fn result_record(steps: &[Node]) -> Option<ResultRecord> {
 }
 
 /// Whether the dev tool's cache restore can apply to the job: the `dev-tool-cache` action restores only on a Linux runner (hosts keep the
-/// tool by its hash in the CI home), so a job whose every `runs-on` is a literal that names no Linux runner has nothing to restore, and
-/// a host job that builds the tool itself (`dev-tool-prebuild`) is not asked to. A `runs-on` that reads an expression (a matrix) may be Linux.
+/// tool by its hash in the CI home), so a job whose every `runs-on` is a literal that names no Linux runner has nothing to restore and
+/// is not asked to. A `runs-on` that reads an expression (a matrix) may be Linux.
 fn restore_applies(body: &Node) -> bool {
     let mut runs_on = Vec::new();
     if let Some(r) = body.get("runs-on") {
