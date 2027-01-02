@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### A single test on CI builds only its own package (roadmap 2167)
+
+- `./dev ci run-test --package <name>` works for tests too, and not only for Clippy. The job then builds only the tests of the named packages; give it again for another one. Without it everything of the
+  workspace is built, as before. One test of Debrief wrote 12.7 GB on the Linux machine, and one of Dyno 26.5 GB.
+- The run and the answer say in their first lines what was built, that features can differ from a landing's build, and that it counts for no landing. A branch whose workflow doesn't know the
+  input yet is refused.
+
 ### A test run deletes only what the test made itself (roadmap 2158)
 
 - The tool's guard allowed a test run everything below the temp folder, and the temp folder is everybody's. Now the entry of the temp folder in which something lies must have come into being

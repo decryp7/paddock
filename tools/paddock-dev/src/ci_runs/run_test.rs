@@ -3,7 +3,7 @@
 //! measure a suspected flake or a platform failure without a whole `ci.yml` run.
 //!
 //! It dispatches [`WORKFLOW`] (workflow_dispatch only) on a pushed branch with the inputs [`INPUTS`]; the workflow checks out lean,
-//! builds only that workspace's test binaries and runs `cargo nextest run --workspace <flags> --profile ci --retries 0 --stress-count N
+//! builds only that workspace's test binaries, or with `--package` only those of the named packages, and runs `cargo nextest run --workspace <flags> --profile ci --retries 0 --stress-count N
 //! -E <filter>`, the flags (features, nextest config) from `ci nextest-args`, the workspace contract's that CI's leg reads too (ER-62),
 //! through the same setup actions as `ci.yml`'s test jobs (job isolation, kept clone, build folder, setup-rust, host-tools) and the
 //! same hang guard (the workspace's nextest `ci` profile with its slow-timeouts), and uploads the results as [`ARTIFACT`].
@@ -50,7 +50,7 @@ pub const WORKFLOW: &str = "run-test.yml";
 
 /// The inputs the command sends, besides the `dispatch_id` the dispatch adds: the workflow declares exactly these (a tree test holds
 /// the two equal, `tests/it/run_test_workflow.rs`).
-pub const INPUTS: [&str; 10] = [
+pub const INPUTS: [&str; 11] = [
     "os",
     "workspace",
     "filter",
@@ -61,6 +61,7 @@ pub const INPUTS: [&str; 10] = [
     "may_run",
     "may_run_at",
     "clippy",
+    "package",
 ];
 
 /// The artifact the workflow uploads: the nextest log and the JUnit report of the run.
@@ -147,8 +148,10 @@ pub struct RunTestArgs {
     /// and no landing. The code that only Windows builds is not looked at yet, and the report says so.
     #[arg(long, conflicts_with_all = ["filter", "stress", "rehearsal", "new"])]
     pub clippy: bool,
-    /// With `--clippy`: only this package of the workspace; give it again for another one. Without it: the whole workspace.
-    #[arg(long, short = 'p', requires = "clippy", value_name = "NAME")]
+    /// Only this package of the workspace, for tests or `--clippy`; give it again for another one. Without it: the whole workspace. For one test it
+    /// builds and writes far less. Features can differ from a landing's build then, and a test that starts a program of another package needs that
+    /// one named too.
+    #[arg(long, short = 'p', requires = "workspace", conflicts_with = "new", value_name = "NAME")]
     pub package: Vec<String>,
     /// Take the path of a release tag without a tag: `./dev` comes from main's store alone or is built, the build folder is new and empty, and the
     /// run fails when that did not happen. Nothing is signed, published or tagged. Use it on a branch that changes what the shared CI steps do on a release.
@@ -200,6 +203,8 @@ pub struct Request {
     pub workspace: String,
     /// Clippy over these packages instead of tests; then there is no filterset.
     pub clippy: Option<Packages>,
+    /// The packages whose tests are built.
+    pub packages: Packages,
     /// The filterset.
     pub filter: String,
     /// The iterations.
@@ -235,8 +240,26 @@ impl Request {
             may_run.input().to_string(),
             may_run.at().to_string(),
             self.clippy.as_ref().map(Packages::to_string).unwrap_or_default(),
+            self.named().unwrap_or_default(),
         ];
         Ok(INPUTS.iter().map(|k| k.to_string()).zip(values).collect())
+    }
+
+    /// The packages whose tests are built, when it isn't the whole workspace.
+    fn named(&self) -> Option<String> {
+        match &self.packages {
+            Packages::All => None,
+            named @ Packages::Named(_) => Some(named.to_string()),
+        }
+    }
+
+    /// What the answer is worth when only named packages were built, in the words of the job's own line.
+    fn only_built(&self) -> Option<String> {
+        let named = self.named()?;
+        Some(format!(
+            "only {named} of {} was built for it. Features can differ from a landing's build, so this run counts for no landing",
+            self.workspace
+        ))
     }
 
     /// What runs, for the log lines.
@@ -246,10 +269,11 @@ impl Request {
         }
         let whole = self.filter.as_str();
         let begin: String = whole.chars().take(SHOWN_FILTER).collect();
+        let of = self.named().map(|named| format!(" ({named})")).unwrap_or_default();
         if begin.len() == whole.len() {
-            format!("{} {whole}", self.workspace)
+            format!("{}{of} {whole}", self.workspace)
         } else {
-            format!("{} {begin}... ({} bytes)", self.workspace, whole.len())
+            format!("{}{of} {begin}... ({} bytes)", self.workspace, whole.len())
         }
     }
 }
@@ -400,7 +424,11 @@ pub fn new_stress(a: &RunTestArgs) -> Result<u32, String> {
 /// Checks the command line (nothing is read or sent).
 pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     let given = |v: &Option<String>| v.clone().unwrap_or_default();
-    let clippy = asked_packages(a)?;
+    let packages = named_packages(a)?;
+    let (clippy, packages) = match a.clippy {
+        true => (Some(packages), Packages::All),
+        false => (None, packages),
+    };
     let (os, stress, filter) = if clippy.is_some() {
         (Os::Linux, 1, String::new())
     } else {
@@ -419,6 +447,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
         os,
         workspace: workspace(&given(&a.workspace))?,
         clippy,
+        packages,
         filter,
         stress,
         rehearsal: a.rehearsal,
@@ -428,23 +457,18 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     })
 }
 
-/// What Clippy looks at, when it is asked for.
-fn asked_packages(a: &RunTestArgs) -> Result<Option<Packages>, String> {
-    if !a.clippy {
-        return Ok(None);
-    }
-    if let Some(os) = a.os.filter(|os| *os != Os::Linux) {
+/// What Clippy looks at, or whose tests are built.
+fn named_packages(a: &RunTestArgs) -> Result<Packages, String> {
+    if let Some(os) = a.os.filter(|os| a.clippy && *os != Os::Linux) {
         return Err(format!(
             "--clippy runs on the Linux machine, not on {}. Next step: leave --os away; on the Mac itself the push check looks",
             os.input()
         ));
     }
     if a.package.is_empty() {
-        return Ok(Some(Packages::All));
+        return Ok(Packages::All);
     }
-    Packages::parse(&a.package.join(" "))
-        .map(Some)
-        .map_err(|why| format!("--package: {why}"))
+    Packages::parse(&a.package.join(" ")).map_err(|why| format!("--package: {why}"))
 }
 
 /// The macOS runner is the user's own Mac, so a test whose guard was taken out doesn't run there. The workflow asks the same of a run that is
@@ -514,9 +538,10 @@ pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<bool, String> {
             req.git_ref
         ));
     }
-    if req.clippy.is_some() && !declares(&workflow, "clippy") {
+    let asked = [("clippy", req.clippy.is_some()), ("package", req.named().is_some())];
+    if let Some((missing, _)) = asked.iter().find(|(input, asked)| *asked && !declares(&workflow, input)) {
         return Err(format!(
-            "{wf} on {} has no input `clippy`: merge origin/main into the branch and push it",
+            "{wf} on {} has no input `{missing}`: merge origin/main into the branch and push it",
             req.git_ref
         ));
     }
@@ -1515,7 +1540,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     }
     let (req, tool, report) = run_one(a)?;
     let own = own_tool_hint(&tool, &req.git_ref, &report);
-    let mut text = report.text();
+    let mut text = req.only_built().map(|only| format!("{only}\n")).unwrap_or_default() + &report.text();
     let root = a.root.clone().or_else(super::root_here);
     let beside: Vec<String> = kept_off(req.os, &report)
         .into_iter()
@@ -1531,7 +1556,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     data["next"] = json!(own);
     data["beside"] = json!(beside);
     data["request"] = json!({
-        "os": req.os.input(), "workspace": req.workspace, "filter": req.filter, "stress": req.stress,
+        "os": req.os.input(), "workspace": req.workspace, "packages": req.named(), "filter": req.filter, "stress": req.stress,
         "rehearsal": req.rehearsal, "ref": req.git_ref, "tool": tool.to_string(),
     });
     Ok(paddock_cli::Report::new(data, text).with_exit(report.verdict.exit()))
@@ -1565,9 +1590,7 @@ fn start<R>(a: &RunTestArgs, follow: watch::Follow<R>, verdict: fn(&R) -> &Verdi
                 .with_hint("Push the branch, then `git fetch origin`; the run tests the pushed commit.")
         })?;
     let knows_input = check_tree(&|p| git.text_at(&at, p), &req).map_err(|e| CliError::usage(e).with_hint(hint))?;
-    if let Some(packages) = &req.clippy {
-        clippy::check_packages(&git, &at, &req, packages).map_err(CliError::usage)?;
-    }
+    clippy::check_packages(&git, &at, &req, req.clippy.as_ref().unwrap_or(&req.packages)).map_err(CliError::usage)?;
     let tool = choose_tool(&req, knows_input, &|| crate::tool_cache::main_hash(&root), &mut |hash| {
         is_published(&mut begun.http, &a.server, &token, req.os, hash)
     })
@@ -1581,6 +1604,9 @@ fn start<R>(a: &RunTestArgs, follow: watch::Follow<R>, verdict: fn(&R) -> &Verdi
     let path = if req.rehearsal { " (release rehearsal)" } else { "" };
     let key = format!("{} {} on {} x{}{path}", req.os.input(), req.what(), req.git_ref, req.stress);
     eprintln!("run-test: the job runs with {tool}");
+    if let Some(only) = req.only_built() {
+        eprintln!("run-test: {only}");
+    }
     eprintln!("run-test: start {key} (max {}, {})", crate::wait::fmt_duration(req.max), utc_now());
     let started = std::time::Instant::now();
     let end = |outcome: &str| {

@@ -100,6 +100,7 @@ fn problems(text: &str) -> Vec<String> {
             ("filter", "FILTER"),
             ("stress", "STRESS"),
             ("clippy", "CLIPPY"),
+            ("package", "PACKAGE"),
         ] {
             if env[var].as_str() != Some(&format!("${{{{ inputs.{input} }}}}")) {
                 p.push(format!("job env {var} is not the input {input}"));
@@ -486,6 +487,46 @@ fn clippy_runs_with_the_push_checks_arguments_and_its_findings_go_to_the_command
     }
     let check = step_script(&w, Some("run-test"), "Check the inputs").unwrap();
     assert!(check.contains("Clippy runs on linux, not on $OS"), "{check}");
+}
+
+/// The part of the step "Tests" that turns the named packages into what cargo builds, run for real: nothing named is the whole workspace, as before.
+#[cfg(unix)]
+#[test]
+fn a_named_package_is_all_that_the_tests_build() {
+    let script = step_script(&workflow(), Some("run-test"), "Tests").unwrap();
+    let begin = script.find("only=").expect("the step chooses what is built");
+    let end = script[begin..]
+        .find("# what is built: chosen")
+        .expect("and says where the choice ends")
+        + begin;
+    let chosen = |packages: &str| {
+        let asked = format!("{}\nprintf '%s ' \"${{scope[@]}}\"; printf '|%s' \"$only\"", &script[begin..end]);
+        let out = paddock_testkit::TestCommand::new("bash")
+            .args(["-eu", "-c", &asked])
+            .env("PACKAGE", packages)
+            .env("WORKSPACE", "crates")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{packages:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(chosen(""), "--workspace |");
+    for (packages, scope) in [
+        ("paddock-proc", "-p paddock-proc |"),
+        ("paddock-proc paddock-env", "-p paddock-proc -p paddock-env |"),
+    ] {
+        let got = chosen(packages);
+        let said = got.strip_prefix(scope).unwrap_or_else(|| panic!("{packages:?}: {got}"));
+        assert!(said.contains(packages) && said.contains("crates"), "{got}");
+    }
+    // Both starts of cargo take the same choice, and the run says it before the first of them.
+    let starts: Vec<&str> = script.lines().filter(|l| l.contains(" cargo nextest ")).collect();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    for line in starts {
+        assert!(line.contains("\"${scope[@]}\"") && !line.contains("--workspace "), "{line}");
+    }
+    let said = script.find("::notice::run-test: $only").expect("the run says what was built");
+    assert!(end < said && said < script.find("cargo nextest list").unwrap());
 }
 
 /// A complete run of paddock-dev is green only when every test looked. The Mac's toolchain lacks llvm-tools, so there one can't.

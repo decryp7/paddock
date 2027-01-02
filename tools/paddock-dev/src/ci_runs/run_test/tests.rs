@@ -55,10 +55,76 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
             ("own_tool", ""),
             ("may_run", ""),
             ("may_run_at", ""),
-            ("clippy", "")
+            ("clippy", ""),
+            ("package", "")
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
+}
+
+/// Roadmap 2167: one test of Debrief wrote 12.7 GB on the Linux machine, because the whole workspace was built for it.
+#[test]
+fn a_named_package_is_sent_and_the_answer_says_that_only_it_was_built() {
+    let mut a = ok_args();
+    a.package = vec!["paddock-proc".into(), "paddock-env".into()];
+    let r = parse(&a).unwrap();
+    let inputs = r.inputs(&Tool::Mains("ab12".into()), &may_run_of(&r)).unwrap();
+    let value = |name: &str| inputs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).unwrap();
+    assert_eq!((value("package"), value("clippy")), ("paddock-proc paddock-env", ""));
+    let said = r.only_built().unwrap();
+    for part in [
+        "paddock-proc paddock-env",
+        "tools/paddock-dev",
+        "features can differ",
+        "counts for no landing",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    assert!(r.what().contains("paddock-proc paddock-env"), "{}", r.what());
+    assert_eq!(parse(&ok_args()).unwrap().only_built(), None);
+    a.package = vec!["--release".into()];
+    assert!(parse(&a).unwrap_err().starts_with("--package: "));
+}
+
+/// A branch whose workflow doesn't know the input would build everything and say nothing of it.
+#[test]
+fn a_named_package_needs_a_branch_whose_workflow_knows_it() {
+    let mut a = ok_args();
+    let asked = |a: &RunTestArgs, inputs: &str| {
+        let workflow = format!("on:\n  workflow_dispatch:\n    inputs:\n      tool_hash: {{}}\n{inputs}");
+        let read = |path: &str| {
+            Ok(Some(match path {
+                p if p.ends_with(WORKFLOW) => workflow.clone(),
+                p if p.ends_with("Cargo.toml") => "[workspace]\n".into(),
+                _ => "[profile.ci]\n".into(),
+            }))
+        };
+        check_tree(&read, &parse(a).unwrap())
+    };
+    assert_eq!(asked(&a, ""), Ok(true), "nobody named one");
+    a.package = vec!["paddock-proc".into()];
+    assert_eq!(asked(&a, "      package: {}\n"), Ok(true));
+    let why = asked(&a, "").unwrap_err();
+    assert!(why.contains("no input `package`") && why.contains("merge origin/main"), "{why}");
+}
+
+/// `--package` stands beside a filter and beside `--clippy`, and not beside `--new`, which looks for its tests in every package itself.
+#[test]
+fn the_command_line_takes_a_package_for_tests_too() {
+    use clap::Parser;
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: RunTestArgs,
+    }
+    let taken = |rest: &str| {
+        let words = format!("x --ref fix/x --max 1h {rest}");
+        Cli::try_parse_from(words.split(' ')).map(|c| c.args.package).map_err(|e| e.kind())
+    };
+    let one = Ok(vec!["a".to_string()]);
+    assert_eq!(taken("--os linux --workspace crates --filter test(b) --stress 1 -p a"), one);
+    assert_eq!(taken("--clippy --workspace crates --package a"), one);
+    assert_eq!(taken("--new --package a"), Err(clap::error::ErrorKind::ArgumentConflict));
 }
 
 /// The Mac's run takes the list and the commit that it was read at.
