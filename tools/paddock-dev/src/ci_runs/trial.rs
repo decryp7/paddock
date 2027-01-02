@@ -288,6 +288,25 @@ pub struct Stale {
     pub why: String,
 }
 
+/// The branches in the server's list `heads` (`ls-remote --heads`). A list without `main`, or with a line in another form, is no list of our
+/// server, and whatever isn't in it would count as gone.
+fn branches_in(heads: &str) -> Result<std::collections::BTreeSet<&str>, String> {
+    let no_list = |why: &str| {
+        format!(
+            "the server's list of branches {why}, so which branches are gone is not known, and nothing is deleted. Look at `git ls-remote --heads origin`, then run this again"
+        )
+    };
+    let branches = heads
+        .lines()
+        .map(|line| line.split_once("\trefs/heads/").map(|(_, name)| name))
+        .collect::<Option<std::collections::BTreeSet<&str>>>()
+        .ok_or_else(|| no_list("has a line in an unknown form"))?;
+    if !branches.contains("main") {
+        return Err(no_list("has no main"));
+    }
+    Ok(branches)
+}
+
 /// The trial refs of branches that are gone or whose trialed head is on main now (landed), and the `sync/<member>/<short sha>` refs
 /// that the landing by trains pushed until December 2026, with the `trial/sync/...` refs made from them: a sync ref goes once its tip is
 /// on main or its member branch is gone from origin, and its trial ref goes with it. `dry` lists them without deleting.
@@ -306,11 +325,7 @@ pub fn prune(g: &ToolClone, dry: bool) -> Result<Vec<Stale>, String> {
         ],
     )?;
     let heads = git(g, Child::Authed, &["ls-remote", "--heads", "origin"])?;
-    let branches: std::collections::BTreeSet<&str> = heads
-        .lines()
-        .filter_map(|l| l.split_whitespace().nth(1))
-        .filter_map(|r| r.strip_prefix("refs/heads/"))
-        .collect();
+    let branches = branches_in(&heads)?;
     let listed = git(
         g,
         Child::Local,
@@ -669,6 +684,19 @@ mod tests {
             assert!(!valid_branch(bad), "{bad:?}");
         }
         assert!(valid_branch("feat/adr-0098-member-gates") && valid_branch("fix/x.y_z"));
+    }
+
+    /// Git ended well, and its answer was empty or cut.
+    #[test]
+    fn a_list_without_main_is_no_list_of_the_server() {
+        let id = "a".repeat(40);
+        let line = |name: &str| format!("{id}\trefs/heads/{name}\n");
+        let whole = line("feat/a") + &line("main");
+        assert_eq!(branches_in(&whole).unwrap(), ["feat/a", "main"].into());
+        for bad in [String::new(), line("feat/a"), line("not/main"), whole + "feat/b\n"] {
+            let why = branches_in(&bad).unwrap_err();
+            assert!(why.contains("nothing is deleted"), "{bad:?}: {why}");
+        }
     }
 
     #[test]

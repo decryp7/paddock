@@ -291,6 +291,12 @@ impl ToolClone {
         let (mut text, said) = crate::git::answer(&out)?;
         if !out.success() {
             text.push_str(&said);
+        } else if let Some(words) = crate::git::left_out(args, &said) {
+            return Err(format!(
+                "git {} may have left something out: {}",
+                args.join(" "),
+                self.redact(&words)
+            ));
         }
         Ok((out.success(), text))
     }

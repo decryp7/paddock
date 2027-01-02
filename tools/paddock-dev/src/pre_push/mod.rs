@@ -496,7 +496,39 @@ pub fn command(args: &PrePushArgs) -> Result<Report, CliError> {
     // Prepared on first use by a cargo gate, never here and never in `command_in`: a push that runs no cargo gate, and the tests of
     // the push gate, must not start a server on the machine they run on (ER-45).
     let wrapper = crate::local_sccache::Lazy::on_demand(paddock_env::vars().collect());
-    command_in(args, &root, &stdin, &RealLookups { root: root.clone() }, wrapper, None)
+    of_what_is_sent(&root, &stdin, || {
+        command_in(args, &root, &stdin, &RealLookups { root: root.clone() }, wrapper, None)
+    })
+}
+
+/// The answer of `check` to the push `stdin`, when what was checked is also what git sends. To a server over HTTP git hands the name on, not the
+/// commit, and reads it again after this hook: a commit made meanwhile would go out, and nobody had looked at it, not even for secrets
+/// (roadmap 2165). What moves between this look and git's own, a few milliseconds later, is not seen.
+fn of_what_is_sent(root: &Path, stdin: &str, check: impl FnOnce() -> Result<Report, CliError>) -> Result<Report, CliError> {
+    let report = check()?;
+    if report.exit != Exit::Ok {
+        return Ok(report);
+    }
+    for line in stdin.lines() {
+        let [name, sha, ..] = line.split_whitespace().collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        if main_guard::is_zero(sha) {
+            continue;
+        }
+        // per-item: one question for each pushed name, nearly always one
+        let (exit, now) = match Git::new(root).object_id(name) {
+            Ok(Some(now)) if now == sha => continue,
+            Ok(Some(now)) => (Exit::Findings, format!("is at {now} now")),
+            Ok(None) => (Exit::Findings, "is gone now".to_string()),
+            Err(why) => (Exit::NotMeasured, format!("can't be asked where it is now ({why})")),
+        };
+        let line = format!(
+            "::error::pre-push: refused: {name} was at {sha} when the check began, and it {now}. Git would send what it names now, and nobody has checked that. Next step: push again."
+        );
+        return Ok(Report::new(json!({"gates": [], "changed": 0, "moved": name}), line).with_exit(exit));
+    }
+    Ok(report)
 }
 
 /// The lookups of one run, `git ls-remote` read once per remote: the base choice and the known-commit lookup ask the same question.
