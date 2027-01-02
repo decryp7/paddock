@@ -5,7 +5,7 @@
 
 use crate::schema::{canonical_columns, parquet_from, READY};
 use crate::segments::SEGMENTS_DIR;
-use crate::{engine, lock, DuckStore};
+use crate::{engine, DuckStore};
 use debrief_core::batch::{EventBatch, EventId, BATCH_ROWS};
 use debrief_core::ports::{Positions, StoreError, StoreResult, MAX_PAGE_ROWS};
 use duckdb::arrow::array::{RecordBatch, StructArray};
@@ -305,7 +305,7 @@ impl DuckStore {
 
     /// Renumbers the events now (normally done by imports and removals), through `Inner::reorder`.
     pub fn rebuild_positions(&self) -> StoreResult<()> {
-        let _writing = lock(&self.inner.write_lock);
+        let _writing = self.inner.write_lock.hold();
         let conn = self.inner.conn()?;
         match self.inner.reorder(&conn) {
             None => Ok(()),
