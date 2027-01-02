@@ -604,6 +604,7 @@ dependencies = [
  "libc",
  "log",
  "paddock-env",
+ "paddock-jobs",
  "paddock-limits",
  "quick-xml",
  "rayon",
@@ -680,6 +681,7 @@ name = "debrief-image"
 version = "0.1.0"
 dependencies = [
  "image",
+ "paddock-jobs",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -693,6 +695,7 @@ dependencies = [
  "libc",
  "log",
  "paddock-env",
+ "paddock-jobs",
  "paddock-proc",
  "postcard",
  "serde",
