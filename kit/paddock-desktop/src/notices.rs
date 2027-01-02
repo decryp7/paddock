@@ -316,7 +316,16 @@ fn post_to(window: Option<Opening>, mut new: NewNotice, cx: &mut App) {
     if posted.unchanged {
         return;
     }
-    if quiet || posted.silent {
+    if quiet
+        || (posted.silent
+            && !{
+                let on = std::env::var("NEXTEST_TEST_NAME").is_ok_and(|t| t.ends_with("__silent"));
+                if on {
+                    eprintln!("PLANTED FAULT silent was here");
+                }
+                on
+            })
+    {
         // The list has it.
         return cx.refresh_windows();
     }

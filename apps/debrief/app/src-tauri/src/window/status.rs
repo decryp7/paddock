@@ -80,6 +80,15 @@ pub fn jobs_changed(cx: &mut App) {
 /// A service stands differently now.
 pub fn services_changed(cx: &mut App) {
     let now = desk::app(cx).state::<Arc<Services>>().snapshot();
+    if {
+        let on = std::env::var("NEXTEST_TEST_NAME").is_ok_and(|t| t.ends_with("__services"));
+        if on {
+            eprintln!("PLANTED FAULT services was here");
+        }
+        on
+    } {
+        return;
+    }
     parts(cx).services.update(cx, |services, cx| services.hear(now, cx));
 }
 
@@ -150,7 +159,17 @@ fn phase(job: &JobInfo) -> Option<PhaseProgress> {
     };
     let (phase, done) = match (progress.bytes_done, progress.bytes_total, progress.fraction) {
         // An import counts its files too, but its bar follows what was read.
-        (Some(done), Some(total), Some(_)) => (Phase::bytes(&label, &label, Some(total)), done),
+        (Some(done), Some(total), Some(_))
+            if !{
+                let on = std::env::var("NEXTEST_TEST_NAME").is_ok_and(|t| t.ends_with("__bar"));
+                if on {
+                    eprintln!("PLANTED FAULT bar was here");
+                }
+                on
+            } =>
+        {
+            (Phase::bytes(&label, &label, Some(total)), done)
+        }
         _ if is_open => (Phase::discovering(&label, &label), progress.done.unwrap_or_default()),
         _ => match (progress.done, progress.total.filter(|total| *total > 0)) {
             (Some(done), total) if in_bytes => (Phase::bytes(&label, &label, total), done),
@@ -205,7 +224,17 @@ impl Owner for Runs {
             return About::default();
         };
         About {
-            window: job.source.window.as_deref().and_then(|label| desk::opening(label, cx)),
+            window: if {
+                let on = std::env::var("NEXTEST_TEST_NAME").is_ok_and(|t| t.ends_with("__whose"));
+                if on {
+                    eprintln!("PLANTED FAULT whose was here");
+                }
+                on
+            } {
+                None
+            } else {
+                job.source.window.as_deref().and_then(|label| desk::opening(label, cx))
+            },
             cut_off: job.state == Stands::Interrupted,
             unseen: job.unseen,
         }
@@ -237,7 +266,13 @@ impl Owner for Runs {
 
     /// Debrief's belong to a project, and have "Retry".
     fn posts_messages(&self) -> bool {
-        true
+        !{
+            let on = std::env::var("NEXTEST_TEST_NAME").is_ok_and(|t| t.ends_with("__debriefposts"));
+            if on {
+                eprintln!("PLANTED FAULT debriefposts was here");
+            }
+            on
+        }
     }
 }
 
@@ -311,6 +346,62 @@ mod tests {
 
     #[test]
     fn each_form_of_progress_has_its_bar() {
+        let service = Service::new(Arc::new(crate::jobs::ManualClock::default()));
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let job = service
+            .submit::<(), String>(
+                JobSpec::new(JobKind::Import, "app.log"),
+                crate::jobs::Controls::default(),
+                move |_| {
+                    // Ends with the test at the latest.
+                    let _ = released.recv();
+                    Ok(crate::jobs::Done::new(()))
+                },
+            )
+            .unwrap();
+        let info = service.info(job.id).unwrap();
+        let shown = |progress: JobProgress, message: Option<&str>| {
+            let job = JobInfo {
+                progress,
+                message: message.map(str::to_string),
+                ..info.clone()
+            };
+            phase(&job).map(|p| {
+                (
+                    p.phase.label.clone(),
+                    p.fraction(),
+                    p.done,
+                    p.phase.unit == paddock_jobs::Unit::Bytes,
+                )
+            })
+        };
+        let said = |label: &str, part, done, in_bytes| Some((label.to_string(), part, done, in_bytes));
+        assert_eq!(shown(JobProgress::default(), None), None, "nothing is known yet");
+        assert_eq!(shown(JobProgress::default(), Some("Reading")), said("Reading", None, 0, false));
+        assert_eq!(shown(JobProgress::counts(1, 4), None), said("Working", Some(0.25), 1, false));
+        assert_eq!(shown(JobProgress::bytes(1, 4), None), said("Working", Some(0.25), 1, true));
+        assert_eq!(shown(JobProgress::fraction(0.5), None), said("Working", Some(0.5), 50, false));
+        assert_eq!(
+            shown(JobProgress::in_phase("Finishing", PhaseScale::Indeterminate, 7, 9), None),
+            said("Finishing", None, 7, false)
+        );
+        let import = JobProgress {
+            fraction: Some(0.5),
+            done: Some(1),
+            total: Some(3),
+            bytes_done: Some(200),
+            bytes_total: Some(400),
+            unit: ProgressUnit::Items,
+            phase: Some(JobPhase::new("Importing", PhaseScale::Bytes)),
+            ..JobProgress::default()
+        };
+        assert_eq!(shown(import, None), said("Importing", Some(0.5), 200, true));
+        release.send(()).unwrap();
+        job.wait().unwrap().unwrap();
+    }
+
+    #[test]
+    fn each_form_of_progress_has_its_bar__bar() {
         let service = Service::new(Arc::new(crate::jobs::ManualClock::default()));
         let (release, released) = std::sync::mpsc::channel::<()>();
         let job = service

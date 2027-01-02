@@ -508,6 +508,27 @@ fn an_owner_with_messages_of_its_own_gets_none_from_the_kit(cx: &mut TestAppCont
     assert!(!fails("Copy reports", 2));
 }
 
+/// No window is in front here, as when the person works with another program: then an awaited job has a message, and this owner's still none.
+#[gpui::test]
+fn an_owner_with_messages_of_its_own_gets_none_from_the_kit__posts(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx));
+    agent.lists(Ok(vec![]), &seen);
+    VisualTestContext::from_window(seen.page.window(), &seen.cx).deactivate_window();
+    seen.cx.run_until_parked();
+    let mut fails = |title: &str, id| {
+        let end: Result<(), _> = Err(JobError::Failed("The disk is full.".into()));
+        let job = told(title, |job| drop(job.run(|_| end))).pop().unwrap();
+        seen.jobs(|jobs, cx| jobs.hear([JobSnapshot { id: JobId(id), ..job }], cx));
+        seen.page.shows(&format!("{title} failed"))
+    };
+    agent.awaited.set(Some(JobId(1)));
+    assert!(fails("Copy recordings", 1), "control: awaited, but nobody looks");
+    agent.posts.set(true);
+    assert!(!fails("Copy reports", 2));
+}
+
 #[gpui::test]
 fn what_nobody_asked_for_is_told_only_when_it_failed(cx: &mut TestAppContext) {
     let agent = Agent::default();

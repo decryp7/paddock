@@ -164,4 +164,15 @@ mod tests {
         bus.hears(To::Window("main"), OPEN_EVENT, Value::Null);
         cx.run_until_parked();
     }
+
+    #[gpui::test]
+    fn what_a_thread_still_says_after_the_end_of_the_program_reaches_nobody__listens(cx: &mut gpui::TestAppContext) {
+        let (bus, heard) = new();
+        let program = cx.new_app();
+        program.update(|cx| start(heard, cx));
+        program.run_until_parked();
+        drop(program);
+        bus.hears(To::Window("main"), OPEN_EVENT, Value::Null);
+        cx.run_until_parked();
+    }
 }

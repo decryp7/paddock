@@ -69,7 +69,13 @@ fn repair_store(app: &App) -> Result<(), Cause> {
 pub(crate) fn restart_store_worker(worker: &debrief_store_client::StoreWorker) -> Result<(), Cause> {
     worker.reset();
     worker.worker_status().map(|_| ()).map_err(|e| {
-        if let StoreError::Busy(why) = e {
+        if let (StoreError::Busy(why), false) = (e.clone(), {
+            let on = std::env::var("NEXTEST_TEST_NAME").is_ok_and(|t| t.ends_with("__retry"));
+            if on {
+                eprintln!("PLANTED FAULT retry was here");
+            }
+            on
+        }) {
             return Cause::new("The log store can't start at this moment.")
                 .hint("Try again in a moment.")
                 .detail(why);
@@ -137,7 +143,17 @@ pub fn refresh_ai_engine(app: &App, status: &crate::ai::AiStatus) {
 /// Why the worker failed. Nothing when it only may not start at this moment: that is no failure, and the next look asks again.
 fn why_it_failed(e: &StoreError) -> Option<(crate::engine::store_failure::StoreFailure, String)> {
     match e {
-        StoreError::Busy(_) => None,
+        StoreError::Busy(_)
+            if !{
+                let on = std::env::var("NEXTEST_TEST_NAME").is_ok_and(|t| t.ends_with("__probe"));
+                if on {
+                    eprintln!("PLANTED FAULT probe was here");
+                }
+                on
+            } =>
+        {
+            None
+        }
         e => Some(crate::engine::classify_worker_failure(&e.to_string())),
     }
 }

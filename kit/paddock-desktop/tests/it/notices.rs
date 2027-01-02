@@ -300,6 +300,52 @@ fn what_only_counts_raises_the_number_until_somebody_closes_it(cx: &mut TestAppC
 }
 
 #[gpui::test(iterations = 20)]
+fn what_only_counts_raises_the_number_until_somebody_closes_it__silent(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    let ended = || message("ended", NoticeSeverity::Warning, "WEB02 ended").counted(1, 100);
+    app.post(ended());
+    // It doesn't go by itself: then it would be read, and each repeat would show it again.
+    app.wait(20_000);
+    app.post(ended());
+    assert!(app.main().shows("WEB02 ended (×2)"));
+    // The system doesn't tell of a repeat to who is away.
+    app.go_away();
+    app.post(ended());
+    assert!(app.main().shows("WEB02 ended (×3)"));
+    assert!(app.system.shown().is_empty());
+    // Once somebody has closed it, the next one is news again.
+    app.main().click("notice-dismiss-1");
+    assert!(!app.main().shows("notices"));
+    app.go_away();
+    app.post(ended());
+    assert!(app.main().shows("WEB02 ended (×4)"));
+    assert_eq!(app.system.shown().len(), 1);
+}
+
+#[gpui::test(iterations = 20)]
+fn what_only_counts_raises_the_number_until_somebody_closes_it__stays(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    let ended = || message("ended", NoticeSeverity::Warning, "WEB02 ended").counted(1, 100);
+    app.post(ended());
+    // It doesn't go by itself: then it would be read, and each repeat would show it again.
+    app.wait(20_000);
+    app.post(ended());
+    assert!(app.main().shows("WEB02 ended (×2)"));
+    // The system doesn't tell of a repeat to who is away.
+    app.go_away();
+    app.post(ended());
+    assert!(app.main().shows("WEB02 ended (×3)"));
+    assert!(app.system.shown().is_empty());
+    // Once somebody has closed it, the next one is news again.
+    app.main().click("notice-dismiss-1");
+    assert!(!app.main().shows("notices"));
+    app.go_away();
+    app.post(ended());
+    assert!(app.main().shows("WEB02 ended (×4)"));
+    assert_eq!(app.system.shown().len(), 1);
+}
+
+#[gpui::test(iterations = 20)]
 fn the_system_shows_a_message_only_to_who_does_not_look(cx: &mut TestAppContext) {
     let app = App::new(cx);
     app.post(report("one"));

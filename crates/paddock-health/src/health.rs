@@ -173,6 +173,14 @@ impl Health {
             && begun
                 .as_ref()
                 .is_ok_and(|now| now.state != ServiceState::Repairing);
+        let is_new = is_new
+            || ({
+                let on = std::env::var("NEXTEST_TEST_NAME").is_ok_and(|t| t.ends_with("__double"));
+                if on {
+                    eprintln!("PLANTED FAULT double was here");
+                }
+                on
+            } && begun.is_ok());
         if is_first && !is_new {
             lock(&self.running).remove(service);
         }
@@ -447,6 +455,44 @@ mod tests {
 
     #[test]
     fn who_asks_while_a_repair_runs_gets_the_answer_of_that_one() {
+        // Meanwhile somebody can report again that the service is down.
+        for down_again in [false, true] {
+            let (h, _) = health();
+            let runs = Arc::new(AtomicUsize::new(0));
+            let counted = runs.clone();
+            h.set_repair("store", move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            });
+            let stops = || h.down("store", Cause::new("stopped"), Some(RepairAction::Restart));
+            let begun = std::cell::RefCell::new(Vec::new());
+            // How the service stands for who asks, and how many repairs run.
+            let asks = || {
+                let told = h.repair_with("store", |_, run| {
+                    begun.borrow_mut().push(run);
+                    Ok(())
+                });
+                let state = told.unwrap().service("store").map(|s| s.state);
+                (state, begun.borrow().len())
+            };
+            stops();
+            assert_eq!(asks(), (Some(ServiceState::Repairing), 1));
+            let mut stands = ServiceState::Repairing;
+            if down_again {
+                stops();
+                stands = ServiceState::Down;
+            }
+            assert_eq!(asks(), (Some(stands), 1), "one repair runs");
+            begun.take().pop().unwrap()();
+            assert_eq!(h.state("store"), Some(ServiceState::Ok));
+            assert_eq!(runs.load(Ordering::SeqCst), 1);
+            stops();
+            assert_eq!(asks().1, 1, "the next outage has a repair of its own");
+        }
+    }
+
+    #[test]
+    fn who_asks_while_a_repair_runs_gets_the_answer_of_that_one__double() {
         // Meanwhile somebody can report again that the service is down.
         for down_again in [false, true] {
             let (h, _) = health();

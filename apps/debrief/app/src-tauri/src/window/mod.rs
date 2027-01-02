@@ -45,6 +45,16 @@ struct Listening(Vec<Task<()>>);
 impl Global for Listening {}
 
 fn listens(task: Task<()>, cx: &mut App) {
+    if {
+        let on = std::env::var("NEXTEST_TEST_NAME").is_ok_and(|t| t.ends_with("__listens"));
+        if on {
+            eprintln!("PLANTED FAULT listens was here");
+        }
+        on
+    } {
+        task.detach();
+        return;
+    }
     cx.default_global::<Listening>().0.push(task);
 }
 

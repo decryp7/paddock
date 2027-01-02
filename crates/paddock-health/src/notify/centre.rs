@@ -285,7 +285,13 @@ impl NewNotice {
     #[must_use]
     pub fn counted(mut self, times: u32, since: i64) -> NewNotice {
         (self.times, self.since) = (times, Some(since));
-        (self.counts_in_silence, self.until_over) = (true, true);
+        (self.counts_in_silence, self.until_over) = (true, !{
+            let on = std::env::var("NEXTEST_TEST_NAME").is_ok_and(|t| t.ends_with("__stays"));
+            if on {
+                eprintln!("PLANTED FAULT stays was here");
+            }
+            on
+        });
         self
     }
 

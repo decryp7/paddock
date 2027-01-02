@@ -117,6 +117,29 @@ fn a_job_stands_in_the_status_bar_of_its_window_and_is_stopped_there(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_job_stands_in_the_status_bar_of_its_window_and_is_stopped_there__whose(cx: &mut TestAppContext) {
+    let (app, cx) = started(cx, shown);
+    window_manager::open_new(&app, Vec::new()).unwrap();
+    cx.run_until_parked();
+    let (main, other) = (drawn("main", &cx).unwrap(), drawn("main-2", &cx).unwrap());
+    let changed = || {
+        cx.update(status::jobs_changed);
+        cx.run_until_parked();
+    };
+    let (id, _end) = job_in(MAIN, &app);
+    changed();
+    assert!(main.shows("Write the report: Writing, 25 %"));
+    assert!(other.shows("No jobs"), "it is the other window's work");
+    main.click("jobs-status");
+    main.click(&format!("job-cancel-{}", id.0));
+    paddock_testkit::wait_until("the end of the job", || {
+        app.state::<crate::jobs::Jobs>().state_of(id) == Some(crate::jobs::JobState::Cancelled)
+    });
+    changed();
+    assert!(main.shows("No jobs"));
+}
+
+#[gpui::test]
 fn a_job_that_failed_says_why_and_the_kit_posts_no_second_message(cx: &mut TestAppContext) {
     let (app, cx) = started(cx, shown);
     let page = drawn("main", &cx).unwrap();
@@ -135,7 +158,45 @@ fn a_job_that_failed_says_why_and_the_kit_posts_no_second_message(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_job_that_failed_says_why_and_the_kit_posts_no_second_message__debriefposts(cx: &mut TestAppContext) {
+    let (app, cx) = started(cx, shown);
+    let page = drawn("main", &cx).unwrap();
+    let (id, end) = job_in(MAIN, &app);
+    cx.update(status::jobs_changed);
+    end.send(Err("The disk is full.".into())).unwrap();
+    paddock_testkit::wait_until("the end of the job", || {
+        app.state::<crate::jobs::Jobs>().state_of(id) == Some(crate::jobs::JobState::Failed)
+    });
+    cx.update(status::jobs_changed);
+    cx.run_until_parked();
+    assert!(!page.shows("notices"), "Debrief's own list has the message, with \"Retry\"");
+    page.click("jobs-status");
+    assert!(page.shows("The disk is full. It stopped at: Writing, 1 of 4."));
+    assert!(!page.shows(&format!("job-again-{}", id.0)), "it doesn't know what it was asked for");
+}
+
+#[gpui::test]
 fn a_service_that_fails_stands_in_the_status_bar_until_it_works_again(cx: &mut TestAppContext) {
+    let (app, cx) = started(cx, shown);
+    let page = drawn("main", &cx).unwrap();
+    let services = app.state::<Arc<crate::health::hub::Health>>();
+    let changed = || {
+        cx.update(status::services_changed);
+        cx.run_until_parked();
+    };
+    assert!(!page.shows("health-status"));
+    services.browser_missing("no browser was found");
+    changed();
+    assert!(page.shows("health-status"));
+    page.click("health-status");
+    assert!(page.shows("The research browser is not available."));
+    services.browser_available();
+    changed();
+    assert!(!page.shows("health-status"));
+}
+
+#[gpui::test]
+fn a_service_that_fails_stands_in_the_status_bar_until_it_works_again__services(cx: &mut TestAppContext) {
     let (app, cx) = started(cx, shown);
     let page = drawn("main", &cx).unwrap();
     let services = app.state::<Arc<crate::health::hub::Health>>();
@@ -874,6 +935,56 @@ fn an_update_is_refused_while_a_job_is_not_done_and_no_other_begins(cx: &mut Tes
 #[cfg(debug_assertions)] // the hold is not compiled into a release build
 #[gpui::test]
 fn build_an_update_waits_until_the_store_worker_has_ended(cx: &mut TestAppContext) {
+    use debrief_core::ports::{Analysis as _, Query as _};
+    let Some(exe) = crate::health::commands::tests::built_store_worker() else {
+        return;
+    };
+    paddock_proc::warm_up(&exe, &["--self-test"]).unwrap_or_else(|e| panic!("{e}"));
+    let folder = paddock_testkit::tempdir();
+    let mut config = debrief_store_client::WorkerConfig::for_tests(exe);
+    config.env.push(("DEBRIEF_HOLD".into(), folder.path().display().to_string()));
+    let worker = debrief_store_client::StoreWorker::new(config).unwrap();
+    let store = worker
+        .open_store(&folder.path().join("store"), debrief_core::Profile::default_profile(), true, None)
+        .unwrap();
+    let (_app, cx) = started(cx, |_| {});
+    let hold = folder.path().join("query");
+    // It computes until the file is gone. With an empty file it would stand still for ever.
+    std::fs::write(&hold, "computes").unwrap();
+    let asks = store.clone();
+    let question = std::thread::spawn(move || {
+        let anything = debrief_core::api::QueryRequest {
+            query: debrief_core::query::Query::default(),
+        };
+        debrief_core::ql::QueryControl::new().scope(|| asks.overview(&anything).map(drop))
+    });
+    paddock_testkit::wait_until("the worker answers", || folder.path().join("query-held").exists());
+    let before = paddock_proc::ProcessId::of(worker.status().pid.unwrap()).unwrap();
+    assert_eq!(before_an_update(&cx, || ()), Ended::SomethingRunsOn);
+    std::fs::remove_file(&hold).unwrap();
+    question.join().unwrap().unwrap();
+    let ended = before_an_update(&cx, || {
+        assert!(before.has_ended());
+        assert!(worker.warm_up().is_err(), "nobody starts now");
+        // A page that asks now hears so, and nobody is told that the log store is broken.
+        let health = crate::health::hub::Health::new(Box::new(|_, _| {}));
+        crate::health::hub::use_in_this_thread(health.clone());
+        let said = crate::engine::store_error(store.summary().unwrap_err());
+        assert_eq!(said.code, crate::ErrorCode::Busy, "{said:?}");
+        assert!(!health.state(crate::health::hub::STORE).unwrap().is_problem());
+        // "Try again" in the status bar says so too, and not that the store is broken.
+        let refused = crate::health::commands::restart_store_worker(&worker).unwrap_err();
+        assert_eq!(refused.message, "The log store can't start at this moment.");
+    });
+    assert_eq!(ended, Ended::Everything);
+    assert_eq!(store.summary().unwrap().total, 0);
+    worker.shutdown();
+}
+
+/// A question that the worker still answers refuses the update and goes on. Then the worker ends, and who stays gets a new one.
+#[cfg(debug_assertions)] // the hold is not compiled into a release build
+#[gpui::test]
+fn build_an_update_waits_until_the_store_worker_has_ended__retry(cx: &mut TestAppContext) {
     use debrief_core::ports::{Analysis as _, Query as _};
     let Some(exe) = crate::health::commands::tests::built_store_worker() else {
         return;
