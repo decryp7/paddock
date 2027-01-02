@@ -237,7 +237,7 @@ every open origin branch), which replaces every citation and sets the rule field
 ## CI economy (user, 2026-10-29)
 50. **CI runs only what a change needs, once.**
     (a) At most one CI run per branch head. Before dispatching, cancel any queued run on the same branch with an older head.
-    The branch's one run is the landing's own full run (`./dev land`; decision 2100 of 2 January 2027). A trial goes before
+    The branch's one run is the landing's own full run (`./dev land`; decision 2100 of 2 January 2027). Another run goes before
     it only where rule 104 or 135 asks for one, or the coordinator or the reviewer calls the change risky: `./dev ci dispatch ci.yml --trial <branch> --max 2h` merges the branch head onto origin/main
     in its own clone, reports a conflict with its files instead of dispatching, and dispatches
     with `base` = the target's sha, so the one run sees the combined tree (ADR 0098 WP-4).
@@ -624,7 +624,7 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     (d) The landing needs the normal green gates and is a merge or fast-forward, never a rebase or squash, so the tag is an ancestor of main (later release notes read the history from the previous tag). Fixes for other products go on their own line, not on the release branch.
     *Why:* Dyno 1.1.0 was correctly blocked by Paddock run 7485 (mostly code Dyno ships). Run 7489 failed in the shell-demo's i18n check (outside Dyno) and in aggregate coverage; the coverage gate printed no per-crate output and a crate Dyno depends on was in it, so that blocked under (b) until the gate was fixed and a full run was green. The failures also skipped the dependency audit and several ui steps, which (a) asks to be cleared.
 
-101. **Local gates never start a VM or a container on a developer's Mac** (user, 2026-11-26). Linux checks run as CI's Linux jobs on the Linux runner, Windows checks on the Windows runner. The push check has no Linux row (`clippy-linux`, `tests-linux`, `--warm-linux` are removed; the register names them CI-owned), and conformance C172 (a gate) flags a docker, podman, nerdctl, orb, orbctl, vmrun or `linux-container.sh` call in local gate code. A builder may run the affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main --max 2h`, never main; the playbook's ER-9 amendment, fb7cbce, user 2026-11-27); locally it runs only the fast static rows. *Why:* the container rows were the Mac's largest load, and the user decided on 2026-11-26 that no VM runs on the Mac. Status: in force; C172 report-only until its first green run on the real tree (ER-41).
+101. **Local gates never start a VM or a container on a developer's Mac** (user, 2026-11-26). Linux checks run as CI's Linux jobs on the Linux runner, Windows checks on the Windows runner. The push check has no Linux row (`clippy-linux`, `tests-linux`, `--warm-linux` are removed; the register names them CI-owned), and conformance C172 (a gate) flags a docker, podman, nerdctl, orb, orbctl, vmrun or `linux-container.sh` call in local gate code. A builder may run the affected Linux tests of its own pushed branch with `./dev ci run-test` (never main; the playbook's ER-9 amendment, fb7cbce, user 2026-11-27; no trial since decision 2100 of 2 January 2027); locally it runs only the fast static rows. *Why:* the container rows were the Mac's largest load, and the user decided on 2026-11-26 that no VM runs on the Mac. Status: in force; C172 report-only until its first green run on the real tree (ER-41).
 
 ## Git fixtures (user decision 74, 2026-11-26)
 102. **A test that needs a git repository builds it once per machine and recipe through `paddock_testkit::git_fixture`** (ER-20, ER-22,
@@ -650,7 +650,8 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
 ## OS-specific code (user decision 197, 2026-12-01)
 104. **A branch that touches OS-specific Rust has a green run on Windows and Linux, in which those rows really ran, before it lands**
     (user decision 197, 2026-12-01; ER-8, ER-33, ER-52). A skipped or not-measured row is not a pass. The landing's own full run is that run, because it is green
-    before main moves; a trial goes first only when the landing's run would not run those rows, such as in an app that isn't active (decision 2100 of 2 January 2027).
+    before main moves (decision 2100 of 2 January 2027). Where it would not run those rows, the run that has them goes first: a trial with `--activate` for an app that
+    isn't active, `./dev ci run-test` on that system for the tool's tests that stay out of a run by day, and `setup-windows-tests.yml` for `crates/paddock-setup`.
     *Why:* a fault of one system is not seen on another.
     Status: in force.
 

@@ -1707,8 +1707,6 @@ jobs:
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 
-  # Secret scan (.gitea/actions/gitleaks): the tree and the commits this branch adds on top of origin/main. It runs on every change,
-  # whatever the plan reaches, because a secret is a leak wherever it is; .gitleaks.toml lists the known fixtures, one entry each.
   # The tests of the Windows set-up program (paddock-setup, which works as an administrator): what it refuses (decisions 301, 312 and 313). Once in
   # each run that tests everything on every system, such as the nightly and the run that a release rests on; never in a run for one app. A run that
   # can't look (`not measured`) is red. What they can't show without an administrator: docs/plans/setup-vm-tests-unelevated.md.
@@ -1726,6 +1724,8 @@ jobs:
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
 
+  # Secret scan (.gitea/actions/gitleaks): the tree and the commits this branch adds on top of origin/main. It runs on every change,
+  # whatever the plan reaches, because a secret is a leak wherever it is; .gitleaks.toml lists the known fixtures, one entry each.
   gitleaks:
     name: gitleaks (secret scan)
     needs: [plan]
