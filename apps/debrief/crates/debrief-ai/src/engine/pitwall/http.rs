@@ -398,7 +398,9 @@ pub fn send(port: u16, req: &Request<'_>, t: Timeouts, cancel: Option<Arc<Atomic
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_testkit::HANG_GUARD;
     use std::net::TcpListener;
+    use std::sync::mpsc;
 
     /// Serves one connection with `answer` (written in the given pieces, `pause` apart) and returns the request it read.
     fn serve(pieces: Vec<Vec<u8>>, pause: Duration) -> (u16, std::thread::JoinHandle<String>) {
@@ -406,7 +408,7 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         let h = std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
-            s.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            s.set_read_timeout(Some(HANG_GUARD)).unwrap();
             let mut req = vec![0u8; 8192];
             let n = s.read(&mut req).unwrap_or(0);
             for p in pieces {
@@ -506,42 +508,75 @@ mod tests {
 
     #[test]
     fn slow_first_byte_and_stalled_body_time_out_and_cancel_acts_at_once() {
-        let quick = Timeouts {
-            connect: Duration::from_secs(1),
-            first_byte: Duration::from_millis(150),
-            idle: Duration::from_millis(150),
+        let patient = Timeouts {
+            connect: HANG_GUARD,
+            first_byte: HANG_GUARD,
+            idle: HANG_GUARD,
         };
-        let (port, _h) = serve(vec![b"HTTP/1.1 200 OK\r\n\r\n".to_vec()], Duration::from_millis(400));
-        // Nothing arrives at first: the request is read but the answer comes too late.
+        // Nothing is ever answered here.
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let silent = l.local_addr().unwrap().port();
+        let first = Timeouts {
+            // clock: expires — nobody answers
+            first_byte: Duration::from_millis(150),
+            ..patient
+        };
         assert_eq!(
-            send(silent, &Request::get("/"), quick, None).err(),
+            send(silent, &Request::get("/"), first, None).err(),
             Some(HttpError::Timeout("the first answer"))
         );
-        let mut r = send(port, &Request::get("/"), quick, None).unwrap();
+        // A server that sends the headers, and nothing more until the test lets it go.
+        let stalls = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = stalls.local_addr().unwrap().port();
+        let (let_go, held) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = stalls.accept().unwrap();
+            read_head(&mut s);
+            s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+            held.recv().ok(); // the test lets go by dropping its end
+        });
+        let next = Timeouts {
+            // clock: expires — the body never comes
+            idle: Duration::from_millis(150),
+            ..patient
+        };
+        let mut r = send(port, &Request::get("/"), next, None).unwrap();
         assert_eq!(r.next_piece().unwrap_err(), HttpError::Timeout("the next piece of the answer"));
+        drop(let_go);
+        server.join().unwrap();
 
         let cancel = Arc::new(AtomicBool::new(false));
         let c = cancel.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
+        // Cancelled while the client waits: the request has arrived, and nobody answers it. Were the cancel not heard, the answer would be
+        // a timeout.
+        let asked = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = asked.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = asked.accept().unwrap();
+            read_head(&mut s);
             c.store(true, Ordering::Relaxed);
+            s
         });
-        let started = Instant::now();
-        let slow = Timeouts {
-            first_byte: Duration::from_secs(30),
-            ..quick
-        };
         assert_eq!(
-            send(silent, &Request::get("/"), slow, Some(cancel.clone())).err(),
+            send(port, &Request::get("/"), patient, Some(cancel.clone())).err(),
             Some(HttpError::Cancelled)
         );
-        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(server.join().unwrap());
         assert_eq!(
-            send(silent, &Request::get("/"), slow, Some(cancel)).err(),
+            send(silent, &Request::get("/"), patient, Some(cancel)).err(),
             Some(HttpError::Cancelled)
         );
         drop(l);
+    }
+
+    /// Reads a request without a body to its end.
+    fn read_head(s: &mut TcpStream) {
+        s.set_read_timeout(Some(HANG_GUARD)).unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            s.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
     }
 }

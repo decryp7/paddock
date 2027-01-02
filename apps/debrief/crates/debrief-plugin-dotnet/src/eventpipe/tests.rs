@@ -206,7 +206,7 @@ impl Connector for Refusing {
 
 fn limits() -> Limits {
     Limits {
-        connect_timeout: Duration::from_millis(500),
+        connect_timeout: paddock_testkit::HANG_GUARD,
         ..Limits::default()
     }
 }
@@ -256,7 +256,12 @@ fn refusals_garbage_and_hangs_are_errors() {
     assert!(!out.exists());
     let (_, _d, _, r) = start(Behaviour::Garbage, Preset::Cpu, limits());
     assert!(matches!(r, Err(DotnetError::Protocol(_))));
-    let (_, _d, _, r) = start(Behaviour::Hang, Preset::Cpu, limits());
+    let short = Limits {
+        // clock: expires — the runtime never answers
+        connect_timeout: Duration::from_millis(500),
+        ..limits()
+    };
+    let (_, _d, _, r) = start(Behaviour::Hang, Preset::Cpu, short);
     assert!(matches!(r, Err(DotnetError::Timeout)));
     for e in [|| DotnetError::Denied, || DotnetError::NotFound { pid: 1 }] {
         let dir = tempfile::tempdir().unwrap();
@@ -335,17 +340,23 @@ fn cancel_stops_the_session_and_deletes_the_file() {
 
 #[test]
 fn process_info_falls_back_to_v1_and_times_out() {
-    let p = process_info_with(Arc::new(FakeConnector(Fake::new(Behaviour::Normal))), 4242, Duration::from_secs(2)).unwrap();
+    let p = process_info_with(
+        Arc::new(FakeConnector(Fake::new(Behaviour::Normal))),
+        4242,
+        paddock_testkit::HANG_GUARD,
+    )
+    .unwrap();
     assert_eq!(p.command_line, "Shop.exe --serve");
     assert_eq!(p.runtime_version.as_deref(), Some("10.0.1"));
     let p = process_info_with(
         Arc::new(FakeConnector(Fake::new(Behaviour::OldRuntime))),
         4242,
-        Duration::from_secs(2),
+        paddock_testkit::HANG_GUARD,
     )
     .unwrap();
     assert_eq!(p.runtime_version, None);
     assert_eq!(p.arch, "X64");
+    // clock: data — the made-up connection fails at once, whatever it is given
     let e = process_info_with(Arc::new(Refusing(|| DotnetError::Timeout)), 1, Duration::from_secs(1));
     assert!(matches!(e, Err(DotnetError::Timeout)));
 }

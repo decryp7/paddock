@@ -312,6 +312,11 @@ impl Peer {
     /// connection lives). After the timeout a cancel is sent; a callee that does not end the call within
     /// [`CANCEL_GRACE`] after that, or that ends it with a cancellation, makes this an [`IpcError::Timeout`].
     pub fn call(&self, body: Vec<u8>, timeout: Option<Duration>) -> Result<Vec<u8>, IpcError> {
+        self.call_with_grace(body, timeout, CANCEL_GRACE)
+    }
+
+    /// [`Peer::call`] with another time than [`CANCEL_GRACE`] for the answer to the cancel.
+    fn call_with_grace(&self, body: Vec<u8>, timeout: Option<Duration>, grace: Duration) -> Result<Vec<u8>, IpcError> {
         let (id, rx) = self.begin(body, 0)?;
         let first = match timeout {
             Some(t) => rx.recv_timeout(t),
@@ -321,7 +326,7 @@ impl Peer {
             Ok(e) => e,
             Err(std_mpsc::RecvTimeoutError::Timeout) => {
                 self.cancel(id);
-                let late = rx.recv_timeout(CANCEL_GRACE);
+                let late = rx.recv_timeout(grace);
                 lock(&self.inner.pending).remove(&id);
                 return match late {
                     Ok(Event::Reply(b)) => Ok(b),

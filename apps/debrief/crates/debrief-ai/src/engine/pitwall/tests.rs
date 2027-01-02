@@ -4,8 +4,8 @@
 use super::fake::{ChatScript, FakePitwall, FakeState, PairMode};
 use super::*;
 use crate::llm::{ChatMessage, ChatRequest, LlmProvider, StopReason, ToolSpec};
+use paddock_testkit::HANG_GUARD;
 use std::path::Path;
-use std::time::Instant;
 
 fn locator(dir: &Path) -> Locator {
     Locator {
@@ -17,11 +17,12 @@ fn locator(dir: &Path) -> Locator {
 
 fn quick() -> Tuning {
     Tuning {
+        // clock: data — the step between two polls
         poll_every: Duration::from_millis(10),
         chat: http::Timeouts {
-            connect: Duration::from_secs(1),
-            first_byte: Duration::from_secs(5),
-            idle: Duration::from_secs(5),
+            connect: HANG_GUARD,
+            first_byte: HANG_GUARD,
+            idle: HANG_GUARD,
         },
     }
 }
@@ -374,30 +375,31 @@ fn an_error_event_in_the_stream_and_typed_statuses_reach_the_user() {
 #[test]
 fn slow_answers_time_out_and_cancel_stops_at_once() {
     let state = FakeState {
-        chat_delay: Duration::from_millis(600),
+        chat_held: true,
         ..paired_state()
     };
-    let (_fake, pw, _d) = setup(state, Some("pw_ok"));
+    let (fake, pw, _d) = setup(state, Some("pw_ok"));
     pw.probe();
     let mut p = pw.provider(Priority::Interactive).unwrap();
+    // clock: expires — the fake holds its answer
     p.timeouts.first_byte = Duration::from_millis(150);
     assert!(ask(&p, &hello()).0.unwrap_err().to_string().contains("did not answer in time"));
 
-    p.timeouts.first_byte = Duration::from_secs(30);
+    // Cancelled while the second request waits. The fake still holds its answer, so only the cancel can end the call this way.
+    p.timeouts.first_byte = HANG_GUARD;
     let cancel = Arc::new(AtomicBool::new(false));
-    let c = cancel.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        c.store(true, Ordering::Relaxed);
-    });
     let req = ChatRequest {
-        cancel: Some(cancel),
+        cancel: Some(cancel.clone()),
         ..hello()
     };
-    let t = Instant::now();
-    let r = ask(&p, &req).0.unwrap();
+    let r = std::thread::scope(|s| {
+        s.spawn(|| {
+            wait_for("the second request", || fake.requests_to("/v1/chat/completions").len() == 2);
+            cancel.store(true, Ordering::Relaxed);
+        });
+        ask(&p, &req).0.unwrap()
+    });
     assert_eq!(r.stop_reason, StopReason::Cancelled);
-    assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
 }
 
 #[test]

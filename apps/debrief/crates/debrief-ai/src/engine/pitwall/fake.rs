@@ -52,8 +52,9 @@ pub struct FakeState {
     /// Whether the `debrief` preset is listed.
     pub preset: bool,
     pub chat: ChatScript,
-    /// Pause before the first byte of a chat answer and between pieces.
-    pub chat_delay: Duration,
+    /// No chat is answered while this is set.
+    pub chat_held: bool,
+    /// Pause between the pieces of a chat answer.
     pub piece_delay: Duration,
     /// Every request: (method, path, headers lowercased, body).
     pub seen: Vec<Seen>,
@@ -74,7 +75,7 @@ impl Default for FakeState {
                 pieces: vec!["Hello".into(), " from".into(), " Pitwall.".into()],
                 finish: "stop".into(),
             },
-            chat_delay: Duration::ZERO,
+            chat_held: false,
             piece_delay: Duration::ZERO,
             seen: vec![],
         }
@@ -325,7 +326,9 @@ fn serve(mut conn: TcpStream, state: &Mutex<FakeState>, stop: &AtomicBool, readi
             }
         }
         ("POST", "/v1/chat/completions") => {
-            std::thread::sleep(s.chat_delay);
+            while lock().chat_held && !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             if stop.load(Ordering::Relaxed) {
                 return;
             }
