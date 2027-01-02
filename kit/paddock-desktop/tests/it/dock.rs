@@ -1482,6 +1482,18 @@ fn a_panel_that_is_closed_in_both_arrangements_opens_as_it_was_last(cx: &mut Tes
     assert!(b.page.shows("clicks-1"));
 }
 
+/// The other one doesn't know it: it opens where that has it at first, and not in the middle.
+#[gpui::test]
+fn a_closed_tool_that_another_arrangement_doesnt_know_opens_at_its_edge(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.put("sample.files", Place::Closed);
+    let mut other = b.save();
+    assert!(other.as_object_mut().unwrap().remove("closed").is_some());
+    b.act(|dock, window, cx| dock.rearrange(parts(), Some(&other), window, cx));
+    assert_eq!(b.show("sample.files").place("sample.files"), Place::Docked);
+    assert!(is_at_edge(&b, "panel-sample.files", Area::Left));
+}
+
 /// One question for what the other arrangement doesn't have. With "no" nothing has changed.
 #[gpui::test]
 fn another_arrangement_asks_about_unsaved_work(cx: &mut TestAppContext) {
@@ -1662,6 +1674,19 @@ fn the_lists_close_without_a_choice_and_with_one(cx: &mut TestAppContext) {
         assert_eq!(current(&b), chosen, "{way}");
         b.close();
     }
+}
+
+/// They would take the keyboard from a menu, which stays open without it.
+#[gpui::test]
+fn the_lists_dont_open_over_a_menu(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.act(|_, window, _| window.activate_window());
+    b.page.click("menu-sample.files");
+    ctrl(&b, true);
+    b.page.press("ctrl-tab");
+    assert!(!b.page.shows("dock-switcher"));
+    b.page.press("escape").press("ctrl-tab");
+    assert!(b.page.shows("dock-switcher"), "the menu is gone");
 }
 
 /// Ctrl goes up again before anything was drawn.
@@ -1850,6 +1875,47 @@ fn a_hidden_panel_shows_until_a_click_elsewhere_or_escape(cx: &mut TestAppContex
     bench.page.click("hidden-sample.hints").click("hidden-sample.hints");
     assert!(!bench.page.shows("flyout"), "a second click hides it again");
     assert_eq!(bench.place("sample.hints"), Place::Hidden);
+}
+
+/// It would cover the panel in which the person works now.
+#[gpui::test]
+fn a_shown_tool_hides_when_the_person_goes_to_another_panel(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.act(|_, window, _| window.activate_window());
+    b.show("sample.hints");
+    assert!(b.page.shows("flyout"));
+    ctrl(&b, true);
+    b.page.press("ctrl-tab").click_with(&format!("switch-{COUNTER}"), HELD);
+    ctrl(&b, false);
+    assert!(!b.page.shows("flyout"), "Ctrl+Tab");
+    b.show("sample.hints");
+    assert!(b.page.shows("flyout"));
+    b.show("sample.log");
+    assert!(!b.page.shows("flyout"), "the menu");
+}
+
+/// A panel that somebody asks for is seen, also while another group fills the dock. What only comes back to that group leaves it large.
+#[gpui::test]
+fn a_panel_that_is_asked_for_ends_the_large_view_of_another(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.act(|_, window, _| window.activate_window());
+    let fills = || {
+        b.show(COUNTER).show("sample.log").page.click("larger-sample.log");
+        assert!(!b.page.shows("clicks-0"));
+    };
+    fills();
+    b.show("sample.log");
+    assert!(!b.page.shows("clicks-0"), "it is the large one");
+    b.show(COUNTER);
+    assert!(b.page.shows("clicks-0") && b.page.shows("panel-sample.log"));
+    fills();
+    b.page.click("hidden-sample.hints").press("escape");
+    assert!(!b.page.shows("flyout") && !b.page.shows("clicks-0"), "Esc ends only the shown tool");
+    b.page.click("hidden-sample.hints").click("dock-sample.hints");
+    assert!(
+        b.page.shows("panel-sample.hints") && b.page.shows("clicks-0"),
+        "the tool that came back"
+    );
 }
 
 /// The three edges, and the part of the dock that stands there.

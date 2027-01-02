@@ -96,10 +96,11 @@ impl Dock {
         true
     }
 
-    /// False: there is nothing to choose from, or the dock isn't on the page that the window shows.
+    /// False: there is nothing to choose from, the dock isn't on the page that the window shows, or a menu or something else that opened over
+    /// the window has the keyboard.
     fn open_switcher(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_seen = |panel: &Entity<DockPanel>| panel.focus_handle(cx).is_rendered(window);
-        if !self.docked(cx).iter().any(is_seen) {
+        if focus::is_over(window, cx) || !self.docked(cx).iter().any(is_seen) {
             return false;
         }
         let mut panels: Vec<_> = self.panels(cx).collect();

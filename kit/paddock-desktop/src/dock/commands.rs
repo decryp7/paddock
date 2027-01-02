@@ -11,6 +11,8 @@ const RESET: &str = "reset";
 /// The lines for the menu with the id `window`. Call it again with [`menus::set`](crate::menus::set), which takes the commands as a whole. A line
 /// shows its panel wherever it is, and opens a closed one where it last was. Every tool has one, and every document of the first arrangement;
 /// other documents open from their files.
+///
+/// They are for this dock alone. A program with several main windows sets its menu again when another of them comes to the front.
 pub fn commands(dock: &WeakEntity<Dock>, cx: &App) -> Vec<Entry> {
     let first = dock.upgrade().map(|dock| dock.read(cx).first_ids()).unwrap_or_default();
     let kinds = kinds(cx);

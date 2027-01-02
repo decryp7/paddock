@@ -280,8 +280,13 @@ pub(super) fn open(saved: &Saved) -> BTreeSet<String> {
 }
 
 /// The closed panels after another arrangement came. How each looked is known from `before`, which is newer, and where it was from `there`, for a
-/// place belongs to its arrangement. `open`: these aren't closed.
-pub(super) fn closed_now(before: Vec<Closed>, there: Vec<Closed>, open: &[String]) -> Vec<Closed> {
+/// place belongs to its arrangement; one that isn't closed there gets its `first` place. `open`: these aren't closed.
+pub(super) fn closed_now(
+    before: Vec<Closed>,
+    there: Vec<Closed>,
+    open: &[String],
+    first: impl Fn(&str) -> (Option<Away>, Anchor),
+) -> Vec<Closed> {
     let place = |id: &str| {
         there
             .iter()
@@ -293,7 +298,7 @@ pub(super) fn closed_now(before: Vec<Closed>, there: Vec<Closed>, open: &[String
         .filter(|closed| !before.iter().any(|other| other.id == closed.id))
         .cloned();
     let now = before.iter().map(|closed| {
-        let (away, anchor) = place(&closed.id).unwrap_or_default();
+        let (away, anchor) = place(&closed.id).unwrap_or_else(|| first(&closed.id));
         Closed {
             away,
             anchor,
@@ -540,13 +545,15 @@ mod tests {
             },
             state: state.into(),
         };
-        use super::super::Area::{Bottom, Center, Left, Right};
+        use super::super::Area::{Bottom, Left, Right};
         let before = vec![one("a", Left, "new a"), one("b", Left, "new b"), one("c", Left, "new c")];
         let there = vec![one("a", Right, "old a"), one("d", Bottom, "hidden"), one("e", Right, "old e")];
-        let now = closed_now(before, there, &["b".to_owned(), "e".to_owned()]);
+        // The other arrangement has no place for "c" among its closed ones: it goes where that has it at first.
+        let first = |id: &str| (None, one(id, Bottom, "").anchor);
+        let now = closed_now(before, there, &["b".to_owned(), "e".to_owned()], first);
         assert_eq!(
             now,
-            [one("d", Bottom, "hidden"), one("a", Right, "new a"), one("c", Center, "new c")]
+            [one("d", Bottom, "hidden"), one("a", Right, "new a"), one("c", Bottom, "new c")]
         );
     }
 

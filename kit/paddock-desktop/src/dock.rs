@@ -437,7 +437,8 @@ impl Dock {
         }
         self.drafts = drafts;
         let open: Vec<_> = self.panels(cx).map(|panel| panel.read(cx).id.to_string()).collect();
-        self.closed = rule::closed_now(closed, std::mem::take(&mut self.closed), &open);
+        let first = |id: &str| self.first_place(id).unwrap_or_default();
+        self.closed = rule::closed_now(closed, self.closed.clone(), &open, first);
         self.keyboard_stays(window, cx);
         cx.emit(Changed);
         cx.notify();
@@ -636,27 +637,35 @@ impl Dock {
         });
     }
 
-    /// The panel in the dock that the person used last. None in a part that is folded away: it would stay unseen.
+    /// The panel in the dock that the person used last. None in a part that is folded away or behind a group that fills the dock: it would stay
+    /// unseen.
     fn last_used(&self, cx: &App) -> Option<Entity<DockPanel>> {
         let area = self.area.read(cx);
         let is_open = |panel: &Entity<DockPanel>| {
             let part = Area::of(panel.entity_id().into(), area).map(Area::placement);
-            part.is_some_and(|part| part == DockPlacement::Center || area.is_dock_open(part))
+            part.is_some_and(|part| part == DockPlacement::Center || area.is_dock_open(part)) && !is_covered(panel, area)
         };
         let used = self.docked(cx).into_iter().filter(|p| p.read(cx).used > 0 && is_open(p));
         used.max_by_key(|p| p.read(cx).used)
     }
 
-    /// Shows a panel of the dock in front of its tabs and gives it the keyboard.
-    fn select(&self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows a panel of the dock in front of its tabs and gives it the keyboard. What would cover it goes: a hidden tool that is shown, and the
+    /// large view of another group.
+    fn select(&mut self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
+        self.flyout = None;
         let id = PanelId::from(panel.entity_id());
-        self.area.update(cx, |area, cx| area.select_panel(id, window, cx));
+        self.area.update(cx, |area, cx| {
+            if is_covered(panel, area) {
+                area.set_zoomed_out(window, cx);
+            }
+            area.select_panel(id, window, cx);
+        });
         window.focus(&panel.focus_handle(cx), cx);
     }
 
     /// The panel in the dock that was used last gets the keyboard, because the one that had it is no longer seen. When none was used, nobody has
     /// it: what the person types or closes then is no hidden panel.
-    fn keyboard_back(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn keyboard_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let is_unseen = |out: &Out| out.place == Away::Hidden && has_keyboard(&out.panel, window, cx);
         if self.out.iter().any(is_unseen) {
             window.blur(cx);
@@ -667,7 +676,7 @@ impl Dock {
     }
 
     /// A panel that hides with the keyboard gives it back.
-    fn keyboard_stays(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn keyboard_stays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hidden = self.out.iter().filter(|out| out.place == Away::Hidden);
         if hidden.into_iter().any(|out| has_keyboard(&out.panel, window, cx)) {
             self.keyboard_back(window, cx);
@@ -981,6 +990,12 @@ impl Dock {
             }
         });
     }
+}
+
+/// Whether another group fills the dock.
+fn is_covered(panel: &Entity<DockPanel>, area: &DockArea) -> bool {
+    let fills = area.zoomed_group();
+    fills.is_some() && fills != tree::smallest(area, &[panel.entity_id().into()])
 }
 
 impl Render for Dock {
