@@ -17,6 +17,7 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 use paddock_desktop::dialogs::{self, Choice, Question, ask, form};
+use paddock_desktop::dock::Called;
 use paddock_desktop::frame::{Activity, Frame};
 use paddock_desktop::notices::List;
 use paddock_desktop::save::save;
@@ -85,10 +86,15 @@ impl Main {
         cx.observe_global::<ShowPast>(Self::show_past).detach();
         windows::main(window, cx);
         let work = Work::get(cx);
+        let workbench = cx.new(|cx| Workbench::new(window, cx));
+        // The Window menu is there on each page, and what it shows is on this one.
+        let dock = workbench.read(cx).dock().clone();
+        cx.subscribe(&dock, |main, _, _: &Called, cx| main.go(Place::Workbench, cx))
+            .detach();
         let mut main = Self {
             page: cx.new(|cx| Page::new(window, cx)),
             tables: cx.new(Tables::new),
-            workbench: cx.new(|cx| Workbench::new(window, cx)),
+            workbench,
             editor: cx.new(|cx| Editor::new(window, cx)),
             charts: cx.new(Charts::new),
             icons: cx.new(|_| Icons::default()),
