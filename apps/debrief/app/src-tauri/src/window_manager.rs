@@ -1,24 +1,19 @@
-//! Window operations: opening, listing, revealing and closing windows, what
-//! closing the last window does (quit, keep running in the tray, or ask), and
-//! the window commands. The decisions are pure functions; this module
-//! applies them to the windows on the screen ([`crate::desk::Desk`]).
+//! Window operations: opening, listing, revealing and closing windows, and the window commands. What closing the last window does, the kit
+//! decides and asks.
 //!
 //! Commands: `new_window`, `close_window`, `list_windows`, `focus_window`,
-//! `set_window_title`, `resolve_close`, `resolve_open`.
-//! Events: `debrief://windows-changed` (all windows), `debrief://close-requested`
-//! and `debrief://open-ask` (the window concerned).
+//! `set_window_title`, `resolve_open`.
+//! Events: `debrief://windows-changed` (all windows) and `debrief://open-ask` (the window concerned).
 
 use crate::app::App;
 use crate::desk::{Gone, Look, Mirror, Opening};
 use crate::notify::{notify, NotificationKind};
 use crate::window_prefs::{OnClose, SharedPrefs, WindowPrefs, WINDOW_SECTION};
-use crate::windows::{emit_to_window, label_order, queue_open, CurrentWindow, Windows, MAIN};
+use crate::windows::{emit_to_window, label_order, queue_granted, queue_open, CurrentWindow, Windows, MAIN};
 use crate::{err, CmdResult};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::Ordering;
 
 pub const WINDOWS_EVENT: &str = "debrief://windows-changed";
-pub const CLOSE_REQUESTED_EVENT: &str = "debrief://close-requested";
 pub const OPEN_ASK_EVENT: &str = "debrief://open-ask";
 pub const DEFAULT_TITLE: &str = "Debrief";
 const MAX_TITLE: usize = 200;
@@ -32,49 +27,6 @@ pub struct WindowInfo {
     pub title: String,
     pub focused: bool,
     pub visible: bool,
-}
-
-/// What closing a window does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CloseDecision {
-    /// Close it and free its workspace.
-    Close,
-    /// Hide it; Debrief keeps running in the tray.
-    Hide,
-    /// Quit Debrief.
-    Quit,
-    /// Ask the user (the window shows a prompt and calls `resolve_close`).
-    Ask,
-}
-
-/// Closing a window while others are visible just closes it. Closing the last
-/// visible one follows the user's setting; without a tray icon there is
-/// nothing to keep running in, so Debrief quits. Closing again while the question
-/// is open quits (the UI may be stuck).
-pub fn decide_close(pref: OnClose, other_visible: usize, tray_available: bool, already_asked: bool) -> CloseDecision {
-    if other_visible > 0 {
-        return CloseDecision::Close;
-    }
-    match pref {
-        OnClose::Quit => CloseDecision::Quit,
-        OnClose::Tray | OnClose::Ask if !tray_available => CloseDecision::Quit,
-        OnClose::Tray => CloseDecision::Hide,
-        OnClose::Ask if already_asked => CloseDecision::Quit,
-        OnClose::Ask => CloseDecision::Ask,
-    }
-}
-
-/// What the user's answer to the question does: without a tray icon there is nothing to keep running in.
-fn answered(choice: CloseChoice, tray_available: bool) -> CloseDecision {
-    match choice {
-        CloseChoice::Tray if tray_available => CloseDecision::Hide,
-        CloseChoice::Tray | CloseChoice::Quit => CloseDecision::Quit,
-    }
-}
-
-/// How many Debrief windows the user sees besides `closing`. `windows` are all of them with whether they are visible.
-fn other_visible(windows: impl IntoIterator<Item = (String, bool)>, closing: &str) -> usize {
-    windows.into_iter().filter(|(label, visible)| *visible && label != closing).count()
 }
 
 /// What a window's end sets off, once its browser is gone.
@@ -198,13 +150,15 @@ pub fn ask_open(app: &App, label: &str, paths: Vec<String>) {
         .collect();
     match CurrentWindow::of(app, label) {
         Ok(win) => {
-            win.set_pending_ask(paths);
-            emit_to_window(
-                app,
-                label,
-                OPEN_ASK_EVENT,
-                serde_json::json!({ "count": names.len(), "names": names }),
-            );
+            // One question at a time. What comes while it is open waits with the rest, and the answer is for all.
+            if win.add_pending_ask(paths) {
+                emit_to_window(
+                    app,
+                    label,
+                    OPEN_ASK_EVENT,
+                    serde_json::json!({ "count": names.len(), "names": names }),
+                );
+            }
         }
         Err(e) => log::warn!("could not ask where to open files: {e}"),
     }
@@ -257,41 +211,10 @@ pub fn painted(app: &App, label: &str) {
     log::info!(Window = label; "Window {label} ready");
 }
 
-/// Files were dropped on a window. They are the user's choice: commands of this window may read them.
-pub fn dropped<P: AsRef<std::path::Path>>(app: &App, label: &str, paths: &[P]) {
-    crate::paths::grant_read_all(app, label, paths, crate::paths::GrantSource::Drop);
-}
-
-/// Decides and applies what a close request does; the caller prevents the
-/// close unless the decision is [`CloseDecision::Close`].
-pub fn close_requested(app: &App, label: &str) -> CloseDecision {
-    let windows = app.state::<Windows>();
-    if windows.exiting() {
-        return CloseDecision::Close;
-    }
-    let seen = list(app).into_iter().map(|w| (w.label, w.visible));
-    let other_visible = other_visible(seen, label);
-    let pref = app.state::<SharedPrefs>().get().on_close;
-    let state = windows.get(label);
-    let asked = state.as_ref().is_some_and(|s| s.close_asked.load(Ordering::SeqCst));
-    let decision = decide_close(pref, other_visible, app.system().has_tray(), asked);
-    match decision {
-        CloseDecision::Close => {}
-        CloseDecision::Hide => {
-            if let Err(e) = app.desk().hide(label) {
-                log::warn!(Window = label; "The window could not be hidden: {e}");
-            }
-            log::info!("Last window hidden; Debrief keeps running in the tray");
-        }
-        CloseDecision::Quit => quit(app),
-        CloseDecision::Ask => {
-            if let Some(s) = state {
-                s.close_asked.store(true, Ordering::SeqCst);
-            }
-            emit_to_window(app, label, CLOSE_REQUESTED_EVENT, ());
-        }
-    }
-    decision
+/// Files were dropped on a window. They are the user's choice: commands of this window may read them, and they open there.
+pub fn dropped(app: &App, label: &str, paths: Vec<String>) {
+    crate::paths::grant_read_all(app, label, &paths, crate::paths::GrantSource::Drop);
+    queue_granted(app, label, paths);
 }
 
 /// The window's thread says that a window is gone, and why. It leaves the list first, so that nobody is told of one that still holds it; then
@@ -367,13 +290,6 @@ pub async fn set_window_title(app: App, state: CurrentWindow, title: String) -> 
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum CloseChoice {
-    Quit,
-    Tray,
-}
-
 /// What the last window does when it closes is the person's setting from now on. When that can't be stored, the log says so.
 pub fn remember_close(app: &App, on_close: OnClose) {
     let prefs = WindowPrefs {
@@ -385,24 +301,6 @@ pub fn remember_close(app: &App, on_close: OnClose) {
         Ok(_) => log::warn!("the close choice could not be remembered"),
         Err(e) => log::warn!("the close choice could not be remembered: {e}"),
     }
-}
-
-/// The user's answer to `debrief://close-requested`; with `remember` it becomes the setting.
-pub async fn resolve_close(app: App, state: CurrentWindow, choice: CloseChoice, remember: bool) -> CmdResult<()> {
-    state.close_asked.store(false, Ordering::SeqCst);
-    if remember {
-        let answer = match choice {
-            CloseChoice::Quit => OnClose::Quit,
-            CloseChoice::Tray => OnClose::Tray,
-        };
-        remember_close(&app, answer);
-    }
-    if answered(choice, app.system().has_tray()) == CloseDecision::Hide {
-        app.desk().hide(state.label())?;
-    } else {
-        quit(&app);
-    }
-    Ok(())
 }
 
 /// The user's answer to `debrief://open-ask`.
@@ -440,45 +338,6 @@ mod tests {
     use crate::test_support::Now as _;
     use crate::test_support::{main_window, test_app, window};
     use std::sync::{Arc, Mutex};
-
-    #[test]
-    fn close_decisions() {
-        use CloseDecision::*;
-        assert_eq!(decide_close(OnClose::Ask, 1, true, false), Close, "other windows remain");
-        assert_eq!(decide_close(OnClose::Quit, 0, true, false), Quit);
-        assert_eq!(decide_close(OnClose::Tray, 0, true, false), Hide);
-        assert_eq!(decide_close(OnClose::Tray, 0, false, false), Quit, "no tray to keep running in");
-        assert_eq!(decide_close(OnClose::Ask, 0, true, false), Ask);
-        assert_eq!(decide_close(OnClose::Ask, 0, false, false), Quit);
-        assert_eq!(decide_close(OnClose::Ask, 0, true, true), Quit, "closing again while asked");
-    }
-
-    #[test]
-    fn the_answer_to_the_question_quits_when_there_is_no_tray() {
-        let table = [
-            (CloseChoice::Quit, true, CloseDecision::Quit),
-            (CloseChoice::Quit, false, CloseDecision::Quit),
-            (CloseChoice::Tray, true, CloseDecision::Hide),
-            (CloseChoice::Tray, false, CloseDecision::Quit),
-        ];
-        for (choice, tray, expected) in table {
-            assert_eq!(answered(choice, tray), expected, "{choice:?}, tray {tray}");
-        }
-    }
-
-    #[test]
-    fn a_window_is_the_last_one_when_no_other_can_be_seen() {
-        let table = [
-            (vec![(MAIN, true)], 0),
-            (vec![(MAIN, true), ("w-2", false)], 0),
-            (vec![(MAIN, true), ("w-2", true)], 1),
-            (vec![(MAIN, true), ("w-2", true), ("w-3", true), ("w-4", false)], 2),
-        ];
-        for (windows, expected) in table {
-            let all = windows.iter().map(|(label, visible)| (label.to_string(), *visible));
-            assert_eq!(other_visible(all, MAIN), expected, "{windows:?}");
-        }
-    }
 
     #[test]
     fn a_closed_window_is_forgotten_unless_debrief_quits() {
@@ -678,6 +537,20 @@ mod tests {
     }
 
     #[test]
+    fn files_that_come_while_the_question_is_open_wait_with_the_others() {
+        let app = test_app(None);
+        let h = app.handle().clone();
+        let asked = Arc::new(Mutex::new(0));
+        let a = asked.clone();
+        window(&app, MAIN).listen(OPEN_ASK_EVENT, move |_| *a.lock().unwrap() += 1);
+        ask_open(&h, MAIN, vec!["/logs/a.log".into()]);
+        ask_open(&h, MAIN, vec!["/logs/b.log".into()]);
+        assert_eq!(*asked.lock().unwrap(), 1, "one question");
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
+        assert_eq!(main_window(&app).take_pending(), ["/logs/a.log", "/logs/b.log"]);
+    }
+
+    #[test]
     fn open_ask_and_resolve_open() {
         let app = test_app(None);
         let h = app.handle().clone();
@@ -730,35 +603,17 @@ mod tests {
     }
 
     #[test]
-    fn closing_follows_the_setting() {
+    fn the_answer_that_is_to_be_remembered_is_the_setting() {
         let app = test_app(None);
-        let h = app.handle().clone();
-        let main = window(&app, MAIN);
-        let requested = Arc::new(Mutex::new(0));
-        let r = requested.clone();
-        main.listen(CLOSE_REQUESTED_EVENT, move |_| *r.lock().unwrap() += 1);
-        app.screen().set_tray(true);
-        // Ask (default): the window stays and its UI is asked.
-        assert_eq!(close_requested(&h, MAIN), CloseDecision::Ask);
-        assert_eq!(*requested.lock().unwrap(), 1);
-        assert!(main_window(&app).close_asked.load(Ordering::SeqCst));
-        // "Keep running in tray", remembered.
-        resolve_close(h.clone(), main_window(&app), CloseChoice::Tray, true).now().unwrap();
-        assert!(!main_window(&app).close_asked.load(Ordering::SeqCst));
+        remember_close(app.handle(), OnClose::Tray);
         assert_eq!(app.state::<SharedPrefs>().get().on_close, OnClose::Tray);
-        // Now closing hides without asking.
-        assert_eq!(close_requested(&h, MAIN), CloseDecision::Hide);
-        assert_eq!(*requested.lock().unwrap(), 1);
-        // With another visible window, closing just closes.
-        reveal(&h, MAIN).unwrap();
-        let other = open_new(&h, vec![]).unwrap();
-        assert_eq!(close_requested(&h, &other), CloseDecision::Close);
-        close_window(h.clone(), MAIN.into()).now().unwrap();
-        // While quitting, every close goes through.
-        app.state::<Windows>().set_exiting();
-        assert_eq!(close_requested(&h, MAIN), CloseDecision::Close);
-        // Focus is tracked.
-        focused(&h, MAIN);
+    }
+
+    #[test]
+    fn the_window_that_came_to_the_front_is_the_last_one_used() {
+        let app = test_app(None);
+        window(&app, MAIN);
+        focused(app.handle(), MAIN);
         assert_eq!(app.state::<Windows>().last_focused().as_deref(), Some(MAIN));
     }
 

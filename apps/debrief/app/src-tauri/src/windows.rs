@@ -50,8 +50,6 @@ pub struct WindowState {
     project: Mutex<Option<String>>,
     /// Something was imported or a project opened (and not cleared since).
     loaded: AtomicBool,
-    /// "Close" was asked of the UI and not answered yet.
-    pub(crate) close_asked: AtomicBool,
     /// Open profiles and heap snapshots (see `profiling`).
     pub(crate) profiling: crate::profiling::ProfilingSlot,
     /// Open dumps and UMDH logs (see `dumps`).
@@ -78,7 +76,6 @@ impl WindowState {
             title: Mutex::new(String::new()),
             project: Mutex::default(),
             loaded: AtomicBool::new(false),
-            close_asked: AtomicBool::new(false),
             profiling: crate::profiling::ProfilingSlot::default(),
             dumps: crate::dumps::DumpsSlot::default(),
             ai: crate::ai::WindowAi::default(),
@@ -125,12 +122,21 @@ impl WindowState {
         crate::sync::lock(&self.pending).extend(paths);
     }
 
+    /// How many files wait to be opened here.
+    pub(crate) fn pending(&self) -> usize {
+        crate::sync::lock(&self.pending).len()
+    }
+
     pub(crate) fn take_pending(&self) -> Vec<String> {
         std::mem::take(&mut *crate::sync::lock(&self.pending))
     }
 
-    pub(crate) fn set_pending_ask(&self, paths: Vec<String>) {
-        *crate::sync::lock(&self.pending_ask) = paths;
+    /// True: nothing waited for an answer, so the question isn't open yet.
+    pub(crate) fn add_pending_ask(&self, paths: Vec<String>) -> bool {
+        let mut waiting = crate::sync::lock(&self.pending_ask);
+        let asks = waiting.is_empty() && !paths.is_empty();
+        waiting.extend(paths);
+        asks
     }
 
     pub(crate) fn take_pending_ask(&self) -> Vec<String> {
@@ -345,6 +351,14 @@ pub fn queue_open(app: &App, label: &str, paths: Vec<String>) {
     }
     // Files from the command line, a second launch or the OS were chosen by the user.
     crate::paths::grant_read_all(app, label, &paths, crate::paths::GrantSource::CommandLine);
+    queue_granted(app, label, paths);
+}
+
+/// As [`queue_open`], for files that the window may read already.
+pub(crate) fn queue_granted(app: &App, label: &str, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
     match CurrentWindow::of(app, label) {
         Ok(win) => {
             win.queue(paths);
@@ -452,7 +466,7 @@ pub(crate) mod tests {
         assert!(!w.is_pristine(), "something is about to open");
         assert_eq!(w.take_pending(), ["/a"]);
         assert!(w.take_pending().is_empty());
-        w.set_pending_ask(vec!["/b".into()]);
+        assert!(w.add_pending_ask(vec!["/b".into()]));
         assert_eq!(w.take_pending_ask(), ["/b"]);
         assert!(w.take_pending_ask().is_empty());
         w.set_title("Incident — Debrief");

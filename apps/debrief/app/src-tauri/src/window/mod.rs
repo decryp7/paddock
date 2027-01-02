@@ -2,6 +2,7 @@
 
 pub mod bus;
 pub mod desk;
+mod files;
 pub mod menus;
 pub mod program;
 pub mod system;
@@ -13,7 +14,9 @@ use crate::app::App as Debrief;
 use crate::desk::Look;
 use crate::pages::{self, PAGES};
 use crate::window_manager;
-use gpui::{App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Window};
+use gpui::{
+    App, AppContext, Context, Entity, ExternalPaths, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+};
 use paddock_desktop::dock::{Area, Changed, Dock, Place, Start};
 use paddock_desktop::frame::Frame;
 use paddock_desktop::layout::{Name, Sizes};
@@ -103,7 +106,9 @@ impl Main {
 }
 
 impl Render for Main {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Frame::new(self.title.clone()).with_menu().child(self.dock.clone())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dropped = cx.listener(|main, paths: &ExternalPaths, _, cx| files::dropped(main.label.clone(), paths.paths().to_vec(), cx));
+        let frame = Frame::new(self.title.clone()).with_menu().child(self.dock.clone());
+        gpui::div().size_full().on_drop(dropped).child(frame)
     }
 }

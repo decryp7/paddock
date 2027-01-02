@@ -202,14 +202,14 @@ fn next_window(cx: &mut App) {
     failed("Switch to next window", shown.err().map(|e| e.to_string()), cx);
 }
 
-fn failed(label: &str, why: Option<String>, cx: &mut App) {
+pub(super) fn failed(label: &str, why: Option<String>, cx: &mut App) {
     if let Some(why) = why {
         log::error!("the command {label:?} failed: {why}");
         tell(NoticeSeverity::Error, why, cx);
     }
 }
 
-fn tell(severity: NoticeSeverity, text: String, cx: &mut App) {
+pub(super) fn tell(severity: NoticeSeverity, text: String, cx: &mut App) {
     notices::post(
         NewNotice::new(format!("command:{text}"), COMMANDS, severity, text, NoticeScope::App),
         cx,
