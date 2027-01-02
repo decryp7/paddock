@@ -43,7 +43,7 @@ pub async fn incident_report_build(app: App, win: CurrentWindow, request: Incide
     let now = now_ms();
     with_store(&win, move |s| {
         let files: Vec<KnowledgeText<'_>> = texts.iter().map(|(name, text)| KnowledgeText { name, text }).collect();
-        let issues = match_known_issues(s, &files)?.matches;
+        let issues = match_known_issues(s, &files)?;
         build_incident_report(
             s,
             &IncidentOptions {

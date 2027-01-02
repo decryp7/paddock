@@ -150,6 +150,16 @@ rows! {
     OFFSET_EVENTS: First = "offsets.events", 5_000_000;
     /// Ids that are compared to suggest clock offsets.
     OFFSET_IDS: Maybe = "offsets.ids", 500_000;
+    /// Key moments in an incident report, in the order of time.
+    INCIDENT_MOMENTS: First = "incident.moments", 20;
+    /// Import problems in an incident report; a question can ask for fewer.
+    INCIDENT_PROBLEMS: First = "incident.problems", 20;
+    /// Known issues in an incident report; a question can ask for fewer.
+    INCIDENT_ISSUES: First = "incident.issues", 20;
+    /// Known issues in an incident report that could not be used.
+    INCIDENT_WARNINGS: First = "incident.warnings", 20;
+    /// Characters of the notes in an incident report.
+    INCIDENT_NOTES: First = "incident.notes", 65_536;
 }
 
 /// Makes every row known to what reads answers from another process: then an unknown name in such an answer can't keep out one of
