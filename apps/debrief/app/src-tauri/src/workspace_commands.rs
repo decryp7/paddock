@@ -377,7 +377,12 @@ pub async fn set_import_window(state: CurrentWindow, from: Option<i64>, to: Opti
 pub async fn remove_source(state: CurrentWindow, source_id: u32) -> CmdResult<WorkspaceSummary> {
     let win = state.arc().clone();
     with_store(&state, move |s| {
+        let path = s.summary()?.sources.into_iter().find(|x| x.id == source_id).map(|x| x.path);
         s.remove_source(SourceId(source_id))?;
+        // Pasted text has no other file: closing it is removing it.
+        if let Some(path) = path {
+            crate::paste::remove_text(&s.store_dir(), std::path::Path::new(&path))?;
+        }
         crate::engine::annotate::run(&win, s, &|_| {});
         Ok(())
     })
@@ -385,14 +390,53 @@ pub async fn remove_source(state: CurrentWindow, source_id: u32) -> CmdResult<Wo
     summary_of(&state).await
 }
 
-pub async fn clear_workspace(state: CurrentWindow) -> CmdResult<WorkspaceSummary> {
-    state.set_project(None);
-    if state.engine.opened().is_some() {
-        with_store(&state, |s| s.clear()).await?;
-    }
-    state.host.registry.clear_annotations();
-    state.set_loaded(false);
-    summary_of(&state).await
+/// What "Close everything" frees on the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Frees {
+    pub bytes: u64,
+    /// Not everything could be counted: it is at least this much.
+    pub at_least: bool,
+}
+
+/// How much "Close everything" frees in the window, for its question.
+pub async fn everything_frees(app: App, state: CurrentWindow) -> CmdResult<Frees> {
+    crate::sync::blocking("the size of the window's work", move || {
+        let folders = [
+            app.state::<crate::lifecycle::Lifecycle>().folder_of(state.label()),
+            state.engine.goes_with_its_store(),
+        ];
+        let mut budget = crate::storage::walk::Budget::standard();
+        let mut frees = Frees { bytes: 0, at_least: false };
+        for folder in folders.into_iter().flatten() {
+            let size = crate::storage::walk::size_of(&folder, &mut budget);
+            frees.bytes += size.bytes;
+            frees.at_least |= size.capped || size.unread > 0;
+        }
+        Ok(frees)
+    })
+    .await
+}
+
+/// The window stays and begins empty. Its files, notes, chats and reports are closed, and its saved work goes with its store and the pasted
+/// text in it. The store of a project that the person opened stays. An error says that nothing was closed.
+pub async fn close_everything(app: App, state: CurrentWindow) -> CmdResult<WorkspaceSummary> {
+    let label = state.label().to_string();
+    // Its store goes once nobody works with it any more: this command must not be the one who does.
+    drop(state);
+    let next = crate::sync::blocking("closing everything in the window", move || {
+        let life = app.state::<crate::lifecycle::Lifecycle>();
+        // First, as when a window closes: a break-off behind it leaves a store that nobody names, never work without its store.
+        life.close_session(&label)
+            .map_err(|e| CmdError::new(crate::ErrorCode::Io, format!("The saved work could not be removed: {e}")))?;
+        crate::window_scoped::destroyed(&app, &label);
+        app.state::<crate::windows::Windows>().renew(&label);
+        let next = CurrentWindow::of(&app, &label);
+        life.begins_anew(&label);
+        next
+    })
+    .await?;
+    summary_of(&next).await
 }
 
 /// Reads the opened files again as an import job; returns its id at once (the job's value is the [`WorkspaceSummary`]).
@@ -1213,7 +1257,7 @@ mod tests {
             .unwrap()
             .json();
         assert_eq!(summary["sources"].as_array().unwrap().len(), 2);
-        let summary = block(clear_workspace(st())).unwrap().json();
+        let summary = block(close_everything(app.handle().clone(), st())).unwrap().json();
         assert_eq!(summary["total"], 0);
     }
 
@@ -1475,7 +1519,7 @@ mod tests {
         )
         .unwrap();
         assert!(open(&app, "w-2", &dir.0.join("bad.debriefproj").to_string_lossy()).is_err());
-        block(clear_workspace(st())).unwrap();
+        block(close_everything(app.handle().clone(), st())).unwrap();
         assert!(st().project().is_none());
     }
 
@@ -1703,6 +1747,73 @@ mod tests {
         assert_eq!(pending.len(), 3);
         let app = opened_in(app, &pending.iter().map(PathBuf::from).collect::<Vec<_>>());
         assert_eq!(block(workspace_summary(main_window(&app))).unwrap().total, 3, "each line once");
+    }
+
+    /// A window with files and pasted text closes everything: nothing of it stays in Debrief's folder, nothing comes back at the next
+    /// start, and the window goes on empty.
+    #[test]
+    fn closing_everything_leaves_nothing_of_it_behind() {
+        paddock_testkit::only_on_ci!("removes a session and its store");
+        let dir = TempDir::new("close-everything");
+        let life =
+            crate::lifecycle::Lifecycle::begin_with(Some(dir.0.join("data")), false, crate::lifecycle::InstanceScope::Main, 1, &|_| {
+                crate::lifecycle::Look::Gone
+            });
+        let app = crate::test_support::test_app_with(None, |p| p.lifecycle = life.into());
+        let (h, w) = (app.handle().clone(), main_window(&app));
+        let pasted = crate::paste::paste_log(
+            h.clone(),
+            w.clone(),
+            OpId::default(),
+            "2026-10-14 10:00:00 INFO mine\n".into(),
+            None,
+        );
+        crate::test_support::finished(&app, block(pasted)).unwrap();
+        autosave(&app, "main");
+        let stores = w.engine.scratch_root().to_path_buf();
+        let text = crate::storage::walk::size_of(&stores, &mut crate::storage::walk::Budget::standard()).bytes;
+        let frees = block(everything_frees(h.clone(), w.clone())).unwrap();
+        assert!(
+            frees.bytes > text && !frees.at_least,
+            "the saved work counts too: {frees:?}, store {text}"
+        );
+        let old = std::sync::Arc::downgrade(w.arc());
+
+        let summary = block(close_everything(h.clone(), w)).unwrap();
+        assert_eq!((summary.total, summary.sources.len()), (0, 0));
+        paddock_testkit::wait_until("the store's folder to go", || std::fs::read_dir(&stores).unwrap().next().is_none());
+        let sessions = dir.0.join("data").join("sessions");
+        assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 0);
+        assert!(
+            app.state::<crate::jobs::Jobs>().record("main").jobs.is_empty(),
+            "no job names the closed files"
+        );
+        assert!(
+            old.upgrade()
+                .is_none_or(|old| !std::sync::Arc::ptr_eq(&old, main_window(&app).arc())),
+            "a window state of its own"
+        );
+
+        // What comes next in the window is saved again.
+        let app = opened_in(app, &[samples().join("log4net")]);
+        autosave(&app, "main");
+        assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 1);
+    }
+
+    /// The saved work can't be removed: the window keeps everything.
+    #[test]
+    fn when_the_saved_work_cannot_be_removed_nothing_is_closed() {
+        paddock_testkit::only_on_ci!("removes a session");
+        let (app, _, _, dir, total) = a_saved_session();
+        autosave(&app, "main");
+        let number = app.state::<crate::lifecycle::Lifecycle>().folder_of("main").unwrap();
+        // A folder that is not empty stands where it would be renamed to.
+        std::fs::create_dir_all(number.with_extension("going").join("in the way")).unwrap();
+        let refused = block(close_everything(app.handle().clone(), main_window(&app))).unwrap_err();
+        assert_eq!(refused.code, crate::ErrorCode::Io);
+        assert_eq!(block(workspace_summary(main_window(&app))).unwrap().total, total);
+        assert!(number.try_exists().unwrap());
+        drop(dir);
     }
 
     const SESSION: &str = "last-session.debriefproj";
@@ -2046,7 +2157,7 @@ mod tests {
         assert_eq!(summary_a["sources"][0]["importer"], "csv");
         assert_ne!(summary_b["sources"][0]["importer"], "csv");
         // Clearing one window leaves the other alone.
-        invoke(&b, "clear_workspace", json!({}));
+        invoke(&b, "close_everything", json!({}));
         assert_eq!(invoke(&a, "workspace_summary", json!({}))["total"], sa["total"]);
         assert_eq!(invoke(&b, "workspace_summary", json!({}))["total"], 0);
         let windows = app.state::<Windows>();

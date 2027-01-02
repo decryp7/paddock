@@ -589,7 +589,7 @@ impl ExitStep {
 }
 
 /// What an exit does, in this order. The notifications come after the jobs, whose end posts messages, and the marker goes last: an
-/// exit that does not get that far counts as a crash, and the next start offers to restore the session.
+/// exit that does not get that far counts as a crash, and the next start says so.
 const EXIT_STEPS: [ExitStep; 5] = [
     ExitStep::Plugins,
     ExitStep::Browser,

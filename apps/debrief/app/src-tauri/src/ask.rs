@@ -239,7 +239,7 @@ pub fn ask(app: &App, label: &str, cmd: &str, body: Value, op: Option<&str>) -> 
             arg(&body, "sessionId")?,
         ))),
         "browser_stop" => reply(block(crate::browser::commands::browser_stop(app.clone(), win.clone()))),
-        "clear_workspace" => reply(block(crate::workspace_commands::clear_workspace(win.clone()))),
+        "close_everything" => reply(block(crate::workspace_commands::close_everything(app.clone(), win.clone()))),
         "dumps_close" => reply(block(crate::dumps::dumps_close(win.clone(), arg(&body, "id")?))),
         "dumps_explain" => reply(block(crate::dumps::dumps_explain(win.clone(), arg(&body, "request")?))),
         "dumps_findings" => reply(block(crate::dumps::dumps_findings(win.clone(), arg(&body, "request")?))),

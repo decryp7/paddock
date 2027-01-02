@@ -449,20 +449,26 @@ impl Lifecycle {
     /// The person closes a window that isn't the last one: its work goes, and nothing is saved there any more. Before the window goes: an
     /// error says that its work is still there, and then the window stays.
     pub(crate) fn close_session(&self, label: &str) -> std::io::Result<()> {
-        self.let_go(label)?;
-        crate::sync::lock(&self.restores).closed.insert(label.to_string());
-        Ok(())
-    }
-
-    /// The person closes everything in a window that stays: what it holds from now on gets a number of its own.
-    pub(crate) fn let_go(&self, label: &str) -> std::io::Result<()> {
         let Some(sessions) = &self.sessions else { return Ok(()) };
         let mut state = crate::sync::lock(&self.restores);
         if let Some(number) = state.of(label) {
             sessions.remove(number)?;
             state.sessions.remove(&number);
         }
+        // Under the same lock: no saving comes in between.
+        state.closed.insert(label.to_string());
         Ok(())
+    }
+
+    /// After [`Self::close_session`], when the window stays: what it holds from now on is saved again, under a number of its own.
+    pub(crate) fn begins_anew(&self, label: &str) {
+        crate::sync::lock(&self.restores).closed.remove(label);
+    }
+
+    /// The folder of the window's saved work.
+    pub(crate) fn folder_of(&self, label: &str) -> Option<PathBuf> {
+        let number = crate::sync::lock(&self.restores).of(label)?;
+        self.sessions.as_ref().map(|sessions| sessions.folder(number))
     }
 
     /// Removes a session that no window has. Else the reason.

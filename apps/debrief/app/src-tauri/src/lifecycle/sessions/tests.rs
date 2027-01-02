@@ -182,7 +182,8 @@ fn the_work_of_a_closed_window_goes_and_no_late_save_brings_it_back() {
     life.close_session("w-3").unwrap();
     assert_eq!(opens(&run(&d.0, 2)), ["stays"]);
     // What stays open after "Close everything" gets a new number for its next work.
-    life.let_go(MAIN).unwrap();
+    life.close_session(MAIN).unwrap();
+    life.begins_anew(MAIN);
     assert_eq!(opens(&run(&d.0, 3)), [""; 0]);
     save(&life, MAIN, "new");
     assert_eq!(opens(&run(&d.0, 4)), ["new"]);

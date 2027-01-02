@@ -375,6 +375,14 @@ impl Engine {
         crate::sync::read(&self.current).open().map(|c| c.store.clone())
     }
 
+    /// The folder that goes when the window lets go of its store: none for a project that the person opened.
+    pub(crate) fn goes_with_its_store(&self) -> Option<PathBuf> {
+        let slot = crate::sync::read(&self.current);
+        slot.open()
+            .filter(|c| Folder::of(c.kind) == Folder::Goes)
+            .map(|c| c.store.store_dir())
+    }
+
     /// The identity of the open store, if one is open (no worker start, nothing created): for a key that must not open a store.
     pub(crate) fn opened_id(&self) -> Option<StoreId> {
         crate::sync::read(&self.current).open().map(|c| c.id)

@@ -259,6 +259,16 @@ impl Windows {
         removed
     }
 
+    /// The window stays and begins empty, as a new one: its state goes with everything in it, and its next use makes another.
+    pub fn renew(&self, label: &str) {
+        // Removed under the lock, ended outside it.
+        let removed = crate::sync::write(&self.map).remove(label);
+        if let Some(w) = removed {
+            w.shutdown(false);
+            log::info!("Everything in the window was closed");
+        }
+    }
+
     /// Every window state, `main` first, then in creation order.
     pub fn all(&self) -> Vec<Arc<WindowState>> {
         let mut all: Vec<_> = crate::sync::read(&self.map).values().cloned().collect();

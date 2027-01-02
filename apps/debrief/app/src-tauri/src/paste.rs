@@ -28,6 +28,26 @@ fn store_text(dir: &Path, name: Option<&str>, text: &str) -> CmdResult<PathBuf> 
     Ok(file)
 }
 
+/// Removes the file of a closed source when Debrief wrote it for pasted text, that is directly in `dir/pasted`. Every other file is the
+/// person's.
+pub(crate) fn remove_text(dir: &Path, source: &Path) -> std::io::Result<()> {
+    use paddock_env::{there, There};
+    let place = |folder: Option<&Path>| match folder.map(|f| there(f.canonicalize())) {
+        Some(There::Yes(place)) => Ok(Some(place)),
+        Some(There::No) | None => Ok(None),
+        Some(There::NotKnown(e)) => Err(e),
+    };
+    // By their real places: one folder can have two names.
+    let (texts, its) = (place(Some(&dir.join(PASTE_DIR)))?, place(source.parent())?);
+    if texts.is_none() || texts != its {
+        return Ok(());
+    }
+    match there(paddock_env::remove_file(source)) {
+        There::NotKnown(e) => Err(e),
+        There::Yes(()) | There::No => Ok(()),
+    }
+}
+
 /// Adds pasted (or dropped) text as a source named `name` (any name; made safe and unique) and opens it. The text
 /// may be at most `debrief_core::paste::MAX_PASTE_BYTES`.
 pub async fn paste_log(app: App, state: CurrentWindow, op: OpId, text: String, name: Option<String>) -> CmdResult<u64> {
@@ -69,6 +89,55 @@ mod tests {
             .unwrap()
             .flatten()
             .all(|e| !e.file_name().to_string_lossy().ends_with(".part")));
+    }
+
+    /// The pasted text has no other file: closing it in the window removes it, and the other texts stay.
+    #[test]
+    fn closing_pasted_text_removes_its_file() {
+        paddock_testkit::only_on_ci!("removes files");
+        let app = test_app(None);
+        let paste = |name: &str| {
+            let text = format!("2026-10-14 10:00:00 INFO {name}\n");
+            let started = block(paste_log(
+                app.handle().clone(),
+                main_window(&app),
+                OpId::default(),
+                text,
+                Some(name.into()),
+            ));
+            crate::test_support::finished(&app, started).unwrap()
+        };
+        let first = paste("one")["sources"][0]["id"].as_u64().unwrap();
+        paste("two");
+        let texts = main_window(&app).engine.opened().unwrap().store_dir().join(PASTE_DIR);
+        block(crate::workspace_commands::remove_source(
+            main_window(&app),
+            u32::try_from(first).unwrap(),
+        ))
+        .unwrap();
+        let left: Vec<_> = std::fs::read_dir(&texts).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["two.log"]);
+    }
+
+    /// Only what stands directly in the folder for pasted text goes: no file of the person's, whatever a source is called.
+    #[test]
+    fn closing_a_source_removes_only_pasted_text() {
+        paddock_testkit::only_on_ci!("removes files");
+        let dir = TempDir::new("paste-remove");
+        let text = store_text(&dir.0, Some("mine"), "x 1\n").unwrap();
+        let other = dir.0.join("other.log");
+        let deeper = dir.0.join(PASTE_DIR).join("folder").join("deeper.log");
+        std::fs::create_dir_all(deeper.parent().unwrap()).unwrap();
+        for file in [&other, &deeper] {
+            std::fs::write(file, "x\n").unwrap();
+        }
+        let up = dir.0.join(PASTE_DIR).join("..").join("other.log");
+        for source in [&other, &deeper, &up, &dir.0.join(PASTE_DIR).join("gone.log")] {
+            remove_text(&dir.0, source).unwrap();
+        }
+        assert!(text.try_exists().unwrap() && other.try_exists().unwrap() && deeper.try_exists().unwrap());
+        remove_text(&dir.0, &text).unwrap();
+        assert!(!text.try_exists().unwrap());
     }
 
     #[test]
