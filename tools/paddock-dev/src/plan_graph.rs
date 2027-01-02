@@ -68,7 +68,7 @@ pub fn without_a_job(projects: &[paddock_repo_graph::model::inputs::ProjectDecl]
         let known = WITHOUT_A_JOB.iter().find(|(_, id, _)| *id == p.id);
         let place = match (&p.no_job, known) {
             (Some(_), _) => Some(format!("no_job in {declared}")),
-            (None, Some(_)) => Some("line of WITHOUT_A_JOB in tools/paddock-dev/src/plan_graph.rs".to_string()),
+            (None, Some(_)) => Some("line of WITHOUT_A_JOB in the planner's module plan_graph".to_string()),
             (None, None) => None,
         };
         match (place, jobs.next()) {
@@ -77,7 +77,7 @@ pub fn without_a_job(projects: &[paddock_repo_graph::model::inputs::ProjectDecl]
                 p.id, job.id
             )),
             (None, Some(job)) if !planned && job.condition.as_ref().is_some_and(|c| c.contains(&output)) => Some(format!(
-                "the CI job {} of the project {} waits for {output}, which the plan never writes. Add the project to PROJECT_OUTPUTS in crates/paddock-ci-config/src/jobs.rs",
+                "the CI job {} of the project {} waits for {output}, which the plan never writes. Add the project to PROJECT_OUTPUTS in the crate paddock-ci-config",
                 job.id, p.id
             )),
             (None, None) => Some(format!(
@@ -90,7 +90,7 @@ pub fn without_a_job(projects: &[paddock_repo_graph::model::inputs::ProjectDecl]
     let apps = graph.apps.iter().filter_map(|a| {
         let contract = graph.config(a);
         let why = contract["noJob"].as_str().is_some_and(|w| !w.trim().is_empty());
-        let file = format!("apps/{a}/paddock.ci.json");
+        let file = crate::ci_run::contract::repo_path_of(a);
         match (crate::active_apps::has_ci(contract), why) {
             (false, false) => Some(format!(
                 "the app {a} gives CI nothing to run. Give it checks or a Cargo workspace in {file}, or write there why it has none: \"noJob\": \"...\""
