@@ -97,10 +97,6 @@ env:
   DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   # The run whose failures this one repeats, for the record of its steps (`Repeats`).
   DEVKIT_REPEATS: ${{ github.event.inputs.since_run && format('ci-{0}', github.event.inputs.since_run) || '' }}
-  # The CI tier of ./dev's prebuilt download (ADR 0126, decision 3): the package of binaries that landing runs built,
-  # asked after the main store misses. Set on every ref but main and tags (dev-tool.yml and a push to main never read it); a job with
-  # PADDOCK_DEV_DOWNLOAD=0 never downloads at all, and a release asks main's store only. No other workflow names it.
-  PADDOCK_DEV_CI_PACKAGES: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && format('{0}/api/packages/paddock-build-ci/generic', github.server_url) || '' }}
 
 concurrency:
   # `inputs.app`: the weekly run calls this workflow once per app, under one caller's name; without the app those calls would cancel each other.
@@ -114,7 +110,7 @@ jobs:
   # one has it. When the plan job failed or was cancelled, there is a page in any case. tests/it/workflow_steps.rs holds the form.
   run-page:
     name: run page
-    needs: [plan, app, paddock-dev, kit, conformance, tools, crates, crate, setup-windows-tests, gitleaks, dev-tool-prebuild, quick]
+    needs: [plan, app, paddock-dev, kit, conformance, tools, crates, crate, setup-windows-tests, gitleaks, quick]
     if: ${{ always() && inputs.called != true && ((needs.plan.outputs.rerun_jobs || '["run-page"]') != '[]' || needs.plan.result != 'success') }}
     permissions:
       contents: read
@@ -1781,123 +1777,6 @@ jobs:
           job-name: gitleaks (secret scan)
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
-
-  # The Windows `./dev` built early (ADR 0126, decision 1): this job has no `needs`, so it starts with the plan job
-  # and builds the tool for this tree's hash while the plan runs (72 to 81 s); the Windows legs, which start after the plan, find the
-  # binary in the host's shared tool folder or wait for it at the host build lock (one build, as between the two legs today). No job
-  # `needs` it, it never fails the run (`continue-on-error`, and its script ends 0 with a warning), and a queued or slow one costs the
-  # legs nothing: they build as before. Its first steps are the legs' own, in the same order, and its script runs the step the legs'
-  # `build-jobs` action runs (`./dev ci build-jobs`), so it computes the same hash in the same folder (tools/paddock-dev/tests/it/
-  # dev_prebuild_job.rs holds both). The `build-jobs` action itself is not used: its failure would fail the job, and a step with
-  # `continue-on-error` makes every action it uses report-only in the gate register (C100). The job model reads the job-level
-  # `continue-on-error` as "optional": it needs neither the plan nor its `rerun_jobs`, and no scope line expects it.
-  # Placed second to last, before `quick` (tests/it/tree.rs fixes the first jobs after the plan and the last one): a job with no `needs`
-  # is waiting from the start whatever its place, so the file order does not delay it.
-  # Not on a tag or a release run (they never read this tier) and not on a push to main (dev-tool.yml publishes for main).
-  dev-tool-prebuild:
-    name: dev-tool-prebuild (windows-latest)
-    if: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && inputs.release != true }}
-    continue-on-error: true
-    runs-on: windows-latest
-    env:
-      # It holds the token that publishes the tool: its steps are not recorded.
-      DEVKIT_RECORD: ''
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            .cargo
-            .gitea
-            conformance
-            scripts
-            tools
-            crates
-            docs/benchmarks
-          filter: blob:none
-
-      # Git's bash from a private copy of the installed Git (.gitea/actions/git-private; nightly 11848), before the first bash step.
-      # A release or signing job makes its own copy in its job folder, so it runs no program that other jobs can write (ADR 0085, ER-51).
-      - uses: ./.gitea/actions/git-private
-        with:
-          scope: job
-
-      # The job's own temp folder before the first script that makes a temp file (run 11070: Git bash's /tmp, the runner user's shared temp
-      # folder, vanished in the middle of the step below and `mktemp` failed). The legs get it from `build-jobs`.
-      - uses: ./.gitea/actions/job-tmpdir
-
-      - name: Build ./dev for this tree's hash (never fails the job)
-        env:
-          # The read token of the prebuilt download, in the one step that runs ./dev; never a tag or a release run (the job's `if`).
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        run: |
-          # Finds, downloads or builds ./dev for this tree's hash with the step the legs' `build-jobs` action runs (`./dev ci build-jobs`:
-          # `./dev ci build-jobs`, so the launcher builds the tool in the CI home's shared tools folder under the host build lock), and
-          # says in one line what happened. It never fails the job: any problem is one ::warning:: with the cause and the next step and
-          # exit 0, because the legs build the tool themselves and then show the real compiler error. It never builds twice.
-          # (Inline, not a script file: the repository's tooling is Rust, conformance C173; a test runs this text with stand-ins.)
-          set +e
-          t0=$(date +%s)
-          blog=$(mktemp)
-          elog=$(mktemp)
-          trap 'rm -f "$blog" "$elog"' EXIT
-          fail() { # fail <hash or -> <cause> <next step>
-            echo "::warning::dev-tool-prebuild: $2 Next step: $3"
-            echo "dev-tool-prebuild: failed: $2"
-            [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- dev-tool-prebuild: failed for \`$1\`: $2" >>"$GITHUB_STEP_SUMMARY"
-            exit 0
-          }
-          bash dev ci build-jobs 1 2>"$blog"
-          rc=$?
-          cat "$blog" >&2
-          [ "$rc" -eq 0 ] || fail - "building ./dev ended with exit $rc ($(grep -v '^[[:space:]]*$' "$blog" | tail -n 2 | tr '\n' ' ' | cut -c1-300))." "read the log above for the compiler error; the legs build the tool themselves and fail with the same error."
-          t1=$(date +%s)
-          echo "dev-tool-prebuild: the build step took $((t1 - t0)) s"
-          # The hash and the source are in the launcher's own lines (found, downloaded or built: `paddock-dev <hash>`); only when it
-          # printed none (the tool was already in the host's tools folder) is the wrapper asked, which prints the hash and stops.
-          source="host folder"
-          # probe-quiet: no matching line is the answer: the source is then `host folder`, a label of the job summary
-          line=$(grep -m1 "downloaded paddock-dev [0-9a-f]\{40\}" "$blog" 2>/dev/null)
-          [ -z "$line" ] || source="downloaded"
-          # probe-quiet: no matching line is the answer: the source stays what the lines above set, a label of the job summary
-          built=$(grep -m1 "built paddock-dev [0-9a-f]\{40\} in" "$blog" 2>/dev/null)
-          [ -z "$built" ] || { source="built"; line=$built; }
-          if [ -n "$line" ]; then
-            hash=$(printf '%s' "$line" | sed -n 's/.*paddock-dev \([0-9a-f]\{40\}\).*/\1/p')
-          else
-            out=$(./dev --wrapper-hash 2>"$elog")
-            rc=$?
-            hash=$(printf '%s\n' "$out" | sed -n 1p)
-            [ "$rc" -eq 0 ] && [ -n "$hash" ] || fail - "./dev --wrapper-hash ended with exit $rc and no hash ($(head -c 200 "$elog" | tr '\n' ' '))." "run ./dev --wrapper-hash in this checkout and read its error."
-            echo "dev-tool-prebuild: ./dev --wrapper-hash took $(($(date +%s) - t1)) s"
-          fi
-          echo "dev-tool-prebuild: ready $hash from $source ($(($(date +%s) - t0)) s in this step)"
-          [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- dev-tool-prebuild: ready for \`$hash\` from $source." >>"$GITHUB_STEP_SUMMARY"
-
-      # The CI tier (ADR 0126, decision 2): a landing run uploads the tool it now holds, when neither store has it, so a
-      # Windows host whose tool folder lacks the hash downloads it instead of building. The write token of a bot that can write only
-      # paddock-build-ci is in this step's env alone (conformance C141 holds that). The script never fails: every refusal is a warning
-      # and an outcome line, so the step needs no `continue-on-error`.
-      # The run's role is `./dev`'s to say (tools/paddock-dev/src/ci_runs/role.rs): no branch name is tested in a workflow.
-      - name: Run role
-        id: role
-        if: ${{ !cancelled() }}
-        run: ./dev ci role
-
-      - name: Publish the tool to the CI tier (landing runs only; never fails the job)
-        if: ${{ !cancelled() && steps.role.outputs.role == 'landing' }}
-        env:
-          CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}
-          # `./dev --print-binary` finds the tool the step above left.
-        run: bash conformance/ci/dev-tool-publish.sh --ci-tier "$(./dev --print-binary)"
-
-      - uses: ./.gitea/actions/job-tmpdir
-        if: always()
-        with:
-          mode: remove
 
   # The short Linux checks in one job (user, 2026-11-25): each took under 2 minutes as a job of its own (C99 0.7-0.9,
   # audit 0.9; runs 8226 and 9021), mostly container start, checkout and setup, and each held a Linux lane. The secret scan

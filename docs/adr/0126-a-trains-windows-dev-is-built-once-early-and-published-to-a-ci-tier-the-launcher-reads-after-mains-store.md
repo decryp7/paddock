@@ -19,6 +19,18 @@
   (WP-1), the CI tier's store and writer (WP-2), the launcher's read of it (WP-3). A user step is a prerequisite of WP-2 (an organisation,
   a bot token and a secret; agents never write secrets).
 
+## Proposed amendment, 2 January 2027 (roadmap 2144): the early build and the CI tier are gone
+
+Landings and trials have no Windows jobs any more (the user's decision of 2 January 2027), so nobody waits for the tool that this job built. The nightly and the run after a landing
+stand on main, whose store `dev-tool.yml` fills. What is left is a full run by hand on a branch: it builds the tool once on Windows, about 80 s later than before.
+
+Gone with it: the job `dev-tool-prebuild`, the store `paddock-build-ci` as a place that anybody writes or reads (`PADDOCK_DEV_CI_PACKAGES`, `dev-tool-publish.sh --ci-tier`), and one
+place where a write token stood beside foreign code. The host build lock and the amendment below stay.
+
+- **The user's part:** delete the secret `DEV_TOOL_CI_PUBLISH_TOKEN`, its bot's token and the packages of `paddock-build-ci`. Until then conformance C141 goes on refusing that secret
+  anywhere in a workflow or an action.
+- **Way back:** revert the one commit that took it out.
+
 ## Proposed amendment, 27 December 2026 (roadmap 1778): the host build lock is Windows' own
 
 This text counts on one build per host: whoever comes second waits "on the host build lock" (Measured, Context, Options, Decision 1 and 7). On Windows

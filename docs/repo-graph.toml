@@ -427,7 +427,6 @@ plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/
 plan = ["everything"]            # the plan job runs on every change
 gitleaks = ["conformance"]       # the secret scan runs for `conformance` by choice
 quick = ["conformance"]          # the short checks run on every change; their C99 step is derived (c99)
-dev-tool-prebuild = ["paddock-dev"] # the Windows ./dev built early: an optional job with no plan output (ADR 0126)
 
 [hash]
 runner_configs = ["**/.config/nextest.toml", "**/playwright.config.*"]

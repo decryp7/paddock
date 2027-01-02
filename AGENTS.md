@@ -232,10 +232,9 @@ package.json     the one npm workspace and package-lock.json (conformance)
   `scheduled`, `rule54`, `other`) is `tools/paddock-dev/src/ci_runs/role.rs`'s to say, from the ref, the event and the dispatch token. `./dev land`
   dispatches with `./dev ci dispatch ci.yml --ref <branch> --landing`, which puts `.landing` after the kind in the token
   (`<nonce>.full.landing`, the run's title and its `dispatch_id` input; ci.yml passes it to every `./dev` step as `PADDOCK_DISPATCH_ID`).
-  Five mechanisms read it: the test-cache records (`write_allowed`, the trust
-  check of `test_cache/trust.rs`, which trusts the records of a main or landing run's job and no other), the CI-tier publish of the tool
-  (`./dev ci role` in ci.yml, and again in `conformance/ci/dev-tool-publish.sh`), the landing scope (`landing_base` and the reached apps), the
-  yielding of scheduled runs and trials (`schedule-skip`, `goes_first`). Only the
+  Four mechanisms read it: the test-cache records (`write_allowed`, the trust
+  check of `test_cache/trust.rs`, which trusts the records of a main or landing run's job and no other), the landing scope (`landing_base` and the reached apps), the
+  yielding of scheduled runs and trials (`schedule-skip`, `goes_first`); a workflow step asks `./dev ci role`. Only the
   token makes a landing, never a branch name. `tools/paddock-dev/tests/it/role_single_reader.rs` (a member audit) fails on a new test of a `train/` branch name outside
   `role.rs`; its list of what remains only shrinks. By hand `--landing` is refused while `./dev land` would still add a commit to
   the branch (a merge of main, a rule number, the removal of a used-up growth record): such a run counts for nothing, and `./dev land <branch>` starts the right one.

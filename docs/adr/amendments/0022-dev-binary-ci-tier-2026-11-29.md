@@ -2,6 +2,7 @@
 
 - Status: Accepted (user, 28 December 2026). It follows the ADR [0126](../0126-a-trains-windows-dev-is-built-once-early-and-published-to-a-ci-tier-the-launcher-reads-after-mains-store.md) (proposed 2026-11-29; the user decided the full
   design, work packages 1 to 4, in chat on 2026-11-29). Numbered 0126 when train al landed.
+- Taken out again: a proposed amendment of 2 January 2027 to ADR 0126 (roadmap 2144).
 - Amends: section 3.3, "How CI gets the binary: content-addressed, written only by `main`", and its amendment of 2026-11-09 (the
   `paddock-dev` generic package of the private organisation `paddock-build-inputs`).
 
