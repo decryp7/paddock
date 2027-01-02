@@ -227,9 +227,7 @@ fn an_agent_that_says_nothing_is_not_monitoring(cx: &mut TestAppContext) {
     // The way out makes a new connection. On it the agent sends its newest reading once more, and that is still nothing new.
     let before = stage.link().connection();
     page.click("Try again");
-    stage.until("a new connection is there", || {
-        stage.link().connection().is_some_and(|now| before.as_ref() != Some(&now))
-    });
+    stage.another_connection(before);
     stage.rests();
     assert!(page.shows("popup-notice") && !page.shows("Monitoring"));
     drop(held);

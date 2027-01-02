@@ -237,10 +237,10 @@ impl Link {
         self.bridge.clone()
     }
 
-    /// Whether the windows have heard that the agent answers.
+    /// Whether the windows have heard of the connection that there is now. They hear of it a moment after it was made.
     #[cfg(test)]
-    pub(crate) fn knows_the_agent(&self) -> bool {
-        self.known.is_some()
+    pub(crate) fn knows_the_connection(&self) -> bool {
+        self.known.is_some() && self.known == self.started.link.connection()
     }
 
     fn hears(&mut self, waiting: Waiting, cx: &mut Context<Self>) {

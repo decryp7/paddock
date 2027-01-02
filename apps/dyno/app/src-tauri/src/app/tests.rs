@@ -239,9 +239,7 @@ impl Stage {
         let shell = stage.shell();
         stage.until("the shell heard the agent's first answers", || shell.knows_the_agent());
         // The windows hear of the agent on a way of their own, and later still.
-        stage.until("the windows know the agent", || {
-            stage.cx.read(|cx| data::link(cx).read(cx).knows_the_agent())
-        });
+        stage.another_connection(None);
         stage.until("the agent answers", || stage.link().connected());
         // It answers before it has measured anything. A page that asks then asks again later, on a clock that stands still in a test.
         stage.has_measured();
@@ -299,6 +297,14 @@ impl Stage {
 
     pub fn link(&self) -> Arc<crate::link::AgentLink> {
         self.cx.read(|cx| data::link(cx).read(cx).started().link.clone())
+    }
+
+    /// Waits until there is another connection than `before`, and the windows have heard of it. A test that looks only at the link is too early:
+    /// what a page does because of the news hasn't begun by then.
+    pub fn another_connection(&self, before: Option<crate::link::Connection>) {
+        self.until("the windows know the new connection", || {
+            self.link().connection() != before && self.cx.read(|cx| data::link(cx).read(cx).knows_the_connection())
+        });
     }
 
     /// Ends the agent, and no other one starts until [`Stage::next_agent`].

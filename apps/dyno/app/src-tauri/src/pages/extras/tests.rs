@@ -243,8 +243,8 @@ fn another_connection_begins_no_job_again(cx: &mut TestAppContext) {
     assert_eq!(begun(), 1);
     let before = stage.link().connection();
     stage.cx.update(crate::data::again);
+    stage.another_connection(before);
     let ask = || stage.link().call(dyno_core::protocol::Request::Maintenance);
-    stage.until("the agent is there again", || stage.link().connection() != before && ask().is_ok());
     stage.rests();
     // The agent answers in the order it was asked, so a job begun by now is in its list.
     ask().unwrap();

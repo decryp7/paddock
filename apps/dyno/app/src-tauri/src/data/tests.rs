@@ -275,10 +275,7 @@ fn try_again_on_a_silent_link_connects_anew_and_its_words_stay(cx: &mut TestAppC
     let before = stage.link().connection();
     page.click("used-again");
     assert!(page.shows("used-0") && page.shows("used-reason"), "until something comes");
-    stage.until("a new connection is there", || {
-        let now = stage.link().connection();
-        now.is_some() && now != before
-    });
+    stage.another_connection(before);
     assert!(page.shows("used-0") && page.shows("used-reason"));
     drop(hold);
     stage.until("a new value is there", || page.shows("used-0") && !page.shows("used-above"));

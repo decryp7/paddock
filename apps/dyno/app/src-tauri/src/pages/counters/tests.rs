@@ -456,11 +456,9 @@ fn the_chosen_instance_stays(cx: &mut TestAppContext) {
     main.click("instance").press("down down enter");
     main.click("chart \\Drives(Work)\\Reads");
     assert!(main.shows("1 of 32"));
-    let before = stage.link().connection().unwrap().number;
+    let before = stage.link().connection();
     stage.link().reconnect();
-    stage.until("it is connected again", || {
-        stage.link().connection().is_some_and(|now| now.number > before)
-    });
+    stage.another_connection(before);
     stage.until("its counters came again", || main.shows("chart \\Drives(Work)\\Reads"));
     assert!(!main.shows("chart \\Drives(_Total)\\Reads"));
     main.click("all-objects");
