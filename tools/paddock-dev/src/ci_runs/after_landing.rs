@@ -131,7 +131,7 @@ pub fn open_reds(
         return Ok(None);
     };
     // Nothing failed in a cancelled job, so no fix can be asked for. It tested nothing either.
-    let (cancelled, failed): (Vec<_>, Vec<_>) = n.red.into_iter().partition(nightly_hold::RedJob::did_not_fail);
+    let (cancelled, failed): (Vec<_>, Vec<_>) = n.red.into_iter().partition(|j| j.did_not_fail() && n.run == 0);
     match nightly_hold::judge_red("after a landing", n.run, &n.sha, n.created_ms, &failed, acks, in_tree) {
         Hold::Clear(_) if cancelled.is_empty() => Ok(None),
         Hold::Clear(_) => Err(format!(

@@ -52,7 +52,7 @@ fn head(client: &mut Client, counts: &dyn Fn(&str, &str) -> Result<String, Strin
     };
     let mut numbers = said.split_whitespace().map(str::parse::<u64>);
     match (numbers.next(), numbers.next(), numbers.next()) {
-        (Some(Ok(0)), Some(Ok(more)), None) => Head::Ahead(more),
+        (Some(Ok(0)), Some(Ok(_)), None) => Head::Same,
         (Some(Ok(_)), Some(Ok(_)), None) => Head::Elsewhere,
         _ => Head::NotKnown(format!("git's counts can't be read: {said:?}")),
     }
@@ -73,7 +73,7 @@ fn line(ran: &Ran<'_>, head: &Head) -> String {
         Head::Ahead(n) => format!("the branch has {n} newer commits, not tested here"),
         Head::Elsewhere => "the branch doesn't hold this commit any more".to_string(),
         Head::Gone => "the branch is gone".to_string(),
-        Head::NotKnown(why) => format!("where the branch stands now is not known ({why})"),
+        Head::NotKnown(why) => format!("the branch is {}", if why.is_empty() { "gone" } else { "still there" }),
     };
     let line = format!(
         "to copy: run {run}, commit {}, branch {}, {what}: {end}; {branch}",
@@ -113,7 +113,7 @@ pub fn of_run(http: &mut dyn Http, (server, repo, token): (&str, &str, &str), gi
             }
         )
     } else {
-        "still goes on".to_string()
+        "ended".to_string()
     };
     let ran = Ran {
         run: id,

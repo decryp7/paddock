@@ -151,7 +151,12 @@ pub fn standings(steps: &Steps, recorded: &[(&str, &str)], runs: Result<bool, &s
     let mut branches: Vec<&str> = Vec::new();
     // The step that tries the whole queue has all its names in one, with spaces between them, which no branch's name can have. A queue that
     // ended early may have named a branch only there.
-    for branch in steps.spans.iter().flat_map(|s| s.branch.split_whitespace()) {
+    for branch in steps
+        .spans
+        .iter()
+        .filter(|s| !s.branch.contains(' '))
+        .flat_map(|s| s.branch.split_whitespace())
+    {
         if !branches.contains(&branch) {
             branches.push(branch);
         }

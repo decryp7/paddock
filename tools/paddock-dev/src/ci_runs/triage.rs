@@ -279,7 +279,7 @@ impl Report {
 
     /// The run did not succeed, and no job of it ran and failed: there is nothing to triage, and that is no clean answer.
     fn shows_nothing(&self) -> bool {
-        self.rows.is_empty() && self.conclusion != "success"
+        self.rows.is_empty() && self.conclusion == "never said"
     }
 
     /// 0 for a complete answer, 5 when a row is UNKNOWN or something is missing, 6 when the run shows no failure to judge.

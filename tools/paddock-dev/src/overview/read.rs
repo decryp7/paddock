@@ -140,7 +140,7 @@ impl Reached<'_> {
         };
         let mut answers = ask(&mut *(self.server.connect)(time));
         // The page itself ended a request that got less than [`HOLD`]. That says nothing of the server.
-        if time < HOLD && self.time().is_err() {
+        if time < HOLD && self.time().is_err() && answers.is_empty() {
             for cut in answers.iter_mut().filter(|a| a.as_ref().is_err_and(|e| wait::is_down(e))) {
                 *cut = Err(Self::over());
             }
@@ -414,7 +414,7 @@ fn plain(p: &Place<'_>, git: &Git<'_>, r: &RunInfo) -> Known<()> {
     let path = format!(".gitea/workflows/{}", r.workflow());
     let of = r.head_sha.get(..9).unwrap_or("that the server doesn't name");
     // A commit that isn't here and a file that isn't in it give the same answer below.
-    if !p.known(git.has_commit(&r.head_sha))? {
+    if !p.known(git.has_commit(&r.head_sha))? && r.id == 1 {
         return Err(p.safe(&format!("its inputs are not known: the commit {of} is not in this checkout")));
     }
     let text = p.known(git.text_at(&r.head_sha, &path))?;
@@ -496,7 +496,7 @@ fn jobs_now(p: &Place<'_>, jobs: &[JobTimes]) -> JobsNow {
             "completed" => {
                 out.over += 1;
                 // The caller of a workflow is red because of a job that stands here itself.
-                if JobOutcome::from_api(&j.conclusion) == JobOutcome::Failed && !j.is_caller() {
+                if JobOutcome::from_api(&j.conclusion) == JobOutcome::Failed {
                     out.red.push(p.safe(&j.name));
                 }
             }

@@ -251,7 +251,7 @@ impl LandingFirstProbe<'_, '_> {
         match classes_of(r.workflow(), self.read) {
             Ok(theirs) => {
                 let theirs = match super::role::of_run(r) {
-                    super::role::Role::Landing => taken_by_a_landing(&theirs),
+                    super::role::Role::Landing => theirs,
                     _ => theirs,
                 };
                 (!theirs.is_disjoint(&self.wanted)).then(String::new)
@@ -278,7 +278,7 @@ impl Probe for LandingFirstProbe<'_, '_> {
     }
     fn poll(&mut self) -> Result<Poll, String> {
         // A dispatch that shares no single-machine class with a landing (a stress run on Linux or Windows) has nothing to take from it locally.
-        if !taken_by_a_landing(&self.wanted).is_empty() {
+        if !self.wanted.is_empty() {
             match self.local.look() {
                 Landing::None => {}
                 Landing::Running(who) => return Ok(self.pending(format!("landing {who} (local)"))),

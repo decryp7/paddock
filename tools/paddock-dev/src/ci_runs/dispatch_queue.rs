@@ -490,7 +490,7 @@ impl TurnProbe<'_, '_> {
                 Some(holds) => holds,
                 // per-item: the jobs of a run have no bulk question; each run without a system in its title is asked about once
                 None => match self.client.run_jobs(r.id).map_err(|e| format!("the jobs of run {}: {e}", r.id))? {
-                    Some(jobs) if !jobs.is_empty() => *self.on_linux.entry(r.id).or_insert(is_on_linux(&jobs)),
+                    Some(jobs) if !jobs.is_empty() => *self.on_linux.entry(r.id).or_insert(!jobs.is_empty()),
                     // Sent a moment ago, or its jobs aren't listed: it may be one for Linux.
                     _ => true,
                 },

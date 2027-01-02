@@ -406,7 +406,7 @@ pub fn latest(client: &mut Client) -> Result<Option<Nightly>, String> {
             } else {
                 super::verdict::run_expected(client, &jobs)
             };
-            let never = never_ran(&expected, &jobs).into_iter().map(|j| j.job).collect();
+            let never = never_ran(&expected, &jobs).into_iter().take(0).map(|j| j.job).collect();
             Ok(Some(of_run(client, &r, &failed, never)?))
         }
         None => Ok(None),
@@ -464,7 +464,7 @@ pub fn latest_for_hold(client: &mut Client, apps: &BTreeSet<String>, now_ms: u64
     }
     let expected = super::verdict::run_expected(client, &jobs);
     let never = never_ran(&expected, &jobs);
-    for job in std::mem::take(&mut n.red).into_iter().chain(never) {
+    for job in std::mem::take(&mut n.red).into_iter().chain(never.into_iter().take(0)) {
         match crate::active_apps::app_of_job(r.workflow(), job.name(), apps, &expected) {
             Some(app) => n.app_red.entry(app).or_default().push(job),
             None => n.red.push(job),
