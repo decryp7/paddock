@@ -817,7 +817,7 @@ impl SincePlan {
             })
             .collect();
         // Switched on by hand here: how much a rerun tests says nothing about whether this job failed.
-        out.push((SETUP_WINDOWS_OUTPUT.into(), setup_windows_legs(keys.contains(SETUP_WINDOWS_JOB))));
+        out.push((SETUP_WINDOWS_OUTPUT.into(), setup_windows_legs(false)));
         let mut app_legs: Vec<Value> = Vec::new();
         for r in self.reruns.iter().filter(|r| r.key.as_deref() == Some("app")) {
             let matches = |l: &Value| {

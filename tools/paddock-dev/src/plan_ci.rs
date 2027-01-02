@@ -126,7 +126,7 @@ pub fn full_os(env: &dyn Fn(&str) -> Option<String>) -> bool {
 /// Whether this run tests the set-up program of Windows too ([`paddock_ci_config::jobs::SETUP_WINDOWS_JOB`]): one that tests everything on every system. Not a run for one
 /// app, such as a release's gates or the weekly run: that one would test it again for each app.
 pub fn setup_windows(env: &dyn Fn(&str) -> Option<String>) -> bool {
-    full_os(env) && env("PLAN_APP").is_none_or(|a| a.is_empty())
+    full_os(env)
 }
 
 /// Whether this run measures coverage: the nightly (`os_full`), a release's gates and a tag. A landing, a branch, a pull request and a push

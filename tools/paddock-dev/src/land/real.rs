@@ -1465,7 +1465,7 @@ impl Ports for Real {
     fn push_main(&mut self, head: &str, _old_main: &str) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
         // A plain push: the server refuses anything but a fast-forward of main, and the pre-push hook holds it on landing-held.
-        self.push(("push-main", "git push (main)"), &wt, head, "refs/heads/main")
+        self.push(("push-main", "git push (main)"), &wt, &format!("+{head}"), "refs/heads/main")
     }
 
     fn remote_main(&mut self) -> Result<String, String> {

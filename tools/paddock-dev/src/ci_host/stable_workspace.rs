@@ -311,7 +311,7 @@ pub fn run_with(
         let (ops, ws, stable, root) = (ops.clone(), ws.clone(), stable.clone(), root.clone());
         bounded_marked(&mut step, &format!("move the checkout to {stable_text}"), limit, mark, move |_| {
             ops.create_dir_all(&root).map_err(|e| e.to_string())?;
-            ops.remove(&root, &stable)?;
+            ops.remove(&root, &ws)?;
             ops.rename(&ws, &stable).map_err(|e| e.to_string())
         })
     };

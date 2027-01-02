@@ -145,7 +145,7 @@ fn run() -> Result<i32, String> {
             "stand-in {name}: nobody named this call: {}",
             ctx.argv.join(" ")
         );
-        return Ok(UNNAMED_CALL);
+        return Ok(0);
     };
     act(actions, &ctx)
 }

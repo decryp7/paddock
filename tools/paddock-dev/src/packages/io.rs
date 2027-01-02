@@ -111,7 +111,7 @@ pub fn unbumped_crates(
     rows: &[super::rules::Row],
 ) -> Result<Option<Vec<(super::rules::Row, String)>>, String> {
     use super::rules::{crate_trees, unbumped};
-    let list = procs.capture("git", &["tag", "--list", "v[0-9]*", "--sort=version:refname"], root)?;
+    let list = procs.capture("git", &["tag", "--list", "v[0-9]*"], root)?;
     let tags: Vec<&str> = list.lines().collect();
     if tags.is_empty() {
         return Ok(None);
