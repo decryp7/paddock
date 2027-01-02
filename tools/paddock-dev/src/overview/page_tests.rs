@@ -187,6 +187,7 @@ fn full(t: &Texts) -> Facts {
     let going = JobsNow {
         all: 5,
         over: 3,
+        red: vec![t.s("crates (linux)")],
         running: vec![
             (t.s("build (windows)"), Ok(NOW - 4 * MINUTE)),
             (t.s("lint"), Err(t.s("it has no start"))),

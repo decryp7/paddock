@@ -210,6 +210,11 @@ impl Show<'_> {
                     [said(name), Html::fixed(" since "), since].into()
                 });
                 let mut line = words(format!("{} of {} over. ", number(j.over), number(j.all)));
+                if !j.red.is_empty() {
+                    line.push(Html::fixed("Red already: "));
+                    line.push(listed(j.red.iter().map(said)));
+                    line.push(Html::fixed(". "));
+                }
                 line.push(listed(running));
                 if !j.waiting.is_empty() {
                     line.push(Html::fixed(". Without a machine: "));

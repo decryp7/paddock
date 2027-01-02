@@ -162,6 +162,8 @@ pub struct JobsNow {
     pub all: usize,
     /// How many are over.
     pub over: usize,
+    /// Those that are over and failed.
+    pub red: Vec<Shown>,
     /// Those that a machine works on: name and start.
     pub running: Vec<(Shown, Known<Micros>)>,
     /// Those that no machine has taken yet.

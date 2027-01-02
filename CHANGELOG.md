@@ -11,6 +11,9 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### Smaller answers of the tools that say what isn't known (roadmap 2133)
 
+- The overview names a branch that only the try of the whole queue has named. A queue that stopped early left it out.
+- The overview names the red jobs of a run that still goes on. It reads a run's inputs at the run's commit, and no longer calls the server down when
+  its own five minutes were over.
 - `./dev next` asks for no fix of a job that was cancelled in the run on real Windows after a landing. It says that the run didn't test everything.
 - A job of the night that never ran is named, also when another job failed. The failed one used to hide it.
 

@@ -492,7 +492,9 @@ fn a_run_says_where_it_was_made_and_whether_it_had_other_inputs() {
     let w = world();
     let git = Repo::discover(&w.root).unwrap().git();
     let place = w.place([]);
+    let tested = git.commit_id("refs/remotes/origin/main").unwrap().unwrap();
     let info = |path: &str, event: &str, title: &str| RunInfo {
+        head_sha: tested.clone(),
         path: path.into(),
         event: event.into(),
         title: title.into(),
@@ -534,7 +536,7 @@ fn a_run_says_where_it_was_made_and_whether_it_had_other_inputs() {
             "gone.yml",
             "workflow_dispatch",
             tag("full"),
-            Some("the main branch has no .gitea/workflows/gone.yml"),
+            Some(" has no .gitea/workflows/gone.yml"),
         ),
     ] {
         let got = plain(&place, &git, &info(&format!("{workflow}@refs/heads/x"), event, &title));
@@ -545,6 +547,29 @@ fn a_run_says_where_it_was_made_and_whether_it_had_other_inputs() {
                 "{workflow} {event} {title}: {got:?}"
             ),
         }
+    }
+}
+
+/// A workflow on the main branch can have other inputs by now, so it says nothing of a commit that isn't here.
+#[test]
+fn the_inputs_of_a_run_are_not_known_when_its_commit_is_not_here() {
+    let w = world();
+    let git = Repo::discover(&w.root).unwrap().git();
+    for (sha, named) in [
+        ("1".repeat(40), "the commit 111111111 is"),
+        (String::new(), "that the server doesn't name is"),
+    ] {
+        let run = RunInfo {
+            path: "night.yml@refs/heads/x".into(),
+            event: "workflow_dispatch".into(),
+            head_sha: sha,
+            ..RunInfo::default()
+        };
+        let why = plain(&w.place([]), &git, &run).unwrap_err();
+        assert!(
+            why.as_str().contains(named) && why.as_str().ends_with("not in this checkout"),
+            "{why}"
+        );
     }
 }
 
@@ -563,8 +588,18 @@ fn a_run_that_goes_on_says_where_and_what_its_jobs_do() {
     now["status"] = json!("in_progress");
     let started = at(noon() - HOUR);
     let job = |name: &str, status: &str, started: &str| json!({"id": name.len(), "name": name, "status": status, "started_at": started});
+    let ended = |name: &str, runner: Option<&str>, end: &str| {
+        let mut j = job(name, "completed", &started);
+        j["runner_name"] = json!(runner);
+        j["conclusion"] = json!(end);
+        j["completed_at"] = json!(at(noon() - HOUR + 60_000_000));
+        j
+    };
     let jobs = [
         job("plan", "completed", &started),
+        ended("crate (linux)", Some("a"), "failure"),
+        ended("kit tests", Some("a"), "success"),
+        ended("a caller", None, "failure"),
         job("crates", "in_progress", &started),
         job("ui", "in_progress", ""),
         job("e2e", "waiting", ""),
@@ -576,7 +611,7 @@ fn a_run_that_goes_on_says_where_and_what_its_jobs_do() {
         );
         f.json(
             &format!("{API}/runs/9009/jobs?limit=50&page=1"),
-            json!({"total_count": 4, "jobs": jobs}),
+            json!({"total_count": 7, "jobs": jobs}),
         );
     });
     let going = w.facts().going.unwrap().remove(0);
@@ -585,7 +620,8 @@ fn a_run_that_goes_on_says_where_and_what_its_jobs_do() {
         (9009, "ci.yml", facts::Place::Trial("feat/leap".into()))
     );
     let jobs = going.jobs.unwrap();
-    assert_eq!((jobs.all, jobs.over, jobs.waiting), (4, 1, vec!["e2e".into()]));
+    assert_eq!((jobs.all, jobs.over, jobs.waiting), (7, 4, vec!["e2e".into()]));
+    assert_eq!(jobs.red, ["crate (linux)".into()], "the caller is red because of it");
     let no_start = Err("the server does not say when it started".into());
     assert_eq!(jobs.running, [("crates".into(), Ok(noon() - HOUR)), ("ui".into(), no_start)]);
 }
@@ -654,6 +690,40 @@ fn a_cause_is_ruled_out_only_by_a_whole_log() {
     );
 }
 
+/// The page cuts its last request itself. Called the server's fault, that hid why the rest isn't there.
+#[test]
+fn a_request_that_the_page_cut_is_not_the_servers_fault() {
+    struct Silent(Arc<Mutex<Duration>>, Duration);
+    impl Http for Silent {
+        fn get_json(&mut self, _: &str, _: &str) -> Result<Value, String> {
+            *self.0.lock().unwrap() += self.1;
+            Err("curl exited with exit status: 28: Operation timed out".into())
+        }
+    }
+    let asked = |begun: Duration| {
+        let clock = Arc::new(Mutex::new(begun));
+        let server = CiServer {
+            address: SERVER.into(),
+            repo: "o/r".into(),
+            token: Ok(TOKEN.into()),
+            connect: &|most| Box::new(Silent(clock.clone(), most)),
+            elapsed: &|| *clock.lock().unwrap(),
+        };
+        let down = Down::default();
+        let mut reached = Reached {
+            server: &server,
+            down: &down,
+        };
+        let first = reached.get_json("u", "t").unwrap_err();
+        (first, reached.get_json("u", "t").unwrap_err())
+    };
+    let own = "the 5m for reading the server were over before this was read".to_string();
+    assert_eq!(asked(TIME - Duration::from_secs(1)), (own.clone(), own));
+    let (first, second) = asked(Duration::ZERO);
+    assert!(first.contains("timed out"), "the server had all of a request's time: {first}");
+    assert_eq!(first, second, "and is not asked again");
+}
+
 /// A server with 25 landings that is gone, or whose proxy says so, and one that fails for every single thing: what is asked, and how long.
 #[test]
 fn a_server_that_is_down_or_too_slow_costs_minutes_and_not_an_hour() {
@@ -664,7 +734,7 @@ fn a_server_that_is_down_or_too_slow_costs_minutes_and_not_an_hour() {
     let landed = |n: u64| json!({"branch": format!("feat/{n}"), "head": "h", "outcome": "landed", "run": 9000 + n, "ended_at": at(noon() - HOUR), "land_run": null});
     let lines: Vec<String> = (0..25).map(|n| landed(n).to_string()).collect();
     std::fs::write(&w.files.ended, lines.join("\n")).unwrap();
-    /// Every request fails, after all the time that it was given.
+    /// Every request fails, after this time.
     struct Failing {
         why: String,
         most: Duration,
@@ -681,7 +751,8 @@ fn a_server_that_is_down_or_too_slow_costs_minutes_and_not_an_hour() {
         let spent = Arc::new(Mutex::new((0, Duration::ZERO)));
         let connection = |most| Failing {
             why: why.to_string(),
-            most,
+            // A server that is gone refuses at once; only the other kind of failure lets the time go by.
+            most: if wait::is_down(why) { Duration::ZERO } else { most },
             spent: spent.clone(),
         };
         let f = w.facts_over(&|most| Box::new(connection(most)), &|| spent.lock().unwrap().1);

@@ -141,7 +141,7 @@ pub enum Standing {
     NotKnown(String),
 }
 
-/// How it stands with each branch that a landing began, in the order in which it began them. `recorded` is what the record of the landings
+/// How it stands with each branch of a landing's queue, in the order in which the landing named them. `recorded` is what the record of the landings
 /// has for this landing: branch and outcome. `runs` is whether the landing runs now, or why that is not known.
 pub fn standings(steps: &Steps, recorded: &[(&str, &str)], runs: Result<bool, &str>) -> Vec<(String, Standing)> {
     let over = |branch: &str| {
@@ -149,10 +149,11 @@ pub fn standings(steps: &Steps, recorded: &[(&str, &str)], runs: Result<bool, &s
         said.chain(recorded.iter().copied()).find(|(b, _)| *b == branch).map(|(_, how)| how)
     };
     let mut branches: Vec<&str> = Vec::new();
-    // The step that tries the whole queue has all its names in one, with spaces between them, which no branch's name can have.
-    for s in steps.spans.iter().filter(|s| !s.branch.is_empty() && !s.branch.contains(' ')) {
-        if !branches.contains(&s.branch.as_str()) {
-            branches.push(&s.branch);
+    // The step that tries the whole queue has all its names in one, with spaces between them, which no branch's name can have. A queue that
+    // ended early may have named a branch only there.
+    for branch in steps.spans.iter().flat_map(|s| s.branch.split_whitespace()) {
+        if !branches.contains(&branch) {
+            branches.push(branch);
         }
     }
     // A branch that is stopped ends the queue.

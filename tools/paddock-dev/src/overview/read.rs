@@ -32,7 +32,6 @@ use crate::runs::{landing_events, log, seen, watch};
 use crate::shown::{Known, Shown, safe};
 use crate::trailers;
 use crate::wait::{self, fmt_duration};
-use crate::worktree::REMOTE_MAIN;
 use crate::worktree::git::Repo;
 use devkit_roadmap::{Now, Sight, State};
 use paddock_ci_config::jobs::triggers;
@@ -118,16 +117,18 @@ struct Reached<'p> {
 }
 
 impl Reached<'_> {
+    /// What was not read because the page's own time was over.
+    fn over() -> String {
+        format!("the {} for reading the server were over before this was read", fmt_duration(TIME))
+    }
+
     /// How long the next request may take, or why there is none.
     fn time(&self) -> Asked<Duration> {
         if let Some(why) = &*held(self.down) {
             return Err(why.clone());
         }
         match TIME.saturating_sub((self.server.elapsed)()) {
-            Duration::ZERO => Err(format!(
-                "the {} for reading the server were over before this was read",
-                fmt_duration(TIME)
-            )),
+            Duration::ZERO => Err(Self::over()),
             left => Ok(left.min(HOLD)),
         }
     }
@@ -137,7 +138,14 @@ impl Reached<'_> {
             Ok(time) => time,
             Err(why) => return std::iter::repeat_with(|| Err(why.clone())).take(n).collect(),
         };
-        let answers = ask(&mut *(self.server.connect)(time));
+        let mut answers = ask(&mut *(self.server.connect)(time));
+        // The page itself ended a request that got less than [`HOLD`]. That says nothing of the server.
+        if time < HOLD && self.time().is_err() {
+            for cut in answers.iter_mut().filter(|a| a.as_ref().is_err_and(|e| wait::is_down(e))) {
+                *cut = Err(Self::over());
+            }
+            return answers;
+        }
         // Any other answer came from the server and can be about this one thing.
         if let Some(why) = answers.iter().filter_map(|a| a.as_ref().err()).find(|e| wait::is_down(e)) {
             self.down
@@ -382,7 +390,7 @@ fn state_of(p: &Place<'_>, r: &RunInfo) -> RunState {
 /// The inputs that a title with a token speaks of: [`RunKind::of`] reads them.
 const SHOWN: [&str; 5] = [DISPATCH_ID, "since_run", "base", "os", "app"];
 
-/// [`Run::plain`]. What the run's title does not say is asked of its workflow on the main branch: an input that it does not have was not given.
+/// [`Run::plain`]. What the run's title does not say is asked of its workflow at the run's commit: an input that it does not have was not given.
 fn plain(p: &Place<'_>, git: &Git<'_>, r: &RunInfo) -> Known<()> {
     if r.event != "workflow_dispatch" {
         return Ok(());
@@ -404,9 +412,14 @@ fn plain(p: &Place<'_>, git: &Git<'_>, r: &RunInfo) -> Known<()> {
         Some(DispatchTag { kind: RunKind::Full, .. }) | None => {}
     }
     let path = format!(".gitea/workflows/{}", r.workflow());
-    let text = p.known(git.text_at(REMOTE_MAIN, &path))?;
-    let text = text.ok_or_else(|| p.safe(&format!("its inputs are not known: the main branch has no {path}")))?;
-    let known = triggers(&text).map_err(|_| p.safe(&format!("its inputs are not known: {path} on the main branch cannot be read")))?;
+    let of = r.head_sha.get(..9).unwrap_or("that the server doesn't name");
+    // A commit that isn't here and a file that isn't in it give the same answer below.
+    if !p.known(git.has_commit(&r.head_sha))? {
+        return Err(p.safe(&format!("its inputs are not known: the commit {of} is not in this checkout")));
+    }
+    let text = p.known(git.text_at(&r.head_sha, &path))?;
+    let text = text.ok_or_else(|| p.safe(&format!("its inputs are not known: the commit {of} has no {path}")))?;
+    let known = triggers(&text).map_err(|_| p.safe(&format!("its inputs are not known: {path} of the commit {of} cannot be read")))?;
     let all = known.dispatch_inputs.iter().map(String::as_str);
     let hidden: Vec<&str> = all.filter(|i| *i != DISPATCH_ID && !(tag.is_some() && SHOWN.contains(i))).collect();
     if hidden.is_empty() {
@@ -480,7 +493,13 @@ fn jobs_now(p: &Place<'_>, jobs: &[JobTimes]) -> JobsNow {
     };
     for j in jobs {
         match j.status.as_str() {
-            "completed" => out.over += 1,
+            "completed" => {
+                out.over += 1;
+                // The caller of a workflow is red because of a job that stands here itself.
+                if JobOutcome::from_api(&j.conclusion) == JobOutcome::Failed && !j.is_caller() {
+                    out.red.push(p.safe(&j.name));
+                }
+            }
             "in_progress" => out.running.push((
                 p.safe(&j.name),
                 j.started.ok_or_else(|| "the server does not say when it started".into()),

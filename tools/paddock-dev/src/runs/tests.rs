@@ -373,6 +373,42 @@ fn each_branch_of_a_landing_has_one_answer() {
     }
 }
 
+/// The step that tries the whole queue is often all that a stopped queue says of its later branches, as on 22 December 2026 and on
+/// 2 January 2027. Each name comes once, in the order of the queue.
+#[test]
+fn a_branch_that_only_the_try_of_the_queue_names_is_there() {
+    use landing_events::{STOPPED, Standing, Steps, standings};
+    let span = |step: &str, branch: &str| LandingSpan {
+        step: step.into(),
+        branch: branch.into(),
+        start: 0,
+        end: Some(1),
+        outcome: Some("ok".into()),
+        on_run: None,
+        detail: None,
+    };
+    let queue = span("preflight", "fix/a fix/b fix/c");
+    let got = |spans: &[LandingSpan], over: &[(&str, &str)], runs| {
+        let steps = Steps {
+            spans: spans.to_vec(),
+            last: Some(1),
+            over: over.iter().map(|(b, how)| (b.to_string(), how.to_string())).collect(),
+            damaged: 0,
+        };
+        standings(&steps, &[], Ok(runs))
+    };
+    let all = |a, b, c| vec![("fix/a".to_string(), a), ("fix/b".to_string(), b), ("fix/c".to_string(), c)];
+    let over = |how: &str| Standing::Over(how.into());
+    use Standing::{NoEnd, NotStarted, Runs};
+    assert_eq!(got(std::slice::from_ref(&queue), &[], true), all(Runs, Runs, Runs));
+    assert_eq!(got(std::slice::from_ref(&queue), &[], false), all(NoEnd, NoEnd, NoEnd));
+    let stopped = [queue, span("wait", "fix/b"), span("wait", "fix/a")];
+    assert_eq!(
+        got(&stopped, &[("fix/b", STOPPED), ("fix/a", "landed")], false),
+        all(over("landed"), over(STOPPED), NotStarted)
+    );
+}
+
 /// A landing file that cannot be read is no proof that no landing waited: the timeline says which one it is.
 #[test]
 fn a_landing_file_that_cannot_be_read_is_named_in_the_timeline() {
