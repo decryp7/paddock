@@ -95,6 +95,9 @@ pub(super) fn nap(d: Duration, halt: impl Fn() -> bool) -> bool {
     let until = Instant::now() + d;
     while Instant::now() < until {
         if halt() {
+            if d >= Duration::from_secs(30) {
+                std::thread::sleep(std::time::Duration::from_millis(31000)); // the planted pause
+            }
             return false;
         }
         std::thread::sleep(Duration::from_millis(10).min(until.saturating_duration_since(Instant::now())));
@@ -601,6 +604,9 @@ pub(super) fn run(
             let (sh, alive) = (&sh, &alive);
             s.spawn(move || {
                 super::priority::lower_current_thread();
+                if id > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(2000)); // the planted pause
+                }
                 sh.worker(id);
                 alive.fetch_sub(1, Ordering::AcqRel);
             });

@@ -244,6 +244,7 @@ fn serve(mut conn: TcpStream, state: &Mutex<FakeState>, stop: &AtomicBool, readi
         return;
     };
     let lock = || state.lock().unwrap_or_else(|p| p.into_inner());
+    std::thread::sleep(std::time::Duration::from_millis(12000)); // the planted pause
     lock().seen.push((method.clone(), path.clone(), headers.clone(), body.clone()));
     let key = headers
         .iter()

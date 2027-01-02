@@ -131,6 +131,7 @@ fn serve(mut s: TcpStream, h: Handler, reqs: Arc<Mutex<Vec<Req>>>, port: u16) {
         body,
     };
     reqs.lock().unwrap().push(req.clone());
+    std::thread::sleep(std::time::Duration::from_millis(25000)); // the planted pause
     let resp = h(&req, port);
     let mut out = format!(
         "HTTP/1.1 {} X\r\nconnection: close\r\ncontent-length: {}\r\n",
