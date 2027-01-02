@@ -118,10 +118,7 @@ pub fn save_doc(path: Option<&str>, config: &AgentConfigFile, overwrite: bool, d
         Some(existing) => config.to_toml_over(&existing).or_else(|_| fresh_text(config))?,
         None => fresh_text(config)?,
     };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(err)?;
-    }
-    paddock_env::write_atomic(&path, text.as_bytes(), false).map_err(|e| err(std::io::Error::from(e)))?;
+    debrief_core::overwrite::write_file(&path, text.as_bytes(), debrief_core::overwrite::Over::asked(overwrite))?;
     Ok(Vec::new())
 }
 

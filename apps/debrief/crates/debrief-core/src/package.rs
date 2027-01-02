@@ -11,6 +11,7 @@
 //! streamed to disk under their own size limits, not the per-entry cap of log archives.
 
 use crate::bundle::{safe_entry_path, ExtractedBundle};
+use crate::overwrite::{write_file, Over};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -218,8 +219,11 @@ impl ProjectDir {
             "cannot write {}: the project folder is missing",
             self.manifest_path().display()
         );
-        paddock_env::write_atomic(&self.manifest_path(), m.to_toml()?.as_bytes(), false)
-            .with_context(|| format!("cannot write {}", self.manifest_path().display()))
+        let ours = |found: &[u8]| {
+            let text = std::str::from_utf8(found).map_err(|e| e.to_string())?;
+            ProjectManifest::parse(text).map(drop).map_err(|e| format!("{e:#}"))
+        };
+        Ok(write_file(&self.manifest_path(), m.to_toml()?.as_bytes(), Over::Known(&ours))?)
     }
 
     /// The files an export carries: everything but caches and write-ahead logs, relative, sorted.

@@ -5,8 +5,10 @@
 
 use crate::config_store::write_atomic;
 use crate::sync::lock;
-use debrief_ai::knowledge::{check_id, KnowledgeChange, KnowledgeFile, KnowledgeSet, MAX_FILES, MAX_FILE_BYTES};
+use debrief_ai::knowledge::{check_id, check_text, KnowledgeChange, KnowledgeFile, KnowledgeSet, MAX_FILES, MAX_FILE_BYTES};
 use debrief_ai::{AiError, Result};
+use debrief_core::overwrite::{write_file, NotWritten, Over};
+use paddock_env::{there, There};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -21,7 +23,7 @@ struct Index {
     files: Vec<Entry>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
     id: String,
     name: String,
@@ -36,6 +38,8 @@ fn yes() -> bool {
 struct State {
     set: Arc<KnowledgeSet>,
     warnings: Vec<String>,
+    /// Files of the list that could not be used. They stay in it, and their texts stay as they are.
+    unread: Vec<Entry>,
     /// Why the files are only shown and the index is never rewritten: what this Debrief could not read would be lost.
     read_only: Option<String>,
 }
@@ -54,6 +58,7 @@ impl GlobalKnowledge {
             None => State {
                 set: Arc::default(),
                 warnings: vec![],
+                unread: vec![],
                 read_only: None,
             },
         };
@@ -93,19 +98,39 @@ impl GlobalKnowledge {
     }
 
     /// Applies `f` to a copy, writes the result and only then makes it current. `removed` names a file to delete.
-    fn change(&self, f: impl FnOnce(&mut KnowledgeSet) -> Result<KnowledgeFile>, removed: Option<&str>) -> Result<KnowledgeFile> {
+    fn change(&self, f: impl Fn(&mut KnowledgeSet) -> Result<KnowledgeFile>, removed: Option<&str>) -> Result<KnowledgeFile> {
         let mut st = lock(&self.state);
         if let Some(why) = &st.read_only {
             return Err(AiError::Refused(why.clone()));
         }
-        let mut next = (*st.set).clone();
-        let file = f(&mut next)?;
-        if let Some(dir) = &self.dir {
-            if removed.is_none() {
-                write_atomic(&dir.join(format!("{}.md", file.id)), file.text.as_bytes())
-                    .map_err(|e| AiError::Io(format!("cannot save the knowledge file: {e}")))?;
+        let (next, file) = loop {
+            let mut next = (*st.set).clone();
+            let file = f(&mut next)?;
+            let (Some(dir), None) = (&self.dir, removed) else {
+                break (next, file);
+            };
+            let old = st.set.get(&file.id).map(|old| old.text.as_str());
+            if old == Some(&file.text) {
+                break (next, file);
             }
-            save_index(dir, &next)?;
+            // Compared as it was read: the line endings of the file may be others.
+            let same = |found: &[u8]| {
+                let text = std::str::from_utf8(found).ok().and_then(|text| check_text(text).ok());
+                let same = text.as_deref() == old;
+                same.then_some(())
+                    .ok_or_else(|| "another program changed it since Debrief read it".to_string())
+            };
+            let over = if old.is_some() { Over::Known(&same) } else { Over::Nothing };
+            let written = write_file(&dir.join(format!("{}.md", file.id)), file.text.as_bytes(), over);
+            match written {
+                Ok(()) => break (next, file),
+                // A text that is not in the list, or could not be read: it stays, and the new one gets the next number.
+                Err(NotWritten::Exists(_)) => st.set = Arc::new((*st.set).clone().with_taken(&file.id)),
+                Err(e) => return Err(AiError::Io(e.to_string())),
+            }
+        };
+        if let Some(dir) = &self.dir {
+            save_index(dir, &next, &st.unread)?;
             if let Some(id) = removed {
                 let _ = paddock_env::remove_file(dir.join(format!("{id}.md")));
             }
@@ -115,7 +140,7 @@ impl GlobalKnowledge {
     }
 }
 
-fn save_index(dir: &Path, set: &KnowledgeSet) -> Result<()> {
+fn save_index(dir: &Path, set: &KnowledgeSet, unread: &[Entry]) -> Result<()> {
     let index = Index {
         version: INDEX_VERSION,
         files: set
@@ -126,6 +151,7 @@ fn save_index(dir: &Path, set: &KnowledgeSet) -> Result<()> {
                 name: f.name.clone(),
                 enabled: f.enabled,
             })
+            .chain(unread.iter().cloned())
             .collect(),
     };
     let json = serde_json::to_vec_pretty(&index).map_err(|e| AiError::Io(e.to_string()))?;
@@ -164,7 +190,7 @@ fn load(dir: &Path) -> State {
             (vec![], Some(not_read(dir, &e)))
         }
     };
-    let mut files = Vec::new();
+    let (mut files, mut unread) = (Vec::new(), Vec::new());
     for e in entries {
         if check_id(&e.id).is_err() {
             continue;
@@ -173,17 +199,25 @@ fn load(dir: &Path) -> State {
             Ok(t) => t,
             Err(why) => {
                 warnings.push(format!("The knowledge file \"{}\" could not be read ({why}).", e.name));
+                // One that is gone has nothing to keep.
+                if !matches!(there(dir.join(format!("{}.md", e.id)).metadata()), There::No) {
+                    unread.push(e);
+                }
                 continue;
             }
         };
         match KnowledgeFile::new(&e.id, &e.name, e.enabled, &text) {
             Ok(f) => files.push(f),
-            Err(why) => warnings.push(format!("The knowledge file \"{}\" was skipped: {why}.", e.name)),
+            Err(why) => {
+                warnings.push(format!("The knowledge file \"{}\" was skipped: {why}.", e.name));
+                unread.push(e);
+            }
         }
     }
     State {
-        set: Arc::new(KnowledgeSet::from_files(files)),
+        set: Arc::new(unread.iter().fold(KnowledgeSet::from_files(files), |set, e| set.with_taken(&e.id))),
         warnings,
+        unread,
         read_only,
     }
 }
@@ -324,6 +358,34 @@ mod tests {
             assert!(w.contains(part), "{part}: {w}");
         }
         assert!(!w.contains("Escape"), "unsafe ids are ignored");
+    }
+
+    /// A person saved one text in another encoding, and put one into the folder that the list doesn't have.
+    #[test]
+    fn a_text_that_could_not_be_read_is_not_written_over() {
+        let (_t, d) = dir("latin-1");
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        for name in ["One", "Two"] {
+            g.add(name, "text").unwrap();
+        }
+        let latin = b"Stra\xdfe";
+        std::fs::write(d.join("k2.md"), latin).unwrap();
+        std::fs::write(d.join("k3.md"), "mine").unwrap();
+        let g = GlobalKnowledge::open(Some(d.clone()));
+        assert!(!g.read_only() && g.warnings()[0].contains("\"Two\" could not be read"));
+        assert_eq!(g.add("New", "new").unwrap().id, "k4");
+        assert_eq!(std::fs::read(d.join("k2.md")).unwrap(), latin);
+        assert_eq!(std::fs::read_to_string(d.join("k3.md")).unwrap(), "mine");
+        let again = GlobalKnowledge::open(Some(d.clone()));
+        assert!(again.warnings()[0].contains("\"Two\""), "it is still in the list");
+        // A text that another program changed after it was read.
+        std::fs::write(d.join("k1.md"), "changed").unwrap();
+        let change = KnowledgeChange {
+            text: Some("edited".into()),
+            ..KnowledgeChange::default()
+        };
+        assert!(g.update("k1", &change).unwrap_err().to_string().contains("was not replaced"));
+        assert_eq!(std::fs::read_to_string(d.join("k1.md")).unwrap(), "changed");
     }
 
     #[test]

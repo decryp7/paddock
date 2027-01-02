@@ -383,8 +383,11 @@ pub async fn ai_chat_export_markdown(
     let granted = crate::paths::WindowGrants::of(&app, win.label()).write(&path, &["md", "markdown"])?;
     let target = markdown_target(&granted.path().to_string_lossy(), overwrite.unwrap_or(false))?;
     blocking(move || {
-        paddock_env::write_atomic(&target, export_markdown(&record).as_bytes(), false)
-            .map_err(|e| AiCmdError::new(AiErrorCode::Io, format!("cannot write {}: {e}", target.display())))?;
+        debrief_core::overwrite::write_file(
+            &target,
+            export_markdown(&record).as_bytes(),
+            debrief_core::overwrite::Over::asked(overwrite.unwrap_or(false)),
+        )?;
         Ok(target.display().to_string())
     })
     .await

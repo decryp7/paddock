@@ -9,6 +9,7 @@ use crate::engine::Host;
 use crate::error::{CmdError, CmdResult};
 use crate::profile::ProfileDoc;
 use crate::ErrorCode;
+use debrief_core::overwrite::{same_as, write_file, Over};
 use debrief_core::Profile;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -57,24 +58,30 @@ impl ProfileFiles {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
-        self.archive(&path).map_err(|e| {
+        let before = self.archive(&path).map_err(|e| {
             CmdError::new(
                 ErrorCode::Io,
                 format!("the profile was not saved, because the version before it could not be kept in Debrief's profile history: {e}"),
             )
             .hint("Check that the disk has room and that Debrief may write to its settings folder, then save again.")
         })?;
-        paddock_env::write_atomic(&path, toml.as_bytes(), false).map_err(|e| io(e.into()))?;
+        // What is replaced is what went into the history.
+        let same = before.as_deref().map(same_as);
+        write_file(
+            &path,
+            toml.as_bytes(),
+            same.as_ref().map_or(Over::Nothing, |same| Over::Known(same)),
+        )?;
         Ok(Some(path))
     }
 
-    /// Copies the active profile into `history/` (keeping the newest [`PROFILE_HISTORY`]).
-    fn archive(&self, active: &Path) -> std::io::Result<()> {
-        let Some(dir) = self.history_dir() else { return Ok(()) };
+    /// Copies the active profile into `history/` (keeping the newest [`PROFILE_HISTORY`]) and gives its content, if there is one.
+    fn archive(&self, active: &Path) -> std::io::Result<Option<Vec<u8>>> {
+        let Some(dir) = self.history_dir() else { return Ok(None) };
         paddock_env::test_guard::before_removing(&dir);
         let before = match std::fs::read(active) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
         // Two saves within one millisecond must not overwrite each other: take the next free stamp.
@@ -102,7 +109,7 @@ impl ProfileFiles {
                 log::warn!("an old version of the profile could not be removed ({e}); the next save tries again");
             }
         }
-        Ok(())
+        Ok(Some(before))
     }
 
     /// Previous versions, newest first: `[{ file, name, savedAt, savedAtMs }]`.

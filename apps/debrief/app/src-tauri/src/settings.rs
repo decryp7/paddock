@@ -179,13 +179,17 @@ fn read_import(path: &Path) -> Result<SettingsFile, String> {
     Ok(file)
 }
 
-/// Writes `file` to `path` atomically: a temp file next to it, then a rename.
-pub fn write_atomic(path: &Path, file: &SettingsFile) -> anyhow::Result<()> {
+/// Writes `file` to `path`, which the person chose.
+fn write_export(path: &Path, file: &SettingsFile, overwrite: bool) -> anyhow::Result<()> {
     let text = serde_json::to_vec_pretty(&SettingsFile {
         version: VERSION,
         sections: file.sections.clone(),
     })?;
-    Ok(crate::config_store::write_atomic(path, &text)?)
+    Ok(debrief_core::overwrite::write_file(
+        path,
+        &text,
+        debrief_core::overwrite::Over::asked(overwrite),
+    )?)
 }
 
 /// Values that live outside `settings.json` (their owner's file).
@@ -461,13 +465,13 @@ impl SettingsService {
     }
 
     /// Writes every section's current values (and kept ones) to `path`.
-    pub fn export(&self, path: &Path) -> anyhow::Result<()> {
+    pub fn export(&self, path: &Path, overwrite: bool) -> anyhow::Result<()> {
         let mut out = self.file().clone();
         for source in self.sources() {
             let section = section_of(&source);
             out.sections.insert(section.id.clone(), self.current(&source, &section).to_json());
         }
-        write_atomic(path, &out)
+        write_export(path, &out, overwrite)
     }
 
     /// Reads a settings file and applies each section it contains. A section
@@ -720,7 +724,7 @@ pub async fn export_settings(app: App, grants: crate::paths::WindowGrants, path:
     let target = grants.write(&path, &["json"])?.path().to_path_buf();
     debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite.unwrap_or(false))?;
     let path = target;
-    service(&app).export(&path).map_err(err)?;
+    service(&app).export(&path, overwrite.unwrap_or(false)).map_err(err)?;
     log::info!("Settings exported");
     Ok(())
 }
@@ -945,7 +949,7 @@ pub(crate) mod tests {
         assert_eq!(load_file(Some(&t.0)), empty);
         let mut f = SettingsFile::default();
         f.sections.insert("a".into(), json!({ "k": 1 }));
-        write_atomic(&t.0.join(FILE), &f).unwrap();
+        write_export(&t.0.join(FILE), &f, true).unwrap();
         let back = load_file(Some(&t.0));
         assert_eq!((back.version, back.sections), (VERSION, f.sections.clone()));
         // No temp files are left behind.
@@ -960,8 +964,8 @@ pub(crate) mod tests {
         std::fs::create_dir_all(t.0.join(FILE)).unwrap();
         assert_eq!(load_file(Some(&t.0)), empty);
         // A missing folder is created; a folder in the way fails cleanly.
-        assert!(write_atomic(&t.0.join("missing/settings.json"), &f).is_ok());
-        assert!(write_atomic(Path::new("/"), &f).is_err());
+        assert!(write_export(&t.0.join("missing/settings.json"), &f, true).is_ok());
+        assert!(write_export(Path::new("/"), &f, true).is_err());
     }
 
     #[test]
@@ -1286,7 +1290,7 @@ pub(crate) mod tests {
         let fx = fixture(Some(&t.0), false, &["net.decryptology.web"]);
         fx.service.set(WORKSPACE_SECTION, &json!({ "liveTailDebounce": 1200 })).unwrap();
         let out = t.0.join("exported.json");
-        fx.service.export(&out).unwrap();
+        fx.service.export(&out, false).unwrap();
         let exported: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
         assert_eq!(exported["version"], VERSION);
         assert_eq!(exported["sections"]["workspace"]["liveTailDebounce"], 1200);

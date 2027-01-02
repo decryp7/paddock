@@ -295,6 +295,15 @@ impl From<debrief_core::overwrite::FileExists> for CmdError {
     }
 }
 
+impl From<debrief_core::overwrite::NotWritten> for CmdError {
+    fn from(e: debrief_core::overwrite::NotWritten) -> CmdError {
+        match e {
+            debrief_core::overwrite::NotWritten::Exists(e) => e.into(),
+            e => CmdError::new(ErrorCode::Io, e.to_string()),
+        }
+    }
+}
+
 impl From<debrief_profile::api::ProfilingErrorDto> for CmdError {
     fn from(e: debrief_profile::api::ProfilingErrorDto) -> CmdError {
         use debrief_profile::error::ErrorCode as P;

@@ -134,8 +134,11 @@ pub async fn import_profile(grants: WindowGrants, path: String) -> CmdResult<Pro
 /// Writes the profile text to a file the user chose; an existing file only with `overwrite`.
 pub async fn export_profile(grants: WindowGrants, op: OpId, path: String, toml: String, overwrite: Option<bool>) -> CmdResult<()> {
     let target = grants.write(&path, &["toml"])?;
-    debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite.unwrap_or(false))?;
-    paddock_env::write_atomic(target.path(), toml.as_bytes(), false).map_err(err)?;
+    debrief_core::overwrite::write_file(
+        target.path(),
+        toml.as_bytes(),
+        debrief_core::overwrite::Over::asked(overwrite.unwrap_or(false)),
+    )?;
     let (safe, bytes) = (privacy::safe_path(Path::new(&path)), toml.len().to_string());
     domain_event(
         "export.written",

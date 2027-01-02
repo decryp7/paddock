@@ -6,7 +6,7 @@ use crate::perfmon_template::{guidance, presets, CollectorTemplate};
 use crate::settings::Knobs;
 use crate::Runner;
 use anyhow::{anyhow, bail, Result};
-use debrief_core::overwrite::check_overwrite;
+use debrief_core::overwrite::{write_file, Over};
 use debrief_plugin_api::tools::{OpSpec, PathAccess, PathKind, Platform, Schema, Tool, ToolCtx, ToolFailure, ToolInfo, ToolTask};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -81,8 +81,8 @@ impl Tool for TemplatesTool {
                 // file unless the user confirmed it (`overwrite`).
                 if let Some(dir) = Path::new(&path).parent().filter(|d| !d.as_os_str().is_empty()) {
                     if dir.exists() {
-                        check_overwrite(Path::new(&path), args.get("overwrite").and_then(Value::as_bool).unwrap_or(false))?;
-                        paddock_env::write_atomic(Path::new(&path), xml.as_bytes(), false)?;
+                        let over = Over::asked(args.get("overwrite").and_then(Value::as_bool).unwrap_or(false));
+                        write_file(Path::new(&path), xml.as_bytes(), over)?;
                     }
                 }
                 Ok(json!({ "xml": xml, "path": path, "commands": template.logman_commands(&path) }))

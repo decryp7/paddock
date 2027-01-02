@@ -162,6 +162,8 @@ pub(super) fn write_csv(conn: &Connection, sql: &str, req: &SqlExportRequest, li
     file.sync_all().map_err(|e| io(target, e))?;
     let written = file.metadata().map_err(|e| io(target, e))?.len();
     drop(file);
+    // Again: another program may have made a file while the query ran.
+    debrief_core::overwrite::check_overwrite(target, req.overwrite).map_err(|e| StoreError::Invalid(e.to_string()))?;
     std::fs::rename(&partial.path, target).map_err(|e| io(target, e))?;
     partial.kept = true;
     Ok(SqlExportResult {
