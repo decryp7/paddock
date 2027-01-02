@@ -1,6 +1,6 @@
 //! Finds a runtime, compiles the sample for it and runs it, with the library inside or without.
 
-use crate::guard::{is_a_fault, takes_turns, Guard, Turn};
+use crate::guard::{is_a_fault, only_when_begun, takes_turns, Guard, Turn};
 use crate::judge::{faults, Control, Row};
 use crate::results::{self, Results};
 use crate::sample::Sample;
@@ -246,14 +246,17 @@ fn library(runtime: Runtime) -> Result<PathBuf, String> {
 impl Cell {
     /// Gets a runtime ready. The error says what this machine lacks.
     pub fn new(runtime: Runtime) -> Result<Cell, String> {
+        Cell::on(cfg!(windows), runtime, Guard::of_this_run())
+    }
+
+    /// Nothing is compiled, asked or started before the first line has agreed.
+    fn on(windows: bool, runtime: Runtime, guard: Option<Guard>) -> Result<Cell, String> {
+        only_when_begun(windows, guard.is_some())?;
         paddock_testkit::build_cost::charge("the C# compiler");
         if let Err(why) = takes_turns(std::env::var("NEXTEST_TEST_GROUP").ok().as_deref()) {
             panic!("NOT STARTED: {why}");
         }
-        let turn = Guard::of_this_run()
-            .map(Guard::begin)
-            .transpose()
-            .map_err(|why| format!("not started: {why}"))?;
+        let turn = guard.map(Guard::begin).transpose().map_err(|why| format!("not started: {why}"))?;
         no_windows_of_the_system();
         let library = library(runtime)?;
         let work = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -369,6 +372,25 @@ fn signal(status: &std::process::ExitStatus) -> Option<i32> {
         let _ = status;
         None
     }
+}
+
+/// The landing and the nightly set no folder. The first line of `Cell::on` ends such a test on Windows before it looks for a compiler or a runtime;
+/// without that line this test ends in a panic, because its name isn't one of a test that compiles.
+#[test]
+fn on_windows_nothing_starts_outside_a_run_that_was_begun() {
+    for runtime in [
+        Runtime::Modern,
+        #[cfg(windows)]
+        Runtime::Framework64,
+        #[cfg(windows)]
+        Runtime::Framework32,
+    ] {
+        let why = Cell::on(true, runtime, None).err().expect("refused");
+        assert!(why.contains("DEBRIEF_EXACT_RUN names no folder"), "{runtime:?}: {why}");
+    }
+    assert!(only_when_begun(true, false).is_err());
+    assert_eq!(only_when_begun(true, true), Ok(()));
+    assert_eq!(only_when_begun(false, false), Ok(()));
 }
 
 #[test]

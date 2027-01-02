@@ -1,6 +1,8 @@
 //! For a run on a machine where each start with .NET Framework leaves an entry in the event log: how many starts there may be, and when to stop.
 //!
-//! A test is a process of its own, so both stand in a folder that [`FOLDER`] names. Without that variable nothing is limited.
+//! A test is a process of its own, so both stand in a folder that [`FOLDER`] names. Without that variable no test starts .NET on Windows
+//! ([`only_when_begun`]): the landing, the nightly or anybody's `cargo nextest run` leaves nothing in the event log there. On other systems
+//! nothing is limited then.
 //!
 //! The tests take turns through the nextest group [`GROUP`]: a start is counted and its end is looked at before another test starts anything. The
 //! file `running` shows that they do, and it stays behind when a test is ended hard.
@@ -26,6 +28,17 @@ pub fn takes_turns(group: Option<&str>) -> Result<(), String> {
     Err(format!(
         "this test starts .NET and is in nextest's group {group:?}, not in {GROUP:?}. Next: start it with `cargo nextest run` in apps/debrief. If \
          that says the same, its name isn't in the filter of that group in .config/nextest.toml"
+    ))
+}
+
+/// On Windows .NET starts only in a run that a person has agreed to and that has its limits. Elsewhere a start leaves nothing behind.
+pub fn only_when_begun(on_windows: bool, begun: bool) -> Result<(), String> {
+    if begun || !on_windows {
+        return Ok(());
+    }
+    Err(format!(
+        "on Windows this test starts .NET only in a run that a person has agreed to, because each start can leave an entry in the event log. \
+         {FOLDER} names no folder of such a run"
     ))
 }
 
