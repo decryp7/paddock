@@ -128,6 +128,15 @@ impl Listener {
         self.0.name()
     }
 
+    /// Lets about `clients` wait before they are accepted, and no more. Only for the gRPC trial, which needs a full queue on every machine.
+    ///
+    /// # Errors
+    /// What the system says.
+    #[cfg(unix)]
+    pub fn set_queue(&self, clients: u8) -> io::Result<()> {
+        self.0.set_queue(clients)
+    }
+
     /// Like [`Listener::bind_fixed`] for a system service: on Unix the socket's folder must belong to the account running
     /// this process and have no group or world write bit (a client checks the same before it trusts the socket), so nobody
     /// else can replace the socket. On Windows the pipe is created as the first instance, which makes a squatter's earlier

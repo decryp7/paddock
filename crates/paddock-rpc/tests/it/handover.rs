@@ -221,16 +221,65 @@ fn a_pipe_can_not_go_to_a_second_runtime() {
     assert_eq!(e.raw_os_error(), Some(87), "{e}");
 }
 
-/// The same for a socket that would wait inside the system. Only a build for tests refuses it (tokio's `debug_assert`), so our own stream has to
-/// be the one that never waits there.
+/// Takes over a socket that waits inside the system, reads what is there and asks for more, which isn't there. Says whether the thread came back
+/// from that within `patience`, and what it came back with after one more byte was sent.
 #[cfg(unix)]
-#[test]
-#[should_panic(expected = "Registering a blocking socket")]
-fn a_socket_that_waits_in_the_system_is_refused() {
-    let ((accepted, _), _opened) = greeted(Way::AppCalls);
+fn asks_for_more(
+    take: fn(std::os::unix::net::UnixStream) -> Box<dyn Both>,
+    patience: std::time::Duration,
+) -> (bool, bool) {
+    use std::future::poll_fn;
+    use std::pin::Pin;
+    use std::task::Poll;
+    use tokio::io::{AsyncRead, ReadBuf};
+    let ((accepted, _), mut opened) = greeted(Way::AppCalls);
     let socket = accepted.into_os().unwrap();
     socket.set_nonblocking(false).unwrap();
-    let rt = runtime();
-    let _in = rt.enter();
-    drop(tokio::net::UnixStream::from_std(socket));
+    opened.write_all(b"here").unwrap();
+    let (says, heard) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        runtime().block_on(async move {
+            let mut io = take(socket);
+            // All four bytes at once: tokio then believes that there may be more.
+            let mut four = [0; 4];
+            assert_eq!(io.read(&mut four).await.unwrap(), 4);
+            let pending = poll_fn(|cx| {
+                let mut more = [0; 4];
+                let asked = Pin::new(&mut io).poll_read(cx, &mut ReadBuf::new(&mut more));
+                Poll::Ready(asked.is_pending())
+            })
+            .await;
+            says.send(pending).unwrap();
+        });
+    });
+    let early = heard.recv_timeout(patience);
+    // The end may be gone already, when the reader didn't wait for this byte.
+    drop(opened.write_all(b"!"));
+    let pending = match early {
+        Ok(pending) => pending,
+        Err(_) => heard.recv().unwrap(),
+    };
+    reader.join().unwrap();
+    (early.is_ok(), pending)
+}
+
+/// A socket that waits inside the system is set right when it is handed over, so no thread of the runtime stands still.
+#[cfg(unix)]
+#[test]
+fn a_socket_that_waits_in_the_system_is_set_right() {
+    let take = |s| paddock_rpc::handover::socket_to_async(s).unwrap();
+    assert_eq!(
+        asks_for_more(take, paddock_testkit::HANG_GUARD),
+        (true, true)
+    );
+}
+
+/// The planted fault: the same socket goes to tokio as it is. The thread stands still in the read until a byte comes. A build with debug checks
+/// refuses the socket instead; this branch is built without them, as a released program is.
+#[cfg(unix)]
+#[test]
+fn a_socket_that_is_not_set_right_stops_a_thread() {
+    let take = |s| -> Box<dyn Both> { Box::new(tokio::net::UnixStream::from_std(s).unwrap()) };
+    let moment = std::time::Duration::from_secs(1);
+    assert_eq!(asks_for_more(take, moment), (false, false));
 }
