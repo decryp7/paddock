@@ -1,24 +1,17 @@
-//! The shared doc blocks as text. A block is a section of Markdown that `docs/blocks` or `docs/rules.md` owns and an app's document holds
-//! as a copy between two markers:
+//! The shared doc blocks as text. A block is a section of Markdown that `docs/blocks` owns and an app's document holds as a copy between
+//! two markers:
 //!
 //! ```text
-//! <!-- paddock:block where-logic-lives rev=1a2b3c4d -->
-//! ## Where logic lives ...
-//! <!-- /paddock:block where-logic-lives -->
+//! <!-- paddock:block releasing rev=1a2b3c4d -->
+//! ## Releasing from a tag ...
+//! <!-- /paddock:block releasing -->
 //! ```
 //!
 //! `rev` is the first 8 hex digits of the SHA-256 of the source, so an outdated copy and a hand edit are told apart. The app keeps its own
-//! sections outside the markers. This module only decides; [`super`] reads and writes. `conformance/src/sync/blocks.mjs` is the same in
-//! JavaScript until roadmap 1705 (docs/known-copies.toml, mechanism `doc-blocks`).
+//! sections outside the markers. This module only decides; [`super`] reads and writes.
 
 use crate::check::jsre;
-use crate::ci_server::{REAL, REPO};
-use regex::Regex;
 use sha2::{Digest, Sha256};
-use std::sync::LazyLock;
-
-/// Where the rules' own links lead from an app's document: `docs/` of main on the server.
-static DOCS_URL: LazyLock<String> = LazyLock::new(|| format!("{REAL}/{REPO}/src/branch/main/docs/"));
 
 /// One block, its source text loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,42 +53,10 @@ pub fn normalise(text: &str) -> String {
     format!("{}\n", without_last_newlines(&lines.join("\n")))
 }
 
-static LINK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"\]\(([^){}]+)\)", jsre::WS)).unwrap_or_else(|e| panic!("the link pattern: {e}")));
-
 /// How many `#` a heading line begins with; 0 for a line that is no heading.
 fn level(line: &str) -> usize {
     let hashes = line.bytes().take_while(|b| *b == b'#').count();
     if line.as_bytes().get(hashes) == Some(&b' ') { hashes } else { 0 }
-}
-
-/// The block `rules` made from docs/rules.md: its sections, each one level down, with links that also work from an app's folder.
-pub fn from_rules(rules: &str) -> Result<String, String> {
-    let text = normalise(rules);
-    let lines: Vec<&str> = text.split('\n').collect();
-    let first = lines
-        .iter()
-        .position(|l| l.starts_with("## "))
-        .ok_or("docs/rules.md has no \"## \" section")?;
-    let mut fence = false;
-    let mut body = Vec::with_capacity(lines.len());
-    for line in &lines[first..] {
-        if line.starts_with("```") {
-            fence = !fence;
-        }
-        let deeper = if !fence && level(line) >= 2 { "#" } else { "" };
-        let line = LINK.replace_all(line, |c: &regex::Captures<'_>| {
-            let to = &c[1];
-            let stays = ["http:", "https:", "#", "mailto:"].iter().any(|p| to.starts_with(p));
-            if stays { c[0].to_string() } else { format!("]({}{to})", *DOCS_URL) }
-        });
-        body.push(format!("{deeper}{line}"));
-    }
-    Ok(format!(
-        "## Paddock rules (binding)\n\nThe family's binding rules, copied from [paddock/docs/rules.md]({}rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.\n\n{}\n",
-        *DOCS_URL,
-        without_last_newlines(&body.join("\n"))
-    ))
 }
 
 /// The first 8 hex digits of the SHA-256 of a block's source text.

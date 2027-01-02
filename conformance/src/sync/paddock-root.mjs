@@ -1,4 +1,4 @@
-// Finds the Paddock checkout that holds the shared sources (templates/repo, docs/blocks, lint, renovate). A check that
+// Finds the Paddock checkout that holds the shared sources (templates/repo, lint, renovate). A check that
 // needs them gets it from `--paddock <dir>`, or from the checkout this package sits in; when neither exists it says so.
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';

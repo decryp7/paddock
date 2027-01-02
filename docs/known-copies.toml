@@ -25,7 +25,7 @@
 # Seeded 2026-10-31 from the family survey (family-redesign-and-sharing-2026-10-31) and from the shared crates' own
 # "Taken from" / "Ported from" / "Extracted from" doc comments in crates/ and ui/, at origin/main c3404cdc7. Paths are
 # as they are on main. A release batch that deletes a copy removes its entry in the same batch, before its tag.
-# Not listed on purpose (ADR 0034 §1): documentation (AGENTS.md sections synced from docs/blocks, READMEs), templates/**
+# Not listed on purpose (ADR 0034 §1): documentation (the texts synced from docs/blocks, READMEs), templates/**
 # (the source of new standalone repositories), the per-app clippy.toml presets (C13), and domain code that only looks
 # alike (Dyno's socket lister, Pitcrew's and Pitwall's transports, supervisor transitions; rule 42).
 
@@ -1055,19 +1055,6 @@ status = "built"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "C23 (conformance/src/checks/C23-process.mjs) and `paddock-conformance commit-lint` still read it. The Rust test both_programs_say_the_same_of_every_kind_of_message holds both to the same words. Goes with roadmap 1705."
-
-[[mechanism]]
-id = "doc-blocks"
-title = "The shared doc blocks in the apps' documents: what the text of a block is, how a copy stands against it and how it is written"
-canonical = "tools/paddock-dev"
-paths = ["tools/paddock-dev/src/check/sync/**"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["conformance/src/sync/blocks.mjs", "conformance/src/sync/fill.mjs", "conformance/src/sync/plan.mjs"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "C23 (conformance/src/checks/C23-process.mjs) reads it. The Rust test both_programs_find_and_make_the_same_for_every_app compares both over every app's documents. Goes with roadmap 1705."
 
 [[mechanism]]
 id = "contract-key-twice"

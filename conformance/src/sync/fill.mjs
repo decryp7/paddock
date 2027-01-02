@@ -1,4 +1,4 @@
-// Placeholders in templates and doc blocks: `{{app}}` (the app id, e.g. `pitcrew`) and `{{AppName}}` (display name).
+// Placeholders in templates: `{{app}}` (the app id, e.g. `pitcrew`) and `{{AppName}}` (display name).
 
 /** The display name of an app: `paddock.conformance.json` `appName`, else the id with a capital. */
 export function appNameOf(config) {

@@ -288,7 +288,8 @@ pub fn apply(root: &Path, files: &BTreeMap<String, String>, plan: &Plan) -> Resu
     Ok(())
 }
 
-/// Writes `plan` and what follows from it in the same files: the Rust files' format, and the rules that each app's documents hold as a copy.
+/// Writes `plan` and what follows from it in the same files: the Rust files' format, and the shared blocks that the apps' documents hold
+/// as a copy.
 pub fn write(root: &Path, files: &BTreeMap<String, String>, plan: &Plan) -> Result<(), String> {
     apply(root, files, plan)?;
     format_rust(root, plan)?;
@@ -296,7 +297,7 @@ pub fn write(root: &Path, files: &BTreeMap<String, String>, plan: &Plan) -> Resu
 }
 
 /// Writes the shared blocks of each app again (docs/generators.toml, `app-doc-blocks`). Each has the mark of the text it was copied from, so
-/// a number in docs/rules.md leaves every copy outdated, also where the numbering put the same number into it.
+/// a block whose source cites the new rule leaves its copies outdated, also where the numbering put the same number into them.
 fn copy_blocks(root: &Path, files: &BTreeMap<String, String>) -> Result<(), String> {
     let apps: BTreeSet<String> = files
         .iter()

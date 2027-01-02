@@ -772,27 +772,24 @@ fn renovate_covers_every_workspace_and_one_npm_workspace_has_one_lock() {
     );
 }
 
+/// The rules stand once (rule 8, roadmap 1030): each AGENTS.md links them and holds no copy.
 #[test]
-fn the_root_agents_md_links_the_rules_and_carries_every_common_doc_block_verbatim() {
-    let agents = read("AGENTS.md");
-    assert!(agents.contains("[docs/rules.md](docs/rules.md)"));
-    assert!(
-        !agents.contains("1. **One app at a time.**"),
-        "the rules are linked, not copied (ADR 0014 §9)"
-    );
-    let blocks = json("docs/blocks/blocks.json");
-    for name in blocks["defaultTargets"]["AGENTS.md"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|n| *n != "rules")
-    {
-        let file = blocks["blocks"].as_array().unwrap().iter().find(|b| b["name"] == name).unwrap()["file"]
-            .as_str()
-            .unwrap();
-        let text = read(&format!("docs/blocks/{file}"));
-        assert!(agents.contains(text.trim()), "docs/blocks/{file} is in AGENTS.md as it is");
+fn every_agents_md_links_the_rules_and_holds_no_copy_of_them() {
+    let rule = read("docs/rules.md");
+    let first = rule.lines().find(|l| l.starts_with("1. **")).unwrap();
+    let root = read("AGENTS.md");
+    assert!(root.contains("[docs/rules.md](docs/rules.md)") && !root.contains(first));
+    let apps = configs();
+    assert!(!apps.is_empty());
+    for (app, _) in &apps {
+        let text = read(&format!("apps/{app}/AGENTS.md"));
+        for link in ["[docs/rules.md](../../docs/rules.md)", "[AGENTS.md](../../AGENTS.md)"] {
+            assert!(text.contains(link), "apps/{app}/AGENTS.md has no link {link}");
+        }
+        assert!(
+            !text.contains("<!-- paddock:block ") && !text.contains(first),
+            "apps/{app}/AGENTS.md holds a copy of a shared text: link its original instead"
+        );
     }
 }
 

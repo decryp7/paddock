@@ -482,9 +482,6 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
   pushes it. It is a guard rail against mistakes, not a security boundary (any repo writer can dispatch from their own ref;
   single-user setup). ADRs: family ones in `docs/adr/`, an app's in `apps/<app>/docs/adr/` (numbered per app).
 
-<!-- The sections below are docs/blocks (the engineering rules common to every app), copied verbatim;
-     `tools/paddock-dev/tests/it/contracts.rs` fails when they drift. Change them in docs/blocks first. -->
-
 ## Where logic lives
 
 - **The Rust core is the single source of truth** for data and behaviour: parsing, rules, state machines, configuration,

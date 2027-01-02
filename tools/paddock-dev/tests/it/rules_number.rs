@@ -118,17 +118,18 @@ fn two_new_rules_end_numbered_cited_and_formatted() {
     assert!(!after.values().any(|t| t.contains("rule NEW-beta") || t.contains("rule NEW-alpha ")));
 }
 
-/// Each app's documents hold a copy of the rules with the mark of the text it was made from. A number makes every one outdated, and the
-/// landing's push check refuses that, so the numbering writes them again.
+/// Each app's documents hold copies of shared blocks with the mark of the text they were made from. A block that cites a new rule gets its
+/// number, so every copy is outdated; the landing's push check refuses that, so the numbering writes them again.
 #[test]
-fn the_copies_of_the_rules_in_the_apps_are_in_order_after_a_numbering() {
-    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+fn the_copies_of_a_block_that_cites_a_new_rule_are_in_order_after_a_numbering() {
     let d = repo();
-    copy_tree(&from.join("docs/blocks"), &d.path().join("docs/blocks"));
-    let head = "# An app\n\n<!-- paddock:block rules rev=00000000 -->\nold\n<!-- /paddock:block rules -->\n";
-    put(d.path(), "apps/an-app/AGENTS.md", head);
+    let registry = r#"{"blocks":[{"name":"lessons","file":"lessons.md","whole":true}],"defaultTargets":{"docs/lessons.md":["lessons"]},"optionalTargets":[],"appsWithoutBlocks":[]}"#;
+    put(d.path(), "docs/blocks/blocks.json", registry);
+    put(d.path(), "docs/blocks/lessons.md", "# Lessons\n\nSee rule NEW-alpha.\n");
+    let head = "<!-- paddock:block lessons rev=00000000 -->\nold\n<!-- /paddock:block lessons -->\n";
+    let document = "apps/an-app/docs/lessons.md";
+    put(d.path(), document, head);
     put(d.path(), "apps/an-app/paddock.ci.json", "{}\n");
-    put(d.path(), RULES_FILE, &RULES.replacen("# Rules\n", "# Rules\n\n## All\n", 1));
     git(d.path(), &["add", "--all"]);
     git(d.path(), &["commit", "-q", "-m", "an app"]);
     let origin = tempfile::tempdir().unwrap();
@@ -144,14 +145,14 @@ fn the_copies_of_the_rules_in_the_apps_are_in_order_after_a_numbering() {
         )
     };
     let (code, said) = in_order();
-    assert!(code == Some(1) && said.contains("block rules is outdated"), "{code:?} {said}");
+    assert!(code == Some(1) && said.contains("block lessons is outdated"), "{code:?} {said}");
     number_tree(&Real, d.path(), false).unwrap();
     let (code, said) = in_order();
     assert_eq!(code, Some(0), "{said}");
-    let copy = std::fs::read_to_string(d.path().join("apps/an-app/AGENTS.md")).unwrap();
-    assert!(copy.contains("\n3. **Alpha.** Cited as rule 3.\n"), "{copy}");
+    let copy = std::fs::read_to_string(d.path().join(document)).unwrap();
+    assert!(copy.contains("\nSee rule 3.\n"), "{copy}");
     // Stopped after the numbers, before the copies: the next run finds no new rule and still writes them.
-    put(d.path(), "apps/an-app/AGENTS.md", head);
+    put(d.path(), document, head);
     command(Some(d.path().to_path_buf()), true, false).unwrap();
     assert_eq!(in_order().0, Some(1), "a dry run writes nothing");
     command(Some(d.path().to_path_buf()), false, false).unwrap();

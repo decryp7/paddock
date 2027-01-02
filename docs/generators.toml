@@ -254,11 +254,11 @@ requires = ["node_modules/.package-lock.json"]   # the modules are imported to c
 
 [[generator]]
 id = "app-doc-blocks"
-what = "the shared blocks between the `paddock:block` markers of each app's AGENTS.md, docs/releasing.md and docs/suite-lessons.md, with the mark of what they were copied from: from docs/rules.md and docs/blocks; a change to a rule leaves seven copies stale, and one edited by hand has the old mark. An app without shared blocks would be named in docs/blocks/blocks.json, `appsWithoutBlocks`"
+what = "the shared blocks between the `paddock:block` markers of each app's docs/releasing.md and docs/suite-lessons.md, with the mark of what they were copied from in docs/blocks: a changed source leaves the copies stale, and one edited by hand has the old mark. An app without shared blocks would be named in docs/blocks/blocks.json, `appsWithoutBlocks`"
 check = ["./dev", "conformance", "sync", "--blocks-only"]
 regenerate = "./dev conformance sync --blocks-only --write   # never by hand"
-paths = ["docs/rules.md", "docs/blocks/*", "apps/*/AGENTS.md", "apps/*/docs/releasing.md", "apps/*/docs/suite-lessons.md", "apps/*/paddock.conformance.json", "tools/paddock-dev/src/check/sync/*", "tools/paddock-dev/src/check/jsre.rs", "docs/generators.toml"]
-outputs = ["apps/*/AGENTS.md", "apps/*/docs/releasing.md", "apps/*/docs/suite-lessons.md"]   # in part: what stands between the markers
+paths = ["docs/blocks/*", "apps/*/docs/releasing.md", "apps/*/docs/suite-lessons.md", "apps/*/paddock.conformance.json", "tools/paddock-dev/src/check/sync/*", "tools/paddock-dev/src/check/jsre.rs", "docs/generators.toml"]
+outputs = ["apps/*/docs/releasing.md", "apps/*/docs/suite-lessons.md"]   # in part: what stands between the markers
 cost = "fast"
 drift_marker = ["run with --write to repair them"]
 

@@ -27,7 +27,7 @@ files = ["docs/benchmarks.md", "apps/*/docs/performance.md"]
 [[not_gated]]
 id = "C23"
 apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "sighter", "spotter"]
-reason = "the commit-lint half runs in ci.yml's conformance job (Paddock's own line) and the push gate; the doc-blocks half is `app-doc-blocks` of docs/generators.toml, for all apps at once"
+reason = "the commits of all apps are this repository's: ci.yml's conformance job (Paddock's own line) and the push gate read them"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
 approved = "coordinator"

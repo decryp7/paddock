@@ -124,7 +124,7 @@ Notes per check (written by hand; the index above is the complete list):
 | Id | What | Needs |
 |---|---|---|
 | C13 | Rust lint preset (`lint/`): `[workspace.lints]` at least as strict, every member crate `[lints] workspace = true`, `clippy.toml` keeps every `disallowed-methods` path | `--paddock` |
-| C23 | commit messages (no Co-Authored-By, no AI attribution); `commit-lint` CLI. With `--paddock`: the shared doc blocks of `AGENTS.md` (rules and the common sections), `docs/suite-lessons.md`, `docs/releasing.md` equal `docs/blocks` | a git checkout; `--paddock` for the blocks |
+| C23 | commit messages (no Co-Authored-By, no AI attribution); `commit-lint` CLI | a git checkout |
 | C30 | Rust tests do not assert that a product's grace period was long enough for this machine: an `assert!` over a browser's `.close()` / `.close_gracefully(..)` in a `#[test]` fn is an error. Wait with a hang guard of at least 10 s and under CI's 60 s test budget (`// conformance: hang-guard`; 40 s is the family's guard; nextest kills the test before a longer one reports), or write `// conformance: grace-free — <why>` when the thing ended already. Known limits: only `assert!(..)` directly over the call is seen, not a result bound with `let` and asserted later; a guard given as a constant (`CLOSE_GUARD`) is not length-checked. Clock reads in tests are C201's, in the folders it names; the part that only warned about clocks and sleeps, and its allow list, went in January 2027 (decision 2155) | |
 | C36 | a parser crate (public `parse*`/`decode*`/`from_str`/`from_bytes` over text, bytes or a reader; or named in `parserCrates`) has a fuzz target or a never-panics test (`paddock_testkit::never_panics`, `proptest!`); `parserSkip` lists non-parsers. Warning | |
 | C37 | one integration-test binary per crate: a `tests/<name>.rs` beside `tests/it/` is an error unless `ownTestBinaries` of `paddock.conformance.json` names it with a reason (a feature it needs, a process-wide log or hook, no harness); a file below `tests/it/` that no module names (`mod <name>;` in its parent, or `#[path]`) is an error, because its tests never run; every Cargo workspace member is tested by a workflow step (`-p <name>`, or a `--workspace` step unless the workspace is in `perCrateSteps`) and, with cargo-hakari, depends on the workspace-hack crate (rule 40) | |
@@ -147,17 +147,17 @@ Notes per check (written by hand; the index above is the complete list):
 ## Sync (X27, X43)
 
 ```sh
-paddock-conformance sync --app pitcrew [--root <app>] [--paddock <paddock checkout>] [--write]
+./dev conformance sync --blocks-only [--write]                                                   # inside Paddock, without Node
+paddock-conformance sync --app pitcrew [--root <app>] [--paddock <paddock checkout>] [--write]   # an app in a repository of its own
 ```
 
-Inside Paddock, `./dev conformance sync --blocks-only [--write]` does the doc blocks of every app at once, without Node.
+The first command compares the shared blocks in each app's `docs/releasing.md` and `docs/suite-lessons.md` with `docs/blocks`, and with
+`--write` puts them in order; `./dev gen check` runs it (`app-doc-blocks` in `docs/generators.toml`). A block sits between
+`<!-- paddock:block NAME rev=XXXXXXXX -->` and `<!-- /paddock:block NAME -->`; the section an app had under the same heading is replaced
+the first time, text outside the markers is never touched. Change the text in `docs/blocks` first. The rules are no block: each app's
+`AGENTS.md` links `docs/rules.md` and the root `AGENTS.md`, and holds only what is the app's own.
 
-Shows what differs from Paddock's `docs/blocks` (C23); `--write` repairs it. Nothing compares the files of `templates/repo` with an app in this
-repository; a new app copies them once. A doc block sits
-between `<!-- paddock:block NAME rev=XXXXXXXX -->` and `<!-- /paddock:block NAME -->`; the section an app had under the
-same heading is replaced the first time, text outside the markers is never touched. The `rules` block is derived from
-`docs/rules.md`. Change the text in Paddock first. Not every app section moves: put what is specific to the app in its
-own sections ("Where logic lives in Pitcrew").
+The second compares the files of `templates/repo`. Nothing does that for an app in this repository; a new app copies them once.
 
 ## Third-party notices (X42)
 

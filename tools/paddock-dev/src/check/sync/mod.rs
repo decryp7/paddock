@@ -1,5 +1,5 @@
-//! `./dev conformance sync --blocks-only`: compares the shared doc blocks in the apps' documents with their source (`docs/rules.md` and
-//! `docs/blocks`), or with `--write` puts them in order.
+//! `./dev conformance sync --blocks-only`: compares the shared doc blocks in the apps' documents with their source in
+//! `docs/blocks`, or with `--write` puts them in order.
 //!
 //! The JavaScript program (`node conformance/bin/paddock-conformance.mjs sync`) also keeps the files of repositories outside this one.
 //! That part has no Rust port.
@@ -15,7 +15,6 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 const REGISTRY: &str = "docs/blocks/blocks.json";
-const RULES: &str = "docs/rules.md";
 
 /// A block as `docs/blocks/blocks.json` writes it.
 #[derive(Deserialize)]
@@ -23,18 +22,10 @@ const RULES: &str = "docs/rules.md";
 struct Entry {
     name: String,
     /// Its text, a file in `docs/blocks`.
-    file: Option<String>,
-    /// Or what its text is made from.
-    source: Option<Source>,
+    file: String,
     heading: Option<String>,
     #[serde(default)]
     whole: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Source {
-    Rules,
 }
 
 /// `docs/blocks/blocks.json`: the parts that this program uses.
@@ -64,11 +55,7 @@ fn registry(root: &Path) -> Result<Registry, String> {
     let mut listed: Listed = serde_json::from_str(&read(root, REGISTRY)?).map_err(|e| format!("{REGISTRY}: {e}"))?;
     let mut blocks = Vec::new();
     for e in listed.blocks.drain(..) {
-        let text = match (&e.file, &e.source) {
-            (Some(file), None) => normalise(&read(root, &format!("docs/blocks/{file}"))?),
-            (None, Some(Source::Rules)) => blocks::from_rules(&read(root, RULES)?)?,
-            _ => return Err(format!("{REGISTRY}: the block \"{}\" needs either file or source", e.name)),
-        };
+        let text = normalise(&read(root, &format!("docs/blocks/{}", e.file))?);
         blocks.push(Block {
             name: e.name,
             heading: e.heading,

@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The family's rules stand once (roadmap 1030)
+
+- Each app's `AGENTS.md` links `docs/rules.md` and the root `AGENTS.md` instead of holding a copy of them: about 950 lines less in each of the seven. The copies had been made by a tool,
+  and two branches that both changed a rule always met in them. Nothing stood only in a copy.
+- `./dev conformance sync --blocks-only` keeps the shared parts of the apps' `docs/releasing.md` and `docs/suite-lessons.md` in order, as before. Check C23 reads only commit messages now; its
+  part for the shared texts ran for no app.
+
 ### CI makes the page that installed copies of an app read (roadmap 2136)
 
 - Before the first tag of an app, the workflow `tag` makes the release `paddock-<app>-latest` when it isn't there. A person had to do that by hand. One that is there is never changed. When the
