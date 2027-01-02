@@ -199,7 +199,7 @@ jobs:
             # The last word of a request is its address. Prints the server's code, and 000 when nobody answered: so a failed curl ends nothing here.
             # The token goes to curl through a pipe of its own, not on the command line.
             ask() {
-              : > page.json
+              printf '' > page.json
               curl -sS --max-time 60 -o page.json -w '%{http_code}' -K <(printf 'header = "Authorization: token %s"\n' "$RELEASE_BOT_TOKEN") "$@" || true
             }
             looked=$(ask "$releases/tags/$page")
