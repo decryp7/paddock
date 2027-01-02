@@ -35,7 +35,7 @@ fn sample(name: &str) -> WorkspaceStore {
 }
 
 /// The values that the words mean, without a book of names.
-fn values_of(s: &WorkspaceStore, text: &str, limit: usize) -> Vec<ValueMatch> {
+fn values_of(s: &(impl SearchSource + ?Sized), text: &str, limit: usize) -> Vec<ValueMatch> {
     resolve_names(s, text, limit, None).unwrap().values.into_parts().0
 }
 
