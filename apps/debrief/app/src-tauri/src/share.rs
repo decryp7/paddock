@@ -397,7 +397,7 @@ pub async fn save_visual(grants: WindowGrants, op: OpId, request: VisualRequest)
         let target = grants.write(&request.path, &[request.kind.as_str()])?.path().to_path_buf();
         check_overwrite(Path::new(&request.path), request.overwrite)?;
         let bytes = visual_bytes(&request.kind, &request.data).map_err(err)?;
-        paddock_env::write_atomic(&target, &bytes, false).map_err(err)?;
+        debrief_core::overwrite::write_file(&target, &bytes, debrief_core::overwrite::Over::asked(request.overwrite))?;
         log::info!(Kind = request.kind.as_str(), Bytes = bytes.len() as u64; "Image exported");
         written(
             op.as_deref(),

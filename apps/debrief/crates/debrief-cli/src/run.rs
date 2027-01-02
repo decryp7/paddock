@@ -17,7 +17,7 @@ use debrief_core::time_span::TimeSpan;
 use debrief_core::Profile;
 use serde_json::{json, Value};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Largest knowledge file read (a Markdown note, never megabytes).
 const MAX_KNOWLEDGE_BYTES: u64 = 4 << 20;
@@ -272,7 +272,8 @@ fn execute(command: Command, host: &dyn StoreHost, out: &mut dyn Write, err: &mu
             debrief_core::overwrite::check_overwrite(&target, overwrite).map_err(|e| e.to_string())?;
             let (prepared, _) = prepare(&src, host, err)?;
             let bytes = build_report(prepared.store.as_ref(), format, &title, &knowledge, TimeSpan::open(from, to), top)?;
-            write_atomically(&target, &bytes)?;
+            let over = debrief_core::overwrite::Over::asked(overwrite);
+            debrief_core::overwrite::write_file(&target, &bytes, over).map_err(|e| e.to_string())?;
             if json {
                 writeln!(
                     out,
@@ -580,11 +581,6 @@ pub fn build_report(
     }
     .map_err(|e| format!("could not render the report: {e:#}"))?;
     Ok(bytes)
-}
-
-/// Writes `bytes` to a sibling temporary file and renames it, so a failed run leaves no half-written report.
-fn write_atomically(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    paddock_env::write_atomic(target, bytes, false).map_err(|e| format!("cannot write {}: {e}", target.display()))
 }
 
 #[cfg(test)]

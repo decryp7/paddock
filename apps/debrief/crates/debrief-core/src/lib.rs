@@ -52,6 +52,7 @@ pub mod redact;
 pub mod regex_assist;
 pub mod related;
 pub mod report;
+pub mod retries;
 pub mod route;
 pub mod row;
 pub mod script;

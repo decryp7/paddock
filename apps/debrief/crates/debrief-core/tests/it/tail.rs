@@ -1834,6 +1834,11 @@ fn planted_anew_found() {
 }
 
 #[test]
+fn planted_own_name() {
+    a_log_that_starts_anew_is_read_while_nobody_knows_where_the_old_one_is();
+}
+
+#[test]
 fn a_log_that_starts_anew_is_read_while_nobody_knows_where_the_old_one_is() {
     use std::os::unix::fs::PermissionsExt;
     if !paddock_testkit::file_rights_hold() {
@@ -1857,6 +1862,15 @@ fn a_log_that_starts_anew_is_read_while_nobody_knows_where_the_old_one_is() {
     assert_eq!((again.added.len(), again.deleted.len()), (0, 0), "it is read once: {again:?}");
     assert_eq!(ws.records().len(), 5);
     assert!(ws.not_read().unwrap().contains("gone or has a new name"));
+    // It gets its own name back: it is followed again, and not broken.
+    let (new, old) = (d.path("logs/b.log"), d.path("logs/a.log.1"));
+    std::fs::rename(&a, &new).unwrap();
+    std::fs::rename(&old, &a).unwrap();
+    ws.refresh_tail(std::slice::from_ref(&a)).unwrap();
+    let states = ws.tail_status().files;
+    assert!(!states.iter().any(|s| matches!(s.state, TailFileState::Error { .. })), "{states:?}");
+    std::fs::rename(&a, &old).unwrap();
+    std::fs::rename(&new, &a).unwrap();
     let r = ws.refresh_tail(&[]).unwrap();
     assert_eq!((r.deleted.len(), r.rotated.len()), (0, 1), "{r:?}");
     assert_eq!((ws.records().len(), ws.not_read()), (5, None));
@@ -1893,4 +1907,66 @@ fn a_log_that_cannot_be_opened_is_tried_again() {
     std::fs::rename(&c, d.path("c.log")).unwrap();
     let r = ws.refresh_tail(&[d.path("logs")]).unwrap();
     assert_eq!((r.added.len(), ws.records().len(), ws.not_read()), (1, 5, None), "{r:?}");
+}
+
+/// A link that appears while the folder is followed is told of as at the opening, and its target is not read.
+#[cfg(unix)]
+#[test]
+fn planted_link_live() {
+    a_link_that_appears_is_told_and_not_followed();
+}
+
+#[test]
+fn a_link_that_appears_is_told_and_not_followed() {
+    use std::os::unix::fs::symlink;
+    let d = Dir::new("new-link");
+    let a = d.write("logs/a.log", &lines(0..2, "A"));
+    let away = d.write("away/b.log", &lines(0..3, "B"));
+    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
+    ws.open(&[d.path("logs")]).unwrap();
+    symlink(&a, d.path("logs/current.log")).unwrap();
+    ws.refresh_tail(&[d.path("logs/current.log")]).unwrap();
+    assert_eq!(ws.not_read(), None, "its target is read anyway");
+    symlink(&away, d.path("logs/b.log")).unwrap();
+    symlink(d.path("away"), d.path("logs/more")).unwrap();
+    for changed in [vec![d.path("logs/b.log"), d.path("logs/more")], vec![d.path("logs")]] {
+        let r = ws.refresh_tail(&changed).unwrap();
+        assert_eq!((r.added.len(), ws.records().len()), (0, 2), "{r:?}");
+        assert_eq!(ws.not_read().unwrap().matches("Link, target not read.").count(), 2);
+    }
+    std::fs::remove_file(d.path("logs/b.log")).unwrap();
+    std::fs::remove_file(d.path("logs/more")).unwrap();
+    ws.refresh_tail(&[d.path("logs")]).unwrap();
+    assert_eq!(ws.not_read(), None);
+}
+
+/// The path of a change leads through a link, and a folder above can't be entered for a while.
+#[cfg(unix)]
+#[test]
+fn planted_given_path() {
+    a_note_under_a_path_that_could_not_be_resolved_goes_when_it_can();
+}
+
+#[test]
+fn a_note_under_a_path_that_could_not_be_resolved_goes_when_it_can() {
+    use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!(
+            "what a folder's rights forbid is allowed here (an administrator)",
+            "run the test as a user whose file rights hold"
+        );
+    }
+    let d = Dir::new("through-a-link");
+    d.write("real/top/logs/a.log", &lines(0..2, "A"));
+    std::os::unix::fs::symlink(d.path("real"), d.path("link")).unwrap();
+    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
+    ws.open(&[d.path("real/top/logs")]).unwrap();
+    let rights = |mode| std::fs::set_permissions(d.path("real/top"), std::fs::Permissions::from_mode(mode)).unwrap();
+    rights(0o000);
+    ws.refresh_tail(&[d.path("link/top/logs")]).unwrap();
+    let noted = ws.not_read();
+    rights(0o700);
+    assert!(noted.unwrap().contains("can't be looked at"));
+    ws.refresh_tail(&[d.path("link/top/logs")]).unwrap();
+    assert_eq!(ws.not_read(), None);
 }

@@ -5,7 +5,8 @@
 //! does not parse is listed as broken and never used. Writes go through a temporary file and a rename.
 
 use super::{builtin, Parser, ParserError, ParserSetup, SetupParser};
-use paddock_env::{there, Problem, There, VersionedFile};
+use crate::overwrite::{same_as, write_file, NotWritten, Over};
+use paddock_env::{Problem, VersionedFile};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -230,15 +231,7 @@ impl Library {
         let parser = Parser::from_toml(toml).map_err(LibraryError::Invalid)?;
         let id = parser.id.to_string();
         let dir = self.dir()?.to_path_buf();
-        let taken = self.get(&id).is_some_and(|p| p.origin != Origin::Builtin)
-            || (!(std::env::args().any(|a| a.ends_with("planted_library")) && {
-                eprintln!("PLANTED library took effect");
-                true
-            }) && may_be_there(&dir, &id));
-        if taken && previous != Some(id.as_str()) && !overwrite {
-            return Err(LibraryError::Conflict(id));
-        }
-        write_atomic(&dir, &format!("{id}.toml"), toml)?;
+        self.write(&dir, &id, toml, previous == Some(id.as_str()), overwrite)?;
         if let Some(old) = previous.filter(|old| *old != id) {
             let was_disabled = self.get(old).is_some_and(|p| !p.enabled);
             if self.get(old).is_some_and(|p| p.origin != Origin::Builtin) {
@@ -250,6 +243,31 @@ impl Library {
         }
         self.reload();
         Ok(id)
+    }
+
+    /// Writes the file of the parser `id`. With `edited`, the text that the library has gives way. The library may lack a file that could not
+    /// be read, so the disk is asked.
+    fn write(&self, dir: &Path, id: &str, toml: &str, edited: bool, overwrite: bool) -> Result<(), LibraryError> {
+        let read = self.get(id).filter(|p| edited && p.origin != Origin::Builtin);
+        let same = read.map(|p| same_as(p.toml.as_bytes()));
+        let over = match &same {
+            _ if overwrite => Over::Confirmed,
+            Some(same) => Over::Known(same),
+            None => {
+                if (std::env::args().any(|a| a.ends_with("planted_parser_disk")) && {
+                    eprintln!("PLANTED parser_disk took effect");
+                    true
+                }) {
+                    Over::Confirmed
+                } else {
+                    Over::Nothing
+                }
+            }
+        };
+        write_file(&dir.join(format!("{id}.toml")), toml.as_bytes(), over).map_err(|e| match e {
+            NotWritten::Exists(_) | NotWritten::Kept { .. } => LibraryError::Conflict(id.into()),
+            NotWritten::Io { .. } => LibraryError::Io(e.to_string()),
+        })
     }
 
     /// Removes a user parser or an override (the built-in comes back).
@@ -279,21 +297,28 @@ impl Library {
     /// Saves a copy of a parser under a new id (`<id>-copy`, `<id>-copy-2`, ...) and name; returns the new id.
     pub fn duplicate(&mut self, id: &str) -> Result<String, LibraryError> {
         let source = self.get(id).ok_or_else(|| LibraryError::NotFound(id.into()))?;
-        let dir = self.dir()?;
-        let new_id = (1..)
+        let named = replace_top_key(&source.toml, "name", &format!("{} (copy)", source.parser.name));
+        let last = format!("copy-{}", self.parsers.len());
+        let ids = (1..)
             .map(|n| if n == 1 { format!("{id}-copy") } else { format!("{id}-copy-{n}") })
             .take_while(|c| c.len() <= 64)
-            .find(|c| {
-                self.get(c).is_none()
-                    && ((std::env::args().any(|a| a.ends_with("planted_copy")) && {
-                        eprintln!("PLANTED copy took effect");
+            .chain([last.clone()]);
+        for new_id in ids {
+            if self.get(&new_id).is_some() {
+                continue;
+            }
+            // Only a name that is taken leads to the next one; any other error ends it.
+            match self.save(&replace_top_key(&named, "id", &new_id), None, false) {
+                Err(LibraryError::Conflict(_)) => {}
+                Err(LibraryError::Io(_))
+                    if (std::env::args().any(|a| a.ends_with("planted_copy_ends")) && {
+                        eprintln!("PLANTED copy_ends took effect");
                         true
-                    }) || !may_be_there(dir, c))
-            })
-            .unwrap_or_else(|| format!("copy-{}", self.parsers.len()));
-        let name = format!("{} (copy)", source.parser.name);
-        let text = replace_top_key(&replace_top_key(&source.toml, "id", &new_id), "name", &name);
-        self.save(&text, None, false)
+                    }) => {}
+                done => return done,
+            }
+        }
+        Err(LibraryError::Conflict(last))
     }
 
     /// Checks a parser file for import: valid, and how it relates to the library.
@@ -334,11 +359,6 @@ impl Library {
     }
 }
 
-/// Whether a file of the parser `id` stands in `dir`, or nobody can say so. The list in memory lacks one that could not be listed or read.
-fn may_be_there(dir: &Path, id: &str) -> bool {
-    !matches!(there(dir.join(format!("{id}.toml")).symlink_metadata()), There::No)
-}
-
 /// The index in the library folder `dir`.
 fn index_file(dir: &Path) -> VersionedFile<Index> {
     VersionedFile::new(dir.join(INDEX_FILE), INDEX_VERSION)
@@ -377,11 +397,6 @@ fn user_files(dir: &Path) -> Vec<(String, Result<String, ParserError>)> {
 
 fn file_stem(file: &str) -> &str {
     file.strip_suffix(".toml").unwrap_or(file)
-}
-
-fn write_atomic(dir: &Path, name: &str, text: &str) -> Result<(), LibraryError> {
-    let io = |e: std::io::Error| LibraryError::Io(format!("cannot write {name} in the parser folder: {e}"));
-    paddock_env::write_atomic(&dir.join(name), text.as_bytes(), false).map_err(|e| io(e.into()))
 }
 
 fn remove_file(path: &Path) -> Result<(), LibraryError> {
@@ -451,12 +466,7 @@ mod tests {
 
     /// The list in memory lacks a file that could not be listed or read: what stands on the disk is what is asked.
     #[test]
-    fn planted_library() {
-        a_parser_that_the_list_lacks_is_not_written_over();
-    }
-
-    #[test]
-    fn planted_copy() {
+    fn planted_parser_disk() {
         a_parser_that_the_list_lacks_is_not_written_over();
     }
 
@@ -478,6 +488,36 @@ mod tests {
         assert_eq!(lib.duplicate("generic").unwrap(), "generic-copy-2");
         lib.save(&parser("orders", "1.0.0"), None, true).unwrap();
         assert!(lib.get("orders").is_some());
+        // Another program changed the file while the person edited the text that Debrief had read.
+        std::fs::write(d.0.join("orders.toml"), "changed").unwrap();
+        let again = lib.save(&parser("orders", "1.1.0"), Some("orders"), false);
+        assert_eq!(again.unwrap_err(), LibraryError::Conflict("orders".into()));
+        assert_eq!(std::fs::read_to_string(d.0.join("orders.toml")).unwrap(), "changed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planted_copy_ends() {
+        a_copy_in_a_folder_that_cannot_be_entered_ends_with_the_error();
+    }
+
+    #[test]
+    fn a_copy_in_a_folder_that_cannot_be_entered_ends_with_the_error() {
+        use std::os::unix::fs::PermissionsExt;
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!(
+                "what a folder's rights forbid is allowed here (an administrator)",
+                "run the test as a user whose file rights hold"
+            );
+        }
+        let d = Dir::new("no-entry");
+        std::fs::create_dir_all(&d.0).unwrap();
+        let mut lib = Library::load(&d.0);
+        let rights = |mode| std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o000);
+        let copied = lib.duplicate("generic");
+        rights(0o700);
+        assert!(matches!(copied, Err(LibraryError::Io(_))), "{copied:?}");
     }
 
     #[test]

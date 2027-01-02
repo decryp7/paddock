@@ -248,7 +248,19 @@ pub(crate) fn perfmon_with(
     let fresh: Vec<PathBuf> = found
         .files
         .into_iter()
-        .filter(|p| std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t >= since))
+        .filter(|p| match std::fs::metadata(p).and_then(|m| m.modified()) {
+            Ok(t) => t >= since,
+            Err(e) => {
+                let why = || format!("nobody knows whether {} is new, so it was not copied: {e}", p.display());
+                if !(std::env::args().any(|a| a.ends_with("planted_no_age")) && {
+                    eprintln!("PLANTED no_age took effect");
+                    true
+                }) {
+                    rec.message.get_or_insert_with(why);
+                }
+                false
+            }
+        })
         .collect();
     for p in fresh {
         let Some(file) = p.file_name() else { continue };

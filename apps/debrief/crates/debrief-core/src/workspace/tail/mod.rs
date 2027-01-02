@@ -391,6 +391,14 @@ fn normalize(p: &Path) -> PathBuf {
     }
 }
 
+/// The state of a log that can be read.
+fn followed(mode: &Mode) -> TailFileState {
+    match mode {
+        Mode::Whole => TailFileState::Whole,
+        Mode::Append { .. } => TailFileState::Tailing,
+    }
+}
+
 impl Workspace {
     /// Live tail options (deleted files, hold time, detector
     /// throttle); out-of-range values are clamped ([`TailOptions::clamped`]).
@@ -417,8 +425,29 @@ impl Workspace {
         let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
         // Folders named in `changed`: every tailed file below them is checked.
         let mut scopes: Vec<PathBuf> = Vec::new();
-        for p in changed {
-            let p = normalize(p);
+        // An entry for many links stands for more than one folder: only opening it again settles it.
+        let groups: BTreeSet<PathBuf> = self
+            .unrecognized
+            .iter()
+            .filter(|u| u.links > 1)
+            .map(|u| PathBuf::from(&u.path))
+            .collect();
+        for given in changed {
+            let p = normalize(given);
+            if !(std::env::args().any(|a| a.ends_with("planted_given_path")) && {
+                eprintln!("PLANTED given_path took effect");
+                true
+            }) && p != *given
+                && !matches!(there(p.metadata()), There::NotKnown(_))
+            {
+                // While it could not be resolved, the note was made under the path as it was given.
+                crate::ingest::note_unread(&mut self.unrecognized, &[], |known| known == given);
+            }
+            if self.is_inner_link(&p) {
+                dirs.extend(p.parent().map(Path::to_path_buf));
+                cands.insert(p);
+                continue;
+            }
             let look = there(p.metadata());
             if let There::NotKnown(why) = &look {
                 // A folder or a file: the logs at and below it are looked at one by one, and say why by themselves.
@@ -439,7 +468,8 @@ impl Workspace {
                 let whole = unread.is_none();
                 let unread: Vec<_> = unread.into_iter().map(|u| u.into_file(&self.roots)).collect();
                 crate::ingest::note_unread(&mut self.unrecognized, &unread, |known| {
-                    known == p || (known.parent() == Some(&p) && !folders.contains(known) && (whole || cands.contains(known)))
+                    !groups.contains(known)
+                        && (known == p || (known.parent() == Some(&p) && !folders.contains(known) && (whole || cands.contains(known))))
                 });
                 scopes.push(p.clone());
                 dirs.insert(p);
@@ -487,6 +517,7 @@ impl Workspace {
         // 2. Files not tailed yet: copies to adopt, archives changed, new files.
         cands.extend(std::mem::take(&mut self.tail.restart));
         let mut new_files = Vec::new();
+        self.note_links(&mut cands);
         for p in cands {
             if let Some(path) = self.new_candidate(&p, &mut delta, &mut report) {
                 new_files.push(path);
@@ -572,10 +603,7 @@ impl Workspace {
                 return;
             }
         } else if self.source_error(id, None).is_some() {
-            st.state = match st.seed.mode {
-                Mode::Whole => TailFileState::Whole,
-                Mode::Append { .. } => TailFileState::Tailing,
-            };
+            st.state = followed(&st.seed.mode);
         }
         let exists = st.path.is_file();
         let current = if exists { identity_of(&st.path) } else { None };
@@ -645,9 +673,49 @@ impl Workspace {
         }
         if !st.attached {
             st.attached = true;
+            if !(std::env::args().any(|a| a.ends_with("planted_own_name")) && {
+                eprintln!("PLANTED own_name took effect");
+                true
+            }) {
+                st.state = followed(&st.seed.mode);
+            }
             self.source_error(id, None);
         }
         self.follow(id, st, delta, report, now);
+    }
+
+    /// Whether `p` is a link inside an opened folder. What was opened is a path without links.
+    fn is_inner_link(&self, p: &Path) -> bool {
+        self.roots.iter().any(|r| p != r && p.starts_with(r)) && crate::ingest::links::is_link(p)
+    }
+
+    /// Takes the links out of `cands` and tells of them as opening the folder does.
+    fn note_links(&mut self, cands: &mut BTreeSet<PathBuf>) {
+        let links: Vec<PathBuf> = cands.iter().filter(|p| self.is_inner_link(p)).cloned().collect();
+        for root in self.roots.clone() {
+            // One entry for many links stands for these too.
+            let told = |u: &crate::api::UnrecognizedFile| u.links > 1 && Path::new(&u.path) == root;
+            let grouped = self.unrecognized.iter().any(told);
+            let mut unread = Vec::new();
+            for link in links.iter().filter(|l| l.starts_with(&root)) {
+                if !cands.remove(link) || grouped || self.removed.contains(link) {
+                    continue;
+                }
+                let rel = link.strip_prefix(&root).unwrap_or(link);
+                if !self.profile.exclude.is_match(rel) {
+                    if (std::env::args().any(|a| a.ends_with("planted_link_live")) && {
+                        eprintln!("PLANTED link_live took effect");
+                        true
+                    }) {
+                        continue;
+                    }
+                    unread.extend(crate::ingest::links::unread_link(link, rel, &self.roots, &self.profile));
+                }
+            }
+            let told = crate::ingest::links::told(unread, &root);
+            let told: Vec<_> = told.into_iter().map(|u| u.into_file(&self.roots)).collect();
+            crate::ingest::note_unread(&mut self.unrecognized, &told, |known| links.iter().any(|l| l == known));
+        }
     }
 
     /// Notes that nobody knows what stands at `path`. The next look tries it again.
@@ -655,6 +723,7 @@ impl Workspace {
         let unread = crate::ingest::Unread {
             path: path.to_path_buf(),
             reason: format!("it can't be looked at, so there may be logs that were not read: {why}"),
+            links: 0,
         };
         crate::ingest::note_unread(&mut self.unrecognized, &[unread.into_file(&self.roots)], |_| false);
     }

@@ -2,6 +2,7 @@
 //! one is copying a file. Reads tolerate damage (a bad file is skipped with a warning); writes are atomic.
 
 use super::{valid_id, Playbook, MAX_FILE_BYTES};
+use crate::overwrite::{write_file, Over};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
@@ -61,11 +62,30 @@ pub fn list_library(dir: &Path) -> Library {
     lib
 }
 
-/// Saves (or replaces) a playbook in the library, atomically.
+/// Saves (or replaces) a playbook in the library, atomically. A file that is no playbook of this id stays: the list names it as one to
+/// repair.
 pub fn save_to_library(dir: &Path, playbook: &Playbook) -> Result<()> {
     playbook.check()?;
     let target = file_of(dir, &playbook.id)?;
-    paddock_env::write_atomic(&target, playbook.to_json().as_bytes(), false).context("the playbook cannot be saved")
+    let replaceable = |found: &[u8]| {
+        let text = std::str::from_utf8(found).map_err(|e| format!("it can't be read as text ({e})"))?;
+        let there = Playbook::parse_str(text).map_err(|e| format!("it can't be read as a playbook ({e:#})"))?;
+        let same = there.id == playbook.id;
+        same.then_some(()).ok_or_else(|| format!("it holds the playbook \"{}\"", there.id))
+    };
+    write_file(
+        &target,
+        playbook.to_json().as_bytes(),
+        if (std::env::args().any(|a| a.ends_with("planted_playbook")) && {
+            eprintln!("PLANTED playbook took effect");
+            true
+        }) {
+            Over::Confirmed
+        } else {
+            Over::Known(&replaceable)
+        },
+    )
+    .context("the playbook cannot be saved")
 }
 
 /// Removes a playbook from the library; `false` when there was none.
@@ -86,7 +106,8 @@ pub fn import_from(path: &Path) -> Result<Playbook> {
 /// Writes a playbook to a file the user chose.
 pub fn export_to(path: &Path, playbook: &Playbook) -> Result<()> {
     playbook.check()?;
-    paddock_env::write_atomic(path, playbook.to_json().as_bytes(), false).context("the playbook cannot be written")
+    // The save dialog has asked before it gave a file that is there.
+    write_file(path, playbook.to_json().as_bytes(), Over::Confirmed).context("the playbook cannot be written")
 }
 
 #[cfg(test)]
@@ -139,6 +160,11 @@ mod tests {
     }
 
     #[test]
+    fn planted_playbook() {
+        damaged_and_misnamed_files_are_skipped_with_a_warning();
+    }
+
+    #[test]
     fn damaged_and_misnamed_files_are_skipped_with_a_warning() {
         let d = dir("bad");
         std::fs::create_dir_all(&d).unwrap();
@@ -149,6 +175,14 @@ mod tests {
         other.id = "someone-else".into();
         std::fs::write(d.join("misnamed.json"), other.to_json()).unwrap();
         std::fs::write(d.join("huge.json"), vec![b' '; MAX_FILE_BYTES + 1]).unwrap();
+        for id in ["broken", "misnamed"] {
+            let mut same_name = templates()[1].clone();
+            same_name.id = id.into();
+            let before = std::fs::read(d.join(format!("{id}.json"))).unwrap();
+            let refused = save_to_library(&d, &same_name).unwrap_err();
+            assert!(format!("{refused:#}").contains("was not replaced"), "{refused:#}");
+            assert_eq!(std::fs::read(d.join(format!("{id}.json"))).unwrap(), before);
+        }
         let lib = list_library(&d);
         assert_eq!(lib.playbooks.len(), 1);
         assert_eq!(lib.warnings.len(), 3, "{:?}", lib.warnings);

@@ -71,6 +71,9 @@ pub struct TailAppend {
     /// runs the ordering job (`MaintenanceAction::OrderEvents`).
     #[serde(default)]
     pub order_incomplete: bool,
+    /// Something could not be read and is tried again by itself: ask again with no paths, as for `held`.
+    #[serde(default)]
+    pub retrying: bool,
 }
 
 /// Whom the events that a refresh added are from. Only the store can say which events are new: the clocks of two machines can be hours

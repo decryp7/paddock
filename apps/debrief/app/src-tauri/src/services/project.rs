@@ -7,9 +7,11 @@
 use crate::error::{CmdError, CmdResult};
 use crate::profile::ProfileDoc;
 use crate::ErrorCode;
+use debrief_core::overwrite::{write_file, Over};
 use debrief_core::project::{ProjectFile, PROJECT_VERSION};
 use serde::Serialize;
 use serde_json::Value;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Most captures a project reopens (the engine keeps at most 32 open).
@@ -71,24 +73,54 @@ pub fn write_ui(dir: &Path, ui: &Value, reports: &[debrief_core::report::Report]
     if !dir.is_dir() {
         return Err(io(std::io::Error::from(std::io::ErrorKind::NotFound)));
     }
-    paddock_env::write_atomic(&dir.join(UI_FILE), &json, false).map_err(|e| io(e.into()))
+    // Reports are the person's. What this Debrief can't read was not shown, so saving would lose it.
+    write_file(
+        &dir.join(UI_FILE),
+        &json,
+        if (std::env::args().any(|a| a.ends_with("planted_reports")) && {
+            eprintln!("PLANTED reports took effect");
+            true
+        }) {
+            Over::Confirmed
+        } else {
+            Over::Known(&|found| ui_in(found).map(drop))
+        },
+    )?;
+    Ok(())
+}
+
+/// The content of a `ui.json`, or why this Debrief can't use it.
+fn ui_in(bytes: &[u8]) -> Result<Value, String> {
+    if bytes.len() as u64 > MAX_UI_BYTES {
+        return Err(format!("it is larger than {} MiB", MAX_UI_BYTES >> 20));
+    }
+    let ui: Value = serde_json::from_slice(bytes).map_err(|e| format!("it can't be read as the notes and reports of a project ({e})"))?;
+    match ui.get("version").and_then(Value::as_u64) {
+        Some(newer) if newer > 1 => Err("a newer Debrief wrote it".into()),
+        _ => Ok(ui),
+    }
 }
 
 /// The UI's state and the reports of a project folder; nothing when there are none or they cannot be read
 /// (the project still opens). Blocking.
 pub fn read_ui(dir: &Path) -> (Value, Vec<Value>) {
-    let file = dir.join(UI_FILE);
-    let parsed = std::fs::metadata(&file)
-        .ok()
-        .filter(|m| m.len() <= MAX_UI_BYTES)
-        .and_then(|_| std::fs::read(&file).ok())
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let parsed = match std::fs::File::open(dir.join(UI_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Value::Null, Vec::new()),
+        file => file.map_err(|e| e.to_string()).and_then(|file| {
+            let mut bytes = Vec::new();
+            file.take(MAX_UI_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            ui_in(&bytes)
+        }),
+    };
     match parsed {
-        Some(v) => {
+        Ok(v) => {
             let reports = v.get("reports").and_then(Value::as_array).cloned().unwrap_or_default();
             (v.get("ui").cloned().unwrap_or(Value::Null), reports)
         }
-        None => (Value::Null, Vec::new()),
+        Err(why) => {
+            log::warn!("the notes and reports of the project are not shown, and saving leaves their file as it is: {why}");
+            (Value::Null, Vec::new())
+        }
     }
 }
 
@@ -120,6 +152,11 @@ mod tests {
     use crate::test_support::TempDir;
 
     #[test]
+    fn planted_reports() {
+        sessions_and_the_view_of_a_project_round_trip();
+    }
+
+    #[test]
     fn sessions_and_the_view_of_a_project_round_trip() {
         let t = TempDir::new("project-service");
         let file = t.0.join("session.debriefproj");
@@ -147,5 +184,14 @@ mod tests {
         std::fs::write(t.0.join(UI_FILE), "not json").unwrap();
         assert_eq!(read_ui(&t.0).0, Value::Null, "a damaged view does not stop the project");
         assert!(write_ui(&t.0.join("missing"), &ui, &[]).is_err());
+        for reports in ["not json", "{\"version\":2,\"reports\":[1]}"] {
+            std::fs::write(t.0.join(UI_FILE), reports).unwrap();
+            let refused = write_ui(&t.0, &ui, &[]).unwrap_err();
+            assert!(
+                refused.contains("was not replaced") && refused.contains("another folder"),
+                "{refused}"
+            );
+            assert_eq!(std::fs::read_to_string(t.0.join(UI_FILE)).unwrap(), reports);
+        }
     }
 }

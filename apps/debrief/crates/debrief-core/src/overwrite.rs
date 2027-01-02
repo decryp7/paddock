@@ -1,6 +1,7 @@
-//! No silent overwrite: every command that writes a file the user chose
-//! refuses to replace an existing file unless the user confirmed it.
+//! No silent overwrite. A file that a person made, changed or chose is written by [`write_file`], or by [`write_asking`] when its
+//! content comes in pieces. Whoever calls says what may give way; whatever else stands there stays, also when it can't be read.
 
+use paddock_env::{there, There};
 use std::path::{Path, PathBuf};
 
 /// Suffix of the error message; the UI recognises it and asks before retrying with `overwrite`.
@@ -11,12 +12,114 @@ pub const FILE_EXISTS_SUFFIX: &str = " already exists; confirm to replace it";
 #[error("{}{FILE_EXISTS_SUFFIX}", .0.display())]
 pub struct FileExists(pub PathBuf);
 
-/// Ok when `path` may be written: it does not exist yet, or `overwrite` is set.
+/// Ok when `path` may be written: it does not exist yet, or `overwrite` is set. One that can't be looked at may be there.
 pub fn check_overwrite(path: &Path, overwrite: bool) -> Result<(), FileExists> {
-    if !overwrite && std::fs::symlink_metadata(path).is_ok() {
+    if !overwrite && !matches!(there(path.symlink_metadata()), There::No) {
         return Err(FileExists(path.to_path_buf()));
     }
     Ok(())
+}
+
+/// What may give way where a file of the person's is written.
+pub enum Over<'a> {
+    /// Nothing: the file is new.
+    Nothing,
+    /// A file that the check accepts, for example one that still holds what was read before ([`same_as`]). Its reason is told.
+    Known(&'a dyn Fn(&[u8]) -> Result<(), String>),
+    /// Whatever stands there: the person confirmed it.
+    Confirmed,
+}
+
+impl Over<'_> {
+    /// For a command that has asked the person, or not.
+    pub fn asked(overwrite: bool) -> Over<'static> {
+        if overwrite {
+            Over::Confirmed
+        } else {
+            Over::Nothing
+        }
+    }
+}
+
+/// Accepts a file that still holds `read`.
+pub fn same_as(read: &[u8]) -> impl Fn(&[u8]) -> Result<(), String> + '_ {
+    move |found| {
+        let same = found == read;
+        same.then_some(()).ok_or_else(|| "another program changed it meanwhile".into())
+    }
+}
+
+/// Why [`write_file`] wrote nothing. What stood there is as it was.
+#[derive(Debug, thiserror::Error)]
+pub enum NotWritten {
+    #[error(transparent)]
+    Exists(#[from] FileExists),
+    #[error("{} was not replaced: {why}. Move that file to another folder, then try again", .path.display())]
+    Kept { path: PathBuf, why: String },
+    #[error("cannot write {}: {why}", .path.display())]
+    Io { path: PathBuf, why: std::io::Error },
+}
+
+/// Writes `bytes` to `path` whole or not at all, making its folder. Only what `over` names gives way.
+pub fn write_file(path: &Path, bytes: &[u8], over: Over) -> Result<(), NotWritten> {
+    let io = |why| NotWritten::Io {
+        path: path.to_path_buf(),
+        why,
+    };
+    let kept = |why| NotWritten::Kept {
+        path: path.to_path_buf(),
+        why,
+    };
+    let write = || paddock_env::write_atomic(path, bytes, false).map_err(|e| io(e.into()));
+    match over {
+        Over::Confirmed => return write(),
+        Over::Known(check) => match std::fs::read(path) {
+            Ok(found) => {
+                if !(std::env::args().any(|a| a.ends_with("planted_over_known")) && {
+                    eprintln!("PLANTED over_known took effect");
+                    true
+                }) {
+                    check(&found).map_err(kept)?;
+                }
+                return write();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_)
+                if (std::env::args().any(|a| a.ends_with("planted_over_unread")) && {
+                    eprintln!("PLANTED over_unread took effect");
+                    true
+                }) =>
+            {
+                return write()
+            }
+            Err(e) => return Err(kept(format!("the file that is there can't be read ({e})"))),
+        },
+        Over::Nothing => {}
+    }
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(io)?;
+    }
+    // Making the file is the look: no other program can put one there in between. It is empty until the whole one takes its place.
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(
+            !(std::env::args().any(|a| a.ends_with("planted_over_new")) && {
+                eprintln!("PLANTED over_new took effect");
+                true
+            }),
+        )
+        .create(true)
+        .open(path)
+    {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(FileExists(path.to_path_buf()).into()),
+        Err(e) => return Err(io(e)),
+    }
+    write().inspect_err(|_| {
+        if let Err(e) = paddock_env::remove_file(path) {
+            log::warn!("an empty file that was made for a write that failed is left: {e}");
+        }
+    })
 }
 
 /// The folder in Debrief's data folder where Debrief, its store worker and its plugins note their unfinished files.
@@ -64,6 +167,66 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), b"somebody else's");
         export(true, "somebody else's").unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn planted_over_new() {
+        only_what_the_caller_names_gives_way();
+    }
+
+    #[test]
+    fn planted_over_known() {
+        only_what_the_caller_names_gives_way();
+    }
+
+    #[test]
+    fn only_what_the_caller_names_gives_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("new/mine.txt");
+        let holds = || std::fs::read(&file).unwrap();
+        write_file(&file, b"one", Over::Nothing).unwrap();
+        assert!(matches!(write_file(&file, b"two", Over::Nothing), Err(NotWritten::Exists(_))));
+        let changed = write_file(&file, b"two", Over::Known(&same_as(b"none"))).unwrap_err();
+        assert!(changed.to_string().contains("another program changed it meanwhile"), "{changed}");
+        assert_eq!(holds(), b"one");
+        write_file(&file, b"two", Over::Known(&same_as(b"one"))).unwrap();
+        assert_eq!(holds(), b"two");
+        write_file(&file, b"three", Over::asked(true)).unwrap();
+        assert_eq!(holds(), b"three");
+        assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+        // A folder in its place can't be read as a file.
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        for over in [Over::Nothing, Over::Known(&|_| Ok(()))] {
+            assert!(write_file(&folder, b"x", over).is_err());
+        }
+        assert!(folder.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planted_over_unread() {
+        a_file_that_cannot_be_read_stays();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!(
+                "what a file's rights forbid is allowed here (an administrator)",
+                "run the test as a user whose file rights hold"
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mine.txt");
+        std::fs::write(&file, "mine").unwrap();
+        let rights = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o000);
+        let refused = write_file(&file, b"new", Over::Known(&|_| Ok(())));
+        rights(0o600);
+        assert!(refused.unwrap_err().to_string().contains("can't be read"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"mine");
     }
 
     #[test]

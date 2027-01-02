@@ -295,6 +295,11 @@ fn planted_outputs() {
 }
 
 #[test]
+fn planted_no_age() {
+    perfmon_capture_with_a_fake_logman();
+}
+
+#[test]
 fn perfmon_capture_with_a_fake_logman() {
     let src = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -342,6 +347,19 @@ fn perfmon_capture_with_a_fake_logman() {
         },
     );
     assert_eq!(rec.message.as_deref(), Some("the folder can't be listed in full"));
+    // Nobody can say how old the file is.
+    let rec = perfmon_with(
+        &c,
+        "Debrief",
+        Duration::from_millis(1),
+        dir.path(),
+        &AtomicBool::new(false),
+        &|_| OutputFiles {
+            files: vec![dir.path().join("not-there.blg")],
+            unread: None,
+        },
+    );
+    assert!(rec.message.unwrap().contains("nobody knows whether"));
     // The destination cannot be written.
     let file = dir.path().join("file");
     std::fs::write(&file, "x").unwrap();

@@ -20,6 +20,7 @@ use debrief_core::catalogue::*;
 use debrief_core::entities::extract;
 use debrief_core::limits::{FieldPath, NAMES, NAMES_ALIKE};
 use debrief_core::ports::{Bounded, StoreResult};
+use debrief_core::retries::{Failed, Retries};
 use duckdb::{params, params_from_iter, Connection};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -495,8 +496,12 @@ struct Shared {
     wake: (Mutex<bool>, Condvar),
     /// Sources not catalogued yet, as last seen.
     pending: AtomicU64,
-    /// Sources whose build failed (not retried until the store is reopened).
-    failed: Mutex<HashSet<u32>>,
+    /// The moment that the times of the tries count from.
+    started: std::time::Instant,
+    /// Sources whose build failed. One that was given up is tried again when the store is reopened.
+    failed: Mutex<Retries<u32>>,
+    /// Sources of which the names of appended rows could not be read or saved. One that was given up is tried again at the next change.
+    tail_failed: Mutex<Retries<u32>>,
     /// Rows committed since the last checkpoint (see [`settle`]); the catalogue counts as built only once they are saved.
     unsaved: AtomicBool,
     /// How many rows they are ([`CHECKPOINT_AFTER_ROWS`]).
@@ -518,6 +523,31 @@ struct Shared {
     gate: Gate,
     /// What status callers wait on.
     changes: Changes,
+}
+
+impl Shared {
+    fn new(heavy: Arc<Mutex<()>>, generation: Arc<AtomicU64>) -> Shared {
+        Shared {
+            stop: AtomicBool::new(false),
+            wake: (Mutex::new(true), Condvar::new()),
+            pending: AtomicU64::new(0),
+            started: std::time::Instant::now(),
+            failed: Mutex::default(),
+            tail_failed: Mutex::default(),
+            unsaved: AtomicBool::new(false),
+            unsaved_rows: AtomicU64::new(0),
+            rows_high: AtomicU64::new(0),
+            rows_committed: AtomicU64::new(0),
+            rows_largest: AtomicU64::new(0),
+            heavy,
+            #[cfg(test)]
+            checkpoints: (AtomicU64::new(0), AtomicU64::new(0)),
+            #[cfg(test)]
+            dropped_while_exiting: AtomicBool::new(false),
+            gate: Gate::new(generation),
+            changes: Changes::new(),
+        }
+    }
 }
 
 /// What the catalogue's builds did with their rows, kept by the service so a test can check the bound on the unsaved
@@ -548,24 +578,7 @@ impl CatalogueService {
         heavy: Arc<Mutex<()>>,
         generation: Arc<AtomicU64>,
     ) -> Result<CatalogueService> {
-        let shared = Arc::new(Shared {
-            stop: AtomicBool::new(false),
-            wake: (Mutex::new(true), Condvar::new()),
-            pending: AtomicU64::new(0),
-            failed: Mutex::new(HashSet::new()),
-            unsaved: AtomicBool::new(false),
-            unsaved_rows: AtomicU64::new(0),
-            rows_high: AtomicU64::new(0),
-            rows_committed: AtomicU64::new(0),
-            rows_largest: AtomicU64::new(0),
-            heavy,
-            #[cfg(test)]
-            checkpoints: (AtomicU64::new(0), AtomicU64::new(0)),
-            #[cfg(test)]
-            dropped_while_exiting: AtomicBool::new(false),
-            gate: Gate::new(generation),
-            changes: Changes::new(),
-        });
+        let shared = Arc::new(Shared::new(heavy, generation));
         crate::shutdown::interrupt_on_exit(&conn);
         let s = shared.clone();
         let for_exit = shared.clone();
@@ -613,10 +626,15 @@ impl CatalogueService {
         }
     }
 
-    /// How many of the `todo` sources a build failed on (they are not tried again until the store is reopened).
+    /// How many of the `todo` sources a build failed on, whether they are tried again or not.
     pub(crate) fn failed_among(&self, todo: &[u32]) -> u64 {
         let failed = lock(&self.shared.failed);
         todo.iter().filter(|id| failed.contains(id)).count() as u64
+    }
+
+    /// How many sources lack the names of rows that were appended, because these could not be read or saved.
+    pub(crate) fn tail_failed(&self) -> u64 {
+        lock(&self.shared.tail_failed).len() as u64
     }
 
     /// Whether rows committed by the last builds still wait for their checkpoint.
@@ -675,8 +693,20 @@ impl Drop for CatalogueService {
 
 /// One turn: tidy, then build the next source. `running` proves the exit handler counts its statements.
 fn step(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_lock: &Mutex<()>) -> Result<Turn> {
-    // Nothing changed since the last look: nothing to tidy and nothing new to build (and no statement to run).
-    if !s.gate.take() {
+    step_at(running, s, conn, write_lock, s.started.elapsed())
+}
+
+/// [`step`] at the time `now`, which decides what failed before and is tried again.
+fn step_at(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_lock: &Mutex<()>, now: Duration) -> Result<Turn> {
+    // Nothing changed since the last look, and nothing is to be tried again: nothing to tidy and nothing new to build (and no statement to run).
+    let news = s.gate.take();
+    if !news
+        && !lock(&s.failed).any_due(now)
+        && ((std::env::args().any(|a| a.ends_with("planted_tail_due")) && {
+            eprintln!("PLANTED tail_due took effect");
+            true
+        }) || !lock(&s.tail_failed).any_due(now))
+    {
         return Ok(Turn::Idle);
     }
     let todo = {
@@ -693,11 +723,14 @@ fn step(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_
         )?;
         pending(conn)?
     };
-    let failed = lock(&s.failed).clone();
-    let todo: Vec<u32> = todo.into_iter().filter(|id| !failed.contains(id)).collect();
+    let todo: Vec<u32> = {
+        let mut failed = lock(&s.failed);
+        failed.retain(|id| todo.contains(id));
+        todo.into_iter().filter(|id| !failed.held_back(id, now)).collect()
+    };
     s.pending.store(todo.len() as u64, Ordering::SeqCst);
     let Some(&source) = todo.first() else {
-        return step_tail(running, s, conn, write_lock);
+        return step_tail(running, s, conn, write_lock, news, now);
     };
     // What the build reads: events up to this id. Rows appended meanwhile stay marked for the tail step.
     let seen_to = newest_id(conn, source)?;
@@ -705,8 +738,7 @@ fn step(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_
         Ok(b) => b,
         Err(e) => {
             // A source whose events cannot be read now (compaction swapped its files) is tried again later.
-            lock(&s.failed).insert(source);
-            return Err(e.context(format!("cataloguing source {source}")));
+            return Err(e.context(failed_again(&s.failed, source, now)));
         }
     };
     // The write lock is taken without waiting for an import: the next turn tries again.
@@ -718,11 +750,21 @@ fn step(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_
     if crate::shutdown::down() {
         return Ok(Turn::Idle);
     }
-    let written = commit(conn, source, &read, seen_to)?;
+    let written = commit(conn, source, &read, seen_to).map_err(|e| e.context(failed_again(&s.failed, source, now)))?;
     drop(writing);
+    lock(&s.failed).done(&source);
     s.pending.store(todo.len() as u64 - 1, Ordering::SeqCst);
     s.changes.bump();
     Ok(finish_turn(running, s, conn, write_lock, written))
+}
+
+/// Counts a failure of `source` in `failed`, and says what follows.
+fn failed_again(failed: &Mutex<Retries<u32>>, source: u32, now: Duration) -> String {
+    let next = match lock(failed).failed(source, now) {
+        Failed::GaveUp => "that was the last try",
+        Failed::First | Failed::Again | Failed::NotCounted => "it is tried again",
+    };
+    format!("cataloguing source {source} failed, {next}")
 }
 
 /// The turn that follows a commit: its rows count toward the checkpoint.
@@ -745,25 +787,62 @@ const LOG_INFO_ROWS: u64 = 10_000;
 
 /// Reads again the rows live tail appended to one catalogued source (the first marked in `catalogue_tail`) and adds
 /// their names to its rows; nothing else of the source is read. Idle when no source is marked. A read or a commit that
-/// fails is logged and the mark stays: the loop goes idle and tries again on the next change of the store, not at once.
-fn step_tail(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, write_lock: &Mutex<()>) -> Result<Turn> {
-    let marked: Option<(u32, u64)> = {
+/// fails is logged and the mark stays: it is tried again after a pause, and after the last one at each change of the store (`news`).
+fn step_tail(
+    running: &crate::shutdown::Active,
+    s: &Shared,
+    conn: &Connection,
+    write_lock: &Mutex<()>,
+    news: bool,
+    now: Duration,
+) -> Result<Turn> {
+    let marked: Vec<(u32, u64)> = {
         let mut stmt = conn.prepare(
             "SELECT t.source, t.from_id FROM catalogue_tail t
-             WHERE t.source IN (SELECT source FROM catalogue_sources WHERE version = ?) ORDER BY t.source LIMIT 1",
+             WHERE t.source IN (SELECT source FROM catalogue_sources WHERE version = ?) ORDER BY t.source",
         )?;
-        let mut rows = stmt.query(params![VERSION])?;
-        rows.next()?.map(|r| Ok::<_, duckdb::Error>((r.get(0)?, r.get(1)?))).transpose()?
+        let rows = stmt.query_map(params![VERSION], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<duckdb::Result<_>>()?
     };
-    let Some((source, from_id)) = marked else { return Ok(Turn::Idle) };
+    // One that fails does not keep the others waiting.
+    let mut ready = {
+        let mut failed = lock(&s.tail_failed);
+        failed.retain(|id| marked.iter().any(|(source, _)| source == id));
+        let ready = |id: &u32| !failed.held_back(id, now) || (news && failed.gave_up(id));
+        marked
+            .into_iter()
+            .take(
+                if (std::env::args().any(|a| a.ends_with("planted_tail_first")) && {
+                    eprintln!("PLANTED tail_first took effect");
+                    true
+                }) {
+                    1
+                } else {
+                    99
+                },
+            )
+            .filter(|(id, _)| ready(id))
+            .collect::<Vec<_>>()
+            .into_iter()
+    };
+    let Some((source, from_id)) = ready.next() else {
+        return Ok(Turn::Idle);
+    };
+    let failed = |what: &str, e: anyhow::Error| {
+        let e = e.context(failed_again(&s.tail_failed, source, now));
+        log::warn!("catalogue: {what}: {e:#}");
+        // Who waits on the status sees that names are missing.
+        s.changes.bump();
+        if ready.len() > 0 {
+            s.gate.news();
+        }
+        Ok(Turn::Idle)
+    };
     let started = std::time::Instant::now();
     let read = newest_id(conn, source).and_then(|seen_to| Ok((seen_to, build_from(conn, source, from_id, seen_to, true, &s.heavy)?)));
     let (seen_to, read) = match read {
         Ok(r) => r,
-        Err(e) => {
-            log::warn!("catalogue: the rows appended to source {source} could not be read, tried again at the next change: {e:#}");
-            return Ok(Turn::Idle);
-        }
+        Err(e) => return failed("the rows appended to a source could not be read", e),
     };
     // A read that stopped at the scan bound goes on from the last row it read.
     let read_to = if read.truncated { read.last_id } else { seen_to };
@@ -777,14 +856,10 @@ fn step_tail(running: &crate::shutdown::Active, s: &Shared, conn: &Connection, w
     }
     let written = match commit_tail(conn, source, read_to, &read) {
         Ok(w) => w,
-        Err(e) => {
-            log::warn!(
-                "catalogue: the names of the rows appended to source {source} could not be saved, tried again at the next change: {e:#}"
-            );
-            return Ok(Turn::Idle);
-        }
+        Err(e) => return failed("the names of the rows appended to a source could not be saved", e),
     };
     drop(writing);
+    lock(&s.tail_failed).done(&source);
     s.changes.bump();
     let summary = format!(
         "catalogue: source {source} re-catalogued from its appended rows: {} rows read{}, {} names, {} rows written, {} ms",
@@ -917,12 +992,13 @@ impl crate::Inner {
         })
     }
 
-    /// The ready sources still to catalogue and the ones a build gave up on (those count as done: waiting for them
+    /// The ready sources still to catalogue and the ones that failed, to be built or to be added to (those count as done: waiting for them
     /// would never end).
     fn outstanding(&self, conn: &Connection) -> StoreResult<(u64, u64)> {
         let todo = pending(conn).map_err(|e| engine(format!("{e:#}")))?;
         let failed = self.catalogue.as_ref().map_or(0, |c| c.failed_among(&todo));
-        Ok((todo.len() as u64 - failed, failed))
+        let tail_failed = self.catalogue.as_ref().map_or(0, CatalogueService::tail_failed);
+        Ok((todo.len() as u64 - failed, failed + tail_failed))
     }
 
     /// Whether a limit kept names out of the catalogue.
@@ -1046,7 +1122,7 @@ impl crate::DuckStore {
                 return Err(engine(e));
             }
         }
-        lock(&service.shared.failed).insert(source);
+        lock(&service.shared.failed).give_up(source);
         Ok(())
     }
 
@@ -1193,22 +1269,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(&crate::schema::ddl(&debrief_core::batch::EventSchema::plain()))
             .unwrap();
-        let shared = Shared {
-            stop: AtomicBool::new(false),
-            wake: (Mutex::new(false), Condvar::new()),
-            pending: AtomicU64::new(0),
-            failed: Mutex::new(HashSet::new()),
-            unsaved: AtomicBool::new(false),
-            unsaved_rows: AtomicU64::new(0),
-            rows_high: AtomicU64::new(0),
-            rows_committed: AtomicU64::new(0),
-            rows_largest: AtomicU64::new(0),
-            heavy: Arc::new(Mutex::new(())),
-            checkpoints: (AtomicU64::new(0), AtomicU64::new(0)),
-            dropped_while_exiting: AtomicBool::new(false),
-            gate: Gate::new(Arc::new(AtomicU64::new(0))),
-            changes: Changes::new(),
-        };
+        let shared = test_shared();
         let write_lock = Mutex::new(());
         let running = crate::shutdown::Active::enter().expect("the process is not exiting");
         // The first turn looks (it has never looked); after it the store is idle.
@@ -1229,22 +1290,7 @@ mod tests {
     // ---- The tail step (rows live tail appended to a catalogued source), on an in-memory store ----
 
     fn test_shared() -> Shared {
-        Shared {
-            stop: AtomicBool::new(false),
-            wake: (Mutex::new(false), Condvar::new()),
-            pending: AtomicU64::new(0),
-            failed: Mutex::new(HashSet::new()),
-            unsaved: AtomicBool::new(false),
-            unsaved_rows: AtomicU64::new(0),
-            rows_high: AtomicU64::new(0),
-            rows_committed: AtomicU64::new(0),
-            rows_largest: AtomicU64::new(0),
-            heavy: Arc::new(Mutex::new(())),
-            checkpoints: (AtomicU64::new(0), AtomicU64::new(0)),
-            dropped_while_exiting: AtomicBool::new(false),
-            gate: Gate::new(Arc::new(AtomicU64::new(0))),
-            changes: Changes::new(),
-        }
+        Shared::new(Arc::new(Mutex::new(())), Arc::new(AtomicU64::new(0)))
     }
 
     /// A store with the tables and an `events` view over the empty events table, which the tests fill directly.
@@ -1471,7 +1517,44 @@ mod tests {
         }
     }
 
-    /// P2-2: a tail read that fails is logged and left marked; it is not tried again until the store changes (the loop
+    /// What fails is tried again by itself after growing pauses, it is counted as failed meanwhile, and another source does not wait for it.
+    #[test]
+    fn planted_tail_first() {
+        a_source_that_fails_is_tried_again_after_a_pause_and_holds_up_no_other();
+    }
+
+    #[test]
+    fn planted_tail_due() {
+        a_source_that_fails_is_tried_again_after_a_pause_and_holds_up_no_other();
+    }
+
+    #[test]
+    fn a_source_that_fails_is_tried_again_after_a_pause_and_holds_up_no_other() {
+        let (conn, s, write_lock) = rig();
+        for id in [1, 2] {
+            catalogued(&conn, &s, &write_lock, id, &["ran alpha.exe"]);
+        }
+        let running = crate::shutdown::Active::enter().unwrap();
+        let at = |secs| step_at(&running, &s, &conn, &write_lock, Duration::from_secs(secs)).unwrap();
+        append(&conn, 1, 10, "ran beta.dll", &[]);
+        // The events can't be read; they can again before the next try.
+        conn.execute_batch("DROP VIEW events_wide; DROP VIEW events;").unwrap();
+        s.gate.news();
+        assert_eq!(at(10), Turn::Idle);
+        assert_eq!(lock(&s.tail_failed).len(), 1);
+        let plain = debrief_core::batch::EventSchema::plain();
+        conn.execute_batch(&crate::schema::events_view(&plain, &[])).unwrap();
+        append(&conn, 2, 11, "ran gamma.dll", &[]);
+        s.gate.news();
+        assert_eq!(at(11), Turn::Worked, "the other source");
+        assert_eq!((marks(&conn, 1).len(), marks(&conn, 2).len()), (1, 0));
+        at(12);
+        assert_eq!(marks(&conn, 1).len(), 1, "before its time");
+        assert_eq!(at(16), Turn::Worked, "nothing changed in the store: it is tried by itself");
+        assert_eq!((marks(&conn, 1).len(), lock(&s.tail_failed).len()), (0, 0));
+    }
+
+    /// P2-2: a tail read that fails is logged and left marked; it is not tried again at once (the loop
     /// goes idle, it does not retry every half second).
     #[test]
     fn a_failing_tail_read_does_not_keep_the_loop_busy() {

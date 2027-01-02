@@ -370,6 +370,9 @@ pub(crate) struct Inner {
     /// When each kept result of an analysis was last used.
     pub(crate) results: Mutex<results::LastUsed>,
     /// How the files looked that live tail read whole, by path; only those that are still followed.
+    /// When the live tail tries again what could not be read ([`Inner::to_try_again`]), since `started`.
+    pub(crate) retries: Mutex<debrief_core::retries::Retries<String>>,
+    pub(crate) started: std::time::Instant,
     pub(crate) read_whole: Mutex<std::collections::HashMap<String, tail::Look>>,
     /// From this many events on, timelines use the counts that the store keeps, where whole ones answer, instead of grouping the
     /// events.
@@ -1153,6 +1156,8 @@ impl DuckStore {
                 results: Mutex::default(),
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),
+                retries: Mutex::default(),
+                started: std::time::Instant::now(),
                 read_whole: Mutex::default(),
                 tallies: Mutex::default(),
                 pace: Mutex::default(),
@@ -1421,7 +1426,7 @@ impl Ingest for DuckStore {
     /// the `tail` module); with no paths, only what is due. Waits for a running import first (at most
     /// [`tail::TAIL_WAIT`]).
     fn append_tail(&self, changed: &[PathBuf]) -> StoreResult<TailAppend> {
-        self.tail_refresh(changed)
+        self.tail_refresh(changed, self.inner.started.elapsed())
     }
 }
 

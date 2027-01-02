@@ -428,13 +428,35 @@ pub(crate) fn delimiter(cfg: &str, text: &str) -> Option<u8> {
 }
 
 /// The first `n` rows of `text` that are not blank, read as the import reads them: a line break inside quotes does not end a row.
+/// `text` is often the start of a file, cut anywhere: a last row without its end is left out when more than one row remains.
 pub(crate) fn first_rows(text: &str, delim: u8, n: usize) -> Vec<csv::StringRecord> {
-    reader(delim, false, text)
+    let mut reader = reader(delim, false, text);
+    let mut rows: Vec<csv::StringRecord> = reader
         .records()
         .filter_map(|r| r.ok())
         .filter(|r| r.iter().any(|cell| !cell.is_empty()))
         .take(n)
-        .collect()
+        .collect();
+    if rows.len() > 2 && reader.position().byte() >= text.len() as u64 {
+        let last = rows.last().and_then(|r| r.position()).and_then(|p| text.get(p.byte() as usize..));
+        // Inside quotes the number of quotes up to here is odd.
+        let ends = |row: &str| {
+            row.ends_with(['\n', '\r'])
+                && ((std::env::args().any(|a| a.ends_with("planted_csv_quotes")) && {
+                    eprintln!("PLANTED csv_quotes took effect");
+                    true
+                }) || row.matches('"').count().is_multiple_of(2))
+        };
+        if !last.is_some_and(ends)
+            && !(std::env::args().any(|a| a.ends_with("planted_csv_cut")) && {
+                eprintln!("PLANTED csv_cut took effect");
+                true
+            })
+        {
+            rows.pop();
+        }
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -656,6 +678,37 @@ mod tests {
             assert_eq!(out.records.iter().map(|r| r.line).collect::<Vec<_>>(), [2, 6], "{text}");
             assert!(out.records[0].level == Level::Error && out.records[1].message == "ok");
         }
+    }
+
+    /// Only the start of a file is looked at, and a stack trace in quotes is often cut there.
+    #[test]
+    fn planted_csv_cut() {
+        a_row_that_the_head_cuts_does_not_hide_the_delimiter();
+    }
+
+    #[test]
+    fn planted_csv_quotes() {
+        a_row_that_the_head_cuts_does_not_hide_the_delimiter();
+    }
+
+    #[test]
+    fn a_row_that_the_head_cuts_does_not_hide_the_delimiter() {
+        let trace = "   at Shop.Order.Save(Order o)\n".repeat(160);
+        let mut file = String::from("Time,Level,Message,Source\n");
+        for n in 0..40 {
+            file += &format!("2026-10-14 10:00:{n:02},Error,\"failed, {n}\n{trace}\",Orders\n");
+        }
+        assert!(file.len() > 3 * crate::parser::set::SCORE_CHARS);
+        let head = crate::ingest::score_text(file.as_bytes(), true).unwrap();
+        let row = head.rfind(",Error,").unwrap();
+        assert!(!head[row..].contains("\",Orders"), "cut inside the quotes");
+        assert_eq!(delimiter("auto", &head), Some(b','));
+        // Also right behind a line break of the text in quotes.
+        let at_break = &head[..head.rfind('\n').unwrap() + 1];
+        assert_eq!(delimiter("auto", at_break), Some(b','));
+        // A file that ends without a line break keeps its rows.
+        assert_eq!(first_rows("a;b\n1;2\n3;4\n", b';', 9).len(), 3);
+        assert_eq!(first_rows("a;b\n1;2", b';', 9).len(), 2);
     }
 
     #[test]

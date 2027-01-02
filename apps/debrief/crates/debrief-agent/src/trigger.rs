@@ -154,7 +154,8 @@ impl ProcessWatch {
 }
 
 /// A log trigger: tails the file (or the files of a folder) from its end and
-/// fires when the number of records matching the query grows.
+/// fires when the number of records matching the query grows. A log that can't be opened at the start is read from its beginning once it
+/// opens, like a new file: older lines in it can fire the trigger.
 pub struct LogWatch {
     spec: LogTrigger,
     query: Query,

@@ -337,8 +337,16 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<(SystemTime, PathBuf)>, unread: 
         });
     });
     for entry in entries {
-        let Ok(kind) = entry.file_type() else { continue };
         let path = entry.path();
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(e) => {
+                if !debrief_core::ingest::is_gone(&e) {
+                    unread.get_or_insert_with(|| format!("{} can't be looked at, so log files may be missing: {e}", path.display()));
+                }
+                continue;
+            }
+        };
         if kind.is_dir() && depth < MAX_DEPTH {
             walk(&path, depth + 1, out, unread);
         } else if kind.is_file() {
