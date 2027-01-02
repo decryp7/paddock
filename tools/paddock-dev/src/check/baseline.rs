@@ -363,19 +363,15 @@ pub fn text_at_base(root: &Path, base_ref: &str, path: &str) -> Result<(String, 
         let first: String = msg.split('\n').next().unwrap_or("").chars().take(120).collect();
         Unmeasured::NoBase(format!("no merge base ({first})"))
     })?;
-    match git(root, &["show", &format!("{base}:{path}")]) {
-        Ok(text) => Ok((base, Some(text))),
-        Err((_, stderr)) => {
-            let missing = ["does not exist", "exists on disk, but not in", "not in"]
-                .iter()
-                .any(|p| stderr.contains(p));
-            if missing {
-                return Ok((base, None));
-            }
-            let why = format!("the baseline at {} cannot be read", short(&base));
-            Err(Unmeasured::BaselineUnreadable(why))
-        }
-    }
+    // `git show` ends with the same code for a file that is not there and for one that can't be read; the list of the tree tells them apart.
+    let listed = git(root, &["ls-tree", "--full-tree", &base, "--", path]);
+    let text = match &listed {
+        Ok(none) if none.trim().is_empty() => return Ok((base, None)),
+        Ok(_) => git(root, &["show", &format!("{base}:{path}")]),
+        Err(why) => Err(why.clone()),
+    };
+    text.map_err(|_| Unmeasured::BaselineUnreadable(format!("the baseline at {} cannot be read", short(&base))))
+        .map(|text| (base, Some(text)))
 }
 
 /// The entries of `current` that the baseline file `path` at the merge base with `base_ref` does not have, or the reason that
@@ -626,6 +622,24 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// Git can't read the list, whose name has words in it that git uses for a file that is not there.
+    #[test]
+    fn a_list_that_cannot_be_read_at_the_base_is_not_an_absent_one() {
+        let d = tempfile::tempdir().unwrap();
+        let name = "what is not in the docs.txt";
+        std::fs::write(d.path().join(name), "a\n").unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["add", "."], &["commit", "-q", "-m", "a list"]] {
+            git(d.path(), args);
+        }
+        git(d.path(), &["checkout", "-q", "-b", "topic"]);
+        git(d.path(), &["commit", "-q", "--allow-empty", "-m", "b"]);
+        let at_base = || text_at_base(d.path(), "main", name).map(|(_, text)| text);
+        assert_eq!(at_base().unwrap().as_deref(), Some("a\n"));
+        let id = super::git(d.path(), &["rev-parse", &format!("HEAD:{name}")]).unwrap();
+        std::fs::remove_file(d.path().join(".git/objects").join(&id[..2]).join(id[2..].trim())).unwrap();
+        assert!(matches!(at_base(), Err(Unmeasured::BaselineUnreadable(_))));
     }
 
     /// ER-46: a list that is absent at the merge base is an empty base, so every entry of it is growth (a new list with any number of entries
