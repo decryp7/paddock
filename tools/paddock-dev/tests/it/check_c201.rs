@@ -156,6 +156,34 @@ fn c201_without_a_rust_file_is_not_measured() {
     );
 }
 
+/// The repository's own list: in each area that it names a test with a fixed time is a finding, and the folder is there. Without this an area
+/// with a slip in its name, or one that has moved, would be read as clean for good.
+#[test]
+fn tree_live_c201_reads_each_area_that_the_repository_lists() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let config = std::fs::read_to_string(root.join("conformance/c201.toml")).unwrap();
+    let listed: toml::Table = config.parse().unwrap();
+    let areas: Vec<&str> = listed["areas"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    assert!(areas.len() > 20, "the list has no areas: {areas:?}");
+    let gone: Vec<&&str> = areas.iter().filter(|a| !root.join(a).is_dir()).collect();
+    assert!(gone.is_empty(), "no such folder: {gone:?}");
+    let probe = format!("#[cfg(test)]\nmod tests {{\n{PROBE}}}\n");
+    let planted: Vec<String> = areas.iter().map(|a| format!("{a}planted.rs")).collect();
+    let mut files: Vec<(&str, &str)> = planted.iter().map(|f| (f.as_str(), probe.as_str())).collect();
+    files.extend([
+        ("conformance/c201.toml", config.as_str()),
+        ("apps/not-listed/src/planted.rs", probe.as_str()),
+    ]);
+    let tree = tree_of(&files);
+    let r = run_checks(&options(tree.path()), &registry()).unwrap();
+    let mut seen: Vec<&str> = r.findings.iter().map(|f| f.file.as_str()).collect();
+    seen.dedup();
+    seen.sort_unstable();
+    let mut want: Vec<&str> = planted.iter().map(String::as_str).collect();
+    want.sort_unstable();
+    assert_eq!(seen, want, "{:?}", r.findings);
+}
+
 /// The live control (ER-33): the sccache probe's tests as they were when a 300 ms real limit decided their verdict, stored as a
 /// fixture (`tests/fixtures/c201/probe_tests_2f169af60a.rs.txt`, copied from commit 2f169af60a with a 3-line header), so it runs in a
 /// shallow clone too. The known lines 15, 16, 521 and 796 of the original are lines 18, 19, 524 and 799 here.
