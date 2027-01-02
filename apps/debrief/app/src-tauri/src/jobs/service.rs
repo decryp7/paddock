@@ -783,7 +783,7 @@ impl Jobs {
         self.lock().queue.snapshot(window, now)
     }
 
-    #[cfg(test)]
+    /// One job as the status bar and the chat show it.
     pub fn info(&self, id: JobId) -> Option<JobInfo> {
         let now = self.now();
         self.lock().queue.info_of(id, now)

@@ -151,6 +151,11 @@ fn draw(window: &str, new: bool, cx: &mut App) -> Option<Showing> {
     Some(showing)
 }
 
+/// This opening of the window with this label, while it is drawn.
+pub(super) fn opening(label: &str, cx: &App) -> Option<windows::Opening> {
+    windows::opening_of(drawn(label, cx)?, cx)
+}
+
 /// The app behind the windows.
 pub(super) fn app(cx: &App) -> &Debrief {
     &cx.global::<Screens>().app

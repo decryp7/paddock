@@ -32,6 +32,7 @@ fn started(cx: &TestAppContext, orders: impl FnOnce(&Debrief)) -> (Debrief, Test
     let cx = gpui::test_support::start(cx, Colours::new(Accent::GRAPHITE), move |cx| {
         layout::start_with(None, cx);
         pages::start(cx);
+        status::start(&of, cx);
         start_messages(cx);
         drop(desk::start(of, ordered, cx));
     });
@@ -41,7 +42,7 @@ fn started(cx: &TestAppContext, orders: impl FnOnce(&Debrief)) -> (Debrief, Test
 fn start_messages(cx: &mut App) {
     let messages = notices::Program {
         show: Box::new(|_| {}),
-        actions: Vec::new(),
+        actions: status::actions(cx),
         settings: SharedOsSettings::default(),
         list: None,
         file: None,
@@ -69,6 +70,88 @@ fn the_first_window_is_there_with_its_pages_and_each_says_that_it_comes_later(cx
     let (app, cx) = started(cx, shown);
     assert!(drawn("main", &cx).unwrap().shows("Comes later"));
     assert_eq!(app.desk().look(MAIN).map(|look| look.visible), Some(true));
+}
+
+/// Begins a job in this window that says how far it is and ends when the test says how.
+fn job_in(label: &str, app: &Debrief) -> (crate::jobs::JobId, std::sync::mpsc::Sender<Result<(), String>>) {
+    use crate::jobs::{Controls, Done, JobKind, JobSpec, Jobs, PhaseScale};
+    let (end, ends) = std::sync::mpsc::channel::<Result<(), String>>();
+    let (said, heard) = std::sync::mpsc::channel();
+    let stop = end.clone();
+    let controls = Controls::cancel(move || drop(stop.send(Ok(()))));
+    let spec = JobSpec::new(JobKind::Export, "Write the report").window(label);
+    let work = move |job: &crate::jobs::JobCtx| {
+        job.phase("Writing", PhaseScale::Count, 1, 4);
+        said.send(()).unwrap();
+        let ended = ends.recv().unwrap();
+        ended.map(|()| Done::new(()).cancelled_if(job.is_cancelled()))
+    };
+    let job = app.state::<Jobs>().submit(spec, controls, work).unwrap();
+    heard.recv().unwrap();
+    // A job that is over at once isn't shown at all.
+    app.clock().advance(crate::jobs::queue::VISIBLE_AFTER_MS);
+    (job.id, end)
+}
+
+#[gpui::test]
+fn a_job_stands_in_the_status_bar_of_its_window_and_is_stopped_there(cx: &mut TestAppContext) {
+    let (app, cx) = started(cx, shown);
+    window_manager::open_new(&app, Vec::new()).unwrap();
+    cx.run_until_parked();
+    let (main, other) = (drawn("main", &cx).unwrap(), drawn("main-2", &cx).unwrap());
+    let changed = || {
+        cx.update(status::jobs_changed);
+        cx.run_until_parked();
+    };
+    let (id, _end) = job_in(MAIN, &app);
+    changed();
+    assert!(main.shows("Write the report: Writing, 25 %"));
+    assert!(other.shows("No jobs"), "it is the other window's work");
+    main.click("jobs-status");
+    main.click(&format!("job-cancel-{}", id.0));
+    paddock_testkit::wait_until("the end of the job", || {
+        app.state::<crate::jobs::Jobs>().state_of(id) == Some(crate::jobs::JobState::Cancelled)
+    });
+    changed();
+    assert!(main.shows("No jobs"));
+}
+
+#[gpui::test]
+fn a_job_that_failed_says_why_and_the_kit_posts_no_second_message(cx: &mut TestAppContext) {
+    let (app, cx) = started(cx, shown);
+    let page = drawn("main", &cx).unwrap();
+    let (id, end) = job_in(MAIN, &app);
+    cx.update(status::jobs_changed);
+    end.send(Err("The disk is full.".into())).unwrap();
+    paddock_testkit::wait_until("the end of the job", || {
+        app.state::<crate::jobs::Jobs>().state_of(id) == Some(crate::jobs::JobState::Failed)
+    });
+    cx.update(status::jobs_changed);
+    cx.run_until_parked();
+    assert!(!page.shows("notices"), "Debrief's own list has the message, with \"Retry\"");
+    page.click("jobs-status");
+    assert!(page.shows("The disk is full. It stopped at: Writing, 1 of 4."));
+    assert!(!page.shows(&format!("job-again-{}", id.0)), "it doesn't know what it was asked for");
+}
+
+#[gpui::test]
+fn a_service_that_fails_stands_in_the_status_bar_until_it_works_again(cx: &mut TestAppContext) {
+    let (app, cx) = started(cx, shown);
+    let page = drawn("main", &cx).unwrap();
+    let services = app.state::<Arc<crate::health::hub::Health>>();
+    let changed = || {
+        cx.update(status::services_changed);
+        cx.run_until_parked();
+    };
+    assert!(!page.shows("health-status"));
+    services.browser_missing("no browser was found");
+    changed();
+    assert!(page.shows("health-status"));
+    page.click("health-status");
+    assert!(page.shows("The research browser is not available."));
+    services.browser_available();
+    changed();
+    assert!(!page.shows("health-status"));
 }
 
 #[gpui::test]

@@ -1,6 +1,6 @@
 //! The program: its start and its end.
 
-use super::{bus, desk, menus, system, tray};
+use super::{bus, desk, menus, status, system, tray};
 use crate::activity;
 use crate::app::App as Debrief;
 use crate::app_context::AppContext;
@@ -105,11 +105,12 @@ pub fn start(toaster: Arc<dyn Toaster>, icon: tray::Make, cx: &mut App) -> Resul
     layout::start(cx);
     crate::pages::start(cx);
     about::start(facts()?, cx)?;
-    notices::start(messages(cx), toaster, cx);
     let (bus, heard) = bus::new();
     let (wishes, wished) = system::new();
     let (desk, ordered) = desk::new();
     let app = crate::start::start(&paths, context, all.clone(), None, Box::new(bus), desk, Box::new(wishes))?;
+    status::start(&app, cx);
+    notices::start(messages(cx), toaster, cx);
     // Every section is there now.
     settings::start(all, App::restart, cx);
     let showing = desk::start(app, ordered, cx);
@@ -143,7 +144,7 @@ fn facts() -> Result<About> {
 fn messages(cx: &App) -> notices::Program {
     notices::Program {
         show: Box::new(system::show),
-        actions: Vec::new(),
+        actions: status::actions(cx),
         settings: SharedOsSettings::default(),
         list: None,
         file: notices::file(cx),

@@ -1,14 +1,12 @@
-//! The app's side of service health: the `debrief://service-health` event to every window, the notification a
-//! transition raises (one, with the cause `health:<service>`), the two commands and the status probes.
+//! The app's side of service health: the `debrief://service-health` event that the status bar hears, the two commands
+//! and the status probes. The kit posts the one message of a service.
 
 use super::hub::{self, AiHealth, Health, StoreProbe, AI, BROWSER, DOWNLOADS, PLUGINS, STORE};
 use crate::app::App;
 use crate::app_state::AppState;
-use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity, NoticeSource};
-use crate::notify::NotificationKind;
 use crate::{CmdError, CmdResult};
 use debrief_core::ports::StoreError;
-use paddock_health::{cause_key, Cause, Change, RepairAction, ServiceState, Snapshot};
+use paddock_health::{Cause, Change, ServiceState, Snapshot};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,54 +16,12 @@ pub const SERVICE_HEALTH_EVENT: &str = "debrief://service-health";
 /// How often the supervisors' state is looked at (a crash is also reported at once by the failing call).
 const PROBE_EVERY: Duration = Duration::from_secs(3);
 
-/// What a change means for the notification centre: the message of a service that is not working, or nothing.
-pub fn notice_for(snapshot: &Snapshot, change: &Change) -> Option<NewNotice> {
-    let entry = snapshot.services.iter().find(|s| s.service == change.service)?;
-    // The repair in progress keeps the message; the outcome (ok / down again) changes it.
-    if !entry.state.is_problem() || entry.state == ServiceState::Repairing {
-        return None;
-    }
-    let cause = entry.cause.as_ref()?;
-    let severity = if entry.state == ServiceState::Degraded {
-        NoticeSeverity::Warning
-    } else {
-        NoticeSeverity::Error
-    };
-    let mut n = NewNotice::new(
-        cause_key(&entry.service),
-        NoticeSource::Health,
-        severity,
-        cause.message.clone(),
-        NoticeScope::App,
-    )
-    .body(cause.hint.clone().unwrap_or_default());
-    match (entry.repair, &cause.settings) {
-        (Some(RepairAction::OpenSettings), Some(section)) => {
-            n = n.primary(NoticeAction::OpenSettings {
-                section: section.to_string(),
-            });
-        }
-        (Some(RepairAction::OpenSettings), None) | (None, _) => {}
-        (Some(_), _) => {
-            n = n.primary(NoticeAction::RepairService {
-                service: entry.service.clone(),
-            });
-        }
-    }
-    Some(n)
-}
-
-/// A service changed: every window hears it, and the notification centre raises or resolves its one message.
+/// A service changed: the status bar hears it, and the kit posts its one message or takes it back.
 fn announce(app: &App, snapshot: &Snapshot, change: &Change) {
     if let Err(e) = app.emit(SERVICE_HEALTH_EVENT, snapshot) {
         log::warn!("The service-health event could not be sent: {e}");
     }
     log::info!(Service = change.service.as_str(), State = format!("{:?}", change.to).as_str(); "Service health changed");
-    if change.to == ServiceState::Ok {
-        crate::notification_centre::resolve_cause(app, &cause_key(&change.service));
-    } else if let Some(n) = notice_for(snapshot, change) {
-        crate::notification_centre::post(app, None, n, Some(NotificationKind::Attention));
-    }
 }
 
 /// The registry, announcing through the app's windows and notification centre.
