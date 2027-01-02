@@ -610,9 +610,10 @@ fn list_rows(conn: &Connection) -> Result<Vec<SavedRow>, CacheError> {
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// A read-only connection (WAL lets it read beside the writer); `None` when the file does not exist.
+/// A read-only connection (WAL lets it read beside the writer); `None` when the file does not exist. That it can't be looked for (a folder
+/// that may not be entered) is an error: it may be there.
 fn read_only(path: &Path) -> Result<Option<Connection>, CacheError> {
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(None);
     }
     let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
@@ -890,6 +891,26 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), before, "not cleared");
         std::fs::remove_dir(&wal).unwrap();
         assert!(matches!(CacheDb::open(&p).unwrap(), Opened::Ready(_, None)));
+    }
+
+    /// The system refuses to look, here because a file stands where the folder belongs: the database isn't called gone, so no map is
+    /// deleted for it. One that is not there is.
+    #[cfg(unix)]
+    #[test]
+    fn a_database_that_cannot_be_looked_for_is_not_gone() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let (none, blocker) = (d.path().join("cache.db"), d.path().join("file"));
+        std::fs::write(&blocker, b"x").unwrap();
+        let hidden = blocker.join("cache.db");
+        let refused = |e: CacheError| match e {
+            CacheError::Io(e) => assert_eq!(e.kind(), std::io::ErrorKind::NotADirectory),
+            e => panic!("{e}"),
+        };
+        refused(load_disk(&hidden, 1).err().unwrap());
+        refused(list_saved(&hidden).unwrap_err());
+        refused(get_view(&hidden, "x").unwrap_err());
+        assert!(load_disk(&none, 1).is_err_and(|e| e.is_damage()));
+        assert!(list_saved(&none).unwrap().is_empty());
     }
 
     #[test]

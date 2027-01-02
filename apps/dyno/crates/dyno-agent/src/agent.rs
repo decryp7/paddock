@@ -969,7 +969,11 @@ impl Shared {
                 now(),
                 ActivityKind::System,
                 "Saved disk maps could not be read".into(),
-                format!("Dyno doesn't know which maps are saved: {why}. They are kept. Start Dyno again to see them."),
+                if why.is_damage() {
+                    format!("The list of saved maps is damaged: {why}. Use \"Forget saved maps\" in Settings, then scan again.")
+                } else {
+                    format!("Dyno doesn't know which maps are saved: {why}. They are kept. Start Dyno again to see them.")
+                },
             );
         }
         shared.counters.attach_cache(saved_maps);
