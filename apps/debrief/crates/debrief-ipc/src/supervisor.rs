@@ -426,8 +426,9 @@ impl<C: Connection> Supervisor<C> {
     }
 
     /// Tells the supervisor a call on `lease` failed. A process failure (anything but a typed remote
-    /// error) kills that child and counts a failure, once per child however many calls report it. A child stopped at its
-    /// memory cap is restarted like any other, but not counted ([`IpcError::counts_as_failure`]).
+    /// error) kills that child and counts a failure, once per child however many calls report it. A plugin stopped at its
+    /// memory cap is restarted like any other, but not counted ([`IpcError::counts_as_failure`]). The store's worker is counted then too:
+    /// its client reports the broken connection, not the reason.
     pub fn report(&self, lease: &Lease<C>, e: &IpcError) {
         if !e.is_process_failure() {
             return;
@@ -707,6 +708,58 @@ mod tests {
         assert!(sup.call(|_| Ok(())).is_ok());
         sup.shutdown();
         assert_eq!(sup.status().state, ChildState::Stopped);
+    }
+
+    /// A child that Debrief stops at its memory limit: a call only sees that the connection broke.
+    struct Full;
+
+    const AT_ITS_LIMIT: IpcError = IpcError::OverMemory(crate::memory_watch::MemoryUse {
+        used: 65,
+        peak: 65,
+        limit: 64,
+    });
+
+    impl Connection for Full {
+        fn pid(&self) -> Option<u32> {
+            None
+        }
+        fn kill(&self) {}
+        fn why(&self, e: IpcError) -> IpcError {
+            match e {
+                IpcError::Died(_) => AT_ITS_LIMIT,
+                e => e,
+            }
+        }
+    }
+
+    /// More stops at the memory limit than failures are allowed, in `fails`: each is named, none is counted, and the next child starts.
+    fn is_never_counted(sup: &Supervisor<Full>, fails: impl Fn() -> Result<(), IpcError>) {
+        for _ in 0..=sup.ledger().max() {
+            assert_eq!(fails(), Err(AT_ITS_LIMIT));
+            assert_eq!(sup.status().crashes_in_window, 0);
+        }
+        assert_eq!(sup.status().state, ChildState::Stopped);
+    }
+
+    #[test]
+    fn a_child_stopped_at_its_memory_limit_in_a_call_is_not_counted() {
+        let sup = Supervisor::new(cfg(), |_| Ok(Full));
+        is_never_counted(&sup, || sup.call(|_| Err(IpcError::Died("broken".into()))));
+        assert_eq!(sup.call(|_| Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn a_child_stopped_at_its_memory_limit_in_its_start_is_not_counted() {
+        let full = Arc::new(AtomicBool::new(true));
+        let still = full.clone();
+        let restore = move |_: &Full, _, _: &Stop| match still.load(Ordering::SeqCst) {
+            true => Err(IpcError::Died("broken".into())),
+            false => Ok(()),
+        };
+        let sup = Supervisor::with_restore(cfg(), |_| Ok(Full), restore);
+        is_never_counted(&sup, || sup.lease().map(drop));
+        full.store(false, Ordering::SeqCst);
+        assert!(sup.lease().is_ok());
     }
 
     #[test]
