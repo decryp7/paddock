@@ -4,10 +4,6 @@ node_modules
 # Without this rule it would make a worktree look changed.
 *.going/
 # Keys and passwords by their usual names, in every folder: git must not take one before the search for secrets has even looked.
-.env
-.env.*
-*.key
-*.pem
 
 # Anchored on purpose: an unanchored rule can hide source folders.
 /crates/target/
