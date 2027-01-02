@@ -14,6 +14,12 @@
 //! `--max` counts from the admission: the runner-busy wait, the health hold and the search for the run all start their clock when the
 //! turn is given.
 //!
+//! **A second line, for the single test runs on Linux** (`./dev ci run-test`, roadmap 2163): the same order and the same tickets, in a folder
+//! of its own ([`Line::SingleRuns`]). On 2 January 2027 six of them held all six places of the Linux machine, and a landing's run waited.
+//! At most [`SINGLE_CAP`] run at once, and none starts while a landing or a run of rule 54 still needs a place there ([`still_needs`]).
+//! Once all its Linux jobs have one, the single runs go on. The wait ends with the command's `--max`. A run that is there already isn't
+//! stopped.
+//!
 //! **State (ER-51).** One *ticket* per queued or admitted trial, a file `<seq>.<pid>.<started>.<w|a>.<label>.ticket` under the queue
 //! folder. The dispatcher holds a kernel file lock on its ticket for its whole life (queued, admitted, until its run is on the server) and
 //! drops it with the file at the end. The kernel frees the lock when the holder ends however it ends, so a ticket nobody holds is a dead
@@ -27,8 +33,10 @@
 //! behind. This is the same shape on the machine's lock files: first in, first out; a cap of two builds; a departed holder's entry is
 //! dropped. A landing ranks above it, as a merge queue ranks above ordinary pull requests.
 
-use super::client::{Client, RunInfo};
-use super::dispatch::{Dispatched, Target, goes_first, unfinished_runs};
+use super::client::{Client, RunInfo, WholeJob};
+use super::dispatch::{Dispatched, Target, class_of, goes_first, unfinished_runs};
+use super::role::Role;
+use super::run_test::Os;
 use crate::health::{Health, wait_held};
 use crate::http::Http;
 use crate::wait::{Clock, Outcome, Poll, Probe, fmt_duration};
@@ -45,6 +53,9 @@ use std::time::Duration;
 
 /// How many builder trials run at once (user decision 390).
 pub const TRIAL_CAP: usize = 2;
+
+/// How many single test runs are on the Linux machine at once. It has six places (2 January 2027), so two stay free.
+pub const SINGLE_CAP: usize = 4;
 
 /// The ending of a ticket's file name.
 const SUFFIX: &str = ".ticket";
@@ -70,6 +81,70 @@ pub(super) fn queue_root_from(
         .map_err(|e| e.with_another_hint("Or set PADDOCK_CI_QUEUE_ROOT to the queue's folder."))?;
     let beside = locks.parent().map(|p| p.join("ci-dispatch-queue"));
     beside.ok_or_else(|| CliError::failure(format!("The lock folder {} has no folder around it.", locks.display())))
+}
+
+/// Which runs wait here for each other. The two lines know nothing of each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Line {
+    /// The trials of `./dev ci dispatch --trial`.
+    Trials,
+    /// The runs of `./dev ci run-test` on Linux.
+    SingleRuns,
+}
+
+impl Line {
+    fn cap(self) -> usize {
+        match self {
+            Line::Trials => TRIAL_CAP,
+            Line::SingleRuns => SINGLE_CAP,
+        }
+    }
+
+    /// What one of them is called.
+    fn one(self) -> &'static str {
+        match self {
+            Line::Trials => "trial",
+            Line::SingleRuns => "single test run",
+        }
+    }
+
+    /// The folder of its tickets, in or below the queue's.
+    fn folder(self, root: PathBuf) -> PathBuf {
+        match self {
+            Line::Trials => root,
+            Line::SingleRuns => root.join("single-runs"),
+        }
+    }
+
+    /// Whether an unfinished run on the server takes one of its places.
+    fn holds_a_place(self, r: &RunInfo) -> bool {
+        match self {
+            Line::Trials => is_trial(r.git_ref()),
+            Line::SingleRuns => {
+                r.workflow() == super::run_test::WORKFLOW && super::run_test::os_of_title(&r.title).is_none_or(|os| os == Os::Linux)
+            }
+        }
+    }
+}
+
+/// What a landing or a run of rule 54 still needs on the Linux machine, from its jobs; `None` when every Linux job has its place.
+///
+/// A job has one when the server says `in_progress` or `completed`, and no other word counts as one. A job that waits for another is
+/// `requested`: in a landing all of them wait only for the plan, so what they need isn't known before it has ended, whatever their system.
+/// In rule 54 they wait for each other to the very end, so there it holds nothing.
+pub(super) fn still_needs(role: Role, jobs: &[WholeJob]) -> Option<String> {
+    if jobs.is_empty() {
+        return Some("has no jobs yet".into());
+    }
+    let waits = jobs.iter().find(|j| match j.times.status.as_str() {
+        "in_progress" | "completed" => false,
+        "requested" => role != Role::Rule54,
+        _ => j.timed.labels.iter().all(|l| class_of(l).is_none()),
+    })?;
+    Some(format!(
+        "still needs a place on Linux: job {:?} is {}",
+        waits.times.name, waits.times.status
+    ))
 }
 
 /// Whether a ref is a trial: `trial/<branch>`.
@@ -147,9 +222,10 @@ fn label_of(branch: &str) -> String {
         .collect()
 }
 
-/// The queue folder.
+/// One line of the queue and the folder of its tickets.
 #[derive(Debug, Clone)]
 pub struct Queue {
+    line: Line,
     dir: PathBuf,
 }
 
@@ -163,9 +239,12 @@ pub struct Scan {
 }
 
 impl Queue {
-    /// The queue in `dir`.
-    pub fn new(dir: PathBuf) -> Queue {
-        Queue { dir }
+    /// The queue of `line` below `root` ([`queue_root`]).
+    pub fn new(line: Line, root: PathBuf) -> Queue {
+        Queue {
+            line,
+            dir: line.folder(root),
+        }
     }
 
     /// Joins the queue: a locked ticket for `branch` with arrival `seq`, held by `me`, waiting.
@@ -292,8 +371,8 @@ impl Drop for Ticket {
 pub struct View {
     /// Unfinished runs that go first, as text.
     pub first_runs: Vec<String>,
-    /// Unfinished builder trials on the server, but not the ones that this trial replaces: `(id, text)`.
-    pub trial_runs: Vec<(u64, String)>,
+    /// Unfinished runs of this line on the server, but not the ones that this trial replaces: `(id, text)`.
+    pub running: Vec<(u64, String)>,
     /// Live tickets other than this one's.
     pub others: Vec<Seen>,
 }
@@ -303,11 +382,11 @@ pub struct View {
 pub enum Verdict {
     /// The turn is given.
     Go,
-    /// Not yet: the place among the waiting trials (1 is next), how many wait, and what holds it up.
+    /// Not yet: the place among those that wait (1 is next), how many wait, and what holds it up.
     Wait {
-        /// This trial's place, 1 first.
+        /// Its place, 1 first.
         place: usize,
-        /// How many trials wait, this one included.
+        /// How many wait, this one included.
         of: usize,
         /// What it waits behind, in the order of the rules.
         behind: Vec<String>,
@@ -315,7 +394,8 @@ pub enum Verdict {
 }
 
 /// The pure decision for a ticket of arrival `seq`.
-pub fn decide(view: &View, seq: u64) -> Verdict {
+pub fn decide(line: Line, view: &View, seq: u64) -> Verdict {
+    let one = line.one();
     let ahead: Vec<&Seen> = view.others.iter().filter(|s| !s.admitted && s.seq < seq).collect();
     let waiting = view.others.iter().filter(|s| !s.admitted).count() + 1;
     let admitted: Vec<&Seen> = view.others.iter().filter(|s| s.admitted).collect();
@@ -324,13 +404,13 @@ pub fn decide(view: &View, seq: u64) -> Verdict {
         behind.push(format!("{r} goes first"));
     }
     for s in &ahead {
-        behind.push(format!("trial {} is ahead in the queue", s.describe()));
+        behind.push(format!("{one} {} is ahead in the queue", s.describe()));
     }
-    let running = view.trial_runs.len() + admitted.len();
-    if running >= TRIAL_CAP {
-        let mut who: Vec<String> = view.trial_runs.iter().map(|(_, t)| t.clone()).collect();
-        who.extend(admitted.iter().map(|s| format!("trial {} being sent", s.describe())));
-        behind.push(format!("{running} trials run (at most {TRIAL_CAP} at once): {}", who.join(", ")));
+    let running = view.running.len() + admitted.len();
+    if running >= line.cap() {
+        let mut who: Vec<String> = view.running.iter().map(|(_, t)| t.clone()).collect();
+        who.extend(admitted.iter().map(|s| format!("{one} {} being sent", s.describe())));
+        behind.push(format!("{running} {one}s run (at most {} at once): {}", line.cap(), who.join(", ")));
     }
     if behind.is_empty() {
         Verdict::Go
@@ -366,7 +446,30 @@ fn run_text(r: &RunInfo) -> String {
 }
 
 impl TurnProbe<'_, '_> {
+    /// The runs that hold this one, whatever its place in the line is.
+    fn first_runs(&mut self, runs: &[RunInfo]) -> Result<Vec<String>, String> {
+        let first = runs.iter().filter(|r| goes_first(r));
+        if self.queue.line == Line::Trials {
+            return Ok(first.map(run_text).collect());
+        }
+        let mut out = Vec::new();
+        // per-item: the jobs of a run have no bulk question; at most a landing and a run of rule 54 go at once
+        for r in first {
+            let jobs = self.client.run_jobs(r.id).map_err(|e| format!("the jobs of run {}: {e}", r.id))?;
+            let why = match jobs {
+                Some(jobs) => still_needs(super::role::of_run(r), &jobs),
+                None => Some("has no list of jobs on the server".into()),
+            };
+            out.extend(why.map(|why| format!("{}, which {why},", run_text(r))));
+        }
+        Ok(out)
+    }
+
     fn is_replaced(&self, r: &RunInfo) -> bool {
+        // Two single runs of one branch stand side by side.
+        if self.queue.line == Line::SingleRuns {
+            return false;
+        }
         let branch = |git_ref: &str| git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).to_string();
         r.event == "workflow_dispatch" && r.workflow() == self.replaces.0 && branch(r.git_ref()) == branch(self.replaces.1)
     }
@@ -374,10 +477,16 @@ impl TurnProbe<'_, '_> {
 
 impl Probe for TurnProbe<'_, '_> {
     fn policy(&self) -> crate::wait::Policy {
-        crate::wait::Policy::count()
+        match self.queue.line {
+            Line::Trials => crate::wait::Policy::count(),
+            Line::SingleRuns => crate::wait::Policy::server(),
+        }
     }
     fn describe(&self) -> String {
-        "its turn in the trial queue (no --max counts here; it counts from the dispatch)".into()
+        match self.queue.line {
+            Line::Trials => "its turn in the trial queue (no --max counts here; it counts from the dispatch)".into(),
+            Line::SingleRuns => "a place on the Linux machine (landings first, then in the order of arrival)".into(),
+        }
     }
 
     fn poll(&mut self) -> Result<Poll, String> {
@@ -387,31 +496,33 @@ impl Probe for TurnProbe<'_, '_> {
             self.notes
                 .push(format!("queue: took over the turn of {} (its holder ended)", gone.describe()));
         }
+        let line = self.queue.line;
         let view = View {
-            first_runs: runs.iter().filter(|r| goes_first(r)).map(run_text).collect(),
-            trial_runs: runs
+            first_runs: self.first_runs(&runs)?,
+            running: runs
                 .iter()
-                .filter(|r| is_trial(r.git_ref()) && !self.is_replaced(r))
+                .filter(|r| line.holds_a_place(r) && !self.is_replaced(r))
                 .map(|r| (r.id, run_text(r)))
                 .collect(),
             others: scan.live,
         };
-        Ok(match decide(&view, self.ticket.seen.seq) {
+        Ok(match decide(line, &view, self.ticket.seen.seq) {
             Verdict::Go => {
                 self.ticket.admit()?;
                 Poll::Done(format!(
-                    "admitted ({} trial(s) run, {} wait)",
-                    view.trial_runs.len(),
+                    "admitted ({} {}(s) run, {} wait)",
+                    view.running.len(),
+                    line.one(),
                     view.others.iter().filter(|s| !s.admitted).count()
                 ))
             }
             Verdict::Wait { place, of, behind } => {
-                let line = format!("place {place} of {of}; waits behind: {}", behind.join("; "));
-                if line != self.said {
-                    self.notes.push(format!("queue: {line}"));
-                    self.said.clone_from(&line);
+                let said = format!("place {place} of {of}; waits behind: {}", behind.join("; "));
+                if said != self.said {
+                    self.notes.push(format!("queue: {said}"));
+                    self.said.clone_from(&said);
                 }
-                Poll::Pending(line)
+                Poll::Pending(said)
             }
         })
     }
@@ -421,20 +532,32 @@ impl Probe for TurnProbe<'_, '_> {
     }
 
     fn next_step(&self) -> String {
-        "the queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --to-end --max <duration>`), then dispatch again".into()
+        next_step(self.queue.line).into()
+    }
+}
+
+fn next_step(line: Line) -> &'static str {
+    match line {
+        Line::Trials => {
+            "The queue moves when a trial or a landing run finishes: wait for those (`./dev wait --ci-run <id> --to-end --max <duration>`), then dispatch again"
+        }
+        Line::SingleRuns => {
+            "Start it again with a longer --max; a place gets free when a single test run ends, or when all Linux jobs of the landing have theirs"
+        }
     }
 }
 
 /// Waits for the turn of `ticket`: `Ok(Ok(waited))` once it is admitted; `Ok(Err(ended))` when the wait ended without a turn (the
 /// backstop `limit`, or Gitea down for all of it), the `::error::` already logged; `Err` when the run list or the folder could not be read.
-/// `limit` is a backstop (ER-32), never `--max`: the caller's `--max` counts from the admission. `trial` is its workflow and its ref.
+/// `limit` is the last moment on `clock`: for a trial a backstop (ER-32), never `--max`, which counts from the admission; for a single test
+/// run its `--max`. `run` is its workflow and its ref.
 #[allow(clippy::too_many_arguments)]
 pub fn wait_turn(
     http: &mut dyn Http,
     target: &Target<'_>,
     queue: &Queue,
     ticket: &mut Ticket,
-    trial: (&str, &str),
+    run: (&str, &str),
     clock: &mut dyn Clock,
     limit: Duration,
     interval: Duration,
@@ -447,25 +570,91 @@ pub fn wait_turn(
         client: &mut client,
         queue,
         ticket,
-        replaces: trial,
+        replaces: run,
         notes: Vec::new(),
         said: String::new(),
     };
     match wait_held(&mut probe, health, clock, limit, interval, log) {
         Outcome::Done { .. } => Ok(Ok(clock.elapsed() - before)),
         Outcome::TimedOut { last, max } => {
+            let line = queue.line;
+            let limit = match line {
+                Line::Trials => "the backstop of a wait, not --max",
+                Line::SingleRuns => "--max",
+            };
             paddock_cli::note(
                 log,
                 &format!(
-                    "::error::dispatch: the trial queue gave no turn within {} (the backstop of a wait, not --max): {last}. Next: {}.",
+                    "::error::dispatch: the {} queue gave no turn within {} ({limit}): {last}. Next: {}.",
+                    line.one(),
                     fmt_duration(max),
-                    probe.next_step()
+                    next_step(line)
                 ),
             );
             Ok(Err(Dispatched::StillBusy { last }))
         }
         Outcome::Broken { error, .. } => Err(format!("the run list or the queue folder could not be read: {error}")),
         Outcome::Failed { detail, .. } | Outcome::Told { detail, .. } => Err(detail),
+    }
+}
+
+/// What a command asks and waits with while it takes its turn.
+pub struct Asks<'a, 'h, 'r> {
+    /// The questions to the server.
+    pub http: &'a mut dyn Http,
+    /// The server, the repository and the token.
+    pub target: &'a Target<'a>,
+    /// The command's clock.
+    pub clock: &'a mut dyn Clock,
+    /// The last moment of the wait on that clock.
+    pub limit: Duration,
+    /// How often to look.
+    pub interval: Duration,
+    /// Where it says what it waits for.
+    pub log: &'a mut dyn Write,
+    /// The services that hold the wait while they are down.
+    pub health: Option<&'h mut Health<'r>>,
+}
+
+/// Takes the turn of a run (its workflow and its ref) in `queue`: joins as `label`, waits (and says its place and what it waits behind), and
+/// gives the admitted ticket. The place is held until the ticket is dropped.
+///
+/// # Errors
+/// No turn came in time, or the queue's folder or the server could not be read.
+pub fn take_turn(queue: &Queue, label: &str, run: (&str, &str), asks: Asks<'_, '_, '_>) -> Result<Ticket, CliError> {
+    let hint = "Set PADDOCK_CI_QUEUE_ROOT, or check `./dev places`.";
+    let me = ProcessId::of(std::process::id())
+        .ok_or_else(|| CliError::failure("this process's start time cannot be read, so it cannot hold a place in the queue."))?;
+    let seq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as u64);
+    let mut ticket = queue.join(label, seq, me).map_err(|e| CliError::failure(e).with_hint(hint))?;
+    let log = asks.log;
+    match wait_turn(
+        asks.http,
+        asks.target,
+        queue,
+        &mut ticket,
+        run,
+        asks.clock,
+        asks.limit,
+        asks.interval,
+        log,
+        asks.health,
+    ) {
+        Ok(Ok(waited)) => {
+            paddock_cli::note(log, &format!("dispatch: {label} has its turn after {}", fmt_duration(waited)));
+            Ok(ticket)
+        }
+        Ok(Err(Dispatched::StillBusy { last } | Dispatched::ServiceDown { last })) => {
+            Err(CliError::failure(format!("not dispatched: {last}.")).with_hint(format!("{}.", next_step(queue.line))))
+        }
+        Ok(Err(Dispatched::Yes { .. })) => unreachable!("wait_turn never sends"),
+        Err(e) => {
+            paddock_cli::note(log, &format!("::error::dispatch: {e}"));
+            Err(CliError::failure(format!("not dispatched: {e}."))
+                .with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."))
+        }
     }
 }
 

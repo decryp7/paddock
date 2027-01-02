@@ -4,6 +4,20 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Single test runs on Linux leave room for a landing (roadmap 2163)
+
+- `./dev ci run-test --os linux` takes its turn before it is sent: at most 4 such runs go at once, in the order of arrival, and none starts while
+  a landing or a run of rule 54 still needs a place on the Linux machine. It says what it waits for, and the wait ends with `--max`. On
+  2 January 2027 six of them held all six places, and a landing waited.
+- The title of such a run names the system (`run-test.yml linux`).
+
+### A single test on CI builds only its own package (roadmap 2167)
+
+- `./dev ci run-test --package <name>` works for tests too, and not only for Clippy. The job then builds only the tests of the named packages; give it again for another one. Without it everything of the
+  workspace is built, as before. One test of Debrief wrote 12.7 GB on the Linux machine, and one of Dyno 26.5 GB.
+- The run and the answer say in their first lines what was built, that features can differ from a landing's build, and that it counts for no landing. A branch whose workflow doesn't know the
+  input yet is refused.
+
 ### The package tests and the repair tests write less on Linux (roadmap 2168)
 
 - The program that `paddock-bundle`'s tests pack is linked without symbols on Linux, and the tests of the repair lines link the tool instead of copying it: 2.9 GB instead of 21.8.

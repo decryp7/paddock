@@ -55,10 +55,76 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
             ("own_tool", ""),
             ("may_run", ""),
             ("may_run_at", ""),
-            ("clippy", "")
+            ("clippy", ""),
+            ("package", "")
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
+}
+
+/// Roadmap 2167: one test of Debrief wrote 12.7 GB on the Linux machine, because the whole workspace was built for it.
+#[test]
+fn a_named_package_is_sent_and_the_answer_says_that_only_it_was_built() {
+    let mut a = ok_args();
+    a.package = vec!["paddock-proc".into(), "paddock-env".into()];
+    let r = parse(&a).unwrap();
+    let inputs = r.inputs(&Tool::Mains("ab12".into()), &may_run_of(&r)).unwrap();
+    let value = |name: &str| inputs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).unwrap();
+    assert_eq!((value("package"), value("clippy")), ("paddock-proc paddock-env", ""));
+    let said = r.only_built().unwrap();
+    for part in [
+        "paddock-proc paddock-env",
+        "tools/paddock-dev",
+        "Features can differ",
+        "counts for no landing",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    assert!(r.what().contains("paddock-proc paddock-env"), "{}", r.what());
+    assert_eq!(parse(&ok_args()).unwrap().only_built(), None);
+    a.package = vec!["--release".into()];
+    assert!(parse(&a).unwrap_err().starts_with("--package: "));
+}
+
+/// A branch whose workflow doesn't know the input would build everything and say nothing of it.
+#[test]
+fn a_named_package_needs_a_branch_whose_workflow_knows_it() {
+    let mut a = ok_args();
+    let asked = |a: &RunTestArgs, inputs: &str| {
+        let workflow = format!("on:\n  workflow_dispatch:\n    inputs:\n      tool_hash: {{}}\n{inputs}");
+        let read = |path: &str| {
+            Ok(Some(match path {
+                p if p.ends_with(WORKFLOW) => workflow.clone(),
+                p if p.ends_with("Cargo.toml") => "[workspace]\n".into(),
+                _ => "[profile.ci]\n".into(),
+            }))
+        };
+        check_tree(&read, &parse(a).unwrap())
+    };
+    assert_eq!(asked(&a, ""), Ok(true), "nobody named one");
+    a.package = vec!["paddock-proc".into()];
+    assert_eq!(asked(&a, "      package: {}\n"), Ok(true));
+    let why = asked(&a, "").unwrap_err();
+    assert!(why.contains("no input `package`") && why.contains("merge origin/main"), "{why}");
+}
+
+/// `--package` stands beside a filter and beside `--clippy`, and not beside `--new`, which looks for its tests in every package itself.
+#[test]
+fn the_command_line_takes_a_package_for_tests_too() {
+    use clap::Parser;
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: RunTestArgs,
+    }
+    let taken = |rest: &str| {
+        let words = format!("x --ref fix/x --max 1h {rest}");
+        Cli::try_parse_from(words.split(' ')).map(|c| c.args.package).map_err(|e| e.kind())
+    };
+    let one = Ok(vec!["a".to_string()]);
+    assert_eq!(taken("--os linux --workspace crates --filter test(b) --stress 1 -p a"), one);
+    assert_eq!(taken("--clippy --workspace crates --package a"), one);
+    assert_eq!(taken("--new --package a"), Err(clap::error::ErrorKind::ArgumentConflict));
 }
 
 /// The Mac's run takes the list and the commit that it was read at.
@@ -1562,4 +1628,94 @@ fn every_status_line_of_every_recorded_log_is_read_by_a_reader() {
         unread.len(),
         unread.iter().take(8).cloned().collect::<Vec<_>>().join("\n")
     );
+}
+
+/// The server of one single run on Linux: it lists the run with its token once the dispatch was posted, and looks at the queue's folder then.
+struct LinuxServer {
+    tickets: std::path::PathBuf,
+    /// How many tickets were there when the run was sent.
+    at_the_dispatch: Option<usize>,
+    token: String,
+}
+
+impl crate::http::Http for LinuxServer {
+    fn get_json(&mut self, url: &str, _token: &str) -> Result<Value, String> {
+        assert!(url.contains("/actions/runs?"), "{url}");
+        let title = format!("run-test.yml linux [dispatch {}]", self.token);
+        let run = json!({"id": 77, "path": "run-test.yml@refs/heads/fix/x", "status": "queued", "event": "workflow_dispatch", "display_title": title});
+        let runs = if self.at_the_dispatch.is_some() { vec![run] } else { vec![] };
+        Ok(json!({"total_count": runs.len(), "workflow_runs": runs}))
+    }
+    fn send_json(&mut self, _method: &str, url: &str, _token: &str, body: Option<&Value>) -> Result<Value, String> {
+        assert!(url.ends_with("/actions/workflows/run-test.yml/dispatches"), "{url}");
+        self.token = body.unwrap()["inputs"]["dispatch_id"].as_str().unwrap().to_string();
+        self.at_the_dispatch = Some(tickets(&self.tickets));
+        Ok(Value::Null)
+    }
+}
+
+fn tickets(folder: &std::path::Path) -> usize {
+    std::fs::read_dir(folder).unwrap().count()
+}
+
+/// Roadmap 2163: the run holds its place until the server lists it, and not longer: both together would count it twice.
+#[test]
+fn a_run_on_linux_gives_its_place_back_when_it_is_found() {
+    struct Still;
+    impl crate::wait::Clock for Still {
+        fn elapsed(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn sleep(&mut self, d: Duration) {
+            panic!("nothing holds it, so it waits for nothing: {d:?}");
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join(".gitea/workflows")).unwrap();
+    std::fs::write(
+        root.path().join(".gitea/workflows").join(WORKFLOW),
+        "on:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        default: \"\"\njobs:\n  t:\n    runs-on: ubuntu-latest\n",
+    )
+    .unwrap();
+    let below = root.path().join("queue");
+    let folder = below.join("single-runs");
+    let mut server = LinuxServer {
+        tickets: folder.clone(),
+        at_the_dispatch: None,
+        token: String::new(),
+    };
+    let d = HeldDispatch {
+        target: crate::ci_runs::dispatch::Target {
+            server: "https://gitea.invalid",
+            repo: "decryp7/paddock",
+            token: "t",
+        },
+        root: root.path(),
+        git_ref: "fix/x",
+        until: crate::wait::Until::test(Duration::from_secs(60)),
+    };
+    for (os, held) in [(Os::Linux, 1), (Os::Windows, 0)] {
+        server.at_the_dispatch = None;
+        let mut log = Vec::new();
+        let sent = send(&mut server, &d, (os, &|| Ok(below.clone())), &[], &mut Still, None, &mut log);
+        let log = String::from_utf8(log).unwrap();
+        assert!(matches!(sent, Ok(Ok(Sent::Yes { run: 77 }))), "{os:?}: {log}");
+        assert_eq!(server.at_the_dispatch, Some(held), "{os:?}: {log}");
+        assert_eq!(tickets(&folder), 0, "the server's list counts the run now");
+    }
+}
+
+/// Gitea puts the file where the workflow's name is asked for: run 15957 was `run-test.yml linux [dispatch ...]`.
+#[test]
+fn a_title_says_the_system_of_its_run() {
+    for (title, os) in [
+        ("run-test.yml linux [dispatch ab.part]", Some(Os::Linux)),
+        ("run-test.yml macos [dispatch ab.part]", Some(Os::Macos)),
+        ("run-test.yml windows [dispatch ab.part]", Some(Os::Windows)),
+        ("run-test.yml [dispatch ab.part]", None),
+        ("run-test.yml windowsish [dispatch ab.part]", None),
+        ("fix: run-test windows", None),
+    ] {
+        assert_eq!(os_of_title(title), os, "{title}");
+    }
 }
