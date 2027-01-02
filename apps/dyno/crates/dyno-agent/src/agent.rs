@@ -722,7 +722,6 @@ impl Shared {
                 free: Arc::new(crate::cache::db::OsFreeSpace),
             },
         );
-        notes.extend(started.note);
         let saved_maps = started.cache;
         let saved_maps_settings = settings.disk.saved_maps;
         let settings_limits = settings.disk.limits();
@@ -753,6 +752,9 @@ impl Shared {
         }
         for n in notes {
             core.log(t, ActivityKind::System, "Dyno started with a clean slate".into(), n);
+        }
+        if let Some(note) = started.note {
+            core.log(t, ActivityKind::System, "Saved disk maps".into(), note);
         }
         if let Some(detail) = upgraded {
             core.log(t, ActivityKind::System, "Dashboard layout upgraded".into(), detail);
@@ -961,7 +963,15 @@ impl Shared {
         }
         shared.disk.set_read_threads(read_threads);
         shared.disk.set_space_refresh(space_refresh);
-        shared.disk.attach_cache(saved_maps.clone());
+        if let Err(why) = shared.disk.attach_cache(saved_maps.clone()) {
+            log::warn!(Cause = why.to_string(); "Saved maps could not be listed");
+            lock(&shared.core).log(
+                now(),
+                ActivityKind::System,
+                "Saved disk maps could not be read".into(),
+                format!("Dyno doesn't know which maps are saved: {why}. They are kept. Start Dyno again to see them."),
+            );
+        }
         shared.counters.attach_cache(saved_maps);
         crate::handlers::follow_saved_maps(&shared, saved_maps_settings);
         shared.bench.attach(Arc::new(AgentBenchEnv(Arc::downgrade(&shared))));

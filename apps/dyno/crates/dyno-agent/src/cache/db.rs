@@ -2,7 +2,8 @@
 //! section 2 and 4). The writer thread owns one [`CacheDb`]; loads use [`load_disk`] on a read-only connection of their own.
 //!
 //! Everything in the file is rebuildable, so damage is never kept: a newer schema or a file that is not a database is deleted
-//! with its `-wal` and `-shm` and started again. A busy or locked file is not damage.
+//! with its `-wal` and `-shm` and started again. Everything else that fails (a busy file, a right, the disk) is not damage: the file
+//! stays, and the reason is said.
 
 use dyno_core::disk::index::{DiskIndex, RecordBounds, RecordDecoder, RecordError, RecordWriter, RECORD_FORMAT};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -76,6 +77,26 @@ pub enum CacheError {
     /// A test-injected failure.
     #[error("injected failure")]
     Injected,
+}
+
+impl CacheError {
+    /// Whether what is stored can't be read any more, now or later. Only then may it be deleted: a file that is busy, or that the system
+    /// didn't give, still holds its maps.
+    pub fn is_damage(&self) -> bool {
+        use rusqlite::{Error, ErrorCode};
+        match self {
+            CacheError::Damaged(_) => true,
+            CacheError::Sql(e) => match e {
+                Error::SqliteFailure(e, _) => matches!(e.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase),
+                // A value of another kind than this program writes.
+                Error::InvalidColumnType(..) | Error::FromSqlConversionFailure(..) | Error::IntegralValueOutOfRange(..) => true,
+                _ => false,
+            },
+            CacheError::Io(_) | CacheError::Busy | CacheError::TooBig | CacheError::NoSpace | CacheError::Ended | CacheError::Injected => {
+                false
+            }
+        }
+    }
 }
 
 fn busy(e: &rusqlite::Error) -> bool {
@@ -316,13 +337,14 @@ impl CacheDb {
             Ok(db) => Ok(Opened::Ready(db, None)),
             Err(CacheError::Sql(e)) if busy(&e) => Ok(Opened::Busy),
             Err(CacheError::Busy) => Ok(Opened::Busy),
+            Err(e) if !e.is_damage() => Err(e),
             Err(e) => {
                 log::warn!(Cause = e.to_string(); "Saved views database cleared and started again; next step: scan again to see a map");
                 if let Err(why) = delete_files(path) {
                     log::warn!(Cause = why.to_string(); "Cache files could not be deleted; emptying the database in place instead");
                     if let Err(e) = wipe_in_place(path) {
                         log::warn!(Cause = e.to_string(); "Cache database could not be emptied either; caching is off for this run");
-                        return Ok(Opened::Busy);
+                        return Err(e);
                     }
                 }
                 prepare_folder(path)?;
@@ -825,6 +847,49 @@ pub(crate) mod tests {
         assert!(matches!(CacheDb::open(&p).unwrap(), Opened::Busy));
         holder.execute_batch("ROLLBACK;").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), before, "not cleared");
+    }
+
+    #[test]
+    fn only_what_is_stored_wrongly_is_damage() {
+        let sql = |code| CacheError::Sql(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None));
+        use rusqlite::ffi::*;
+        for code in [SQLITE_CORRUPT, SQLITE_NOTADB] {
+            assert!(sql(code).is_damage(), "{}", sql(code));
+        }
+        for code in [
+            SQLITE_BUSY,
+            SQLITE_LOCKED,
+            SQLITE_IOERR,
+            SQLITE_IOERR_READ,
+            SQLITE_CANTOPEN,
+            SQLITE_PERM,
+            SQLITE_READONLY,
+            SQLITE_FULL,
+            SQLITE_NOMEM,
+            SQLITE_ERROR,
+        ] {
+            assert!(!sql(code).is_damage(), "{}", sql(code));
+        }
+        assert!(CacheError::Damaged("x".into()).is_damage());
+        assert!(!CacheError::Io(std::io::ErrorKind::PermissionDenied.into()).is_damage());
+        assert!(!CacheError::Ended.is_damage());
+    }
+
+    /// A folder stands where the log file belongs: the system can't open the database, and nothing in it is wrong.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_opened_now_keeps_its_maps() {
+        let d = paddock_testkit::private_tempdir().unwrap();
+        let p = d.path().join("cache.db");
+        drop(open_in(d.path()));
+        let before = std::fs::read(&p).unwrap();
+        let wal = files_of(&p)[1].clone();
+        std::fs::create_dir(&wal).unwrap();
+        let Err(why) = CacheDb::open(&p) else { panic!("it opened") };
+        assert!(!why.is_damage(), "{why}");
+        assert_eq!(std::fs::read(&p).unwrap(), before, "not cleared");
+        std::fs::remove_dir(&wal).unwrap();
+        assert!(matches!(CacheDb::open(&p).unwrap(), Opened::Ready(_, None)));
     }
 
     #[test]
