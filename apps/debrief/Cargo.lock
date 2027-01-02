@@ -1309,6 +1309,7 @@ dependencies = [
  "log",
  "paddock-download",
  "paddock-env",
+ "paddock-jobs",
  "paddock-testkit",
  "percent-encoding",
  "proptest",
