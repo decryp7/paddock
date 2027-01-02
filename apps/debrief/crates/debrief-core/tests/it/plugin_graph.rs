@@ -20,7 +20,7 @@ use debrief_core::{Plugin, PluginRegistry, Profile, Workspace};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // ---------------------------------------------------------------- helpers
 
@@ -613,7 +613,8 @@ fn the_workspace_publishes_its_events() {
 
 // --------------------------------------------------------- watchdog
 
-struct Sleepy(Duration);
+/// Its import ends when the test lets it.
+struct Sleepy(Mutex<std::sync::mpsc::Receiver<()>>);
 impl Importer for Sleepy {
     fn id(&self) -> &'static str {
         "sleepy"
@@ -626,7 +627,7 @@ impl Importer for Sleepy {
         }
     }
     fn import(&self, _: &ImportCtx, _: &str) -> Result<Imported> {
-        std::thread::sleep(self.0);
+        let _ = self.0.lock().unwrap().recv_timeout(paddock_testkit::HANG_GUARD);
         let mut r = Record::new(1);
         r.message = "late".into();
         Ok(Imported {
@@ -642,25 +643,22 @@ fn the_watchdog_abandons_a_sleeping_import_and_fails_fast_afterwards() {
     let d = Dir::new("sleepy");
     std::fs::write(d.0.join("slow.txt"), "SLEEPY\n").unwrap();
     let mut r = PluginRegistry::new();
-    r.install(&P::new("t.sleepy", "1.0.0").on_register(|r| {
-        // Far longer than the 100 ms budget, so "abandoned, not waited for" holds even on a loaded machine.
-        r.add_importer(Box::new(Sleepy(Duration::from_millis(3000))));
+    let (let_go, held) = std::sync::mpsc::channel();
+    let importer = Mutex::new(Some(Sleepy(held.into())));
+    r.install(&P::new("t.sleepy", "1.0.0").on_register(move |r| {
+        r.add_importer(Box::new(importer.lock().unwrap().take().expect("registered once")));
         Ok(())
     }))
     .unwrap();
     r.set_budgets(Budgets {
+        // conformance: expiry-under-test — the import is held until it has run out of this
         import: Some(Duration::from_millis(100)),
-        ..Budgets::default()
+        ..Budgets::unlimited()
     });
     let health = r.health();
     let mut ws = Workspace::with_registry(Profile::default_profile(), r).unwrap();
-    let started = Instant::now();
+    // It returns although nobody has let the import go.
     ws.open(std::slice::from_ref(&d.0)).unwrap();
-    assert!(
-        started.elapsed() < Duration::from_millis(2500),
-        "the import was abandoned: {:?}",
-        started.elapsed()
-    );
     let s = ws.summary();
     let reason = &s.unrecognized[0].reason;
     assert!(reason.contains("did not finish within 100 ms; the call was abandoned"), "{reason}");
@@ -673,42 +671,52 @@ fn the_watchdog_abandons_a_sleeping_import_and_fails_fast_afterwards() {
     assert!(e.to_string().contains("is not responding"), "{e}");
     drop(ctx_profile);
     // Once it finishes (result discarded), the plugin is callable again.
+    drop(let_go);
     wait_until("the abandoned call to end", || !health.get("t.sleepy").hung);
     guard.call(debrief_core::guard::CallKind::Service, "x", || Ok(())).unwrap();
 }
 
 #[test]
 fn the_watchdog_marks_a_sleeping_service_hung_on_the_calling_thread() {
-    struct Slow;
+    /// Answers when the test lets it.
+    struct Slow(Mutex<std::sync::mpsc::Receiver<()>>);
     impl Clock for Slow {
         fn now(&self) -> i64 {
-            std::thread::sleep(Duration::from_millis(400));
+            let _ = self.0.lock().unwrap().recv_timeout(paddock_testkit::HANG_GUARD);
             1
         }
     }
+    let (let_go, held) = std::sync::mpsc::channel();
+    let clock = Arc::new(Slow(held.into()));
     let mut r = PluginRegistry::empty();
-    r.install(&P::new("t.slow", "1.0.0").on_register(|r| {
-        r.provide::<dyn Clock>("slow", "1.0.0", Arc::new(Slow))?;
+    r.install(&P::new("t.slow", "1.0.0").on_register(move |r| {
+        r.provide::<dyn Clock>("slow", "1.0.0", clock.clone())?;
         Ok(())
     }))
     .unwrap();
     r.set_budgets(Budgets {
+        // conformance: expiry-under-test — both calls are held until they have run out of this
         service: Some(Duration::from_millis(50)),
         ..Budgets::default()
     });
     let s = r.service::<dyn Clock>("slow", "*").unwrap();
     let h = r.health();
-    let watcher = std::thread::spawn(move || paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || h.get("t.slow").hung));
+    let lets_go = let_go.clone();
+    let watcher = std::thread::spawn(move || {
+        let hung = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || h.get("t.slow").hung);
+        let _ = lets_go.send(());
+        hung
+    });
     // The call itself cannot be pre-empted: it completes, late.
     assert_eq!(s.call(|c| c.now()).unwrap(), 1);
     assert!(watcher.join().unwrap(), "marked hung while running");
     let info = info(&r, "t.slow");
     assert!(!info.hung && info.failures == 1);
     assert!(info.last_error.unwrap().contains("(service) did not finish within 50 ms"));
-    // Detached: the caller stops waiting.
-    let started = Instant::now();
+    // Detached: the caller stops waiting, although nobody has let the call go.
     let e = s.call_detached(|c| c.now()).unwrap_err().to_string();
-    assert!(e.contains("abandoned") && started.elapsed() < Duration::from_millis(350), "{e}");
+    assert!(e.contains("abandoned"), "{e}");
+    drop(let_go);
 }
 
 // ---------------------------------------------- markers and mark()

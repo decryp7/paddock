@@ -284,6 +284,7 @@ impl ServiceTable {
 mod tests {
     use super::*;
     use crate::guard::Health;
+    use paddock_testkit::HANG_GUARD;
 
     trait Greeter: Send + Sync {
         fn greet(&self) -> String;
@@ -398,10 +399,11 @@ mod tests {
     struct OtherImpl;
     impl Other for OtherImpl {}
 
-    struct Slow(Duration);
-    impl Greeter for Slow {
+    /// Answers when the test lets it.
+    struct Held(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Greeter for Held {
         fn greet(&self) -> String {
-            std::thread::sleep(self.0);
+            let _ = self.0.lock().unwrap().recv_timeout(HANG_GUARD);
             "late".into()
         }
     }
@@ -414,9 +416,9 @@ mod tests {
         t.provide::<dyn Greeter>("p", g.clone(), "quick", Version::new(1, 0, 0), Arc::new(Hello))
             .unwrap();
         let s = t.service::<dyn Greeter>("quick", &VersionReq::STAR, &ok).unwrap();
-        assert_eq!(s.call_detached_within(Duration::from_secs(5), |g| g.greet()).unwrap(), "hello");
+        assert_eq!(s.call_detached_within(HANG_GUARD, |g| g.greet()).unwrap(), "hello");
         let e = s
-            .try_call_detached_within(Duration::from_secs(5), |_| Err::<(), _>(anyhow!("refused")))
+            .try_call_detached_within(HANG_GUARD, |_| Err::<(), _>(anyhow!("refused")))
             .unwrap_err();
         assert!(e.to_string().contains("refused"), "{e}");
         assert!(!health.is_quarantined("p"), "ordinary errors are not failures");
@@ -424,15 +426,17 @@ mod tests {
         // Past its budget the call is abandoned and the provider marked hung until it returns.
         let health = Arc::new(Health::default());
         let mut t = ServiceTable::default();
+        let (let_go, held) = std::sync::mpsc::channel();
         t.provide::<dyn Greeter>(
             "slow",
             Some(Guard::new("slow", health.clone())),
             "slow",
             Version::new(1, 0, 0),
-            Arc::new(Slow(Duration::from_millis(300))),
+            Arc::new(Held(held.into())),
         )
         .unwrap();
         let s = t.service::<dyn Greeter>("slow", &VersionReq::STAR, &ok).unwrap();
+        // conformance: expiry-under-test — the call is held until it has run out of this
         let e = s
             .call_detached_within(Duration::from_millis(20), |g| g.greet())
             .unwrap_err()
@@ -440,11 +444,9 @@ mod tests {
         assert!(e.contains("did not finish within"), "{e}");
         assert!(health.availability("slow").is_err(), "hung while the abandoned call runs");
         // A longer budget lets the same call finish (once the abandoned one returned).
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while health.availability("slow").is_err() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(s.call_detached_within(Duration::from_secs(10), |g| g.greet()).unwrap(), "late");
+        drop(let_go);
+        paddock_testkit::wait_until("the abandoned call has ended", || health.availability("slow").is_ok());
+        assert_eq!(s.call_detached_within(HANG_GUARD, |g| g.greet()).unwrap(), "late");
 
         // Host services are not guarded: no budget.
         let mut t = ServiceTable::default();

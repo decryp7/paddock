@@ -339,29 +339,32 @@ fn admission_refuses_hung_and_inactive_plugins_and_notes_are_kept() {
 fn detached_calls_finish_time_out_or_report_panics() {
     let h = Arc::new(Health::default());
     let g = Guard::new("d", h.clone());
-    h.set_budgets(Budgets {
-        service: Some(Duration::from_millis(80)),
-        ..Budgets::default()
-    });
+    let within = |service| {
+        h.set_budgets(Budgets {
+            service: Some(service),
+            ..Budgets::default()
+        })
+    };
+    within(paddock_testkit::HANG_GUARD);
     assert_eq!(g.call_detached(CallKind::Service, "fast", || Ok(5)).unwrap(), 5);
     let e = quietly(|| g.call_detached::<()>(CallKind::Service, "boom", || panic!("detached exploded")))
         .unwrap_err()
         .to_string();
     assert!(e.contains("(boom) crashed: detached exploded"), "{e}");
+    // conformance: expiry-under-test — the call is held until it has run out of this
+    within(Duration::from_millis(80));
+    let (let_go, held) = std::sync::mpsc::channel::<()>();
     let e = g
-        .call_detached(CallKind::Service, "slow", || {
-            std::thread::sleep(Duration::from_millis(300));
+        .call_detached(CallKind::Service, "slow", move || {
+            let _ = held.recv_timeout(paddock_testkit::HANG_GUARD);
             Ok(1)
         })
         .unwrap_err()
         .to_string();
     assert!(e.contains("did not finish within 80 ms; the call was abandoned"), "{e}");
     assert!(h.get("d").hung);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while h.get("d").hung && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(!h.get("d").hung, "cleared when the abandoned call ends");
+    drop(let_go);
+    paddock_testkit::wait_until("the abandoned call has ended", || !h.get("d").hung);
     // No budget: inline.
     h.set_budgets(Budgets::unlimited());
     assert_eq!(g.call_detached(CallKind::Service, "inline", || Ok(2)).unwrap(), 2);
