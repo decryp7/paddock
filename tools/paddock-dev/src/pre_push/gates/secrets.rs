@@ -5,6 +5,8 @@ use serde_json::Value;
 
 /// Roadmap 703: the commits of the push searched for secrets as CI's gitleaks job does. A value that a branch pushed stays in its history,
 /// so the only cheap moment is before the push; three trials of one branch were red for made-up test values.
+/// The files that it changed too, whole (roadmap 2170): a landing stopped at a made-up key whose head and end came with two commits. Only those,
+/// because all files took 5 to 11 s on a busy Mac, and CI reads them all.
 pub(super) fn secrets(change: &Change, facts: &Facts) -> Vec<Planned> {
     if change.ranges.is_empty() {
         return vec![Planned::Skip {
@@ -20,7 +22,7 @@ pub(super) fn secrets(change: &Change, facts: &Facts) -> Vec<Planned> {
         dev_run(
             facts,
             Gate {
-                args: strs(&["check", "secrets", "--range", range]),
+                args: strs(&["check", "secrets", "--changed-files", "--range", range]),
                 ..gate(id, "", "", &[], 0, next.into())
             },
         )

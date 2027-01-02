@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The push check searches the finished files for secrets too (roadmap 2170)
+
+- The row `secrets` of a push and of `./dev land` searched only the commits, and CI the finished files as well. A made-up key whose head and end came with two
+  commits stopped a landing on 2 January 2027, after the local row had said ok. Now the row also reads each file whole that the commits changed
+  (`./dev check secrets --changed-files --range <base>..<tip>`), and every file when the rules changed.
+- `--tree` with a range reads the files of the range's last commit, and no longer those of the commit that is checked out.
+
 ### Single test runs on Linux leave room for a landing (roadmap 2163)
 
 - `./dev ci run-test --os linux` takes its turn before it is sent: at most 4 such runs go at once, in the order of arrival, and none starts while

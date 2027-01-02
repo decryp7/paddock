@@ -1934,7 +1934,8 @@ Usage: dev check secrets [OPTIONS]
 Options:
       --json           Write exactly one JSON object to standard output (errors included)
       --range <RANGE>  The commits, as `<base>..<tip>`
-      --tree           Every file of the commit that is checked out, too. What is not committed is not searched
+      --tree           Every file of the range's last commit too; without a range, of the commit that is checked out. What is not committed is not searched
+      --changed-files  The files that the range changed, each whole, as its last commit holds them: two commits can each add one half of a secret
       --control        First show, on a planted value, that the search can find one
       --root <ROOT>    The repository root (default: the folder containing .git, found from the current folder)
   -h, --help           Print help
