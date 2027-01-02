@@ -52,8 +52,11 @@
 //! `<name>/mod.rs`). [`CONFIG`] names those that are not held yet: exactly those, and none that it lacks at the merge base, unless undoing a landing brings it back ([`undone`]) or the user approved it. So a new module is
 //! held from its first day, a module can't lose its line, and the list only gets shorter. `lib.rs` is one of them: the line there would hold for all. The bans of the tool's own `clippy.toml` need no reason here.
 //!
+//! **Debrief** is asked one narrow question ([`store`]): is the error of a question to its store thrown away?
+//!
 //! One in, one out: it takes the place of the planned C93 and its register `crates/wiring.toml`, which nothing read. Rust host only.
 
+pub mod store;
 pub mod types;
 
 use super::baseline::{Growth, growth, is_work_tree, unmeasured_finding};
@@ -170,6 +173,7 @@ const FIX_HEAD: &str = "Write `#![cfg_attr(not(test), deny(clippy::let_underscor
 const FIX_NAMES: &str = "Take the name out of the list, in the same change: what is held stays held.";
 const FIX_CONFIG: &str =
     "Write `not_held = [..]` with one name a line, in the order of the alphabet. Without the file every module has to be held.";
+const PORTS_FIX: &str = "Say in `c202/store.rs` where the traits of Debrief's store stand now.";
 const FIX_ROOT: &str = "Write `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]` at the head of the file: Clippy then refuses `let _ =` on a result that nobody looked at, and this check names every other place of the crate.";
 
 /// Which form threw the error away.
@@ -195,6 +199,12 @@ pub enum Form {
     IsOkAnd,
     /// `.map_or(..)`.
     MapOr,
+    /// `.unwrap_or_else(|_| ..)`; looked for only by [`store`].
+    UnwrapOrElse,
+    /// `let _ = ..`; looked for only by [`store`], elsewhere Clippy refuses it.
+    LetUnderscore,
+    /// `.parts().0` or `let (x, _) = ..parts()`: an answer without what it lacks; looked for only by [`store`].
+    Half,
     /// `.flatten()` over the listing of a folder.
     Listing,
     /// `.is_ok()` or `.is_err()` straight behind one of [`LOOKS`].
@@ -225,6 +235,9 @@ impl Form {
             Form::UnwrapOrDefault => ".unwrap_or_default()",
             Form::IsOkAnd => ".is_ok_and(..)",
             Form::MapOr => ".map_or(..)",
+            Form::UnwrapOrElse => ".unwrap_or_else(|_| ..)",
+            Form::LetUnderscore => "let _ = ..",
+            Form::Half => ".parts().0",
             Form::Listing => ".flatten()",
             Form::Asked => ".is_ok()` or `.is_err()",
             Form::NotShown => "unwrap_or, unwrap_or_default, is_ok_and or map_or, written by a macro or under another name,",
@@ -589,6 +602,8 @@ struct Walk {
     lifted: Vec<usize>,
     /// The names of this function that hold the listing of a folder.
     listings: BTreeSet<String>,
+    /// The questions to Debrief's store, when only their answers are looked for ([`store`]).
+    questions: Option<std::rc::Rc<BTreeSet<String>>>,
 }
 
 /// The 1-based line and column of a place in the text.
@@ -609,7 +624,30 @@ fn place(line: usize, form: Form, of: Maker) -> Option<Site> {
 
 impl Walk {
     fn site(&mut self, line: usize, form: Form, of: Maker) {
+        if let Some(questions) = &self.questions
+            && !matches!(&of, Maker::Call(name) if questions.contains(name))
+        {
+            return;
+        }
         self.sites.extend(place(line, form, of));
+    }
+
+    fn half(&mut self, place: &impl syn::spanned::Spanned) {
+        if self.questions.is_some() {
+            let line = place.span().start().line;
+            self.sites.push(Site {
+                line,
+                form: Form::Half,
+                of: None,
+            });
+        }
+    }
+
+    fn maker(&self, e: &syn::Expr) -> Maker {
+        match &self.questions {
+            None => maker(e),
+            Some(questions) => store::maker(e, questions),
+        }
     }
 
     /// What the names in `pat` hold from here on.
@@ -649,6 +687,10 @@ impl Walk {
     fn perhaps(&mut self, method: &syn::Ident, start: proc_macro2::Span, of: Maker) {
         if let Some((_, form)) = BY_TYPE.iter().find(|(name, _)| method == name) {
             let at = at(start.start());
+            if self.questions.is_some() {
+                // Every question to the store is answered with a result, so nothing has to be asked of the compiler.
+                return self.site(at.0, *form, of);
+            }
             self.perhaps.push(Perhaps {
                 at,
                 site: place(at.0, *form, of),
@@ -676,10 +718,10 @@ impl Walk {
             found[from..].iter_mut().for_each(|p| p.guarded = guarded);
         }
         for p in found.iter().filter(|p| p.says == Says::Err { unread: true }) {
-            self.site(p.line, Form::ErrUnread, maker(made(value, &p.at)));
+            self.site(p.line, Form::ErrUnread, self.maker(made(value, &p.at)));
         }
         for (line, value) in lost(&found, open, value) {
-            self.site(line, form, maker(value));
+            self.site(line, form, self.maker(value));
         }
     }
 
@@ -811,18 +853,21 @@ impl<'ast> Visit<'ast> for Walk {
 
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         if m.method == "ok" && m.args.is_empty() {
-            self.site(m.method.span().start().line, Form::Ok, maker(&m.receiver));
+            self.site(m.method.span().start().line, Form::Ok, self.maker(&m.receiver));
         }
         if m.method == "flatten" {
             self.flatten(m);
         }
         if (m.method == "is_ok" || m.method == "is_err")
-            && let of @ Maker::Call(_) = maker(&m.receiver)
-            && matches!(&of, Maker::Call(name) if LOOKS.contains(&name.as_str()))
+            && let of @ Maker::Call(_) = self.maker(&m.receiver)
+            && matches!(&of, Maker::Call(name) if self.questions.is_some() || LOOKS.contains(&name.as_str()))
         {
             self.site(m.method.span().start().line, Form::Asked, of);
         }
-        self.perhaps(&m.method, m.method.span(), maker(&m.receiver));
+        self.perhaps(&m.method, m.method.span(), self.maker(&m.receiver));
+        if self.questions.is_some() && m.method == "unwrap_or_else" && store::reads_nothing(&m.args) {
+            self.site(m.method.span().start().line, Form::UnwrapOrElse, self.maker(&m.receiver));
+        }
         // What the closure is given is the listing itself.
         let around = self.listings.clone();
         if ["map", "flat_map", "and_then"].iter().any(|name| m.method == name) {
@@ -849,13 +894,29 @@ impl<'ast> Visit<'ast> for Walk {
         syn::visit::visit_expr_path(self, p);
     }
 
+    fn visit_expr_field(&mut self, f: &'ast syn::ExprField) {
+        if matches!(&f.member, syn::Member::Unnamed(i) if i.index == 0) && store::gives_parts(&f.base) {
+            self.half(&f.member);
+        }
+        syn::visit::visit_expr_field(self, f);
+    }
+
     fn visit_local(&mut self, l: &'ast syn::Local) {
         if !self.ships(&l.attrs, l) {
             return;
         }
+        if let (syn::Pat::Tuple(both), Some(init)) = (&l.pat, &l.init)
+            && both.elems.iter().nth(1).is_some_and(nobody_reads)
+            && store::gives_parts(&init.expr)
+        {
+            self.half(&l.let_token);
+        }
         if let Some(init) = &l.init {
             let open = init.diverge.as_ref().map(|_| l.let_token.span.start().line);
             self.patterns(Form::LetElse, open, [(&l.pat, false)], &init.expr);
+            if self.questions.is_some() && matches!(l.pat, syn::Pat::Wild(_)) {
+                self.site(l.let_token.span.start().line, Form::LetUnderscore, self.maker(&init.expr));
+            }
         }
         syn::visit::visit_local(self, l);
         if let Some(init) = &l.init {
@@ -1008,8 +1069,11 @@ struct Scanned {
 }
 
 fn scan_file(text: &str) -> Result<Scanned, syn::Error> {
+    scan_with(text, Walk::default())
+}
+
+fn scan_with(text: &str, mut w: Walk) -> Result<Scanned, syn::Error> {
     let file = syn::parse_file(text)?;
-    let mut w = Walk::default();
     if !only_tests(&file.attrs) {
         w.visit_file(&file);
     }
@@ -1311,12 +1375,17 @@ impl Crates {
 
 /// Reads the crates named in `reached`.
 fn read_crates(ctx: &Ctx, reached: &BTreeSet<&str>) -> Crates {
+    read_files(ctx, &|f| read(f) && reached.contains(crate_of(f)), &scan_file)
+}
+
+/// Reads the files that `which` names.
+fn read_files(ctx: &Ctx, which: &dyn Fn(&str) -> bool, scan_file: &dyn Fn(&str) -> Result<Scanned, syn::Error>) -> Crates {
     let mut out = Crates {
         files: Vec::new(),
         helpers: BTreeSet::new(),
         not_read: Vec::new(),
     };
-    for f in ctx.tree_files().iter().filter(|f| read(f) && reached.contains(crate_of(f))) {
+    for f in ctx.tree_files().iter().filter(|f| which(f)) {
         let Some(text) = ctx.read(f) else {
             out.not_read.push(not_read(f, 1, "it can't be read"));
             continue;
@@ -1349,7 +1418,7 @@ impl Check for C202 {
     }
 
     fn title(&self) -> &'static str {
-        "the shared crates and the developer tool do not drop the reason of a failure with `.ok()`, `let Ok(..) else`, `if let Ok(..)`, `Err(_)`, `_` beside `Ok(..)` or `matches!(.., Ok(..))`, and every crate root and held module of the tool denies it for `let _ =`"
+        "the shared crates and the developer tool do not drop the reason of a failure with `.ok()`, `let Ok(..) else`, `if let Ok(..)`, `Err(_)`, `_` beside `Ok(..)` or `matches!(.., Ok(..))`, and every crate root and held module of the tool denies it for `let _ =`; nor does Debrief with the error of a question to its store"
     }
 
     fn scope(&self) -> CheckScope {
@@ -1370,6 +1439,7 @@ impl Check for C202 {
         expect.push(("crates/paddock-b/tests/it/main.rs", 1));
         expect.push(("tools/paddock-dev/src/held.rs", 3));
         expect.push((CONFIG, 1));
+        expect.extend([4, 5, 6, 9, 12, 13, 14, 15, 17].map(|line| ("apps/debrief/crates/debrief-ai/src/lib.rs", line)));
         Control {
             files: vec![
                 (
@@ -1390,6 +1460,14 @@ impl Check for C202 {
                 ("tools/paddock-dev/src/later.rs", "fn a() {\n    look().ok();\n}\n"),
                 ("tools/paddock-dev/src/new/mod.rs", "fn a() {}\n"),
                 (CONFIG, "not_held = [\"later\"]\n"),
+                (
+                    "apps/debrief/crates/debrief-core/src/ports/mod.rs",
+                    "pub trait Query {\n    fn summary(&self) -> StoreResult<SummaryReply>;\n    fn read(&self, req: &ReadQuery) -> StoreResult<ReadReply>;\n    fn dir(&self) -> PathBuf;\n}\n",
+                ),
+                (
+                    "apps/debrief/crates/debrief-ai/src/lib.rs",
+                    "fn a(store: &dyn Store) {\n    let _ = std::fs::read_to_string(p).ok();\n    let n = text.parse().unwrap_or(1);\n    store.summary().ok();\n    store.with(|s| s.summary()).map(|s| s.fields).unwrap_or_default();\n    let Ok(s) = store.read(&q) else { return };\n    let n = store.summary()?.to.unwrap_or(0);\n    let m = file.read(&mut b).ok();\n    if let Ok(s) = store.summary() {}\n    // conformance: dropped-error \u{2014} only a suggestion\n    let s = store.summary().ok();\n    let s = store.summary().unwrap_or_else(|_| none());\n    let _ = store.summary();\n    match store.summary() { Ok(s) => {}, Err(_) => {} }\n    store.summary().is_ok();\n    let s = store.summary().unwrap_or_else(|why| said(why));\n    let n = list.parts().0.len();\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        store.summary().ok();\n    }\n}\n",
+                ),
                 (
                     "crates/paddock-b/tests/it/main.rs",
                     "#[allow(clippy::disallowed_methods)]\nfn a() {}\n#[expect(clippy::disallowed_methods, reason = \"measured\")]\nfn b() {}\n",
@@ -1468,15 +1546,19 @@ impl Check for C202 {
                 Err(_) => {}
             }
         }
+        let of_debrief = store::judge_debrief(ctx);
+        findings.extend(of_debrief.findings);
         CheckOutput {
             findings,
-            probes,
+            probes: probes + of_debrief.read,
             completed: true,
             precondition: Precondition {
-                met: probes > 0 || ctx.is_in_memory(),
+                met: probes + of_debrief.read > 0 || ctx.is_in_memory(),
                 detail: format!(
-                    "{probes} Rust files of the shared crates and of the tool read; {} of the tool's {modules} top modules are held",
-                    modules - not_held_yet.len()
+                    "{probes} Rust files of the shared crates and of the tool read; {} of the tool's {modules} top modules are held; {} files of Debrief read for {} questions to its store",
+                    modules - not_held_yet.len(),
+                    of_debrief.read,
+                    of_debrief.questions
                 ),
             },
         }
