@@ -30,6 +30,7 @@ use debrief_core::ingest::{
     self, begin_at_end, read_appended_from, resume_after, ImportEnv, NewSource, Region, Resume, SharedRef, TailStart,
 };
 use debrief_core::ports::{Bounded, ImportReport, ImportSession, NewEvents, StoreError, StoreResult, Tail, TailAppend, TailFile, TailRead};
+use debrief_core::retries::Failed;
 use duckdb::{params, Connection};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -239,13 +240,11 @@ impl Inner {
         }
         let mut read_whole = lock(&self.read_whole);
         read_whole.retain(|read, _| by_file.iter().any(|(file, _)| file == read));
-        // One that could not be read is tried at each refresh.
-        let noted: HashSet<String> = self.unrecognized().into_iter().filter(|u| u.unlisted).map(|u| u.path).collect();
         let mut plan = Plan::default();
         for (file, group) in by_file {
             let named = hint.iter().any(|h| Path::new(&file).starts_with(h));
             let held = group.iter().any(|s| tracked.get(&s.id).is_some_and(|t| t.held));
-            if !named && !held && !noted.contains(&file) {
+            if !named && !held {
                 continue;
             }
             let meta = match std::fs::metadata(&file) {
@@ -550,8 +549,48 @@ impl Inner {
 }
 
 impl DuckStore {
-    /// The live tail refresh (see the module docs).
-    pub(crate) fn tail_refresh(&self, changed: &[PathBuf]) -> StoreResult<TailAppend> {
+    /// The live tail refresh (see the module docs) at the time `now`, which decides what failed before and is tried again. That it failed,
+    /// and that it was given up, is told once each.
+    pub(crate) fn tail_refresh(&self, changed: &[PathBuf], now: Duration) -> StoreResult<TailAppend> {
+        let inner = &self.inner;
+        let before: Vec<String> = inner.to_try_again().into_iter().map(|u| u.path).collect();
+        let mut hint: Vec<PathBuf> = changed.iter().map(|p| canonical(p)).collect();
+        {
+            let retries = lock(&inner.retries);
+            hint.extend(before.iter().filter(|p| !retries.held_back(p, now)).map(PathBuf::from));
+        }
+        let mut out = self.refresh(&hint, changed.is_empty())?;
+        let left = inner.to_try_again();
+        let mut retries = lock(&inner.retries);
+        retries.retain(|p| left.iter().any(|u| u.path == *p));
+        for u in left {
+            if retries.contains(&u.path) && !hint.iter().any(|h| Path::new(&u.path).starts_with(h)) {
+                continue;
+            }
+            match retries.failed(u.path.clone(), now) {
+                Failed::First if !before.contains(&u.path) => {
+                    log::warn!("live tail could not read a log and tries it again: {}", u.reason);
+                    out.notices
+                        .push(format!("{} is not read yet, and is tried again: {}", u.path, u.reason));
+                }
+                Failed::GaveUp => {
+                    log::warn!("live tail gave up on a log: {}", u.reason);
+                    out.notices.push(format!(
+                        "{} could not be read, also not at any of {} further tries. Refresh the logs once it can be read: {}",
+                        u.path,
+                        debrief_core::retries::PAUSES.len(),
+                        u.reason
+                    ));
+                }
+                Failed::First | Failed::Again | Failed::NotCounted => {}
+            }
+        }
+        out.retrying = retries.any_waits();
+        Ok(out)
+    }
+
+    /// Reads what changed at and below `hint`; with `flush` also the events held back at the end of idle files.
+    fn refresh(&self, hint: &[PathBuf], flush: bool) -> StoreResult<TailAppend> {
         let waited = Instant::now();
         while self.inner.is_importing() {
             if waited.elapsed() > TAIL_WAIT {
@@ -563,10 +602,9 @@ impl DuckStore {
         }
         let importing = Importing::live(&self.inner)?;
         let roots: Vec<PathBuf> = read_lock(&self.inner.state).roots.clone();
-        let hint: Vec<PathBuf> = changed.iter().map(|p| canonical(p)).collect();
         let mut out = TailAppend::default();
         let conn = self.inner.conn()?;
-        let Plan { actions, mut failed, seen } = self.inner.plan_tail(&conn, &hint)?;
+        let Plan { actions, mut failed, seen } = self.inner.plan_tail(&conn, hint)?;
         let mut reread: Vec<(Followed, bool, String)> = Vec::new();
         let mut gone: Vec<u32> = Vec::new();
         let mut appends = Vec::new();
@@ -580,7 +618,7 @@ impl DuckStore {
         }
         out.deleted = gone;
         let mark = self.inner.id_mark(&conn)?.0;
-        for (f, why) in self.inner.append_regions(&conn, appends, hint.is_empty(), &mut out, &mut failed)? {
+        for (f, why) in self.inner.append_regions(&conn, appends, flush, &mut out, &mut failed)? {
             reread.push((f, false, why));
         }
         for file in &failed {

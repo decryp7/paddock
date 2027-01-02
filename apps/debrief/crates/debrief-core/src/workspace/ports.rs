@@ -204,6 +204,8 @@ impl Ingest for WorkspaceStore {
             wrote: r.wrote,
             notices: Vec::new(),
             order_incomplete: false,
+            // Each look of this store tries again what it could not read.
+            retrying: false,
         })
     }
 }
