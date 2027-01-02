@@ -213,6 +213,7 @@ pub(crate) struct Plan {
 struct Watch {
     plan: Option<Plan>,
     seen: Vec<String>,
+    heard: Heard,
     /// The made-up names of a run that is written down or played again.
     names: Option<Names>,
     /// The calls that are played again. `None`: the real git answers.
@@ -223,6 +224,28 @@ struct Watch {
     wrong: Vec<String>,
 }
 
+/// What the real git said in earlier rounds, for a test whose every round starts with the same files. A start of git is slow on Windows, so such
+/// a test asks each question once.
+#[derive(Default)]
+pub(crate) struct Heard {
+    /// The commands that change something: they are started each time. `None`: every command is.
+    changing: Option<&'static [&'static str]>,
+    /// Each question by its folder and its words: a temporary file that git is also told has another name in each round.
+    said: Vec<((PathBuf, Vec<String>), Output)>,
+    /// How often the real git was started.
+    pub started: usize,
+}
+
+impl Heard {
+    /// Everything but the commands `changing` is asked once.
+    pub(crate) fn once_but(changing: &'static [&'static str]) -> Heard {
+        Heard {
+            changing: Some(changing),
+            ..Heard::default()
+        }
+    }
+}
+
 thread_local! {
     static WATCHED: RefCell<Option<Watch>> = const { RefCell::new(None) };
 }
@@ -231,8 +254,18 @@ thread_local! {
 ///
 /// It is red when the planned call never came: then nothing was tried.
 pub(crate) fn watch<T>(plan: Option<Plan>, work: impl FnOnce() -> T) -> (T, Vec<String>) {
-    let watch = Watch { plan, ..Watch::default() };
+    watch_hearing(&mut Heard::default(), plan, work)
+}
+
+/// [`watch`], where the questions in `heard` are answered from there once the real git has answered them.
+pub(crate) fn watch_hearing<T>(heard: &mut Heard, plan: Option<Plan>, work: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let watch = Watch {
+        plan,
+        heard: std::mem::take(heard),
+        ..Watch::default()
+    };
     let (done, watched) = watch_by(watch, work);
+    *heard = watched.heard;
     (done, watched.seen)
 }
 
@@ -307,8 +340,8 @@ impl Drop for Aside {
     }
 }
 
-/// Runs `f` with the real git.
-fn aside<T>(f: impl FnOnce() -> T) -> T {
+/// Runs `f` with the real git: a question of the test's own, none of the code under test.
+pub(crate) fn aside<T>(f: impl FnOnce() -> T) -> T {
     let _aside = Aside::step();
     f()
 }
@@ -362,7 +395,7 @@ fn answer(order: &Order, real: &dyn Fn() -> Result<Output, String>) -> Result<Ou
                 Some(out) => Ok(out.clone()),
                 None => {
                     assert!(!replays, "the recording has no answer that this end needs: {order:?}");
-                    real()
+                    hear(order, real)
                 }
             };
             *asked.borrow_mut() = out.as_ref().ok().cloned();
@@ -384,6 +417,32 @@ fn answer(order: &Order, real: &dyn Fn() -> Result<Output, String>) -> Result<Ou
     let said = stage.git.borrow().start(order);
     stage.unprepared.borrow_mut().pop();
     said
+}
+
+/// The answer of the real git, or what it said to the same question before ([`Heard`]).
+fn hear(order: &Order, real: &dyn Fn() -> Result<Output, String>) -> Result<Output, String> {
+    let (same, known) = WATCHED.with_borrow_mut(|w| {
+        let heard = &mut w.as_mut().expect("it is watched").heard;
+        let same = heard.changing.is_some_and(|c| !c.contains(&order.words[0].as_str()));
+        let known = heard
+            .said
+            .iter()
+            .find(|((f, w), _)| same && (f, w) == (&order.folder, &order.words))
+            .map(|(_, out)| out.clone());
+        heard.started += usize::from(known.is_none());
+        (same, known)
+    });
+    if let Some(out) = known {
+        return Ok(out);
+    }
+    let out = real()?;
+    if same {
+        WATCHED.with_borrow_mut(|w| {
+            let heard = &mut w.as_mut().expect("it is watched").heard;
+            heard.said.push(((order.folder.clone(), order.words.clone()), out.clone()));
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

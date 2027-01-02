@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn an_answer_counts_also_when_a_program_left_behind_holds_the_output() {
         let held = |said: &str| Output::fake(Outcome::fake_exit(0), said, "").held();
-        let asked = Path::new("/bin/a-shell");
+        let asked = Path::new("a-shell");
         crate::testchild::log_lines();
         let whole = held(&format!("{BEGIN}/a:/b{END}"));
         assert_eq!(path_in(&whole, asked).as_deref(), Some("/a:/b"));

@@ -336,7 +336,7 @@ mod tests {
     use super::super::owners::OwnerStore;
     use super::super::pool::{self, Kept};
     use super::*;
-    use crate::git_played::{Bad, MEANWHILE, Plan, watch};
+    use crate::git_played::{Bad, Heard, MEANWHILE, Plan, watch, watch_hearing};
     use std::collections::BTreeMap;
 
     /// Every file below `dir` with its content, git's own left out.
@@ -371,8 +371,8 @@ mod tests {
 
     /// The one removal, for a caller that has judged the commit of `origin/other`.
     fn remove_it(repo: &Repo, wt: &Path, locked: Option<&str>) -> Result<pool::Removed, Kept> {
-        // Not through [`watch`]: the caller has asked before.
-        let head = crate::base_ref::fixture::git(&repo.primary, &["rev-parse", "origin/other"]);
+        // The caller has asked before, so it is no call of the removal.
+        let head = crate::git_played::aside(|| crate::base_ref::fixture::git(&repo.primary, &["rev-parse", "origin/other"]));
         pool::remove(repo, wt.to_str().unwrap(), head.trim(), locked)
     }
 
@@ -419,57 +419,113 @@ mod tests {
         );
     }
 
+    /// Every file below `dir` with its content.
+    fn all_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = BTreeMap::new();
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.symlink_metadata().unwrap().is_dir() {
+                found.extend(all_files(&p));
+            } else {
+                found.insert(p.clone(), std::fs::read(&p).unwrap());
+            }
+        }
+        found
+    }
+
     /// Each call to git of a removal ends badly once, and once all after it do too. Whatever the answer was: either the worktree is gone, for git
     /// too, or its folder is whole and in its place and the words don't deny it. Nothing beside it goes. And the next run ends the work.
+    ///
+    /// Git's own folder for the worktree says whether git still has it, and with which lock. That folder is put back for each round, and the looks
+    /// at an unchanged folder are asked once: so a round starts git only for what changes something.
     #[test]
     fn no_bad_answer_of_git_takes_a_part_of_a_worktree() {
-        let (_d, repo, wt) = fixture();
+        let (d, repo, wt) = fixture();
         let locked = Some("mine".to_string());
-        let (done, calls) = watch(None, || remove_it(&repo, &wt, locked.as_deref()));
+        let entry = entry_of(&repo, &wt).unwrap();
+        let head = crate::base_ref::fixture::git(&repo.primary, &["rev-parse", "origin/other"]);
+        let lock_file = entry.join("locked");
+        let lock = || match there(std::fs::read_to_string(&lock_file)) {
+            There::Yes(text) => Some(text.trim_end().to_string()),
+            There::No => None,
+            There::NotKnown(e) => panic!("{e}"),
+        };
+        assert_eq!(
+            (listed(&repo, &wt), lock()),
+            (Some((locked.clone(), Folder::There)), locked.clone()),
+            "git reads the lock from that file"
+        );
+        let before = files(d.path());
+        let beside: BTreeMap<_, _> = before.clone().into_iter().filter(|(p, _)| !p.starts_with(&wt)).collect();
+        let (of_folder, of_git) = (all_files(&wt), all_files(&entry));
+        let start_again = || {
+            for (file, text) in of_folder.iter().chain(&of_git) {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text).unwrap();
+            }
+            assert!(
+                files(d.path()) == before && all_files(&entry) == of_git,
+                "each round starts the same"
+            );
+        };
+        let mut heard = Heard::once_but(&["worktree"]);
+        let mut run = |plan, lock: Option<&str>| {
+            watch_hearing(&mut heard, plan, || {
+                pool::remove(&repo, wt.to_str().unwrap(), head.trim(), lock)
+                    .map(drop)
+                    .map_err(|Kept(why)| why)
+            })
+        };
+        let (done, calls) = run(None, locked.as_deref());
         assert!(done.is_ok(), "the run without a fault: {calls:?}");
         for needed in ["other: status", "other.leaving: status", "worktree unlock", "worktree remove"] {
             assert!(calls.iter().any(|c| c.contains(needed)), "{needed} is not in {calls:?}");
         }
-        let (d, repo, wt) = fixture();
-        let before = files(d.path());
-        let beside: BTreeMap<_, _> = before.clone().into_iter().filter(|(p, _)| !p.starts_with(&wt)).collect();
+        assert_eq!(
+            (listed(&repo, &wt), entry.try_exists().unwrap()),
+            (None, false),
+            "git reads that from its folder"
+        );
+        let gone = |what: &str| {
+            assert_eq!(files(d.path()), beside, "{what}");
+            assert!(!entry.try_exists().unwrap(), "{what}");
+        };
+        gone("the run without a fault");
+        let mut rounds = 0;
         for (at, call) in calls.iter().enumerate() {
             for how in Bad::ALL {
                 for and_all_after in [false, true] {
+                    start_again();
+                    rounds += 1;
                     let what = format!("{how:?} at {at} ({call}), all after: {and_all_after}");
-                    let plan = Plan { at, and_all_after, how };
-                    let (done, _) = watch(Some(plan), || remove_it(&repo, &wt, locked.as_deref()));
-                    let now = files(d.path());
+                    let (done, seen) = run(Some(Plan { at, and_all_after, how }), locked.as_deref());
                     match done {
-                        Ok(_) => assert_eq!((&now, listed(&repo, &wt)), (&beside, None), "{what}"),
-                        Err(Kept(why)) => {
-                            assert_eq!(now, before, "{what}: {why}");
-                            let (lock, folder) = listed(&repo, &wt).expect("git still has it");
-                            assert_eq!(folder, Folder::There, "{what}");
-                            assert!(lock == locked || why.contains("could NOT be put back"), "{what}: {why}");
-                            assert!(!why.contains("could NOT") || lock.is_none(), "{what}: {why}");
-                            assert_eq!(drop_it(&repo, &wt), Ok(()), "{what}: the run after it");
-                            assert_eq!(files(d.path()), beside, "{what}: the run after it");
+                        Ok(()) => gone(&what),
+                        Err(why) => {
+                            assert_eq!(files(d.path()), before, "{what}: {why}");
+                            let now = lock();
+                            assert!(now == locked || why.contains("could NOT be put back"), "{what}: {why}");
+                            assert!(!why.contains("could NOT") || now.is_none(), "{what}: {why}");
+                            let mut git_has = all_files(&entry);
+                            git_has.insert(lock_file.clone(), of_git[&lock_file].clone());
+                            assert_eq!(git_has, of_git, "{what}: git's folder is as it was, but for the lock");
+                            // With its lock everything is as before the run without a fault, and that one ended the work.
+                            if now.is_none() {
+                                assert_eq!(run(None, None).0, Ok(()), "{what}: the run after it");
+                                gone(&what);
+                            }
                         }
                     }
-                    let place = wt.to_str().unwrap();
-                    repo.git()
-                        .text(&[
-                            "worktree",
-                            "add",
-                            "-q",
-                            "--detach",
-                            "--lock",
-                            "--reason",
-                            "mine",
-                            place,
-                            "origin/other",
-                        ])
-                        .unwrap();
-                    assert_eq!(files(d.path()), before, "the next round starts as this one did");
+                    // Nothing was asked after it, so "all after" is the same round.
+                    if seen.len() == at + 1 {
+                        break;
+                    }
                 }
             }
         }
+        // Each start takes long on Windows, and a test that takes 15 minutes is stopped.
+        eprintln!("{rounds} rounds, {} starts of git, calls: {calls:?}", heard.started);
+        assert!(heard.started <= 3 * rounds, "{} starts of git in {rounds} rounds", heard.started);
     }
 
     /// The look before the move found nothing new, and the one after it does.
