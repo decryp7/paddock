@@ -1,10 +1,12 @@
 //! What Debrief's services say on their own threads reaches the window's thread here. Of most messages only this much is taken: that the
 //! windows, the recent files or the running work changed. So the next one need not wait for the last, and a thousand in a row cost one look.
-//! Files that come to a window are told one by one.
+//! The same holds for the jobs and the services, each with a call of its own. Files that come to a window are told one by one.
 
-use super::{files, menus, tray};
+use super::{files, menus, status, tray};
 use crate::app::{Page, To};
 use crate::background::TASKS_EVENT;
+use crate::health::commands::SERVICE_HEALTH_EVENT;
+use crate::jobs::JOBS_EVENT;
 use crate::recent::RECENT_EVENT;
 use crate::window_manager::{OPEN_ASK_EVENT, WINDOWS_EVENT};
 use crate::windows::OPEN_EVENT;
@@ -20,6 +22,10 @@ use std::sync::Arc;
 enum Call {
     /// Look again at what the menus and the icon show.
     Look,
+    /// Look again at the jobs.
+    Jobs,
+    /// Look again at how the services stand.
+    Services,
     /// Files wait in the window with this label.
     Files(String),
     /// Ask in the window with this label where the files with these names open.
@@ -29,20 +35,27 @@ enum Call {
 /// The services' end.
 pub struct Bus {
     call: UnboundedSender<Call>,
-    /// The window's thread has been called and has not looked yet.
-    called: Arc<AtomicBool>,
+    called: Called,
 }
 
 /// The window's end, for [`start`].
 pub struct Heard {
     calls: UnboundedReceiver<Call>,
-    called: Arc<AtomicBool>,
+    called: Called,
+}
+
+/// For which of them the window's thread has been called and has not looked yet.
+#[derive(Clone, Default)]
+struct Called {
+    look: Arc<AtomicBool>,
+    jobs: Arc<AtomicBool>,
+    services: Arc<AtomicBool>,
 }
 
 /// Both ends.
 pub fn new() -> (Bus, Heard) {
     let (call, calls) = unbounded();
-    let called = Arc::<AtomicBool>::default();
+    let called = Called::default();
     let bus = Bus {
         call,
         called: called.clone(),
@@ -53,7 +66,9 @@ pub fn new() -> (Bus, Heard) {
 impl Page for Bus {
     fn hears(&self, to: To<'_>, message: &str, payload: Value) {
         let call = match (message, to) {
-            (WINDOWS_EVENT | RECENT_EVENT | TASKS_EVENT, _) if !self.called.swap(true, Ordering::SeqCst) => Call::Look,
+            (WINDOWS_EVENT | RECENT_EVENT | TASKS_EVENT, _) if !self.called.look.swap(true, Ordering::SeqCst) => Call::Look,
+            (JOBS_EVENT, _) if !self.called.jobs.swap(true, Ordering::SeqCst) => Call::Jobs,
+            (SERVICE_HEALTH_EVENT, _) if !self.called.services.swap(true, Ordering::SeqCst) => Call::Services,
             (OPEN_EVENT, To::Window(label)) => Call::Files(label.to_string()),
             (OPEN_ASK_EVENT, To::Window(label)) => {
                 let names = payload["names"].as_array().into_iter().flatten();
@@ -77,9 +92,17 @@ pub fn start(heard: Heard, cx: &mut App) {
             cx.update(|cx| match call {
                 Call::Look => {
                     // First this, then the look: what changes during the look calls again.
-                    called.store(false, Ordering::SeqCst);
+                    called.look.store(false, Ordering::SeqCst);
                     menus::refresh(cx);
                     tray::refresh(cx);
+                }
+                Call::Jobs => {
+                    called.jobs.store(false, Ordering::SeqCst);
+                    status::jobs_changed(cx);
+                }
+                Call::Services => {
+                    called.services.store(false, Ordering::SeqCst);
+                    status::services_changed(cx);
                 }
                 Call::Files(label) => files::wait(&label, cx),
                 Call::Ask(label, names) => files::asks(label, names, cx),
@@ -104,9 +127,15 @@ mod tests {
         }
         assert!(heard.calls.try_recv().is_ok());
         assert!(heard.calls.try_recv().is_err(), "one call for all of them");
-        heard.called.store(false, Ordering::SeqCst);
+        heard.called.look.store(false, Ordering::SeqCst);
         says(RECENT_EVENT);
         assert!(heard.calls.try_recv().is_ok(), "after a look the next change calls again");
+        for (message, call) in [(JOBS_EVENT, Call::Jobs), (SERVICE_HEALTH_EVENT, Call::Services)] {
+            says(message);
+            says(message);
+            assert_eq!(heard.calls.try_recv().ok(), Some(call));
+            assert!(heard.calls.try_recv().is_err(), "one call for both");
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub mod desk;
 mod files;
 pub mod menus;
 pub mod program;
+pub mod status;
 pub mod system;
 #[cfg(test)]
 mod tests;
@@ -21,7 +22,7 @@ use gpui::{
 use paddock_desktop::dock::{Area, Changed, Dock, Place, Start};
 use paddock_desktop::frame::Frame;
 use paddock_desktop::layout::{Name, Sizes};
-use paddock_desktop::windows;
+use paddock_desktop::{health, jobs, windows};
 use std::collections::BTreeSet;
 
 const SIZES: Sizes = Sizes {
@@ -53,6 +54,8 @@ pub struct Main {
     label: String,
     title: SharedString,
     dock: Entity<Dock>,
+    services: Entity<health::Status>,
+    jobs: Entity<jobs::Status>,
 }
 
 impl Main {
@@ -78,9 +81,12 @@ impl Main {
         let start = start.collect();
         let dock = cx.new(|cx| Dock::kept(place, start, window, cx));
         cx.subscribe(&dock, |_, _, _: &Changed, cx| cx.defer(menus::refresh)).detach();
+        let parts = status::parts(cx);
         Self {
             title: desk::title_of(&label, cx),
             dock,
+            services: cx.new(|cx| health::Status::new(&parts.services, cx)),
+            jobs: cx.new(|cx| jobs::Status::new(&parts.jobs, cx)),
             label,
         }
     }
@@ -124,7 +130,10 @@ impl Main {
 impl Render for Main {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dropped = cx.listener(|main, paths: &ExternalPaths, _, cx| files::dropped(main.label.clone(), paths.paths().to_vec(), cx));
-        let frame = Frame::new(self.title.clone()).with_menu().child(self.dock.clone());
+        let frame = Frame::new(self.title.clone())
+            .with_menu()
+            .status(self.services.clone(), self.jobs.clone())
+            .child(self.dock.clone());
         gpui::div().size_full().on_drop(dropped).child(frame)
     }
 }

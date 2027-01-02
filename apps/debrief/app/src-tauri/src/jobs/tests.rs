@@ -337,7 +337,7 @@ fn download(app: &App, title: &str, outcome: Result<(), String>) -> JobId {
 }
 
 #[test]
-fn a_failed_download_is_the_downloads_service_down_with_one_message_that_retries() {
+fn a_failed_download_is_the_downloads_service_down_and_debrief_posts_no_message_for_it() {
     let app = test_app_with_commands(None);
     let main = window(&app, "main");
     let health = |app: &App| {
@@ -354,39 +354,29 @@ fn a_failed_download_is_the_downloads_service_down_with_one_message_that_retries
         let id = download(&app, "Download Qwen", Err(format!("the download server answered 503 ({i})")));
         wait_until("failed", || jobs(&app).state_of(id) == Some(JobState::Failed));
     }
-    let messages = || ipc(&main, "notifications_list", json!({})).unwrap();
-    // How many failures each message of the service counts.
-    let of_the_service = || -> Vec<u64> {
-        let all = messages();
-        let all = all["notices"].as_array().unwrap().iter();
-        all.filter(|n| n["cause"] == "health:downloads")
-            .map(|n| n["count"].as_u64().unwrap())
-            .collect()
-    };
-    // The service's state changes first and its message follows, so the message is what to wait for. One message for all three.
-    wait_until("the service's message", || of_the_service() == [3]);
+    wait_until("the service to be down", || health(&app)["state"] == "down");
     let h = health(&app);
     assert_eq!(
         (h["repair"].as_str(), h["cause"]["message"].as_str()),
         (Some("retry"), Some("A download failed: Download Qwen."))
     );
-    assert_eq!(h["state"], "down");
-    // No second "Failed: ..." message of the job.
-    let notices = messages();
-    let all = notices["notices"].as_array().unwrap();
-    assert!(
-        all.iter().all(|n| !n["cause"].as_str().unwrap_or_default().starts_with("job:")),
-        "{notices}"
-    );
-    assert_eq!(
-        all.iter().find(|n| n["cause"] == "health:downloads").unwrap()["primary"],
-        json!({"type": "repairService", "service": "downloads"})
-    );
-    // A download that works clears it, and the message with it.
+    // The kit posts the one message of the service. Another job that fails later has Debrief's, and it stands there alone.
+    let (id, release) = gated_export(&app, "main", "Export events to x.csv");
+    release.send(Err("the disk is full".into())).unwrap();
+    let messages = || {
+        ipc(&main, "notifications_list", json!({})).unwrap()["notices"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    wait_until("the message of the export", || !messages().is_empty());
+    let messages = messages();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(messages[0]["primary"], json!({"type": "retryJob", "jobId": id.0}));
+    // A download that works clears it.
     // (A quick job that succeeds is not kept in the list, so the service's state is what to wait for.)
     download(&app, "Download Qwen", Ok(()));
     wait_until("ok again", || health(&app)["state"] == "ok");
-    wait_until("the message to go", || of_the_service().is_empty());
 }
 
 /// Regression: a command that only starts a job was judged by a 250 ms wall-clock bound, which a loaded machine broke.
