@@ -12,7 +12,7 @@ use dyno_core::power::PowerView;
 use dyno_core::protocol::LiveUpdate;
 use dyno_core::settings::Settings;
 use dyno_core::tray_host::TrayAvailability;
-use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues};
+use dyno_core::widgets::popover_values::{Page, PopoverSurfaceValues, SettingsSection};
 use dyno_core::widgets::DynoSurface;
 use dyno_core::wol::WolView;
 use paddock_health::notify::centre::NewNotice;
@@ -40,9 +40,9 @@ pub enum Push {
     PopoverValues(Box<PopoverSurfaceValues>),
     /// A widget layout was edited: whoever shows it reads it again.
     WidgetLayout(DynoSurface),
-    /// The main window, and no other, opens a page or a section of the settings. A main window that is still being made misses this and
+    /// The main window, and no other, opens a page. A main window that is still being made misses this and
     /// asks [`crate::shell::Shell::take_navigation`] when it starts.
-    Navigate(Navigate),
+    Navigate(Page),
     /// The keep-awake state.
     Power(Box<PowerView>),
     /// The computers that Wake-on-LAN knows.
@@ -101,6 +101,8 @@ pub trait Desk: Send + Sync {
     fn open_settings(&self, page: &str) -> Result<(), String>;
     /// Shows the main window, or makes it: a person chose something in the popup.
     fn show_main(&self);
+    /// Shows the main window, and the settings at this section in front of it.
+    fn show_settings(&self, section: SettingsSection);
     /// Shows an error in a dialog of the system and waits until it is closed: for a moment when no window of Dyno can say it.
     fn tell_error(&self, title: &str, text: &str);
 }
@@ -192,6 +194,9 @@ pub(crate) mod fake {
         }
         fn show_main(&self) {
             self.note("show main".into());
+        }
+        fn show_settings(&self, section: SettingsSection) {
+            self.note(format!("show settings: {section:?}"));
         }
         fn tell_error(&self, title: &str, text: &str) {
             self.note(format!("error: {title}: {text}"));
