@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How many questions are kept, and how much memory they may take together.
+/// How many questions are kept beside those that are at work, and how much memory all of them may take together.
 const QUESTIONS: usize = 8;
 const BYTES: usize = 64 << 20;
 /// A question that was asked this short a time ago is at work: no other one takes its place.
@@ -50,7 +50,8 @@ impl Tally {
     fn bytes(&self) -> usize {
         let text = |text: &str| text.len() + size_of::<String>();
         let writer = |who: &[(String, String)]| 64 + who.iter().map(|(field, value)| text(field) + text(value)).sum::<usize>();
-        self.counted.rows.len() * size_of::<Row>()
+        size_of::<Tally>()
+            + self.counted.rows.len() * size_of::<Row>()
             + self.counted.writers.iter().map(|w| writer(&w.who)).sum::<usize>()
             + self.marks.iter().map(|m| size_of::<Marked>() + m.message.len()).sum::<usize>()
     }
@@ -121,9 +122,8 @@ impl Tallies {
         }
         let bytes = tally.bytes();
         if !self.questions.iter().any(|q| q.name == name) {
-            if !self.make_room(name, |all| all.questions.len() < QUESTIONS) {
-                return false;
-            }
+            // Whoever types a filter asks a new question with each letter. All of them are at work, and only their memory is a limit.
+            self.make_room(name, |all| all.questions.len() < QUESTIONS);
             self.questions.push(Question {
                 name: name.into(),
                 files: HashMap::new(),
@@ -240,7 +240,9 @@ mod tests {
     #[test]
     fn what_was_counted_before_all_logs_went_is_not_kept_after() {
         let mut all = Tallies::default();
+        assert!(all.keep(0, "q", "a", &tally(1)));
         all.forget();
+        assert_eq!(files(&mut all, "q"), Some(0), "a new file can have the old name");
         assert!(all.keep(0, "q", "a", &tally(1)));
         assert_eq!(files(&mut all, "q"), Some(0));
         assert!(all.keep(1, "q", "a", &tally(1)));
@@ -253,7 +255,8 @@ mod tests {
         for i in 0..QUESTIONS {
             assert!(all.keep(0, &i.to_string(), "a", &tally(1)));
         }
-        assert!(!all.keep(0, "new", "a", &tally(1)));
+        assert!(all.keep(0, "one more", "a", &tally(1)));
+        assert_eq!(all.questions.len(), QUESTIONS + 1, "all are at work");
         idle(&mut all);
         assert_eq!(files(&mut all, "0"), Some(1), "asked again, so it is at work");
         assert!(all.keep(0, "new", "a", &tally(1)));
@@ -273,5 +276,34 @@ mod tests {
         assert!(!all.keep(0, "q", "b", &tally(BYTES / size_of::<Row>())));
         assert_eq!(files(&mut all, "q"), None);
         assert_eq!(files(&mut all, "small"), Some(1));
+    }
+
+    /// Full is an answer of its own, not "not known yet": nothing is counted until another question ends.
+    #[test]
+    fn a_place_says_that_there_is_no_room_for_its_counts() {
+        use debrief_core::ports::{Filter, Ingest, PageAnchor, PageQuery, ScreenPages, StoreError};
+        let dir = crate::maintain_tests::Dir::new("tallies-full");
+        let log = dir.0.join("a.log");
+        std::fs::write(&log, "2026-10-14 10:00:00 INFO needle\n").unwrap();
+        let profile = debrief_core::Profile::default_profile();
+        let store = crate::DuckStore::create(&dir.0.join("store"), profile, debrief_core::PluginRegistry::new()).unwrap();
+        store.open(&[log]).unwrap().wait().unwrap();
+        let ask = PageQuery {
+            query: Filter {
+                text: "needle".into(),
+                ..Filter::default()
+            },
+            anchor: PageAnchor::Position(0),
+            before: 0,
+            after: 9,
+            descending: false,
+        };
+        let all = &store.inner.tallies;
+        assert!(crate::lock(all).keep(0, "another", "a", &tally(1)));
+        let full = || StoreError::Busy(crate::read::NO_ROOM.into());
+        crate::lock(all).questions[0].bytes = BYTES;
+        assert_eq!(store.page(&ask).unwrap_err(), full());
+        idle(&mut crate::lock(all));
+        assert_eq!(store.page(&ask).unwrap().rows.len(), 1, "the other one is no longer at work");
     }
 }
