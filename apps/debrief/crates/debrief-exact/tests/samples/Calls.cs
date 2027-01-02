@@ -9,6 +9,12 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
+// Said here, not left to the compiler. The one of modern .NET writes this mark for /optimize-. With the one that comes with Windows, .NET
+// optimised the program all the same (run 15658), and a sample without this mark does the same on a Mac.
+#if UNOPTIMISED
+[assembly: Debuggable(DebuggableAttribute.DebuggingModes.Default | DebuggableAttribute.DebuggingModes.DisableOptimizations)]
+#endif
+
 public class Box<T>
 {
     public T Last;
@@ -91,7 +97,9 @@ public static class Workload
 
     // ---- time. No method below ends with a call: the compiler may make the last call a tail call, and the method's time would then end before the
     // work starts. One tick more: the first tick has partly passed already, and the work must never be shorter than planted.
-    static void Spin(long ns) { long end = Stopwatch.GetTimestamp() + ns * Stopwatch.Frequency / 1000000000L + 1; while (Stopwatch.GetTimestamp() < end) { } }
+    static long Ticks(long ns) { return ns * Stopwatch.Frequency / 1000000000L; }
+    static long Nanoseconds(long ticks) { return ticks * 1000000000L / Stopwatch.Frequency; }
+    static void Spin(long ns) { long end = Stopwatch.GetTimestamp() + Ticks(ns) + 1; while (Stopwatch.GetTimestamp() < end) { } }
     [MethodImpl(MethodImplOptions.NoInlining)] public static void Busy10ms() { Spin(10000000); Sink++; }
     [MethodImpl(MethodImplOptions.NoInlining)] public static void Busy1ms() { Spin(1000000); Sink++; }
     [MethodImpl(MethodImplOptions.NoInlining)] public static void Busy100us() { Spin(100000); Sink++; }
@@ -103,7 +111,7 @@ public static class Workload
     {
         long t = Stopwatch.GetTimestamp();
         a();
-        Console.WriteLine("batch " + name + " " + ((Stopwatch.GetTimestamp() - t) * 1000000000L / Stopwatch.Frequency));
+        Console.WriteLine("batch " + name + " " + Nanoseconds(Stopwatch.GetTimestamp() - t));
     }
 
     static int Tail()
@@ -187,6 +195,14 @@ public static class Workload
             case "values":
                 Console.WriteLine("wrong " + Checked.Values((int)n));
                 break;
+            case "itself": // how this file runs here; tests/it/sample.rs compares it with what the tests rely on
+            {
+                object[] marks = typeof(Workload).Assembly.GetCustomAttributes(typeof(DebuggableAttribute), false);
+                Console.WriteLine("optimising " + (marks.Length == 1 && ((DebuggableAttribute)marks[0]).IsJITOptimizerDisabled ? "off" : "on"));
+                Console.WriteLine("clock a second has " + Nanoseconds(Stopwatch.Frequency) + " ns, and its ticks come out " + (Ticks(1000000000L) == Stopwatch.Frequency ? "right" : "wrong"));
+                Console.WriteLine("bits " + 8 * IntPtr.Size);
+                break;
+            }
             case "small": // Tiny = TinyKept = n, a multiple of 1000
             {
                 long tiny = 0, kept = 0;

@@ -3,6 +3,7 @@
 use crate::guard::{is_a_fault, takes_turns, Guard, Turn};
 use crate::judge::{faults, Control, Row};
 use crate::results::{self, Results};
+use crate::sample::Sample;
 use debrief_exact::settings;
 use paddock_proc::{run_bounded, Limits, Outcome, Output};
 use std::path::{Path, PathBuf};
@@ -21,12 +22,10 @@ pub enum Runtime {
 /// A runtime with the compiled sample.
 pub struct Cell {
     pub runtime: Runtime,
-    /// How many bytes an address has there.
-    pub word: u64,
-    /// What starts the sample: the program and its first arguments.
-    start: Vec<PathBuf>,
-    /// The same, compiled without optimising.
-    unoptimised: Vec<PathBuf>,
+    /// The `dotnet` that starts a sample there. .NET Framework needs none.
+    host: Option<PathBuf>,
+    /// The optimised sample.
+    sample: Sample,
     library: PathBuf,
     work: TempDir,
     /// Starts with the library. .NET Framework leaves an entry in the event log of Windows for each of them.
@@ -108,7 +107,7 @@ pub fn output(c: Command) -> Result<Output, String> {
     run_bounded(c, Limits::hang_guarded()).map_err(|e| e.to_string())
 }
 
-fn text(c: Command) -> Result<String, String> {
+pub fn text(c: Command) -> Result<String, String> {
     let o = output(c)?;
     if o.success() {
         o.stdout().text().map_err(|e| e.to_string())
@@ -146,7 +145,7 @@ fn newest(listing: &str) -> Option<PathBuf> {
     Some(Path::new(folder.strip_suffix(']')?).join(version))
 }
 
-fn compile(runtime: Runtime, dotnet: Option<&Path>, to: &Path, optimise: bool) -> Result<(), String> {
+pub fn compile(runtime: Runtime, dotnet: Option<&Path>, to: &Path, optimise: bool) -> Result<(), String> {
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples");
     let mut c;
     #[cfg(windows)]
@@ -200,7 +199,12 @@ fn compile(runtime: Runtime, dotnet: Option<&Path>, to: &Path, optimise: bool) -
             c.arg(format!("/r:{}", file.path().display()));
         }
     }
-    c.args(["/nologo", "/target:exe", if optimise { "/optimize+" } else { "/optimize-" }]);
+    c.args(["/nologo", "/target:exe"]);
+    c.args(if optimise {
+        &["/optimize+"][..]
+    } else {
+        &["/optimize-", "/define:UNOPTIMISED"]
+    });
     c.arg(format!("/out:{}", to.display()));
     c.args([samples.join("Calls.cs"), samples.join("Memory.cs")]);
     text(c).map(|_warnings| ())
@@ -254,68 +258,52 @@ impl Cell {
         let library = library(runtime)?;
         let work = tempfile::tempdir().map_err(|e| e.to_string())?;
         let host = if runtime == Runtime::Modern { Some(dotnet()?) } else { None };
-        let mut starts = Vec::new();
-        for (folder, optimise) in [("optimised", true), ("unoptimised", false)] {
-            let folder = work.path().join(folder);
-            std::fs::create_dir(&folder).map_err(|e| e.to_string())?;
-            let program = folder.join("Sample.exe");
-            compile(runtime, host.as_deref(), &program, optimise).map_err(|e| format!("the sample can't be compiled: {e}"))?;
-            if host.is_some() {
-                let config = r#"{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}"#;
-                std::fs::write(folder.join("Sample.runtimeconfig.json"), config).map_err(|e| e.to_string())?;
-            }
-            starts.push(host.iter().cloned().chain([program]).collect::<Vec<_>>());
-        }
-        let unoptimised = starts.pop().unwrap_or_default();
-        let mut cell = Cell {
+        // It runs without the library first: what fails here is the machine's or the sample's fault, not the library's.
+        let sample = Sample::build(runtime, host.as_deref(), work.path(), true)?;
+        Ok(Cell {
             runtime,
-            word: 8,
-            start: starts.pop().unwrap_or_default(),
-            unoptimised,
+            host,
+            sample,
             library,
             work,
             starts: std::cell::Cell::new(0),
             turn,
-        };
-        // Without the library first: what fails here is the machine's or the sample's fault, not the library's.
-        let plain = cell.plain("basic", 1)?;
-        let bits = plain
-            .split("-bit")
-            .next()
-            .and_then(|t| t.rsplit(' ').next())
-            .and_then(|t| t.parse::<u64>().ok());
-        let word = bits.ok_or("the sample doesn't say how many bits it has")? / 8;
-        #[cfg(windows)]
-        if runtime != Runtime::Modern && word != if runtime == Runtime::Framework32 { 4 } else { 8 } {
-            return Err(format!("the sample runs with {} bits", word * 8));
-        }
-        cell.word = word;
-        Ok(cell)
+        })
+    }
+
+    /// How many bytes an address has there.
+    pub fn word(&self) -> u64 {
+        self.sample.word()
+    }
+
+    /// The sample, compiled without optimising.
+    pub fn unoptimised(&self) -> Result<Sample, String> {
+        Sample::build(self.runtime, self.host.as_deref(), self.work.path(), false)
     }
 
     /// Runs the sample without the library and gives what it prints.
     pub fn plain(&self, what: &str, n: u64) -> Result<String, String> {
-        let mut c = command(&self.start[0]);
-        c.args(&self.start[1..]).arg(what).arg(n.to_string());
+        let mut c = self.sample.command();
+        c.arg(what).arg(n.to_string());
         text(c)
     }
 
     /// Runs the sample with the library.
     pub fn run(&self, what: &str, n: u64, variables: &[(&str, &str)]) -> Ran {
-        self.run_this(&self.start, &self.library, what, n, variables)
+        self.run_this(&self.sample, &self.library, what, n, variables)
     }
 
-    /// Runs the sample that was compiled without optimising.
-    pub fn run_unoptimised(&self, what: &str, n: u64, variables: &[(&str, &str)]) -> Ran {
-        self.run_this(&self.unoptimised, &self.library, what, n, variables)
+    /// Runs another sample of this runtime with the library.
+    pub fn run_other(&self, sample: &Sample, what: &str, n: u64, variables: &[(&str, &str)]) -> Ran {
+        self.run_this(sample, &self.library, what, n, variables)
     }
 
     /// Runs the sample with a library that isn't there.
     pub fn run_without_file(&self, what: &str, n: u64) -> Ran {
-        self.run_this(&self.start, &self.work.path().join("nothing.dll"), what, n, &[])
+        self.run_this(&self.sample, &self.work.path().join("nothing.dll"), what, n, &[])
     }
 
-    fn run_this(&self, start: &[PathBuf], library: &Path, what: &str, n: u64, variables: &[(&str, &str)]) -> Ran {
+    fn run_this(&self, sample: &Sample, library: &Path, what: &str, n: u64, variables: &[(&str, &str)]) -> Ran {
         if let Some(turn) = &self.turn {
             if let Err(why) = turn.start(what, self.runtime != Runtime::Modern) {
                 panic!("NOT STARTED: {why}");
@@ -325,8 +313,8 @@ impl Cell {
         // A folder of its own for each run, as Debrief makes one.
         let folder = tempfile::tempdir_in(self.work.path()).unwrap();
         let out = folder.path().join("run.nettrace");
-        let mut c = command(&start[0]);
-        c.args(&start[1..]).arg(what).arg(n.to_string());
+        let mut c = sample.command();
+        c.arg(what).arg(n.to_string());
         let prefix = if self.runtime == Runtime::Modern { "CORECLR" } else { "COR" };
         c.env(format!("{prefix}_ENABLE_PROFILING"), "1");
         c.env(format!("{prefix}_PROFILER"), settings::CLSID);

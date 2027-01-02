@@ -12,6 +12,7 @@ mod judge;
 mod memory;
 mod results;
 mod runtimes;
+mod sample;
 
 /// One test for each runtime of a group. The names start with `build_`, because each test compiles the sample (`paddock_testkit::build_cost`).
 macro_rules! on_each_runtime {
