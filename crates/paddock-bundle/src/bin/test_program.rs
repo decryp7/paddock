@@ -71,7 +71,8 @@ impl paddock_setup::log::Sink for Quiet {
 fn stand_in(log: &Path) -> std::io::Result<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = args.first().cloned().unwrap_or_default();
-    // The installer doesn't wait for this one. While it had the log open, the installer could not write into it, and its line was lost.
+    // The installer doesn't wait for this one, so both could write into the log at once. That this lost the installer's last line in run 15219 is
+    // likely, not shown (roadmap 2017).
     if command == "hold-installing" {
         return Ok(0);
     }
