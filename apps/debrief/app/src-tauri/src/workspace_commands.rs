@@ -430,10 +430,11 @@ pub async fn close_everything(app: App, state: CurrentWindow) -> CmdResult<Works
         life.close_session(&label)
             .map_err(|e| CmdError::new(crate::ErrorCode::Io, format!("The saved work could not be removed: {e}")))?;
         crate::window_scoped::destroyed(&app, &label);
-        app.state::<crate::windows::Windows>().renew(&label);
-        let next = CurrentWindow::of(&app, &label);
+        let renewed = app.state::<crate::windows::Windows>().renew(&label);
+        // What the window holds is saved again, also when it could not begin empty.
         life.begins_anew(&label);
-        next
+        renewed.map_err(err)?;
+        CurrentWindow::of(&app, &label)
     })
     .await?;
     summary_of(&next).await
@@ -1786,9 +1787,23 @@ mod tests {
             "the saved work counts too: {frees:?}, store {text}"
         );
         let old = std::sync::Arc::downgrade(w.arc());
+        // Files of another app, which the person is being asked about.
+        let asked = samples().join("log4net").to_string_lossy().into_owned();
+        crate::window_manager::ask_open(&h, "main", vec![asked.clone()]);
 
         let summary = block(close_everything(h.clone(), w)).unwrap();
         assert_eq!((summary.total, summary.sources.len()), (0, 0));
+        block(crate::window_manager::resolve_open(
+            h.clone(),
+            main_window(&app),
+            crate::window_manager::OpenChoice::Here,
+        ))
+        .unwrap();
+        assert_eq!(
+            main_window(&app).take_pending(),
+            [asked],
+            "the question is still open, and its answer opens them"
+        );
         paddock_testkit::wait_until("the store's folder to go", || std::fs::read_dir(&stores).unwrap().next().is_none());
         let sessions = dir.0.join("data").join("sessions");
         assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 0);

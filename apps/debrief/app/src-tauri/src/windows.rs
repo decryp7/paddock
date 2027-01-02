@@ -37,9 +37,9 @@ pub struct WindowState {
     pub(crate) profile: RwLock<ProfileDoc>,
     /// Paths to open that arrived outside the UI (launch arguments, files
     /// opened from the OS, restored sessions); the UI takes them after `debrief://open`.
-    pending: Mutex<Vec<String>>,
+    pending: Arc<Mutex<Vec<String>>>,
     /// Paths waiting for the user's answer to "open here or in a new window?".
-    pending_ask: Mutex<Vec<String>>,
+    pending_ask: Arc<Mutex<Vec<String>>>,
     /// The running live tail session, if any.
     pub(crate) live: LiveSlot,
     /// The folders this window watches for new files (ADR 0048).
@@ -69,8 +69,8 @@ impl WindowState {
             engine,
             host,
             profile: RwLock::new(profile),
-            pending: Mutex::default(),
-            pending_ask: Mutex::default(),
+            pending: Default::default(),
+            pending_ask: Default::default(),
             live: LiveSlot::default(),
             watched: crate::watched::WatchedSlot::default(),
             title: Mutex::new(String::new()),
@@ -233,13 +233,18 @@ impl Windows {
         if crate::sync::lock(&self.closed).contains(label) {
             anyhow::bail!("this window was closed");
         }
-        let state = Arc::new((self.factory)(label)?);
-        if let Some(life) = self.life.get() {
-            state.engine.kept_by(life);
-        }
+        let state = Arc::new(self.build(label)?);
         let mut map = crate::sync::write(&self.map);
         map.insert(label.to_string(), state.clone());
         log::info!(Windows = map.len() as u64; "Window workspace created");
+        Ok(state)
+    }
+
+    fn build(&self, label: &str) -> anyhow::Result<WindowState> {
+        let state = (self.factory)(label)?;
+        if let Some(life) = self.life.get() {
+            state.engine.kept_by(life);
+        }
         Ok(state)
     }
 
@@ -259,14 +264,26 @@ impl Windows {
         removed
     }
 
-    /// The window stays and begins empty, as a new one: its state goes with everything in it, and its next use makes another.
-    pub fn renew(&self, label: &str) {
-        // Removed under the lock, ended outside it.
-        let removed = crate::sync::write(&self.map).remove(label);
-        if let Some(w) = removed {
-            w.shutdown(false);
-            log::info!("Everything in the window was closed");
+    /// The window stays and begins empty, as a new one: its state goes with everything in it. Files that still wait to be opened, or for the
+    /// answer where to open them, were never part of it: they go on waiting, and those that come during the change too. When no new state can be
+    /// made, the old one stays.
+    pub fn renew(&self, label: &str) -> anyhow::Result<()> {
+        let building = crate::sync::lock(&self.creating);
+        let Some(old) = self.get(label) else { return Ok(()) };
+        let mut new = self.build(label)?;
+        new.pending = old.pending.clone();
+        new.pending_ask = old.pending_ask.clone();
+        let waiting = new.pending();
+        // Only a window that is still there; a closed one has no state to replace.
+        match crate::sync::write(&self.map).get_mut(label) {
+            Some(place) => *place = Arc::new(new),
+            None => return Ok(()),
         }
+        // Other windows need not wait for the end of this one's work.
+        drop(building);
+        old.shutdown(false);
+        log::info!(Waiting = waiting as u64; "Everything in the window was closed");
+        Ok(())
     }
 
     /// Every window state, `main` first, then in creation order.
@@ -495,6 +512,23 @@ pub(crate) mod tests {
             toml: String::new(),
         });
         assert_eq!(w.profile_doc().name, "x");
+    }
+
+    /// Files of another app arrive, and the person closes everything before they are opened or the question about them is answered.
+    #[test]
+    fn what_waits_for_a_window_goes_on_waiting_when_everything_in_it_is_closed() {
+        let windows = Windows::new(factory());
+        let old = windows.get_or_create(MAIN).unwrap();
+        old.set_project(Some("/p.debriefz".into()));
+        old.queue(["/a".to_string()]);
+        assert!(old.add_pending_ask(vec!["/b".into()]));
+        windows.renew(MAIN).unwrap();
+        let new = windows.get(MAIN).unwrap();
+        assert!(!Arc::ptr_eq(&old, &new) && new.project().is_none(), "it begins empty");
+        // From a command that began before.
+        old.queue(["/c".to_string()]);
+        assert_eq!(new.take_pending(), ["/a", "/c"]);
+        assert_eq!(new.take_pending_ask(), ["/b"]);
     }
 
     /// A plugin counting how often it was deactivated.
