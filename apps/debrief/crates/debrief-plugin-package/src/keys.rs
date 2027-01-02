@@ -154,6 +154,9 @@ mod tests {
     #[test]
     fn a_new_key_is_kept_for_this_user_only_and_never_replaced() {
         let d = tempfile::tempdir().unwrap();
+        // The temp folder of a CI machine lets other accounts write, and a key is not kept in such a folder.
+        #[cfg(windows)]
+        paddock_secrets::make_folder_private(d.path()).unwrap();
         let path = d.path().join("me.key");
         let key = SecretKey::generate_to(&path).unwrap();
         assert_eq!(SecretKey::parse(&std::fs::read_to_string(&path).unwrap()).unwrap(), key);

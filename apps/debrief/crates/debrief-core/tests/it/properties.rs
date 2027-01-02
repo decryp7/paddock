@@ -26,8 +26,9 @@ use std::sync::mpsc;
 use std::sync::OnceLock;
 
 const CASES: u32 = 256;
-/// Cases of the properties that share one workspace per thread (cheap: about 2 ms a case).
-const WORKSPACE_CASES: u32 = 2048;
+/// Cases of the properties that share one workspace per thread. Each case writes and removes a folder with one file. 2048 of them took 44 s
+/// on Linux, 218 s on Windows and over 900 s on a Windows machine that did something else too; what they check is the same on every system.
+const WORKSPACE_CASES: u32 = if cfg!(windows) { CASES } else { 2048 };
 
 /// Runs `f` on a helper thread and fails if it panics or takes longer than [`HANG_GUARD`].
 fn guard<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
