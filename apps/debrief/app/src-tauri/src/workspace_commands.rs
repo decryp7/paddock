@@ -1639,6 +1639,17 @@ mod tests {
         assert!(!store.try_exists().unwrap());
     }
 
+    #[test]
+    fn the_main_instance_lets_a_reopened_store_go_after_its_jobs() {
+        let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Main, 4_294_967_294, SESSION);
+        let jobs = app.state::<crate::jobs::Jobs>();
+        while let Some(id) = jobs.find_active(|_| true).first() {
+            jobs.wait_end(*id);
+        }
+        app.state::<Windows>().remove("w-2").unwrap();
+        assert!(!store.try_exists().unwrap());
+    }
+
     /// The store of a project that a person opens stays, also when it lies among Debrief's own, as in a copy of a session.
     #[test]
     fn the_store_of_an_opened_project_stays_when_its_window_closes() {

@@ -460,6 +460,11 @@ fn rebuild_job<S: SearchSource + Sync + ?Sized>(
 ) -> RebuildReport {
     let clock = std::time::Instant::now();
     let waited = wait_for_catalogue(&current, &mut gate, slice, stall, || clock.elapsed());
+    if std::env::args().any(|a| a.contains("the_main_instance_lets_a_reopened_store_go")) {
+        eprintln!("planted pause: the job holds {} store(s)", usize::from(waited.store.is_some()));
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        eprintln!("planted pause: over");
+    }
     let joined = names.0.joined.swap(0, std::sync::atomic::Ordering::SeqCst);
     let (outcome, phases) = match (&waited.end, &waited.store) {
         (WaitEnd::Built, Some((id, store))) if names.freshness(*id, store.as_ref()) == Freshness::Current => {

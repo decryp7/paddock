@@ -940,3 +940,32 @@ fn held(tag: &str, stall: Option<Duration>) -> (StoreWorker, debrief_store_worke
     let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
     (w, store, dir)
 }
+
+/// Every look of two minutes at a worker whose query hangs, with nothing left out.
+#[cfg(debug_assertions)]
+#[test]
+fn every_look_at_a_quiet_time() {
+    let (w, store, dir) = held("everylook", None);
+    let worker = paddock_proc::ProcessId::of(w.status().pid.unwrap()).expect("the worker runs");
+    std::fs::write(dir.0.join("query"), "").unwrap();
+    let asks = QueryControl::new();
+    let (tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(asks.scope(|| store.overview(&anything())).map(drop));
+    });
+    reaches("query", &dir, &ended);
+    let used = || paddock_proc::tree_progress(worker).expect("the worker runs");
+    let (mut looked, mut before, mut looks) = (Instant::now(), used(), Vec::new());
+    while looks.len() < 120 {
+        std::thread::sleep(Duration::from_secs(1));
+        let now = used();
+        looks.push((
+            looked.elapsed().as_millis(),
+            now.cpu_micros - before.cpu_micros,
+            now.io_bytes - before.io_bytes,
+        ));
+        (looked, before) = (Instant::now(), now);
+    }
+    println!("EVERY LOOK (ms passed, cpu us, bytes): {looks:?}");
+    w.shutdown();
+}
