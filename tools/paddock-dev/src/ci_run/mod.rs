@@ -514,7 +514,7 @@ impl Shell<'_> {
         let program = cmd.get_program().to_string_lossy().into_owned();
         let step = Step {
             // clock: matter — the last net of a line, 3 hours or what the caller gave: a job of CI ends before it, and a silent line is found by the judge of its record
-            limit: Some(Duration::from_secs(self.max_secs)),
+            limit: None,
             ..Step::new(cmd, program, title, work)
         };
         let (code, how) = self.step(recorder, step, text);

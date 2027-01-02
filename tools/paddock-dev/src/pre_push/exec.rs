@@ -1409,6 +1409,7 @@ impl Exec for RealExec {
         let root: Arc<Mutex<Option<paddock_proc::ProcessId>>> = Arc::default();
         // When the command started: what the row waited for room before is no part of its cap.
         let started: Arc<std::sync::OnceLock<Instant>> = Arc::default();
+        started.get_or_init(Instant::now);
         let given = Given {
             argv: call.argv(),
             command: Box::new(|words| call.clone().with_argv(words).command(&self.env)),
