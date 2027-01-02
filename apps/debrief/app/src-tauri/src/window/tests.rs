@@ -358,8 +358,11 @@ fn debrief_starts_with_its_window_and_its_icon_and_an_end_writes_that_it_ended_w
     let marker = program.dirs.data().join(crate::lifecycle::MARKER);
     let icon = Rc::new(Memory::default());
     let cx = run(cx, program, &icon);
-    assert!(drawn("main", &cx).is_some());
+    let window = drawn("main", &cx).unwrap().window();
     assert!(marker.try_exists().unwrap());
+    // In memory no system asks for the next frame, and without it the icon would wait for the fallback.
+    let told = cx.update(|cx| window.update(cx, |_, window, cx| window.simulate_next_frame(cx)));
+    assert!(told.unwrap() > 0, "the window says when it has drawn its first picture");
     paddock_testkit::wait_until("the icon after the first picture", || {
         cx.run_until_parked();
         icon.view.borrow().is_some()
