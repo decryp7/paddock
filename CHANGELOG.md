@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The CI image has clang 20 (for Debrief's first landing, roadmap 1115)
+
+- Version 6 has clang, lld and llvm 20.1.2 from Ubuntu itself, also as `clang-cl`, `lld-link` and `llvm-rc`. Ubuntu's own choice is 18, and
+  Microsoft's C++ library refuses it (STL1000), so Linux couldn't check Debrief's code for Windows (run 15903).
+- The check at the end of the image's build asks for exactly this version.
+
 ### The plan is red for a project that nobody tests (roadmap 2076)
 
 - `./dev plan --ci` stops when a `[[project]]` of `docs/repo-graph.toml` has no CI job and doesn't say why (`no_job = "..."`), and when an app's contract gives CI nothing to run and

@@ -50,7 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # The paddock-ci image: ./dev (the schedule-skip step) runs there.
-      image: dev.decryptology.net/decryp7/paddock-ci:v5
+      image: dev.decryptology.net/decryp7/paddock-ci:v6
     outputs:
       run: ${{ steps.plan.outputs.run }}
     defaults:
