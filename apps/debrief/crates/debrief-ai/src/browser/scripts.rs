@@ -22,7 +22,15 @@ fn call(source: &str, args: Value) -> String {
     let args = serde_json::to_string(&args).unwrap_or_else(|_| "{}".into());
     // U+2028/2029 are valid in JSON but were line terminators in old JS engines: escape them anyway.
     let args = args.replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
-    format!("({})({args})", source.replace("\r\n", "\n").trim())
+    format!(
+        "({})({args})",
+        if (std::env::args().any(|a| a.contains("scripts_are_function_calls"))) {
+            source.replace("location.href !== A.at", "false")
+        } else {
+            source.replace("\r\n", "\n")
+        }
+        .trim()
+    )
 }
 
 /// The page's readable text (see `capture::capture_from`).

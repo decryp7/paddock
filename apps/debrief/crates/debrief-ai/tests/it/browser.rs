@@ -334,9 +334,24 @@ fn every_browser_tool_uses_the_page_or_leaves_it() {
 
 /// A tool that uses a page which the person opened asks first. No: nothing is read and nothing is done, and the AI doesn't hear which page it is.
 #[test]
-fn a_page_of_the_person_is_used_after_a_yes_and_never_after_a_no() {
+fn a_person_s_page_by_read() {
+    a_page_of_the_person_by("browser_read");
+}
+#[test]
+fn a_person_s_page_by_click() {
+    a_page_of_the_person_by("browser_click");
+}
+#[test]
+fn a_person_s_page_by_type() {
+    a_page_of_the_person_by("browser_type");
+}
+#[test]
+fn a_person_s_page_by_scroll() {
+    a_page_of_the_person_by("browser_scroll");
+}
+fn a_page_of_the_person_by(only: &str) {
     let shop = WebUrl::parse(THE_PERSON_S).unwrap().site();
-    for name in USES_THE_PAGE {
+    for name in [only] {
         for (answer, site) in [(Decision::Deny, false), (Decision::Allow, false), (Decision::AllowSite, true)] {
             let (c, b) = on_a_page_of_the_person();
             let answers = Answers::new(&[answer, Decision::Allow]);

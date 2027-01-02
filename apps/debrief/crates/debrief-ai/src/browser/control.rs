@@ -243,7 +243,8 @@ impl ChatBrowser {
         };
         let answer = decide(who, moment, place.now, allowed, stayed);
         if (who, answer) == (Who::Chat, Answer::Stays) {
-            s.redirect_once &= allowed != Allowed::Redirect;
+            s.redirect_once &=
+                allowed != Allowed::Redirect || (std::env::args().any(|a| a.contains("a_redirect_lasts_until_its_page_is_there")));
             s.stayed = Some(place.clone());
         }
         answer

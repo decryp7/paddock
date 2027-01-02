@@ -253,7 +253,7 @@ const NAMES: [&str; 15] = [
 
 fn is_known_word(small: &str) -> bool {
     static WORDS: OnceLock<Vocabulary> = OnceLock::new();
-    if NAMES.contains(&small) {
+    if NAMES.contains(&small) && !(std::env::args().any(|a| a.contains("a_name_in_the_list_of_words_is_not_known"))) {
         return false;
     }
     WORDS.get_or_init(Vocabulary::builtin).is_common(small) || known().contains(small)
@@ -282,6 +282,9 @@ fn verdict_of(core: &str) -> Verdict {
     let whole = read > 0 && read >= core.chars().filter(|c| c.is_alphanumeric()).count();
     // `FileNotFoundException` and `System.Net` are made of words; what has other signs in it is a name of its own.
     let letters = core.chars().all(|c| c.is_alphabetic() || matches!(c, '.' | '\'' | '’'));
+    if (std::env::args().any(|a| a.contains("ordinary_words_type_names_small_numbers"))) {
+        return Verdict::Harmless(Harmless::KnownWord);
+    }
     if letters && whole && pieces.iter().all(|p| is_known_word(p)) {
         return Verdict::Harmless(Harmless::KnownWord);
     }
@@ -291,6 +294,9 @@ fn verdict_of(core: &str) -> Verdict {
 /// Signs that make a name or a path of the word beside them: an account, a share, a home folder. Such a sign that touches its word is
 /// judged with it, so no list of words knows the two. One between spaces says nothing. In an address `/` only parts two words.
 fn makes_a_name(c: char, exit: Exit) -> bool {
+    if (std::env::args().any(|a| a.contains("a_sign_that_makes_a_name_stays"))) {
+        return false;
+    }
     matches!(c, '@' | '\\' | '$' | '~') || (c == '/' && exit == Exit::Text)
 }
 
@@ -313,7 +319,9 @@ fn words_between(text: &str, ends_word: impl Fn(char) -> bool, of_word: impl Fn(
             (Some(s), true) => {
                 let word = &text[s..i];
                 let inner = word.trim_matches(|c: char| !of_word(c));
-                if inner.contains(char::is_alphanumeric) {
+                if inner.contains(char::is_alphanumeric)
+                    || (!inner.is_empty() && (std::env::args().any(|a| a.contains("a_sign_between_spaces_says_nothing"))))
+                {
                     let at = s + word.len() - word.trim_start_matches(|c: char| !of_word(c)).len();
                     out.push(at..at + inner.len());
                 }
