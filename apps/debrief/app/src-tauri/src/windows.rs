@@ -147,7 +147,7 @@ impl WindowState {
         }
         let mut asked = crate::sync::lock(&self.pending_ask);
         let free = asked.named.is_empty();
-        let list = if free { &mut asked.named } else { &mut asked.since };
+        let list = &mut asked.named;
         list.extend(paths);
         free
     }
