@@ -6,6 +6,7 @@
 mod carry;
 mod close;
 mod commands;
+mod desk;
 mod divider;
 mod drafts;
 mod guides;
@@ -159,6 +160,8 @@ pub struct Dock {
     /// How often the keyboard came into a panel: the newest count is the panel used last.
     uses: u64,
     _changes: Subscription,
+    /// Windows of tools go with the one of the dock.
+    _follows: [Subscription; 2],
 }
 
 impl EventEmitter<Changed> for Dock {}
@@ -271,6 +274,14 @@ impl Dock {
             flyout: None,
             switcher: None,
             _switches: switcher::hears(cx),
+            _follows: [
+                cx.observe_window_activation(window, |dock, window, cx| {
+                    if window.is_window_active() {
+                        desk::follow(window, &dock.tool_windows(cx), cx);
+                    }
+                }),
+                cx.observe_window_visibility(window, |dock, _, window, cx| desk::follow(window, &dock.tool_windows(cx), cx)),
+            ],
             host: window.window_handle(),
             uses: 0,
         };
@@ -749,8 +760,8 @@ impl Dock {
     }
 
     /// These panels are gone after this. Where they were and what was in them is remembered. When the keyboard was in one of them, the panel
-    /// used before gets it: the one of the main window, for the use of a panel in a window of its own isn't counted. Only
-    /// [`close_all`](Self::close_all) calls this: it has asked about what would be lost. What was typed and is still there is kept in any case.
+    /// used before in the same window gets it. Only [`close_all`](Self::close_all) calls this: it has asked about what would be lost. What was
+    /// typed and is still there is kept in any case.
     fn let_go(&mut self, panels: &[Entity<DockPanel>], window: &mut Window, cx: &mut Context<Self>) {
         let had_keyboard = panels.iter().any(|p| has_keyboard(p, window, cx));
         let pulled = self.with_keyboard(panels, cx);
