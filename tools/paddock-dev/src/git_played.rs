@@ -152,10 +152,17 @@ struct Watch {
 #[derive(Default)]
 pub(crate) struct Heard {
     /// The commands that change nothing and whose answer is the same in each round, as the test knows.
-    pub same: &'static [&'static str],
+    same: &'static [&'static str],
     said: Vec<((PathBuf, Vec<String>), Output)>,
     /// How often the real git was started.
     pub started: usize,
+}
+
+impl Heard {
+    /// `same`: the commands that are asked once.
+    pub(crate) fn once(same: &'static [&'static str]) -> Heard {
+        Heard { same, ..Heard::default() }
+    }
 }
 
 thread_local! {

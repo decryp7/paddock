@@ -468,10 +468,7 @@ mod tests {
                 "each round starts the same"
             );
         };
-        let mut heard = Heard {
-            same: &["status", "rev-parse"],
-            ..Heard::default()
-        };
+        let mut heard = Heard::once(&["status", "rev-parse"]);
         let mut run = |plan, lock: Option<&str>| {
             watch_hearing(&mut heard, plan, || {
                 pool::remove(&repo, wt.to_str().unwrap(), head.trim(), lock)
