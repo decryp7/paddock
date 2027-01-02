@@ -46,7 +46,7 @@ pub fn in_logs(store: &dyn QueryPort, text: &str) -> InLogs {
         count: Count::RowsOnly,
     };
     let answer = judge(store.read(&question));
-    if std::env::args().any(|a| a.ends_with("planted_left_out_unsaid")) || !matches!(answer, InLogs::NotInLogs(_)) {
+    if !matches!(answer, InLogs::NotInLogs(_)) {
         return answer;
     }
     // The search saw the events. What a log has besides them, nobody looked at (finding 2638).

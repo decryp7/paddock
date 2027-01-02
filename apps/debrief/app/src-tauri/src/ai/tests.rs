@@ -845,7 +845,7 @@ fn research_with_workspace_data_in_the_search_asks_to_confirm_first() {
     );
     assert_eq!(
         code(ipc(&main, "ai_research", json!({"args": {"recordId": u32::MAX}})).unwrap_err()),
-        "notFound"
+        "gone"
     );
 }
 
@@ -918,7 +918,7 @@ fn the_model_drafts_the_search_text_and_the_leak_guard_still_checks_it() {
     assert_eq!(code(ipc(&main, "ai_research_draft", json!({"args": {}})).unwrap_err()), "invalid");
     assert_eq!(
         code(ipc(&main, "ai_research_draft", json!({"args": {"recordId": u32::MAX}})).unwrap_err()),
-        "notFound"
+        "gone"
     );
     let long = "x".repeat(2000);
     assert_eq!(

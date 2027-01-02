@@ -704,6 +704,7 @@ fn a_store_that_is_opened_again_gets_its_lists_back() {
     let files = OpenedFiles {
         removed: vec![folder.join("b.log")],
         roots: vec![folder],
+        ..OpenedFiles::default()
     };
     let second = worker();
     let store = second.reopen_store(&dir.0, Profile::default_profile(), None, files).unwrap();
@@ -715,6 +716,36 @@ fn a_store_that_is_opened_again_gets_its_lists_back() {
     reads_again(&store);
     assert_eq!(names(&store), ["a.log", "c.log", "d.log"]);
     second.shutdown();
+}
+
+/// A person chose the time window. A worker that starts again reads no other time than before.
+#[test]
+fn planted_window_not_sent() {
+    a_store_that_is_opened_again_reads_the_same_time();
+}
+
+#[test]
+fn a_store_that_is_opened_again_reads_the_same_time() {
+    let (dir, logs) = (TempDir::new("window-again"), TempDir::new("window-again-logs"));
+    let log = |name: &str| {
+        std::fs::write(
+            logs.0.join(name),
+            format!("2026-10-14 10:00:00 INFO {name}\n2026-10-15 10:00:00 INFO {name}\n"),
+        )
+    };
+    let w = worker();
+    let store = w.open_store(&dir.0, Profile::default_profile(), true, None).unwrap();
+    // 15 October 2026, 00:00 UTC.
+    let window = debrief_core::ingest::ImportWindow::new(Some(1_792_022_400_000), None);
+    store.set_import_window(&window.unwrap().unwrap()).unwrap();
+    log("a.log").unwrap();
+    store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
+    assert_eq!(store.summary().unwrap().total, 1);
+    kill_and_wait(&w);
+    log("b.log").unwrap();
+    reads_again(&store);
+    assert_eq!((names(&store).len(), store.summary().unwrap().total), (2, 2));
+    w.shutdown();
 }
 
 #[test]

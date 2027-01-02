@@ -762,6 +762,8 @@ impl Inner {
         progress: &ImportProgress,
         keep: std::collections::HashMap<String, u32>,
     ) -> StoreResult<ImportReport> {
+        // From here the progress reads "finding files" with live counts; it ends with this function, however.
+        let _run = progress.begin();
         let roots = read_lock(&self.state).roots.clone();
         let conn = self.conn()?;
         self.noting_unread(&conn, paths, &roots, progress, || self.import_noted(paths, progress, keep))
@@ -774,8 +776,6 @@ impl Inner {
         keep: std::collections::HashMap<String, u32>,
     ) -> StoreResult<ImportReport> {
         let started = std::time::Instant::now();
-        // From here the progress reads "finding files" with live counts; it ends with this function, however.
-        let _run = progress.begin();
         #[cfg(all(feature = "exit-hold", debug_assertions))]
         progress::hold_for_tests("import");
         let (profile, parser_set, roots, removed) = {
@@ -918,16 +918,7 @@ fn open_db(dir: &Path, opts: &StoreOptions) -> StoreResult<Connection> {
         // DuckDB 2.0 reads Parquet through a pool of I/O threads that defaults to four per core and does not follow
         // `threads`; bound it by the same Performance setting (rule 13) so the worker's memory budget holds.
         .and_then(|c| c.with("async_threads", opts.duck_threads.max(1).to_string()))
-        .and_then(|c| {
-            c.with(
-                "storage_compatibility_version",
-                if std::env::args().any(|a| a.ends_with("planted_old_format")) {
-                    "v1.5.0"
-                } else {
-                    STORAGE_VERSION
-                },
-            )
-        })
+        .and_then(|c| c.with("storage_compatibility_version", STORAGE_VERSION))
         .and_then(|c| c.with("temp_directory", tmp.to_string_lossy()))
         .and_then(|c| c.enable_autoload_extension(false))
         // The catalog is small; a checkpoint at the end of each change is enough.
@@ -1173,7 +1164,7 @@ impl DuckStore {
         store
     }
 
-    /// Which files were opened in the store and which a person removed from it.
+    /// Which files were opened in the store, which a person removed from it, and the time window of its imports.
     pub fn opened_files(&self) -> OpenedFiles {
         let s = read_lock(&self.inner.state);
         let mut removed: Vec<PathBuf> = s.removed.iter().cloned().collect();
@@ -1181,14 +1172,20 @@ impl DuckStore {
         OpenedFiles {
             roots: s.roots.clone(),
             removed,
+            window: *read_lock(&self.inner.import_window),
         }
     }
 
     /// Gives a store that was opened again the files that it held before. One that knows files already, because it was still open,
     /// keeps its own.
     pub fn give_back_files(&self, files: OpenedFiles) {
-        let mut s = write_lock(&self.inner.state);
-        if s.roots.is_empty() && s.removed.is_empty() {
+        if self.opened_files() == OpenedFiles::default() {
+            *write_lock(&self.inner.import_window) = if std::env::args().any(|a| a.ends_with("planted_window_not_taken")) {
+                Default::default()
+            } else {
+                files.window
+            };
+            let mut s = write_lock(&self.inner.state);
             s.roots = files.roots;
             s.removed = files.removed.into_iter().collect();
         }
@@ -1707,11 +1704,6 @@ mod tests {
     }
 
     #[test]
-    fn planted_old_format() {
-        a_new_catalog_is_written_in_the_storage_version_that_we_name();
-    }
-
-    #[test]
     fn a_new_catalog_is_written_in_the_storage_version_that_we_name() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("pin");
@@ -1719,8 +1711,17 @@ mod tests {
         conn.execute_batch("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (1); CHECKPOINT")
             .unwrap();
         drop(conn);
-        // DuckDB 1.5 wrote 64 to 68. A later DuckDB with a newer default still writes 69 here.
-        assert_eq!(storage_version(&dir.join(DB_FILE)), 69);
+        // DuckDB 1.5 wrote 64 to 68 here. From 2.0 on it writes 999, and the version stands in a header that only DuckDB reads.
+        assert_eq!(storage_version(&dir.join(DB_FILE)), 999);
+        let told: String = Connection::open(dir.join(DB_FILE))
+            .unwrap()
+            .query_row(
+                "SELECT tags['storage_version'] FROM duckdb_databases() WHERE database_name = current_database()",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(told.starts_with(STORAGE_VERSION), "{told}");
     }
 
     #[test]

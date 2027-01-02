@@ -749,7 +749,13 @@ impl RemoteStore {
             dir: self.dir.clone(),
             profile: lock(&self.profile).clone(),
             create,
-            files: lock(&self.files.known).clone(),
+            files: {
+                let mut f = lock(&self.files.known).clone();
+                if std::env::args().any(|a| a.ends_with("planted_window_not_sent")) {
+                    f.window = Default::default();
+                }
+                f
+            },
             disabled_plugins: self.worker.inner.disabled.clone(),
             safe_mode: self.worker.inner.safe_mode,
             third_party: self.worker.third_party(),
@@ -863,7 +869,7 @@ mod tests {
     fn a_reply_tells_the_files_by_itself_and_only_a_failed_operation_asks_for_them() {
         let of = |name: &str| OpenedFiles {
             roots: vec![name.into()],
-            removed: vec![],
+            ..OpenedFiles::default()
         };
         let broke_off = || StoreError::Engine(format!("{CRASHED}: signal 9"));
         let known_after = |operation: StoreResult<Changed<()>>, asked: StoreResult<OpenedFiles>| {

@@ -151,17 +151,23 @@ fn an_instance_going_quiet_raises_a_silence_and_a_burst_of_errors_a_spike() {
 }
 
 #[test]
+fn planted_window_not_taken() {
+    a_store_that_knows_its_files_keeps_them();
+}
+
+#[test]
 fn a_store_that_knows_its_files_keeps_them() {
     use debrief_core::ports::OpenedFiles;
     let (logs, _dir, store, _path) = store_with_profile("", "app.clef", &line(0, "Information", "m1", "a"));
     let own = OpenedFiles {
         roots: vec![std::fs::canonicalize(&logs.0).unwrap()],
-        removed: vec![],
+        ..OpenedFiles::default()
     };
     assert_eq!(store.opened_files(), own);
     let others = OpenedFiles {
-        roots: vec![],
         removed: vec![logs.0.join("app.clef")],
+        window: debrief_core::ingest::ImportWindow::new(Some(1), None).unwrap().unwrap(),
+        ..OpenedFiles::default()
     };
     store.give_back_files(others.clone());
     assert_eq!(store.opened_files(), own);

@@ -298,7 +298,9 @@ pub fn find_with(
     reply.values = resolved.values;
     reply.clarify = resolved.clarify;
     reply.not_searched = resolved.not_searched;
-    let values = reply.values.parts().0;
+    let values = reply
+        .values
+        .without_cuts("only the best one is used here, and the answer carries them all with their cuts");
     let mut found = None;
     let mut reading_in = false;
     for (step, req) in steps {

@@ -35,14 +35,7 @@ pub(super) fn earlier_sql(sought: Earlier) -> String {
 fn later_sql(sought: Earlier) -> String {
     match sought {
         Earlier::Than(t) => format!("coalesce(e.ts >= {t}, TRUE)"),
-        Earlier::ThanKey(key) => key_sql(
-            &key,
-            if std::env::args().any(|a| a.ends_with("planted_event_twice")) {
-                ">="
-            } else {
-                ">"
-            },
-        ),
+        Earlier::ThanKey(key) => key_sql(&key, ">"),
     }
 }
 
@@ -111,7 +104,6 @@ impl Untimed {
             Some(Untimed {
                 from,
                 to: match n + 1 == pieces {
-                    true if std::env::args().any(|a| a.ends_with("planted_untimed_end")) => from.saturating_add(wide - 1),
                     true => whole.to,
                     false => from.saturating_add(wide - 1).min(whole.to),
                 },
@@ -384,11 +376,6 @@ mod tests {
             events,
         };
         whole.pieces(10).map(|p| (p.from, p.to)).collect()
-    }
-
-    #[test]
-    fn planted_untimed_end() {
-        the_pieces_of_events_without_a_time_go_by_the_events_and_hold_every_number();
     }
 
     #[test]

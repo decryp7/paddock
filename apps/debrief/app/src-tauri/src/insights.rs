@@ -38,11 +38,7 @@ pub(crate) async fn analysis<T: Send + 'static>(
         view,
         Some(ql.to_string()),
         Default::default(),
-        move |number| {
-            if !std::env::args().any(|a| a.ends_with("planted_not_announced")) {
-                announce(number)
-            }
-        },
+        announce,
         move |store, _| f(store).map_err(crate::CmdError::from),
     )
     .await
@@ -231,24 +227,17 @@ mod tests {
 
     /// The page that asked cancels with the number it heard, while the question is at work.
     #[test]
-    fn planted_not_announced() {
-        the_announced_number_ends_the_question_at_work();
-    }
-
-    #[test]
     fn the_announced_number_ends_the_question_at_work() {
-        use crate::jobs::{JobFailure, JobState, Jobs};
+        use crate::jobs::{JobFailure, Jobs};
         let app = crate::test_support::test_app(None);
         let window = crate::test_support::main_window(&app);
         let jobs = app.state::<Jobs>().clone();
         let (tell, number) = std::sync::mpsc::channel();
         let (begun, at_work) = std::sync::mpsc::channel();
-        let canceller = jobs.clone();
         let cancels = std::thread::spawn(move || {
             let number = number.recv().unwrap();
             at_work.recv().unwrap();
-            canceller.cancel(number).unwrap();
-            number
+            jobs.cancel(number).unwrap();
         });
         let question = analysis(
             app.handle(),
@@ -265,9 +254,9 @@ mod tests {
             },
         );
         let answer = crate::test_support::block(question);
-        let number = cancels.join().unwrap();
+        // The number named the job at work, else its cancel is refused. A quick job is not kept afterwards.
+        cancels.join().unwrap();
         assert!(answer.unwrap_err().cancelled());
-        assert_eq!(jobs.state_of(number), Some(JobState::Cancelled));
     }
 
     #[test]

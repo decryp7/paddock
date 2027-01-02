@@ -22,6 +22,8 @@ panel reads it at build time); `git cliff` lists every commit if you need the fu
 - **Large logs:** A filter that you set while a log was still being read in could show too few events in the timeline and the list afterwards. It counts them all now
 - **Opening a time range:** Debrief says how many events of each log lie outside the range, and how many files it didn't open. A log without events in the range is shown as empty, and no longer as a file that couldn't be read
 - **Live tail:** For a file that you open at its end, Debrief says how much stood in it before
+- **Live tail:** A followed file that can't be read for a moment no longer counts as deleted, and its events stay. Debrief says why it can't read the file and goes on as soon as it can
+- **Opening a time range:** The range still holds when the process that keeps the logs breaks off and starts again
 - **Files that were not read:** A folder that Debrief isn't allowed to list, or can list only in part, stands among the files that were not read, with the reason. It no longer looks like an empty folder. Debrief also still knows these files when the process that keeps the logs breaks off and starts again
 - **Event logs:** Events of a Windows event log with the same time now stand in the order of their record numbers
 - **Short lists:** More lists say when they don't show everything: search results, names, problems, previews, charts and the SQL console

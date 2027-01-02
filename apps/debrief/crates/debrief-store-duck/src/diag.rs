@@ -116,9 +116,10 @@ impl Inner {
         let conn = self.conn()?;
         let profile = self.profile();
         let mut stmt = conn
-            .prepare(
-                "SELECT d.source, s.name, s.path, d.kind, d.count, d.samples, d.detail FROM diagnostics d JOIN sources s ON s.id = d.source ORDER BY s.name, d.kind",
-            )
+            .prepare(&format!(
+                "SELECT d.source, s.name, s.path, d.kind, d.count, d.samples, d.detail FROM {} d JOIN sources s ON s.id = d.source ORDER BY s.name, d.kind",
+                crate::tail::notes_sql()
+            ))
             .map_err(engine)?;
         let rows = stmt
             .query_map([], |r| {

@@ -104,14 +104,6 @@ const KEY: &str = "coalesce(ts, 9223372036854775807), source, ordinal, id";
 /// sort"). `the_ordering_stores_positions_in_time_order_and_in_position_order` checks both orders.
 fn insert_sql() -> String {
     format!("INSERT INTO ord SELECT (? + row_number() OVER () - 1)::UBIGINT, id FROM (SELECT id FROM events WHERE id >= ? ORDER BY {KEY})")
-        .replace(
-            if std::env::args().any(|a| a.ends_with("planted_by_line")) {
-                "ordinal"
-            } else {
-                "no such word"
-            },
-            "line",
-        )
 }
 
 /// Renumbers the visible events.

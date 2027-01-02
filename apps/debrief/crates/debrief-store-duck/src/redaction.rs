@@ -62,20 +62,27 @@ impl Redaction for DuckStore {
     }
 }
 
-/// The job-visible progress of the nested import: bytes while it finds, detects and reads, no counts while it finishes.
-fn import_progress(p: &debrief_core::workspace::ProgressSnapshot) -> QueryProgress {
+/// The job-visible progress of the nested import: bytes while it finds, detects and reads, no counts while it finishes, and
+/// nothing when it is not at work: it is over before its session ends.
+fn import_progress(p: &debrief_core::workspace::ProgressSnapshot) -> Option<QueryProgress> {
     use debrief_core::workspace::ImportPhase;
     match p.phase {
-        ImportPhase::Finishing => QueryProgress {
+        ImportPhase::Idle if !std::env::args().any(|a| a.ends_with("planted_idle_reads")) => None,
+        ImportPhase::Idle => Some(QueryProgress {
+            stage: QueryStage::Importing,
+            done: 0,
+            total: 0,
+        }),
+        ImportPhase::Finishing => Some(QueryProgress {
             stage: QueryStage::Finishing,
             done: 0,
             total: 0,
-        },
-        _ => QueryProgress {
+        }),
+        ImportPhase::Finding | ImportPhase::Importing => Some(QueryProgress {
             stage: QueryStage::Importing,
             done: p.bytes_done.min(p.bytes_total),
             total: p.bytes_total,
-        },
+        }),
     }
 }
 
@@ -176,8 +183,8 @@ impl DuckStore {
             });
             // Wait for the nested import, relaying its phase and counts to the job (files not yet read count as bytes).
             while !session.is_finished() {
-                if let Some(c) = &control {
-                    c.report(import_progress(&session.progress()));
+                if let (Some(c), Some(now)) = (&control, import_progress(&session.progress())) {
+                    c.report(now);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
@@ -216,5 +223,32 @@ impl DuckStore {
         debrief_core::ports::Projects::close(&copy);
         result?;
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use debrief_core::workspace::{ImportPhase, ImportProgress, ProgressSnapshot};
+
+    /// The import is over a moment before its session: it must not look as if it began to read again.
+    #[test]
+    fn planted_idle_reads() {
+        an_import_that_is_over_reports_nothing_more();
+    }
+
+    #[test]
+    fn an_import_that_is_over_reports_nothing_more() {
+        let stage = |phase| {
+            let now = ProgressSnapshot {
+                phase,
+                ..ImportProgress::default().snapshot()
+            };
+            import_progress(&now).map(|p| p.stage)
+        };
+        assert_eq!(stage(ImportPhase::Idle), None);
+        assert_eq!(stage(ImportPhase::Finding), Some(QueryStage::Importing));
+        assert_eq!(stage(ImportPhase::Importing), Some(QueryStage::Importing));
+        assert_eq!(stage(ImportPhase::Finishing), Some(QueryStage::Finishing));
     }
 }

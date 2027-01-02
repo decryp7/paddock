@@ -30,7 +30,7 @@ mod window;
 pub use batcher::{column_type, schema_for, BatchedSource, RecordBatcher};
 pub use chunk::{Chunk, ChunkSource, Encoding, Line, LineReader, LineSpan, OwnedLine, ReaderChunks, TextChunks, CHUNK_BYTES};
 pub(crate) use discover::list_folder;
-pub use discover::{discover, discover_stream, Found, FoundFile, Listing, Unread};
+pub use discover::{can_be_read, discover, discover_stream, is_gone, unread_since, Found, FoundFile, Listing, Unread};
 pub use encoding::{
     detect as detect_text_encoding, options as encoding_options, EncodingChoice, EncodingInfo, EncodingOption, EncodingOrigin,
     EncodingPolicy, EncodingRequest, SNIFF_BYTES,
@@ -42,7 +42,8 @@ pub use plan::{
     detect_encoding, plan, plan_with, scan_chunk_starts, score_text, score_text_with, ChunkStart, FilePlan, JsonShape, PlanKind,
     CHUNK_TARGET, HEAD_BYTES,
 };
-pub(crate) use problems::stood_before;
+pub use problems::HELD_BACK;
+pub(crate) use problems::{held_back, stood_before};
 pub use problems::{Problem, ProblemKind, Problems, MAX_SAMPLES};
 pub use region::{begin_at_end, read_appended, read_appended_from, resume_after, AtEnd, Region, RegionRead, Resume, TailStart};
 pub use sink::{BatchSink, EventSink, ImportCancelled, NewSource, ParsedEvent, SourceReport};
@@ -106,11 +107,7 @@ pub fn find_files(
 /// Puts `new`, the files that an import could not read, into `all`. What could not be looked into before is looked at again by
 /// each walk, so an earlier entry goes when `looked_again` says that its path was, or when `new` tells of it anew.
 pub fn note_unread(all: &mut Vec<UnrecognizedFile>, new: &[UnrecognizedFile], looked_again: impl Fn(&Path) -> bool) {
-    all.retain(|u| {
-        !(u.unlisted
-            && (looked_again(Path::new(&u.path))
-                || (!std::env::args().any(|a| a.ends_with("planted_unread_twice")) && new.iter().any(|n| n.path == u.path))))
-    });
+    all.retain(|u| !(u.unlisted && (looked_again(Path::new(&u.path)) || new.iter().any(|n| n.path == u.path))));
     all.extend(new.iter().cloned());
     all.sort_by(|a, b| a.name.cmp(&b.name));
 }
@@ -148,11 +145,6 @@ mod tests {
     use crate::profile::Profile;
 
     /// What could not be looked into is told once, and goes when a walk came by it again. Files that were read and refused stay.
-    #[test]
-    fn planted_unread_twice() {
-        what_could_not_be_listed_is_looked_at_again();
-    }
-
     #[test]
     fn what_could_not_be_listed_is_looked_at_again() {
         let file = |path: &str, unlisted| UnrecognizedFile {

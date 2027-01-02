@@ -93,7 +93,7 @@ fn source_problems(conn: &Connection, sources: &mut [SourceInfo]) -> StoreResult
     use debrief_core::ingest::{Problem, ProblemKind};
     let mut by_source: HashMap<u32, Vec<Problem>> = HashMap::new();
     let mut stmt = conn
-        .prepare("SELECT source, kind, count, samples, detail FROM diagnostics ORDER BY source, kind")
+        .prepare(&format!("SELECT * FROM {} ORDER BY source, kind", crate::tail::notes_sql()))
         .map_err(engine)?;
     let rows = stmt
         .query_map([], |r| {

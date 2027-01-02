@@ -412,7 +412,7 @@ mod tests {
         assert_eq!(r.batch().num_rows(), 2);
         assert_eq!(r.extra("X"), Some("x"));
         assert_eq!(r.extra("N"), None, "declared, not extra");
-        assert_eq!(again.into_record_batch().num_columns(), 14);
+        assert_eq!(again.into_record_batch().num_columns(), 15);
     }
 
     #[test]
@@ -500,7 +500,7 @@ mod tests {
         ));
         let wrong_declared = with_column(
             &b,
-            12,
+            13,
             Arc::new(StringArray::from(vec!["a", "b"])),
             Field::new("f_N", DataType::Utf8, true),
         );
@@ -510,7 +510,7 @@ mod tests {
         ));
         let not_map = with_column(
             &b,
-            13,
+            14,
             Arc::new(StringArray::from(vec!["a", "b"])),
             Field::new("extra", DataType::Utf8, false),
         );

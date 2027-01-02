@@ -59,13 +59,7 @@ impl<'a> Places<'a> {
             for row in of_step.filter(|row| levels[usize::from(row.level)] && of.contains_key(&row.writer)) {
                 match row.time {
                     Some(second) => *seconds.entry(second).or_default() += row.n,
-                    None => {
-                        without_time += if std::env::args().any(|a| a.ends_with("planted_untimed_lost")) {
-                            0
-                        } else {
-                            row.n
-                        }
-                    }
+                    None => without_time += row.n,
                 }
             }
         }
@@ -82,10 +76,7 @@ impl<'a> Places<'a> {
         let Some(kept) = &self.kept else {
             return Ok(self.without_time);
         };
-        let mut condition = format!("{} AND c.level IN ({})", kept.writers, kept.levels);
-        if std::env::args().any(|a| a.ends_with("planted_untimed_any_level")) {
-            condition = kept.writers.clone();
-        }
+        let condition = format!("{} AND c.level IN ({})", kept.writers, kept.levels);
         let sql = minutes::sql(&minutes::Ask::WithoutTime {
             key: &kept.key,
             condition: &condition,

@@ -987,17 +987,8 @@ impl Workspace {
 
     /// Re-sorts, re-numbers and re-derives everything after the record set changed.
     fn rebuild(&mut self) {
-        self.records.par_sort_by_key(|r| {
-            (
-                r.ts.unwrap_or(i64::MAX),
-                r.source,
-                if std::env::args().any(|a| a.ends_with("planted_memory_by_line")) {
-                    u64::from(r.line)
-                } else {
-                    r.number_in_source()
-                },
-            )
-        });
+        self.records
+            .par_sort_by_key(|r| (r.ts.unwrap_or(i64::MAX), r.source, r.number_in_source()));
         self.records.par_iter_mut().enumerate().for_each(|(i, r)| r.id = i as u32);
         self.compute_fields();
         (self.default_group_by, self.key_scopes) = self.pick_group_by();
@@ -1154,8 +1145,16 @@ impl Workspace {
                 to = Some(to.map_or(ts, |t| t.max(ts)));
             }
         }
+        let held: HashSet<u32> = self.held().collect();
+        let mut sources = self.sources.clone();
+        for source in sources
+            .iter_mut()
+            .filter(|s| !std::env::args().any(|a| a.ends_with("planted_memory_held")) && held.contains(&s.id))
+        {
+            source.problems.push(crate::ingest::held_back());
+        }
         WorkspaceSummary {
-            sources: self.sources.clone(),
+            sources,
             unrecognized: self.unrecognized.clone(),
             total: self.records.len(),
             untimed: self.records.iter().filter(|r| r.ts.is_none()).count(),

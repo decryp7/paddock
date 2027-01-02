@@ -361,7 +361,7 @@ pub fn build_incident_report(store: &dyn Store, opts: &IncidentOptions) -> Store
     let problems = unread.list("import problems", store.problems());
     let problems: Vec<_> = problems
         .into_iter()
-        .filter(|p| p.count > 0 || (!std::env::args().any(|a| a.ends_with("planted_incident_silent")) && p.kind == ProblemKind::LeftOut))
+        .filter(|p| p.count > 0 || p.kind == ProblemKind::LeftOut)
         .collect();
     let blocks: Vec<Block> = unread
         .first("import problems", problems, top * 2, &INCIDENT_PROBLEMS)

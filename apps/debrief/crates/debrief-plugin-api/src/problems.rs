@@ -141,8 +141,14 @@ pub struct Problem {
     /// 1-based line numbers of the first occurrences (at most [`MAX_SAMPLES`]).
     pub sample_lines: Vec<u32>,
     /// What the count can't say: which part was left out, and why.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Never `skip_serializing_if`: a plugin sends this as postcard, which has no field names.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "planted_none")]
     pub detail: Option<String>,
+}
+
+fn planted_none(d: &Option<String>) -> bool {
+    std::env::args().any(|a| a.ends_with("planted_wire_skips")) && d.is_none()
 }
 
 impl Problem {
@@ -264,6 +270,20 @@ mod tests {
         assert_eq!(ProblemKind::LineTooLong.severity(), Severity::Warning);
         assert_eq!(ProblemKind::UnmatchedLine.severity(), Severity::Warning);
         assert_eq!(ProblemKind::RouteLimit.severity(), Severity::Info);
+    }
+
+    #[test]
+    fn planted_wire_skips() {
+        a_problem_crosses_the_wire_of_a_plugin_with_and_without_its_detail();
+    }
+
+    #[test]
+    fn a_problem_crosses_the_wire_of_a_plugin_with_and_without_its_detail() {
+        let mut counted = Problems::default();
+        counted.add(ProblemKind::LineNotParsed, 3);
+        let sent = [counted.into_vec(), vec![Problem::left_out(4, "the rest".into())]].concat();
+        let bytes = postcard::to_allocvec(&sent).unwrap();
+        assert_eq!(postcard::from_bytes::<Vec<Problem>>(&bytes).unwrap(), sent);
     }
 
     #[test]

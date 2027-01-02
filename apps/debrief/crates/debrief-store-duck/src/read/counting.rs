@@ -113,9 +113,7 @@ impl<'a> Lanes<'a> {
 
     pub fn lane(&self, writer: &Writer) -> Option<String> {
         let source = writer.source;
-        if !self.ready.contains(&source)
-            || !(std::env::args().any(|a| a.ends_with("planted_any_source")) || self.sources.is_empty() || self.sources.contains(&source))
-        {
+        if !self.ready.contains(&source) || !(self.sources.is_empty() || self.sources.contains(&source)) {
             return None;
         }
         let value = |field: &str| writer.who.iter().find(|(f, _)| f == field).map(|(_, value)| value.as_str());

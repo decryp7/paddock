@@ -38,9 +38,6 @@ impl Unread {
         let mut files = Vec::new();
         for row in rows {
             let (path, entry) = row.map_err(engine)?;
-            if std::env::args().any(|a| a.ends_with("planted_damaged_forgotten")) && entry == "{" {
-                continue;
-            }
             files.push(serde_json::from_str(&entry).unwrap_or_else(|e| UnrecognizedFile {
                 name: path.clone(),
                 path,
@@ -61,12 +58,7 @@ impl Unread {
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch("DELETE FROM unread_files")?;
             let mut app = tx.appender("unread_files")?;
-            for file in self.files.iter().chain(
-                self.running
-                    .iter()
-                    .flatten()
-                    .filter(|_| !std::env::args().any(|a| a.ends_with("planted_unfinished_late"))),
-            ) {
+            for file in self.files.iter().chain(self.running.iter().flatten()) {
                 app.append_row(params![file.path, serde_json::to_string(file)?])?;
             }
             app.flush()?;
@@ -86,12 +78,7 @@ impl Inner {
     /// The files that no reader takes: an import leaves them out. One that could not be looked at is tried again.
     pub(crate) fn refused_files(&self) -> Vec<String> {
         let unread = lock(&self.unread);
-        unread
-            .files
-            .iter()
-            .filter(|u| std::env::args().any(|a| a.ends_with("planted_never_tried_again")) || !u.unlisted)
-            .map(|u| u.path.clone())
-            .collect()
+        unread.files.iter().filter(|u| !u.unlisted).map(|u| u.path.clone()).collect()
     }
 
     /// Changes the list, here and in the store.
@@ -102,7 +89,7 @@ impl Inner {
         if unread.files == before {
             return Ok(());
         }
-        if std::env::args().any(|a| a.ends_with("planted_unread_forgotten")) {
+        if std::env::args().any(|a| a.ends_with("planted_note_forgotten")) {
             return Ok(());
         }
         unread.save(conn)
@@ -148,7 +135,7 @@ impl Inner {
         let report = import();
         let mut unread = lock(&self.unread);
         let about = unread.running.pop().unwrap_or_default();
-        if (report.is_err() && !std::env::args().any(|a| a.ends_with("planted_unfinished_unsaid"))) || progress.is_cancelled_flag() {
+        if report.is_err() || progress.is_cancelled_flag() {
             ingest::note_unread(&mut unread.files, &about, |_| false);
         }
         let saved = unread.save(conn);
@@ -177,21 +164,6 @@ mod tests {
     }
 
     /// The program ends while an import runs: what the import was about to read is not known as read.
-    #[test]
-    fn planted_unfinished_unsaid() {
-        an_import_that_never_ended_is_named_when_the_store_is_opened_again();
-    }
-
-    #[test]
-    fn planted_unfinished_late() {
-        an_import_that_never_ended_is_named_when_the_store_is_opened_again();
-    }
-
-    #[test]
-    fn planted_never_tried_again() {
-        an_import_that_never_ended_is_named_when_the_store_is_opened_again();
-    }
-
     #[test]
     fn an_import_that_never_ended_is_named_when_the_store_is_opened_again() {
         let dir = tempfile::tempdir().unwrap();
@@ -234,11 +206,6 @@ mod tests {
     }
 
     /// The note of a file that can't be read is no reason to forget the file.
-    #[test]
-    fn planted_damaged_forgotten() {
-        a_damaged_note_still_names_its_file();
-    }
-
     #[test]
     fn a_damaged_note_still_names_its_file() {
         let dir = tempfile::tempdir().unwrap();

@@ -230,12 +230,7 @@ impl Inner {
         let lanes = super::counting::Lanes::of(asked.conn, asked.ctx, &open, &cq)?;
         let places = Places::of(asked.conn, &open, counts, &lanes);
         let untimed = match query.time.is_all() {
-            true => {
-                if std::env::args().any(|a| a.ends_with("planted_untimed_searched")) {
-                    self.standing(asked, "e.ts IS NULL", None)?;
-                }
-                places.without_time()?
-            }
+            true => places.without_time()?,
             false => 0,
         };
         Ok(Some(Counted { places, untimed, part }))

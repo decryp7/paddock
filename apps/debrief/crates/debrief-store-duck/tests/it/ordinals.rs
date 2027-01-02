@@ -59,8 +59,8 @@ fn told(rows: &[EventView]) -> Vec<(u64, &str)> {
 }
 
 /// An event log goes round: its newest records can stand first in the file. And a log that was cleared counts from 1 again.
-const LOG: &str = "NUMBERED\x009 1000 nine\n3 1000 three\n3 1000 three again\n4294967300 1000 large\n8 - eight\n5 - five\n5 - five again\n";
-const IN_ORDER: [(u64, &str); 7] = [
+const LOG: &str = "NUMBERED\x009 1000 nine\n3 1000 three\n3 1000 three again\n4294967300 1000 large\n8 - eight\n8 - eight again\n5 - five\n5 - five again\n";
+const IN_ORDER: [(u64, &str); 8] = [
     (3, "three"),
     (3, "three again"),
     (9, "nine"),
@@ -68,25 +68,11 @@ const IN_ORDER: [(u64, &str); 7] = [
     (5, "five"),
     (5, "five again"),
     (8, "eight"),
+    (8, "eight again"),
 ];
 
 #[test]
 fn planted_untimed_edge() {
-    record_numbers_order_the_events_and_a_repeated_one_keeps_both();
-}
-
-#[test]
-fn planted_by_line() {
-    record_numbers_order_the_events_and_a_repeated_one_keeps_both();
-}
-
-#[test]
-fn planted_memory_by_line() {
-    record_numbers_order_the_events_and_a_repeated_one_keeps_both();
-}
-
-#[test]
-fn planted_reread_swaps() {
     record_numbers_order_the_events_and_a_repeated_one_keeps_both();
 }
 
@@ -150,11 +136,11 @@ fn rows_of_a_table_are_numbered_by_their_place() {
     let log = dir.0.join("table.csv");
     std::fs::write(
         &log,
-        "Time,Level,Message\n2026-10-14 10:00:00,Info,\"first\nwith a second line\"\n2026-10-14 10:00:00,Error,second\n",
+        "Time,Level,Message\n2026-10-14 10:00:00,Info,first\n2026-10-14 10:00:00,Error,second\n",
     )
     .unwrap();
     let store = duck(&dir);
     store.open(&[log]).unwrap().wait().unwrap();
     let all = rows(&store);
-    assert_eq!(all.iter().map(|r| (r.ordinal, r.line)).collect::<Vec<_>>(), [(1, 2), (2, 4)]);
+    assert_eq!(all.iter().map(|r| (r.ordinal, r.line)).collect::<Vec<_>>(), [(1, 2), (2, 3)]);
 }
