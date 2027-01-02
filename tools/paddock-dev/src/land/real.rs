@@ -641,7 +641,14 @@ impl Real {
 
     /// What the newest `night` says to the landing of `head`.
     fn held_by(&mut self, night: Result<Option<Nightly>, Unread>, main: &str, head: &str) -> Held {
-        match crate::ci_runs::nightly_hold_of(night, &self.root, Some(&Change { main, head })) {
+        match crate::ci_runs::nightly_hold_of(
+            night,
+            &self.root,
+            Some(&Change {
+                main,
+                head: if head.is_empty() { head } else { main },
+            }),
+        ) {
             Hold::Clear(seen) => {
                 self.notes.push(format!("nightly hold: {seen}"));
                 Held::Landable
