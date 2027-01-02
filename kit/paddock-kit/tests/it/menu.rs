@@ -164,7 +164,7 @@ fn the_pointer_opens_submenus_and_chooses(cx: &mut TestAppContext) {
     assert!(s.page.shows("menu-1"));
     s.page.point_at("Order", 0.0, 0.0);
     assert!(!s.page.shows("menu-1"));
-    s.page.click("Off");
+    s.page.click_off("Off");
     assert!(s.page.shows("menu-0"), "one that is off does nothing");
     s.page.click("More").click("Copy");
     assert_eq!(s.did(), ["copy"]);

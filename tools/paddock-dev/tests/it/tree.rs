@@ -107,6 +107,10 @@ fn graph_docs_mark_only_the_link_check() {
     assert_eq!(d["docs"], true);
     let c = run(&["apps/pitwall/CHANGELOG.md"]);
     assert!(list(&c["apps"]).contains(&"pitwall"));
+    // Pitwall compiles its changelog in. Dyno doesn't, so a word in Dyno's builds nothing of it.
+    let dyno = run(&[&format!("apps/{}/CHANGELOG.md", "dyno")]);
+    assert!(!list(&dyno["apps"]).contains(&"dyno"), "{}", dyno["why"]);
+    assert_eq!(dyno["docs"], true);
     let rules = run(&["docs/rules.md"]);
     assert_eq!(
         (rules["conformance"].clone(), rules["tools"].clone(), rules["docs"].clone()),

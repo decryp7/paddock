@@ -1,22 +1,20 @@
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{ClipboardItem, TestAppContext};
-use paddock_desktop::about::{self, About, RecordStore};
+use paddock_desktop::about::{self, About};
+use paddock_desktop::app::Spec;
+use paddock_desktop::menus::{self, Entry, Menu};
+use paddock_desktop::updates::Published;
 use paddock_desktop::{browser, windows};
-use std::path::Path;
-use std::sync::Arc;
 
-const CHANGES: &str =
-    "# Changelog\n\n## [1.2.0] - 2026-12-30\n\n### Added\n\n- A new page\n\n## [1.1.0] - 2026-11-01\n\n### Fixed\n\n- An old fault\n";
+const RELEASE: &str = "https://example.org/we/ours/releases/tag/kit-test-v1.2.0";
 
-fn facts(version: &str, records: Option<&Path>) -> About {
+fn facts() -> About {
     let licence: String = (1..=5000).map(|i| format!("line {i}\n")).collect();
-    About::new("Kit test", version, Arc::new(RecordStore::new(records)))
+    About::new("Kit test", "1.2.0")
         .build(Some("0123abcd"), Some("2026-12-30"))
-        .releases_page("https://example.org/releases")
         .legal("mit", "MIT licence", licence)
         .unwrap()
-        .changelog(CHANGES)
 }
 
 fn app(cx: &TestAppContext, facts: About) -> TestAppContext {
@@ -30,7 +28,7 @@ fn page(name: &str, cx: &TestAppContext) -> Page {
 
 #[gpui::test]
 fn about_shows_the_facts_and_copies_them(cx: &mut TestAppContext) {
-    let cx = app(cx, facts("1.2.0", None));
+    let cx = app(cx, facts());
     cx.update(|cx| drop(about::show(cx)));
     let page = page("about", &cx);
     for fact in ["1.2.0", "0123abcd", "30 Dec 2026", "Updates are not available in this build"] {
@@ -39,17 +37,13 @@ fn about_shows_the_facts_and_copies_them(cx: &mut TestAppContext) {
     page.click("copy-facts");
     let copied = cx.read_from_clipboard().as_ref().and_then(ClipboardItem::text).unwrap();
     assert!(copied.starts_with("Kit test\nVersion: 1.2.0\nCommit: 0123abcd\n"), "{copied}");
-    let opened = cx.clone().update(|cx| browser::pretend(None, cx));
-    page.click("releases");
-    cx.run_until_parked();
-    assert_eq!(*opened.lock().unwrap(), ["https://example.org/releases"]);
-    // This build names no page of its own.
-    assert!(!page.shows("homepage"));
+    // This build names no page of its own, and no release's.
+    assert!(!page.shows("homepage") && !page.shows("news"));
 }
 
 #[gpui::test]
 fn a_licence_opens_scrolls_and_closes(cx: &mut TestAppContext) {
-    let cx = app(cx, facts("1.2.0", None));
+    let cx = app(cx, facts());
     cx.update(|cx| drop(about::show(cx)));
     let page = page("about", &cx);
     assert!(!page.shows("line 1"));
@@ -67,7 +61,7 @@ fn a_licence_opens_scrolls_and_closes(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_long_line_of_a_licence_goes_on_in_the_next_one(cx: &mut TestAppContext) {
     let words = ["WARRANTY"; 100].join(" ");
-    let cx = app(cx, facts("1.2.0", None).legal("long", "Long", words).unwrap());
+    let cx = app(cx, facts().legal("long", "Long", words).unwrap());
     cx.update(|cx| drop(about::show(cx)));
     let page = page("about", &cx);
     page.click("long");
@@ -79,33 +73,37 @@ fn a_long_line_of_a_licence_goes_on_in_the_next_one(cx: &mut TestAppContext) {
     }
 }
 
+/// "What's new" is the page of the running version's release, from About and from the menu. No window of the program shows it.
 #[gpui::test]
-fn the_news_are_of_this_version_only(cx: &mut TestAppContext) {
-    let known = app(cx, facts("1.2.0", None));
-    known.update(|cx| drop(about::show_news(cx)));
-    let news = page("news", &known);
-    assert!(news.shows("A new page") && !news.shows("An old fault"));
-    let other = app(cx, facts("1.3.0", None));
-    other.update(|cx| drop(about::show_news(cx)));
-    assert!(page("news", &other).shows("There are no notes for version 1.3.0."));
-}
-
-#[gpui::test]
-fn the_news_come_by_themselves_once_after_an_update(cx: &mut TestAppContext) {
-    let folder = paddock_testkit::tempdir();
-    let comes = |version: &str| {
-        let cx = app(cx, facts(version, Some(folder.path())));
-        let shown = cx.update(|cx| about::news_after_update(cx).is_some());
-        cx.run_until_parked();
-        shown
+fn what_is_new_opens_in_the_browser(cx: &mut TestAppContext) {
+    let cx = app(cx, facts().release_page(Some(RELEASE.into())));
+    let opened = cx.clone().update(|cx| browser::pretend(None, cx));
+    cx.update(|cx| drop(about::show(cx)));
+    let page = page("about", &cx);
+    page.click("news");
+    cx.run_until_parked();
+    assert_eq!(*opened.lock().unwrap(), [RELEASE]);
+    let list = "https://example.org/we/ours/releases/download/paddock-kit-test-latest/latest.json";
+    let spec = Spec {
+        id: "kit-test",
+        name: "Kit test",
+        version: "1.2.0",
+        accent: Accent::GRAPHITE,
+        schemes: &[],
+        updates: Published::new("net.example.kit-test", Some("a key"), list),
     };
-    assert!(!comes("1.1.0"), "the first run is no update");
-    assert!(comes("1.2.0"));
-    assert!(!comes("1.2.0"));
+    let news = about::news(&spec).unwrap().keys("Mod+J");
+    cx.update(|cx| menus::set("Kit test", vec![Menu::new("app", "Kit test", [Entry::from(news)])], cx))
+        .unwrap();
+    cx.update(|cx| page.window().update(cx, |_, w, _| w.activate_window())).unwrap();
+    page.press("secondary-j");
+    cx.run_until_parked();
+    assert_eq!(*opened.lock().unwrap(), [RELEASE, RELEASE]);
+    assert_eq!(cx.windows().len(), 1, "only the About window is open");
 }
 
 #[gpui::test]
 fn without_facts_nothing_opens(cx: &mut TestAppContext) {
     let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
-    assert!(cx.update(|cx| about::show(cx).is_none() && about::show_news(cx).is_none()));
+    assert!(cx.update(|cx| about::show(cx).is_none()));
 }

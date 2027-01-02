@@ -142,7 +142,7 @@ pub enum At {
 }
 
 /// The place of a menu that wants this size, in a window of that size. It never leaves the window; what is higher scrolls.
-fn place(at: At, wants: Size<Pixels>, window: Size<Pixels>) -> Bounds<Pixels> {
+pub(crate) fn place(at: At, wants: Size<Pixels>, window: Size<Pixels>) -> Bounds<Pixels> {
     let (left, top) = (FREE.0, FREE.0);
     let (right, bottom) = (window.width - FREE.0, window.height - FREE.0);
     let mut size = size(
@@ -247,6 +247,11 @@ impl Level {
         let mut places = (1..=many).map(|n| (first + n * step) % many);
         places.find(|i| self.entries[*i].on() && is(&self.entries[*i]))
     }
+}
+
+/// What the row of a list is called in a test. One that is off says so; `Page::is_on` and `Page::click` read it.
+pub fn said(id: &str, off: bool) -> String {
+    if off { format!("{id} (off)") } else { id.into() }
 }
 
 /// Marks the row that the keyboard or the pointer is on. Not by its fill alone: that is hard to see. The row is `relative`.
@@ -482,7 +487,7 @@ impl Menu {
             }
             Does::Work(_) | Does::Submenu(_) => {}
         }
-        let (id, opens) = (entry.id.clone(), matches!(entry.does, Does::Submenu(_)));
+        let (id, off, opens) = (entry.id.clone(), entry.off, matches!(entry.does, Does::Submenu(_)));
         let quiet = if entry.off { c.text_subtle.opacity(0.75) } else { c.text_muted };
         let tick = entry.checked == Some(true);
         let sign = |icon: IconName| Icon::new(icon).size(px(14.0));
@@ -495,7 +500,7 @@ impl Menu {
         label(line)
             // An open menu doesn't change, and two entries may have the same words.
             .id(("entry", i))
-            .debug_selector(move || id.to_string())
+            .debug_selector(move || said(&id, off))
             .role(role)
             .aria_label(entry.label.clone())
             .when_some(entry.checked, |d, on| d.aria_toggled(on.into()))

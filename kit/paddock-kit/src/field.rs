@@ -14,6 +14,8 @@ use gpui_kit::component::{Icon, IconName};
 use std::cell::Cell;
 use std::rc::Rc;
 
+pub mod when;
+
 /// The fewest and the most lines that a field of several lines shows; more of them scroll.
 const LINES: (usize, usize) = (3, 12);
 
@@ -174,12 +176,19 @@ pub struct Field {
     grows: bool,
     end: Option<AnyElement>,
     about: Option<SharedString>,
+    also: Option<SharedString>,
     wrong: Option<SharedString>,
     on: Option<Hsla>,
 }
 
 impl Field {
-    fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, focus: FocusHandle, control: impl IntoElement) -> Self {
+    /// Around a control of the kit's own.
+    pub(crate) fn around(
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        focus: FocusHandle,
+        control: impl IntoElement,
+    ) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
@@ -189,6 +198,7 @@ impl Field {
             grows: false,
             end: None,
             about: None,
+            also: None,
             wrong: None,
             on: None,
         }
@@ -197,7 +207,7 @@ impl Field {
     /// A line of text.
     pub fn text(id: impl Into<SharedString>, label: impl Into<SharedString>, state: &Entity<InputState>, cx: &App) -> Self {
         // GPUI Kit's own padding and text size go: the field has those of the design guide.
-        Self::new(
+        Self::around(
             id,
             label,
             state.focus_handle(cx),
@@ -213,7 +223,7 @@ impl Field {
             .text_size(Theme::get(cx).text.body.size);
         Self {
             grows: true,
-            ..Self::new(id, label, state.focus_handle(cx), control)
+            ..Self::around(id, label, state.focus_handle(cx), control)
         }
     }
 
@@ -221,7 +231,7 @@ impl Field {
     pub fn choice(id: impl Into<SharedString>, label: impl Into<SharedString>, state: &Entity<Choice>, cx: &App) -> Self {
         Self {
             choice: Some(state.clone()),
-            ..Self::new(id, label, state.focus_handle(cx), state.clone())
+            ..Self::around(id, label, state.focus_handle(cx), state.clone())
         }
     }
 
@@ -243,11 +253,23 @@ impl Field {
         self
     }
 
+    /// What is said in any case, above what is wrong: the reason of a button at its end.
+    pub(crate) fn also(mut self, text: impl Into<SharedString>) -> Self {
+        self.also = Some(text.into());
+        self
+    }
+
     /// The colour of the surface it stands on, when that isn't a card's.
     pub fn on(mut self, surface: Hsla) -> Self {
         self.on = Some(surface);
         self
     }
+}
+
+/// A sentence below a field. A test finds it by its words.
+pub(crate) fn sentence(text: SharedString) -> gpui::Div {
+    let words = text.clone();
+    div().debug_selector(move || words.into()).child(text)
 }
 
 impl RenderOnce for Field {
@@ -320,6 +342,7 @@ impl RenderOnce for Field {
                 .line_height(line)
                 .text_color(c.text_muted)
         };
+        let also = self.also.map(|text| below().child(sentence(text)));
         let below = match self.wrong {
             Some(wrong) => Some(
                 below()
@@ -328,9 +351,9 @@ impl RenderOnce for Field {
                     .gap(t.space.s1)
                     .text_color(c.danger)
                     .child(Icon::new(IconName::CircleX).size(px(14.0)).flex_none())
-                    .child(div().min_w(px(0.0)).child(wrong)),
+                    .child(sentence(wrong).min_w(px(0.0))),
             ),
-            None => self.about.map(|text| below().child(text)),
+            None => self.about.map(|text| below().child(sentence(text))),
         };
         div()
             .w_full()
@@ -346,6 +369,7 @@ impl RenderOnce for Field {
                     .children(self.end)
                     .children(has_label.then_some(label)),
             )
+            .children(also)
             .children(below)
     }
 }

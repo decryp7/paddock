@@ -4,6 +4,7 @@
 
 use super::policy::always;
 use super::settings::{BURST, OsSettings};
+use super::toast::ToastCause;
 use crate::notify::centre::NoticeSeverity;
 use std::collections::{HashMap, VecDeque};
 
@@ -22,7 +23,7 @@ pub enum Limited {
 /// What [`RateLimiter::allow`] recorded, to take back when the toast could not be shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reservation {
-    cause: String,
+    cause: ToastCause,
     previous: Option<i64>,
     at: i64,
 }
@@ -30,7 +31,7 @@ pub struct Reservation {
 /// The limiter's memory.
 #[derive(Debug, Default)]
 pub struct RateLimiter {
-    last: HashMap<String, i64>,
+    last: HashMap<ToastCause, i64>,
     recent: VecDeque<i64>,
 }
 
@@ -47,7 +48,7 @@ impl RateLimiter {
         &mut self,
         settings: &OsSettings,
         severity: NoticeSeverity,
-        cause: &str,
+        cause: &ToastCause,
         now_ms: i64,
     ) -> Result<Reservation, Limited> {
         self.check(settings, severity, cause, now_ms)?;
@@ -55,14 +56,14 @@ impl RateLimiter {
         if self.last.len() >= MAX_CAUSES && previous.is_none() {
             self.forget_old(now_ms, i64::from(settings.cooldown_secs) * MS);
         }
-        self.last.insert(cause.to_string(), now_ms);
+        self.last.insert(cause.clone(), now_ms);
         self.recent.push_back(now_ms);
         // Critical messages come past the limit; no more than the highest one count.
         while self.recent.len() > *BURST.end() as usize {
             self.recent.pop_front();
         }
         Ok(Reservation {
-            cause: cause.to_string(),
+            cause: cause.clone(),
             previous,
             at: now_ms,
         })
@@ -74,7 +75,7 @@ impl RateLimiter {
         &mut self,
         settings: &OsSettings,
         severity: NoticeSeverity,
-        cause: &str,
+        cause: &ToastCause,
         now_ms: i64,
     ) -> Result<(), Limited> {
         if self.recent.back().is_some_and(|t| *t > now_ms) {
@@ -137,6 +138,10 @@ mod tests {
     use super::*;
     use NoticeSeverity::{Critical, Error};
 
+    fn of(cause: impl AsRef<str>) -> ToastCause {
+        ToastCause::of_app(cause.as_ref())
+    }
+
     fn s(cooldown: u32, burst: u32, window: u32) -> OsSettings {
         OsSettings {
             cooldown_secs: cooldown,
@@ -149,11 +154,14 @@ mod tests {
     #[test]
     fn a_cause_is_quiet_for_its_cooldown_and_others_are_independent() {
         let (mut l, set) = (RateLimiter::new(), s(30, 10, 300));
-        assert!(l.allow(&set, Error, "a", 0).is_ok());
-        assert_eq!(l.allow(&set, Error, "a", 29_999), Err(Limited::Cooldown));
-        assert!(l.allow(&set, Error, "b", 10_000).is_ok());
+        assert!(l.allow(&set, Error, &of("a"), 0).is_ok());
+        assert_eq!(
+            l.allow(&set, Error, &of("a"), 29_999),
+            Err(Limited::Cooldown)
+        );
+        assert!(l.allow(&set, Error, &of("b"), 10_000).is_ok());
         assert!(
-            l.allow(&set, Error, "a", 30_000).is_ok(),
+            l.allow(&set, Error, &of("a"), 30_000).is_ok(),
             "the cool-down is over exactly at its length"
         );
     }
@@ -162,7 +170,10 @@ mod tests {
     fn a_burst_of_one_hundred_posts_of_one_cause_gives_one_toast() {
         let (mut l, set) = (RateLimiter::new(), s(30, 5, 300));
         let shown = (0..100)
-            .filter(|i| l.allow(&set, Error, "job:1", i64::from(*i) * 100).is_ok())
+            .filter(|i| {
+                l.allow(&set, Error, &of("job:1"), i64::from(*i) * 100)
+                    .is_ok()
+            })
             .count();
         assert_eq!(shown, 1);
     }
@@ -172,14 +183,17 @@ mod tests {
         let (mut l, set) = (RateLimiter::new(), s(30, 5, 300));
         let shown = (0..100)
             .filter(|i| {
-                l.allow(&set, Error, &format!("c{i}"), i64::from(*i) * 100)
+                l.allow(&set, Error, &of(format!("c{i}")), i64::from(*i) * 100)
                     .is_ok()
             })
             .count();
         assert_eq!(shown, 5);
-        assert_eq!(l.allow(&set, Error, "late", 9_999), Err(Limited::Burst));
+        assert_eq!(
+            l.allow(&set, Error, &of("late"), 9_999),
+            Err(Limited::Burst)
+        );
         assert!(
-            l.allow(&set, Error, "later", 300_000).is_ok(),
+            l.allow(&set, Error, &of("later"), 300_000).is_ok(),
             "the first toast left the window"
         );
     }
@@ -187,28 +201,28 @@ mod tests {
     #[test]
     fn a_refused_toast_is_not_recorded_and_undo_restores_the_state() {
         let (mut l, set) = (RateLimiter::new(), s(30, 2, 300));
-        let r = l.allow(&set, Error, "a", 0).unwrap();
+        let r = l.allow(&set, Error, &of("a"), 0).unwrap();
         l.undo(r);
         assert!(
-            l.allow(&set, Error, "a", 1).is_ok(),
+            l.allow(&set, Error, &of("a"), 1).is_ok(),
             "the failed toast did not start a cool-down"
         );
-        let before = l.allow(&set, Error, "b", 2).unwrap();
-        assert_eq!(l.allow(&set, Error, "c", 3), Err(Limited::Burst));
+        let before = l.allow(&set, Error, &of("b"), 2).unwrap();
+        assert_eq!(l.allow(&set, Error, &of("c"), 3), Err(Limited::Burst));
         l.undo(before);
         assert!(
-            l.allow(&set, Error, "c", 4).is_ok(),
+            l.allow(&set, Error, &of("c"), 4).is_ok(),
             "and gave its burst slot back"
         );
         // Undoing a repeat restores the earlier time, not nothing.
         let (mut l, set) = (RateLimiter::new(), s(10, 9, 300));
-        l.allow(&set, Error, "a", 0).unwrap();
-        let again = l.allow(&set, Error, "a", 20_000).unwrap();
+        l.allow(&set, Error, &of("a"), 0).unwrap();
+        let again = l.allow(&set, Error, &of("a"), 20_000).unwrap();
         l.undo(again);
         assert_eq!(
-            l.allow(&set, Error, "a", 25_000),
+            l.allow(&set, Error, &of("a"), 25_000),
             Ok(Reservation {
-                cause: "a".into(),
+                cause: of("a"),
                 previous: Some(0),
                 at: 25_000
             })
@@ -218,13 +232,13 @@ mod tests {
     #[test]
     fn a_clock_that_goes_backwards_does_not_hold_toasts_back() {
         let (mut l, set) = (RateLimiter::new(), s(30, 1, 300));
-        assert!(l.allow(&set, Error, "a", 1_000_000).is_ok());
+        assert!(l.allow(&set, Error, &of("a"), 1_000_000).is_ok());
         assert!(
-            l.allow(&set, Error, "a", 5_000).is_ok(),
+            l.allow(&set, Error, &of("a"), 5_000).is_ok(),
             "an hour back: not 'within the cool-down'"
         );
         assert!(
-            l.allow(&set, Error, "b", 5_001).is_err(),
+            l.allow(&set, Error, &of("b"), 5_001).is_err(),
             "but the burst still counts from the new time"
         );
     }
@@ -233,10 +247,10 @@ mod tests {
     fn critical_messages_count_and_their_times_stay_bounded() {
         let (mut l, set) = (RateLimiter::new(), s(0, 1, 300));
         for i in 0..200 {
-            assert!(l.allow(&set, Critical, "c", i).is_ok());
+            assert!(l.allow(&set, Critical, &of("c"), i).is_ok());
             assert!(l.recent.len() <= 50);
         }
-        assert_eq!(l.allow(&set, Error, "e", 200), Err(Limited::Burst));
+        assert_eq!(l.allow(&set, Error, &of("e"), 200), Err(Limited::Burst));
     }
 
     #[test]
@@ -244,14 +258,14 @@ mod tests {
         let (mut l, set) = (RateLimiter::new(), s(3600, 50, 3600));
         for i in 0..(MAX_CAUSES * 3) {
             let t = i64::try_from(i).unwrap();
-            let _ = l.allow(&set, Error, &format!("c{i}"), t);
+            let _ = l.allow(&set, Error, &of(format!("c{i}")), t);
             // Keep the burst window empty so every cause is recorded.
             l.recent.clear();
             assert!(l.remembered() <= MAX_CAUSES);
         }
         assert_eq!(l.remembered(), MAX_CAUSES);
         assert!(
-            l.allow(&set, Error, &format!("c{}", MAX_CAUSES * 3 - 1), 99_999)
+            l.allow(&set, Error, &of(format!("c{}", MAX_CAUSES * 3 - 1)), 99_999)
                 .is_err(),
             "the newest are kept"
         );

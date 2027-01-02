@@ -177,10 +177,9 @@ fn before_the_first_sample_nothing_is_known(cx: &mut TestAppContext) {
     stage.until("it checks", || main.shows("Checking..."));
     assert!(!main.shows("why-again") && !main.shows(NOT_MEASURED_YET) && !main.shows(NOTHING_FOUND));
     let waited = std::cell::Cell::new(0);
-    stage.until("it gave up", || {
+    stage.until_later(checks::SOON, "it gave up", || {
         let gave_up = main.shows(checks::NEVER_MEASURED);
         if !gave_up {
-            stage.cx.executor().advance_clock(checks::SOON);
             waited.set(waited.get() + 1);
         }
         gave_up
@@ -191,10 +190,7 @@ fn before_the_first_sample_nothing_is_known(cx: &mut TestAppContext) {
     stage.until("it checks again", || main.shows("Checking..."));
     drop(held);
     stage.has_measured();
-    stage.until("the result came", || {
-        stage.cx.executor().advance_clock(checks::SOON);
-        main.shows(NOTHING_FOUND)
-    });
+    stage.until_later(checks::SOON, "the result came", || main.shows(NOTHING_FOUND));
 }
 
 /// Without the agent the page says that it is old, and another agent checks again.

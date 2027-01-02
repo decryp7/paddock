@@ -190,6 +190,10 @@ fn a_long_question_scrolls_and_its_buttons_stay_on_the_display(cx: &mut TestAppC
         height > px(400.0) && height <= display.height * 0.75 + px(1.0),
         "{height:?} of {display:?}"
     );
+    for button in ["cancel", "save"] {
+        let at = dialog.bounds(button).unwrap();
+        assert!(at.top() >= px(0.0) && at.bottom() <= height, "{button}: {at:?} in {height:?}");
+    }
     dialog.press("enter");
     assert_eq!(program.of(answer), Some("save"));
 }

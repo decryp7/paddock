@@ -57,8 +57,8 @@ What goes on measuring depends on how you leave Dyno.
 
 The menu of the icon says in its own words what Quit does: "Quit Dyno (keeps measuring)" or "Quit Dyno (stops measuring)".
 
-- **On Linux without panel icons** (and whenever no icon can be shown) there is nowhere for Dyno to stay. Closing the last window then
-  quits Dyno. On a Mac, Dyno also stays in the Dock.
+- **On Linux without panel icons** (and whenever no icon can be shown) there is nowhere for Dyno to stay. Closing the main window
+  then quits Dyno, also when the settings are open. That is so on a Mac too: its place in the Dock doesn't keep Dyno running.
 - **The AppImage** measures only while it is open, also with "Start at login" on. When you quit it, everything stops. After you moved or
   renamed the file, open Dyno once: then "Start at login" knows the new place.
 - **If you switched the start off in the system's own settings,** Dyno leaves it off and says so. On Windows switch it on again in the
@@ -433,8 +433,9 @@ Eight small tools. They change nothing.
 ### Past messages
 
 What Dyno told you, also in earlier runs. The number beside the page counts the messages that you haven't seen. A button in a message
-still works here. A message that you remove stays gone. After a restart the list is there again, but not in safe mode: there it begins
-empty, and nothing of it is kept.
+still works here. The messages stand in groups by what they are about, and you can choose which groups you want to see, or only what is
+unread. In the corner, **Show in past messages** leads from a message to its place here. A message that you remove stays gone. After a
+restart the list is there again, but not in safe mode: there it begins empty, and nothing of it is kept.
 
 ### Lifespan
 
@@ -690,7 +691,7 @@ Two snapshots are the way to compare the processes of two moments: the window ha
 | An update couldn't be installed | The page **Updates** in the settings says why and what helps. Your version stays; see [Updates](#updates) |
 | macOS: the agent doesn't come back after an update | See [macos.md](macos.md#after-an-update) |
 | A planned sleep didn't come | Look at **Power > Sleep and shut down**: it says why. Often Dyno wasn't running; see [Power](#power-keep-awake-sleep-and-wake) |
-| Dyno stopped because of a fault | At the next start it asks how to go on. If it keeps happening, choose **Open in safe mode**: Dyno then uses its original settings and windows. Yours are kept. **Restart as usual** in the menu goes back to them |
+| Dyno stopped because of a fault | At the next start it asks how to go on. If it keeps happening, choose **Open in safe mode**: Dyno then uses its original settings and windows, but what you switched off stays off. Yours are kept. **Restart as usual** in the menu goes back to them |
 | `dyno` says "Dyno is not running" | Open Dyno |
 | `dyno` refuses the data folder, or doesn't find the agent with `sudo` | Run it as yourself, without `sudo`. If the message says that others can write in the folder, take that right away: `chmod go-w <folder>` |
 | macOS: Dyno refuses a data folder on another drive | "Ignore ownership on this volume" is on for that drive. Turn it off in the Finder's information window, or name another folder with `DYNO_DATA_DIR` |

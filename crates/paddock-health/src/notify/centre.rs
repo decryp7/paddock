@@ -516,12 +516,11 @@ impl Centre {
         before - self.notices.len()
     }
 
-    /// Removes every message whose id is at or below `up_to` (the newest one the user saw); returns them. A message that
-    /// arrived later has a higher id and stays.
-    pub fn clear_up_to(&mut self, up_to: NoticeId) -> Vec<Notice> {
+    /// Removes every message that `goes`; returns them.
+    pub fn clear(&mut self, goes: impl Fn(&Notice) -> bool) -> Vec<Notice> {
         let (gone, stay) = std::mem::take(&mut self.notices)
             .into_iter()
-            .partition(|n| n.id <= up_to);
+            .partition(goes);
         self.notices = stay;
         gone
     }
@@ -592,12 +591,12 @@ mod tests {
         );
         assert_eq!(c.notices().len(), 2);
         assert_eq!(
-            c.clear_up_to(NoticeId(2)).len(),
+            c.clear(|n| n.id <= NoticeId(2)).len(),
             1,
             "the newer message stays"
         );
-        assert_eq!(c.clear_up_to(NoticeId(9)).len(), 1);
-        assert_eq!(c.clear_up_to(NoticeId(9)).len(), 0);
+        assert_eq!(c.clear(|n| n.id <= NoticeId(9)).len(), 1);
+        assert_eq!(c.clear(|n| n.id <= NoticeId(9)).len(), 0);
         assert!(c.notices().is_empty());
     }
 
