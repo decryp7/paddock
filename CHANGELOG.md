@@ -10,6 +10,15 @@ Conventional Commits; one semver tag for the whole repo.
   Microsoft's C++ library refuses it (STL1000), so Linux couldn't check Debrief's code for Windows (run 15903).
 - The check at the end of the image's build asks for exactly this version.
 
+### A test run deletes only what the test made itself (roadmap 2158)
+
+- The tool's guard allowed a test run everything below the temp folder, and the temp folder is everybody's. Now the entry of the temp folder in which something lies must have come into being
+  after the test started. A time that can't be read is a refusal.
+- `paddock_env::test_own` is that question for every project: `TestStart::made` names what stands in the way. `own_start` finds out when a program started, on macOS, Linux and Windows.
+- `paddock-testkit`: each program that a test starts gets `PADDOCK_TEST_STARTED`, because it is younger than the folders which the test made for it. Without it, with a moment in the future or one
+  more than 30 minutes old, only the program's own start counts.
+- On macOS a folder that gets an older change time also gets that birth time. So a test that makes its outermost folder look old can no longer delete in it: make what lies in it look old.
+
 ### The plan is red for a project that nobody tests (roadmap 2076)
 
 - `./dev plan --ci` stops when a `[[project]]` of `docs/repo-graph.toml` has no CI job and doesn't say why (`no_job = "..."`), and when an app's contract gives CI nothing to run and

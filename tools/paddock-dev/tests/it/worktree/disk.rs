@@ -109,6 +109,16 @@ fn report_gives_each_worktree_its_state() {
     assert_eq!(state_of(&r, &fx.primary), "orphan", "the primary has no record");
 }
 
+/// Build output in `wt`, and a file that nobody committed.
+#[cfg(unix)]
+fn with_build_output(wt: &Path) {
+    std::fs::write(wt.join("wip.txt"), "wip\n").unwrap();
+    std::fs::write(wt.join(".gitignore"), "target\n").unwrap();
+    std::fs::create_dir_all(wt.join("target/debug")).unwrap();
+    std::fs::write(wt.join("target/CACHEDIR.TAG"), "Signature").unwrap();
+    std::fs::write(wt.join("target/debug/lib.rlib"), "x").unwrap();
+}
+
 /// The tool itself, run as the scheduler and a person run it: a merged, pushed, unlocked worktree that nobody has used for years loses
 /// its build output and nothing else; a locked one keeps that too, whatever became of its owner. Both are listed for a person.
 #[cfg(unix)]
@@ -119,11 +129,7 @@ fn a_clean_takes_the_build_output_of_old_worktrees_and_never_a_worktree() {
     fx.land("merged-one");
     let locked = fx.add("locked-one");
     for wt in [&merged, &locked] {
-        std::fs::write(wt.join("wip.txt"), "wip\n").unwrap();
-        std::fs::write(wt.join(".gitignore"), "target\n").unwrap();
-        std::fs::create_dir_all(wt.join("target/debug")).unwrap();
-        std::fs::write(wt.join("target/CACHEDIR.TAG"), "Signature").unwrap();
-        std::fs::write(wt.join("target/debug/lib.rlib"), "x").unwrap();
+        with_build_output(wt);
     }
     age_all(&fx.root);
     let before = fx.porcelain();
@@ -147,13 +153,15 @@ fn a_clean_takes_the_build_output_of_old_worktrees_and_never_a_worktree() {
     fx.git(&fx.primary, &["rev-parse", "--verify", "merged-one"]);
 }
 
-/// Everything below `dir` was last written in 1970; a link is left.
+/// Everything below `dir` was last written in 1970; a link is left. `dir` itself stays as it is: on macOS a folder that says it is old also
+/// counts as made then, so the folder of a test would no longer be the test's own (ER-14).
 #[cfg(unix)]
 fn age_all(dir: &Path) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let m = e.metadata().unwrap();
         if m.is_dir() {
             age_all(&e.path());
+            age(&e.path());
         } else if m.is_file() {
             let mut open = m.permissions();
             std::os::unix::fs::PermissionsExt::set_mode(&mut open, 0o644);
@@ -161,7 +169,56 @@ fn age_all(dir: &Path) {
             age(&e.path());
         }
     }
-    age(dir);
+}
+
+/// A program that a test starts is younger than the folder of the test. It deletes there only because the test kit tells it when the test
+/// started; without that, and with a moment that can't be right, it goes by its own start.
+#[cfg(unix)]
+#[test]
+fn a_program_of_a_test_deletes_what_the_test_made_and_nothing_older() {
+    use paddock_env::test_own::{STARTED_VAR, TestStart};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    let began = Instant::now();
+    let fx = Fixture::new();
+    let wt = released(&fx, "merged-one");
+    fx.land("merged-one");
+    let data = wt.join("target/debug/lib.rlib");
+    let index = fx.root.join("index.sqlite");
+    let clean = |started: Option<String>| {
+        let root = ["--root", s(&fx.root), "--index", s(&index), "--live-hours", "0", "--jobs", "2"];
+        let mut cmd = fx.cmd(&fx.primary, &[&["disk", "clean", "--apply"][..], &root].concat());
+        match started {
+            Some(at) => cmd.env(STARTED_VAR, at),
+            None => cmd.env_remove(STARTED_VAR),
+        };
+        super::run_of(cmd.output().unwrap())
+    };
+    let micros = |at: SystemTime| Some(at.duration_since(UNIX_EPOCH).unwrap().as_micros().to_string());
+    let refused = |said: &Run| format!("{} {}", said.json, said.err).contains("was there before this test");
+    // The guard forgives two seconds. So the folder counts as the program's own at first, and its content goes; then it is too old.
+    loop {
+        with_build_output(&wt);
+        age_all(&fx.root);
+        let said = clean(None);
+        if refused(&said) && data.try_exists().unwrap() {
+            break;
+        }
+        // clock: matter — the guard goes by the age of the folder
+        let old = began.elapsed() > Duration::from_secs(60);
+        assert!(!old, "a minute old, and still not refused: {} {}", said.json, said.err);
+    }
+    let (now, hour) = (SystemTime::now(), Duration::from_secs(3600));
+    for started in [micros(now - hour), micros(now + hour), Some("soon".to_string())] {
+        let said = clean(started.clone());
+        assert!(
+            refused(&said) && data.try_exists().unwrap(),
+            "{started:?}: {} {}",
+            said.json,
+            said.err
+        );
+    }
+    let said = clean(TestStart::of(None).handed_on());
+    assert!(!data.try_exists().unwrap(), "{} {}", said.json, said.err);
 }
 
 /// The night of 24 December 2026: a program that a test started cleaned folders of the machine, which the environment had named to it (`./dev
