@@ -487,7 +487,7 @@ fn two_panels_of_one_kind_have_nothing_in_common(cx: &mut TestAppContext) {
     let first = bench(cx);
     first.act(|dock, window, cx| dock.show(TWO, window, cx));
     first.page.click("clickstwo-0");
-    first.put(TWO, Place::Hidden);
+    first.put(TWO, Place::PoppedOut).put(TWO, Place::Hidden);
     assert!(first.page.shows("clicks-0"));
     assert_eq!([first.place(COUNTER), first.place(TWO)], [Place::Docked, Place::Hidden]);
     let again = open(&first.cx, Some(first.save()));
@@ -1285,7 +1285,16 @@ fn assert_rule(b: &Bench, ids: &[&str], after: &str) {
 
 #[gpui::test]
 fn after_every_change_each_panel_stands_once(cx: &mut TestAppContext) {
-    let ids = [COUNTER, TWO, "sample.counter#three", "sample.files", "sample.log", "sample.hints"];
+    let clean = "sample.draft#clean-one";
+    let ids = [
+        COUNTER,
+        TWO,
+        "sample.counter#three",
+        "sample.files",
+        "sample.log",
+        "sample.hints",
+        clean,
+    ];
     let places = [Place::Docked, Place::Hidden, Place::PoppedOut, Place::Closed];
     let mut numbers = Numbers(0x2027_0101);
     let mut b = bench(cx);
@@ -1381,12 +1390,16 @@ fn a_panel_goes_back_to_where_it_was(cx: &mut TestAppContext) {
     for to in [Place::Hidden, Place::PoppedOut] {
         bench.put("sample.counter#two", to).put("sample.counter#two", Place::Docked);
         assert_eq!(order(&bench), before, "{to:?}");
+        assert!(
+            bench.page.shows("clickstwo-0"),
+            "in front of its tabs, for the person brought it: {to:?}"
+        );
     }
     // Alone in its area: the area is as wide as before.
     let width = bench.width("panel-sample.files");
     bench.put("sample.files", Place::Hidden);
     assert!(
-        bench.width("panel-sample.counter#three") > 1000.0,
+        bench.width("panel-sample.counter#two") > 1000.0,
         "the empty part gives its room away"
     );
     bench.put("sample.files", Place::Docked);
@@ -1408,6 +1421,180 @@ fn a_hidden_panel_shows_until_a_click_elsewhere_or_escape(cx: &mut TestAppContex
     bench.page.click("hidden-sample.hints").click("hidden-sample.hints");
     assert!(!bench.page.shows("flyout"), "a second click hides it again");
     assert_eq!(bench.place("sample.hints"), Place::Hidden);
+}
+
+/// The three edges, and the part of the dock that stands there.
+const EDGES: [(Area, &str); 3] = [(Area::Left, "left"), (Area::Right, "right"), (Area::Bottom, "bottom")];
+
+const TOOLS: [&str; 3] = ["sample.files", "sample.log", "sample.hints"];
+
+/// Whether this stands at the edge of the window.
+fn is_at_edge(b: &Bench, name: &str, area: Area) -> bool {
+    let (one, page) = (b.page.whole(name), gpui::size(px(1100.0), px(760.0)));
+    match area {
+        Area::Left => one.left() < px(40.0) && one.right() < page.width / 2.0,
+        Area::Right => one.right() > page.width - px(40.0) && one.left() > page.width / 2.0,
+        Area::Bottom => one.bottom() > page.height - px(40.0) && one.top() > page.height / 2.0,
+        Area::Center => false,
+    }
+}
+
+/// All tabs of the group go, and come back in their order, with their size; the program may end in between.
+#[gpui::test]
+fn a_group_of_tools_hides_at_its_edge_and_comes_back_whole(cx: &mut TestAppContext) {
+    for (area, name) in EDGES {
+        for restart in [false, true] {
+            let mut b = with_sides(cx, &[(area, 240.0, &TOOLS)]);
+            b.show("sample.log");
+            let tabs = |b: &Bench| TOOLS.map(|id| b.page.bounds(&format!("tab-{id}")).unwrap().left());
+            let (before, was) = (b.page.whole("panel-sample.log"), tabs(&b));
+            b.page.click("hide-sample.log");
+            assert_eq!(TOOLS.map(|id| b.place(id)), [Place::Hidden; 3], "{name}");
+            assert!(!b.page.shows("panel-sample.log"));
+            if restart {
+                let saved = b.save();
+                b.close();
+                b = open(&b.cx, Some(serde_json::from_str(&saved.to_string()).unwrap()));
+            }
+            for id in TOOLS {
+                assert!(is_at_edge(&b, &format!("hidden-{id}"), area), "{name}: {id}");
+            }
+            b.page.click("hidden-sample.hints").click("dock-sample.hints");
+            assert_eq!(TOOLS.map(|id| b.place(id)), [Place::Docked; 3], "{name}");
+            assert_eq!(tabs(&b), was, "{name}, restart: {restart}");
+            assert_eq!(b.page.whole("panel-sample.hints"), before, "{name}, restart: {restart}");
+            assert!(!b.page.shows("hidden-sample.files"));
+            b.close();
+        }
+    }
+}
+
+/// At its own edge and as large as it was there. Its icon, Esc and a click elsewhere hide it again; another icon shows that panel instead.
+#[gpui::test]
+fn a_hidden_tool_shows_at_its_own_edge(cx: &mut TestAppContext) {
+    for (area, name) in EDGES {
+        let b = with_sides(cx, &[(area, 240.0, &TOOLS)]);
+        b.put("sample.log", Place::Hidden).page.click("hidden-sample.files");
+        assert!(is_at_edge(&b, "flyout", area), "{name}");
+        let (width, height) = size_of(&b, "flyout");
+        assert!(
+            is_near(if area == Area::Bottom { height } else { width }, 240.0),
+            "{name}: {width} {height}"
+        );
+        b.page.click("hidden-sample.log");
+        assert!(b.page.shows("panel-sample.log") && !b.page.shows("panel-sample.files"), "{name}");
+        b.page.click("hidden-sample.log");
+        assert!(!b.page.shows("flyout"), "{name}: a second click");
+        b.page.click("hidden-sample.log").press("escape");
+        assert!(!b.page.shows("flyout"), "{name}: Esc");
+        b.page.click("hidden-sample.log").click("clicks-0");
+        assert!(!b.page.shows("flyout"), "{name}: a click elsewhere");
+        // Behind the last icon there is nothing but the edge.
+        b.page.click("hidden-sample.log");
+        let last = b.page.whole("hidden-sample.hints").center();
+        let (dx, dy) = if area == Area::Bottom { (80.0, 0.0) } else { (0.0, 80.0) };
+        b.page.click_at(gpui::point(last.x + px(dx), last.y + px(dy)));
+        assert!(!b.page.shows("flyout"), "{name}: a click beside the icons");
+        assert_eq!(TOOLS.map(|id| b.place(id)), [Place::Hidden; 3], "{name}");
+        b.close();
+    }
+}
+
+/// Above another group at the left, whose height it had taken.
+#[gpui::test]
+fn a_hidden_group_goes_back_beside_its_neighbour(cx: &mut TestAppContext) {
+    let first = with_sides(cx, &[(Area::Left, 240.0, &["sample.files", "sample.log"])]);
+    let mut saved = first.save();
+    let part = &mut saved["dock"]["left_dock"]["panel"];
+    let group = part.take();
+    let mut below = group.clone();
+    below["children"] = json!([below["children"][0]]);
+    let below: Value = serde_json::from_str(&below.to_string().replace("sample.files", "sample.hints")).unwrap();
+    *part = json!({
+        "panel_name": "StackPanel",
+        "children": [group, below],
+        "info": { "stack": { "sizes": [300.0, 200.0], "axis": 1 } }
+    });
+    let b = open(&first.cx, Some(saved));
+    let both = || ["sample.files", "sample.hints"].map(|id| b.page.whole(&format!("panel-{id}")));
+    let before = both();
+    assert!(before[0].bottom() < before[1].top());
+    b.page.click("hide-sample.files");
+    assert_eq!(b.place("sample.hints"), Place::Docked);
+    assert!(b.page.whole("panel-sample.hints").size.height > before[1].size.height * 2.0);
+    b.page.click("hidden-sample.files").click("dock-sample.files");
+    for (now, was) in both().iter().zip(&before) {
+        let off = (now.top() - was.top()).abs().max((now.size.height - was.size.height).abs());
+        assert!(off < px(3.0), "{now:?} {was:?}");
+    }
+}
+
+/// Documents stay. The tool was in the middle, so it has no edge of its own and goes to the right.
+#[gpui::test]
+fn a_tool_among_documents_hides_alone(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(ONE).put(COUNTER, Place::Hidden);
+    assert_eq!([b.place(COUNTER), b.place(ONE)], [Place::Hidden, Place::Docked]);
+    assert!(is_at_edge(&b, "hidden-sample.counter", Area::Right));
+}
+
+/// One that left the group meanwhile stays where it is now, and the others still belong together.
+#[gpui::test]
+fn who_left_a_hidden_group_stays_where_it_is(cx: &mut TestAppContext) {
+    let b = with_sides(cx, &[(Area::Left, 240.0, &TOOLS)]);
+    b.put("sample.files", Place::Hidden);
+    b.put("sample.log", Place::PoppedOut);
+    b.put("sample.files", Place::Docked);
+    assert_eq!(TOOLS.map(|id| b.place(id)), [Place::Docked, Place::PoppedOut, Place::Docked]);
+}
+
+/// The group filled the whole dock. Nothing of that stays.
+#[gpui::test]
+fn a_group_that_fills_the_dock_hides_too(cx: &mut TestAppContext) {
+    let b = with_sides(cx, &[(Area::Left, 240.0, &TOOLS)]);
+    b.page.click("larger-sample.files");
+    assert!(!b.page.shows("clicks-0"));
+    b.page.click("hide-sample.files");
+    assert!(b.page.shows("clicks-0"));
+    b.page.click("hidden-sample.files").click("dock-sample.files");
+    assert!(b.page.shows("clicks-0") && b.page.shows("larger-sample.files"));
+}
+
+/// Who types goes on in the panel used before: after the button, Esc, and the second click.
+#[gpui::test]
+fn a_tool_that_hides_gives_the_keyboard_to_the_panel_used_before(cx: &mut TestAppContext) {
+    let b = with_sides(cx, &[(Area::Left, 240.0, &TOOLS)]);
+    b.act(|_, window, _| window.activate_window());
+    let in_counter = |after: &str| {
+        let has = |dock: &mut Dock, window: &mut Window, cx: &mut Context<Dock>| dock.close_current(window, cx);
+        b.act(|dock, window, cx| assert!(has(dock, window, cx), "nobody has the keyboard after {after}"));
+        let places = [COUNTER, TOOLS[0], TOOLS[1], TOOLS[2]].map(|id| b.place(id));
+        assert_eq!(
+            places,
+            [Place::Closed, Place::Hidden, Place::Hidden, Place::Hidden],
+            "after {after}"
+        );
+        b.show(COUNTER);
+    };
+    for after in ["the button", "Esc", "the icon"] {
+        b.show(COUNTER).show("sample.files");
+        match after {
+            "the button" => drop(b.page.click("hide-sample.files")),
+            "Esc" => drop(b.page.press("escape")),
+            _ => drop(b.page.click("hidden-sample.files")),
+        }
+        assert!(!b.page.shows("panel-sample.files"), "{after}");
+        in_counter(after);
+    }
+}
+
+/// At a start nobody has used a panel yet. Then the command that closes the current one closes none, and not the one that is no longer seen.
+#[gpui::test]
+fn a_hidden_tool_keeps_no_keyboard(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.page.click("hidden-sample.hints").press("escape");
+    b.act(|dock, window, cx| assert!(!dock.close_current(window, cx)));
+    assert_eq!(b.place("sample.hints"), Place::Hidden);
 }
 
 /// The menu of a docked panel, and the buttons of one that isn't docked.
@@ -1542,7 +1729,7 @@ fn a_panel_goes_back_above_or_below_its_neighbour(cx: &mut TestAppContext) {
     }
 }
 
-/// Its own width, wherever it was. One that was as wide as the window, or that shared its height with others, gets the usual one.
+/// Its own width, wherever it was, and below the middle its own height.
 #[gpui::test]
 fn a_hidden_panel_shows_with_its_own_width(cx: &mut TestAppContext) {
     let first = bench(cx);
@@ -1555,7 +1742,7 @@ fn a_hidden_panel_shows_with_its_own_width(cx: &mut TestAppContext) {
         b.put(id, Place::Docked);
     }
     b.put("sample.log", Place::Hidden).page.click("hidden-sample.log");
-    assert_eq!(b.width("flyout"), 300.0);
+    assert!(is_near(size_of(&b, "flyout").1, 160.0));
 }
 
 #[gpui::test]
