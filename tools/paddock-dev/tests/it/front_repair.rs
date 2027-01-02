@@ -1,13 +1,13 @@
 //! The ways back that the installed `run` names, typed word for word as a person would: by this tool as it is built and by the real `./dev`
-//! of this repository, in a new terminal, in a home and a repository of the test. Only the compiler is a stand-in: it "builds" by copying
-//! the tool under test. (With a stand-in for the tool two lines looked right that no terminal could run.)
+//! of this repository, in a new terminal, in a home and a repository of the test. Only the compiler is a stand-in: it "builds" by putting
+//! the tool under test in place. (With a stand-in for the tool two lines looked right that no terminal could run.)
 // windows-twin: none: it types the lines into a POSIX shell and starts `./dev`; the install and its lines run on every OS in crates/paddock-run/tests/program/install.rs
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
 use crate::wrapper::{BUILD_FOLDER, Fixture, building, fake_rustc, git, install_cargo};
 use paddock_env::winpath::real;
-use paddock_testkit::{Actions, TestCommand};
+use paddock_testkit::{Actions, Exec, TestCommand};
 use std::path::{Path, PathBuf};
 
 const RULES: &str = include_str!("../../../../.agent-commands.toml");
@@ -57,9 +57,18 @@ impl Machine {
         std::fs::write(tree.join("tools/paddock-dev/src/main.rs"), "fn main() { }\n").unwrap();
         let shims = f.cargo_home.path().join("shims");
         let built = format!("{BUILD_FOLDER}/release");
-        let builds = Actions::new()
-            .makes_dir(&built)
-            .copies_file(crate::dev_bin::PATH, &format!("{built}/paddock-dev"));
+        // One copy for the machine, so that nothing typed here can reach the tool that other tests run. Each "build" is a name for it
+        // where a program may run through a link, as the installer itself does it.
+        let tool = place.join("the tool under test");
+        std::fs::copy(crate::dev_bin::PATH, &tool).unwrap();
+        let (tool, program) = (tool.to_str().unwrap(), format!("{built}/paddock-dev"));
+        let builds = Actions::new().makes_dir(&built);
+        let builds = if paddock_env::program_file::LINKS_PROGRAMS {
+            let link = Exec::program("/bin/ln").without_call_arguments();
+            builds.execs(&link.args(["-f", tool, &program]))
+        } else {
+            builds.copies_file(tool, &program)
+        };
         install_cargo(&shims, true, |cargo| building(cargo, builds));
         fake_rustc(&shims, "rustc", "1.0.0", "abc", "host");
         let front = place.join(".devkit/front");

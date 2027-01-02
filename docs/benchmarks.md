@@ -5983,3 +5983,16 @@ other jobs, so the last three tests, which nobody changed, show how much faster 
 | unchanged: `each_question_keeps_the_folder_also_when_it_has_no_answer` | 355 | 171 | 2.1 |
 
 So the two removal tests need about half of their time, not a third, when the machine is equally busy: one run each, no series.
+
+## What the package tests and the repair tests write on Linux (2027-01-02, roadmap 2168)
+
+Single runs on CI's Linux machine, one each, before (79f3c57db4) and after (69b5dfe236). Written is `WrittenBytes` of the step "Tests" in the job's record: what its programs handed to the
+system, pipes included, without the linker and the cache's server.
+
+| Tests | written before | after | seconds before | after | runs |
+|---|---|---|---|---|---|
+| nine of `paddock-bundle` (`deb::`) | 14.46 GB | 1.28 GB | 122 | 53 | 15927, 15931 |
+| seven of `paddock-dev` (`front_repair::`) | 7.30 GB | 1.63 GB | 22 | 16 | 15935, 15940 |
+
+- **Why:** the test program that is packed is linked without symbols on Linux; the stand-in for the compiler gives the tool a second name instead of copying it.
+- **Not measured:** the kit's step "Tests of the bundler" (AppImages of the same program); macOS and Windows, where nothing changed but one copy more per test of the repair on macOS.
