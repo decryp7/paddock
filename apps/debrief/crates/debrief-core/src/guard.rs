@@ -83,9 +83,19 @@ pub struct NotRead {
     pub crashed: bool,
     /// The limit that stopped its importer.
     pub limit: Option<LimitExceeded>,
+    /// It could not be opened or read, so nobody knows what it holds ([`crate::api::UnrecognizedFile::unlisted`]).
+    pub unlisted: bool,
 }
 
 impl NotRead {
+    /// The system did not let it be opened or read.
+    pub fn not_looked_at(reason: impl Into<String>) -> NotRead {
+        NotRead {
+            unlisted: true,
+            ..NotRead::from(reason.into())
+        }
+    }
+
     /// The result for the file `name` at `path`.
     pub fn of(self, path: impl Into<String>, name: impl Into<String>) -> crate::api::UnrecognizedFile {
         crate::api::UnrecognizedFile {
@@ -94,7 +104,7 @@ impl NotRead {
             reason: self.reason,
             crashed: self.crashed,
             limit: self.limit,
-            unlisted: false,
+            unlisted: self.unlisted,
         }
     }
 }
@@ -112,6 +122,7 @@ impl From<&anyhow::Error> for NotRead {
             reason: format!("{e:#}{again}"),
             crashed: Crashed::is_in(e),
             limit,
+            unlisted: false,
         }
     }
 }
@@ -122,6 +133,7 @@ impl From<String> for NotRead {
             reason,
             crashed: false,
             limit: None,
+            unlisted: false,
         }
     }
 }

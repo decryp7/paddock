@@ -101,7 +101,10 @@ pub fn diff_folders(parsers: &ConfigParsers, left: &Path, right: &Path, options:
     });
     let unread = [("left", &left_scan), ("right", &right_scan)]
         .into_iter()
-        .flat_map(|(side, scan)| scan.unread.iter().map(move |(rel, why)| unread_folder(side, scan, rel, why)));
+        .flat_map(|(side, scan)| scan.unread.iter().map(move |(rel, what)| (side, scan, rel, what)))
+        // A file that the other side has is told of once, as a pair.
+        .filter(|(_, _, rel, what)| what.folder || !(l.contains_key(*rel) || r.contains_key(*rel)))
+        .map(|(side, scan, rel, what)| not_seen_file(side, scan, rel, what));
     let files = unread.chain(pairs).collect();
     Ok(SnapshotDiff {
         left: left.to_string_lossy().into_owned(),
@@ -124,14 +127,20 @@ fn compare(
     Ok((right.format, d.counts))
 }
 
+/// A folder that could not be listed in full, or an entry of which nobody knows whether it is a configuration file.
+struct NotSeen {
+    folder: bool,
+    why: String,
+}
+
 /// What one side holds.
 #[derive(Default)]
 struct Scan {
     root: PathBuf,
     /// The configuration files by relative path.
     files: BTreeMap<String, PathBuf>,
-    /// The folders (relative, "" for `root`) that could not be listed in full, and why.
-    unread: BTreeMap<String, String>,
+    /// What could not be read, by relative path ("" for `root`).
+    unread: BTreeMap<String, NotSeen>,
     /// There were too many of either.
     truncated: bool,
 }
@@ -142,31 +151,44 @@ impl Scan {
     }
 
     fn not_listed(&mut self, folder: &Path, why: std::io::Error) {
+        let why = format!("this folder can't be listed in full, so files of it may be missing: {why}");
+        self.not_seen(folder, NotSeen { folder: true, why });
+    }
+
+    fn not_read(&mut self, entry: &Path, why: std::io::Error) {
+        let why = format!("it can't be read, so nobody knows whether it is a configuration file: {why}");
+        self.not_seen(entry, NotSeen { folder: false, why });
+    }
+
+    fn not_seen(&mut self, path: &Path, what: NotSeen) {
         if self.unread.len() >= MAX_FILES {
             self.truncated = true;
             return;
         }
-        let why = format!("this folder can't be listed in full, so files of it may be missing: {why}");
-        self.unread.insert(self.rel(folder), why);
+        self.unread.insert(self.rel(path), what);
     }
 
-    /// Why nobody knows whether the file is here: a folder above it was not read.
+    /// Why nobody knows whether the file is here: it or a folder above it was not read, or there are more files than were looked at.
     fn why_unread(&self, rel: &str) -> Option<&str> {
-        let above = |folder: &str| folder.is_empty() || rel.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
-        self.unread.iter().find(|(folder, _)| above(folder)).map(|(_, why)| why.as_str())
+        let at_or_above = |p: &str| p.is_empty() || rel.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        let unread = self.unread.iter().find(|(p, _)| at_or_above(p)).map(|(_, n)| n.why.as_str());
+        unread.or_else(|| {
+            self.truncated
+                .then_some("the folder holds more files than are compared, so it may be there")
+        })
     }
 }
 
-fn unread_folder(side: &str, scan: &Scan, rel: &str, why: &str) -> SnapshotFile {
+fn not_seen_file(side: &str, scan: &Scan, rel: &str, what: &NotSeen) -> SnapshotFile {
     let path = Some(scan.root.join(rel).to_string_lossy().into_owned());
     SnapshotFile {
-        rel_path: format!("{rel}/"),
+        rel_path: if what.folder { format!("{rel}/") } else { rel.to_string() },
         left_path: path.clone().filter(|_| side == "left"),
         right_path: path.filter(|_| side == "right"),
         status: FileStatus::Unreadable,
         format: None,
         counts: None,
-        error: Some(format!("{side}: {why}")),
+        error: Some(format!("{side}: {}", what.why)),
     }
 }
 
@@ -185,7 +207,11 @@ fn scan(parsers: &ConfigParsers, root: &Path) -> Scan {
                 Ok(t) if t.is_dir() && depth < MAX_DIR_DEPTH => stack.push((path, depth + 1)),
                 Ok(t) if t.is_file() => {
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    if !parsers.recognises(&name, &head(&path)) {
+                    let head = head(&path);
+                    if !parsers.recognises(&name, head.as_deref().unwrap_or_default()) {
+                        if let Err(why) = head {
+                            out.not_read(&path, why);
+                        }
                         continue;
                     }
                     if out.files.len() >= MAX_FILES {
@@ -196,21 +222,18 @@ fn scan(parsers: &ConfigParsers, root: &Path) -> Scan {
                 }
                 Ok(_) => {}
                 // It may be a folder with files of its own.
-                Err(why) => out.not_listed(&path, why),
+                Err(why) => out.not_read(&path, why),
             }
         }
     }
     out
 }
 
-/// The first 4 KiB of a file as text ("" when unreadable or binary).
-fn head(path: &Path) -> String {
+/// The first 4 KiB of a file as text ("" when binary).
+fn head(path: &Path) -> std::io::Result<String> {
     let mut buf = Vec::with_capacity(4096);
-    let read = std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut buf));
-    if read.is_err() {
-        return String::new();
-    }
-    crate::importers::decode(&buf).unwrap_or_default()
+    std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut buf))?;
+    Ok(crate::importers::decode(&buf).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -249,7 +272,7 @@ mod tests {
         let why = scan.why_unread("app/settings.json").unwrap();
         assert!(why.contains("may be missing: no right"), "{why}");
         assert!(scan.why_unread("app2/settings.json").is_none(), "another folder");
-        let shown = unread_folder("right", &scan, "app", why);
+        let shown = not_seen_file("right", &scan, "app", &scan.unread["app"]);
         assert_eq!(
             (shown.rel_path.as_str(), shown.status, shown.left_path),
             ("app/", FileStatus::Unreadable, None)
@@ -340,7 +363,43 @@ mod tests {
             case_insensitive: false,
         };
         assert!(diff_folders(&p, &root.0, &root.0, &bad, &Limits::default()).is_err());
-        assert_eq!(head(&root.0.join("missing")), "");
+        assert!(head(&root.0.join("missing")).is_err());
+    }
+
+    #[test]
+    fn a_file_past_the_limit_or_not_read_itself_is_not_called_missing() {
+        let full = Scan {
+            truncated: true,
+            ..Scan::default()
+        };
+        assert!(full.why_unread("z.json").unwrap().contains("more files"));
+        let mut scan = Scan::default();
+        scan.not_read(Path::new("app"), std::io::ErrorKind::PermissionDenied.into());
+        assert!(scan.why_unread("app").is_some() && scan.why_unread("app/a.json").is_some());
+        assert!(scan.why_unread("apple").is_none());
+    }
+
+    /// Only its content says what format it has, and that can't be read.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_format_cannot_be_told_is_not_called_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!(
+                "what a file's rights forbid is allowed here (an administrator)",
+                "run the test as a user whose file rights hold"
+            );
+        }
+        let root = tmp("no-head");
+        let (a, b) = (root.0.join("a"), root.0.join("b"));
+        for side in [&a, &b] {
+            write(side, "settings", "{\"a\": 1}");
+        }
+        std::fs::set_permissions(b.join("settings"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let d = diff_folders(&ConfigParsers::builtin(), &a, &b, &CompareOptions::default(), &Limits::default()).unwrap();
+        let shown: Vec<_> = d.files.iter().map(|f| (f.rel_path.as_str(), f.status)).collect();
+        assert_eq!(shown, [("settings", FileStatus::Unreadable)]);
+        assert!(d.files[0].error.as_deref().unwrap().contains("can't be read"));
     }
 
     #[test]

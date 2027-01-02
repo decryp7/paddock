@@ -91,9 +91,13 @@ pub(super) fn import_path_with(
     let mut file = match crate::workspace::open_with_retry(path) {
         Ok(f) => f,
         Err(e) if crate::workspace::is_locked(&e) => {
-            return vec![unrecognized(&path_s, name, format!("the file is locked by another process ({e})"))];
+            return vec![unrecognized(
+                &path_s,
+                name,
+                NotRead::not_looked_at(format!("the file is locked by another process ({e})")),
+            )];
         }
-        Err(e) => return vec![unrecognized(&path_s, name, e.to_string())],
+        Err(e) => return vec![unrecognized(&path_s, name, NotRead::not_looked_at(e.to_string()))],
     };
     let meta = file.metadata().ok();
     let size = meta.as_ref().map_or(0, |m| m.len());
@@ -110,7 +114,7 @@ pub(super) fn import_path_with(
     }
     let (head, whole) = match read_head(&mut file, HEAD_BYTES) {
         Ok(h) => h,
-        Err(e) => return vec![unrecognized(&path_s, name, e.to_string())],
+        Err(e) => return vec![unrecognized(&path_s, name, NotRead::not_looked_at(e.to_string()))],
     };
     let compressed = crate::archive::is_zip(&head);
     if !compressed && !crate::archive::is_gzip(&head) {
@@ -138,7 +142,7 @@ pub(super) fn import_path_with(
         .seek(SeekFrom::Start(bytes.len() as u64))
         .and_then(|_| file.read_to_end(&mut bytes))
     {
-        return vec![unrecognized(&path_s, name, e.to_string())];
+        return vec![unrecognized(&path_s, name, NotRead::not_looked_at(e.to_string()))];
     }
     let file_name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let entries = match crate::archive::expand_cancellable(&file_name, bytes, env.progress.cancel_asked()) {

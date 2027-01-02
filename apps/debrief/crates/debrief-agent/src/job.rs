@@ -112,7 +112,7 @@ pub fn run_schedule(cfg: &AgentConfig, schedule: &Schedule, reason: RunReason, d
     let stopped = stop.load(Ordering::Relaxed) && manifest.actions.len() < schedule.actions.len();
     let (deleted, errors) = crate::retention::apply(&cfg.output_dir, &cfg.retention, deps.clock.now().as_millisecond(), &id);
     for e in &errors {
-        log.warn("Retention could not delete a run", &[("Error", Value::from(e.as_str()))]);
+        log.warn("Old runs were not all found or deleted", &[("Error", Value::from(e.as_str()))]);
     }
     if !deleted.is_empty() {
         log.info(
@@ -120,14 +120,14 @@ pub fn run_schedule(cfg: &AgentConfig, schedule: &Schedule, reason: RunReason, d
             &[("Count", Value::from(deleted.len())), ("Runs", Value::from(deleted))],
         );
     }
-    let (bytes, unread) = size_of(&dir);
-    if let Some(why) = unread {
+    let size = size_of(&dir);
+    if let Some(why) = &size.1 {
         log.warn(
             "The size of a run is not whole",
-            &[("RunId", Value::from(id.as_str())), ("Error", Value::from(why))],
+            &[("RunId", Value::from(id.as_str())), ("Error", Value::from(why.as_str()))],
         );
     }
-    manifest.finish(deps.clock.now(), stopped, bytes);
+    manifest.finish(deps.clock.now(), stopped, size);
     save(&manifest);
     log.info(
         "Run finished",

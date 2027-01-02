@@ -5,7 +5,7 @@
 //! does not parse is listed as broken and never used. Writes go through a temporary file and a rename.
 
 use super::{builtin, Parser, ParserError, ParserSetup, SetupParser};
-use paddock_env::{Problem, VersionedFile};
+use paddock_env::{there, Problem, There, VersionedFile};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -229,11 +229,11 @@ impl Library {
     pub fn save(&mut self, toml: &str, previous: Option<&str>, overwrite: bool) -> Result<String, LibraryError> {
         let parser = Parser::from_toml(toml).map_err(LibraryError::Invalid)?;
         let id = parser.id.to_string();
-        let taken = self.get(&id).is_some_and(|p| p.origin != Origin::Builtin);
+        let dir = self.dir()?.to_path_buf();
+        let taken = self.get(&id).is_some_and(|p| p.origin != Origin::Builtin) || may_be_there(&dir, &id);
         if taken && previous != Some(id.as_str()) && !overwrite {
             return Err(LibraryError::Conflict(id));
         }
-        let dir = self.dir()?.to_path_buf();
         write_atomic(&dir, &format!("{id}.toml"), toml)?;
         if let Some(old) = previous.filter(|old| *old != id) {
             let was_disabled = self.get(old).is_some_and(|p| !p.enabled);
@@ -275,9 +275,11 @@ impl Library {
     /// Saves a copy of a parser under a new id (`<id>-copy`, `<id>-copy-2`, ...) and name; returns the new id.
     pub fn duplicate(&mut self, id: &str) -> Result<String, LibraryError> {
         let source = self.get(id).ok_or_else(|| LibraryError::NotFound(id.into()))?;
+        let dir = self.dir()?;
         let new_id = (1..)
             .map(|n| if n == 1 { format!("{id}-copy") } else { format!("{id}-copy-{n}") })
-            .find(|c| self.get(c).is_none() && c.len() <= 64)
+            .take_while(|c| c.len() <= 64)
+            .find(|c| self.get(c).is_none() && !may_be_there(dir, c))
             .unwrap_or_else(|| format!("copy-{}", self.parsers.len()));
         let name = format!("{} (copy)", source.parser.name);
         let text = replace_top_key(&replace_top_key(&source.toml, "id", &new_id), "name", &name);
@@ -320,6 +322,11 @@ impl Library {
         file.save(&index)
             .map_err(|e| LibraryError::Io(format!("cannot save which parsers are switched off: {e}")))
     }
+}
+
+/// Whether a file of the parser `id` stands in `dir`, or nobody can say so. The list in memory lacks one that could not be listed or read.
+fn may_be_there(dir: &Path, id: &str) -> bool {
+    !matches!(there(dir.join(format!("{id}.toml")).symlink_metadata()), There::No)
 }
 
 /// The index in the library folder `dir`.
@@ -430,6 +437,27 @@ mod tests {
         assert_eq!(setup.parsers.len(), builtin::FILES.len());
         assert!(setup.parsers.iter().all(|p| p.enabled && !p.user));
         assert!(Library::builtin_only().get("generic").is_some());
+    }
+
+    /// The list in memory lacks a file that could not be listed or read: what stands on the disk is what is asked.
+    #[test]
+    fn a_parser_that_the_list_lacks_is_not_written_over() {
+        let d = Dir::new("unseen");
+        std::fs::create_dir_all(&d.0).unwrap();
+        std::fs::write(d.0.join("broken.toml"), "no parser").unwrap();
+        let mut lib = Library::load(&d.0);
+        std::fs::write(d.0.join("orders.toml"), "mine").unwrap();
+        for id in ["broken", "orders"] {
+            assert_eq!(
+                lib.save(&parser(id, "1.0.0"), None, false).unwrap_err(),
+                LibraryError::Conflict(id.into())
+            );
+        }
+        assert_eq!(std::fs::read_to_string(d.0.join("orders.toml")).unwrap(), "mine");
+        std::fs::write(d.0.join("generic-copy.toml"), "mine").unwrap();
+        assert_eq!(lib.duplicate("generic").unwrap(), "generic-copy-2");
+        lib.save(&parser("orders", "1.0.0"), None, true).unwrap();
+        assert!(lib.get("orders").is_some());
     }
 
     #[test]

@@ -1820,3 +1820,62 @@ fn the_session_hands_out_its_stop_token_and_stops_it_when_dropped() {
     drop(live);
     assert!(token.is_stopped(), "dropping the session stops everything holding its token");
 }
+
+/// A log starts anew under its old name while its folder can't be listed: the new one is read, and where the old one went is found later.
+#[cfg(unix)]
+#[test]
+fn a_log_that_starts_anew_is_read_while_nobody_knows_where_the_old_one_is() {
+    use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!(
+            "what a folder's rights forbid is allowed here (an administrator)",
+            "run the test as a user whose file rights hold"
+        );
+    }
+    let d = Dir::new("anew-unseen");
+    let a = d.write("logs/a.log", &lines(0..2, "A"));
+    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
+    ws.open(&[d.path("logs")]).unwrap();
+    std::fs::rename(&a, d.path("logs/a.log.1")).unwrap();
+    d.write("logs/a.log", &lines(5..8, "B"));
+    let rights = |mode| std::fs::set_permissions(d.path("logs"), std::fs::Permissions::from_mode(mode)).unwrap();
+    rights(0o300);
+    let r = ws.refresh_tail(std::slice::from_ref(&a)).unwrap();
+    let again = ws.refresh_tail(std::slice::from_ref(&a)).unwrap();
+    rights(0o700);
+    assert_eq!((r.added.len(), r.deleted.len(), r.rotated.len()), (1, 0, 0), "{r:?}");
+    assert_eq!((again.added.len(), again.deleted.len()), (0, 0), "it is read once: {again:?}");
+    assert_eq!(ws.records().len(), 5);
+    assert!(ws.not_read().unwrap().contains("gone or has a new name"));
+    let r = ws.refresh_tail(&[]).unwrap();
+    assert_eq!((r.deleted.len(), r.rotated.len()), (0, 1), "{r:?}");
+    assert_eq!((ws.records().len(), ws.not_read()), (5, None));
+}
+
+/// A file that can't be opened is tried again at the next look, and forgotten when it is gone.
+#[cfg(unix)]
+#[test]
+fn a_log_that_cannot_be_opened_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!(
+            "what a folder's rights forbid is allowed here (an administrator)",
+            "run the test as a user whose file rights hold"
+        );
+    }
+    let d = Dir::new("not-opened");
+    d.write("logs/a.log", &lines(0..2, "A"));
+    let b = d.write("logs/b.log", &lines(0..3, "B"));
+    let c = d.write("logs/c.log", &lines(0..3, "C"));
+    let rights = |p: &std::path::Path, mode| std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    rights(&b, 0o000);
+    rights(&c, 0o000);
+    let mut ws = Workspace::new(Profile::default_profile()).unwrap();
+    ws.open(&[d.path("logs")]).unwrap();
+    let why = ws.not_read().unwrap();
+    assert!(why.contains("b.log") && why.contains("c.log"), "{why}");
+    rights(&b, 0o600);
+    std::fs::rename(&c, d.path("c.log")).unwrap();
+    let r = ws.refresh_tail(&[d.path("logs")]).unwrap();
+    assert_eq!((r.added.len(), ws.records().len(), ws.not_read()), (1, 5, None), "{r:?}");
+}

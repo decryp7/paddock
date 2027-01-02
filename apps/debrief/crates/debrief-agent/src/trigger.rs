@@ -162,6 +162,8 @@ pub struct LogWatch {
     seen: usize,
     next_ms: i64,
     last_fired: Option<i64>,
+    /// What was wrong at the last look, as it was told.
+    told: Option<String>,
 }
 
 /// What the two rules that judge one poll read.
@@ -209,6 +211,7 @@ impl LogWatch {
             seen: 0,
             next_ms: i64::MIN,
             last_fired: None,
+            told: None,
         }
     }
 
@@ -221,12 +224,29 @@ impl LogWatch {
     }
 
     /// Reads what was appended; returns the newest matching message when it fires.
-    /// A missing file is not an error: it is opened once it appears.
+    /// A missing file is not an error: it is opened once it appears. What is wrong is told once, and again when it changes.
     pub fn poll(&mut self, now_ms: i64) -> Result<Option<String>> {
         if now_ms < self.next_ms {
             return Ok(None);
         }
         self.next_ms = now_ms + self.spec.poll.as_millis() as i64;
+        let look = self.look(now_ms);
+        match &look {
+            Err(e) => {
+                let why = Some(format!("{e:#}"));
+                if self.told == why {
+                    return Ok(None);
+                }
+                self.told = why;
+            }
+            Ok(None) => self.told = None,
+            // Whether everything was read is asked when nothing fires.
+            Ok(Some(_)) => {}
+        }
+        look
+    }
+
+    fn look(&mut self, now_ms: i64) -> Result<Option<String>> {
         if self.ws.is_none() {
             match there(self.spec.path.metadata()) {
                 There::Yes(_) => {}

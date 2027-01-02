@@ -4,6 +4,7 @@
 
 use crate::config::RetentionPolicy;
 use crate::run::{is_run_name, list_runs, RunStatus};
+use debrief_core::ports::Total;
 use std::path::Path;
 
 /// What retention knows about a run.
@@ -72,7 +73,10 @@ pub fn apply(output: &Path, policy: &RetentionPolicy, now_ms: i64, current: &str
             protected: r.id == current || r.status == RunStatus::Running,
             id: r.id,
             started_ms: r.started_ms,
-            bytes: r.total_bytes,
+            bytes: match r.total_bytes {
+                Total::Exact { n } | Total::AtLeast { n } => n,
+                Total::Unknown => 0,
+            },
         })
         .collect();
     let mut deleted = Vec::new();
@@ -149,7 +153,7 @@ mod tests {
             let (id, run) = create_run_dir(dir.path(), "s", t(h)).unwrap();
             let mut m = RunManifest::start(&id, "s", RunReason::Manual, t(h));
             m.actions.push(ActionRecord::new("collect", ActionStatus::Ok, None));
-            m.finish(t(h), false, 10);
+            m.finish(t(h), false, (10, None));
             write_manifest(&run, &m).unwrap();
             ids.push(id);
         }
