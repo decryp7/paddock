@@ -71,6 +71,26 @@ const IN_ORDER: [(u64, &str); 7] = [
 ];
 
 #[test]
+fn planted_untimed_edge() {
+    record_numbers_order_the_events_and_a_repeated_one_keeps_both();
+}
+
+#[test]
+fn planted_by_line() {
+    record_numbers_order_the_events_and_a_repeated_one_keeps_both();
+}
+
+#[test]
+fn planted_memory_by_line() {
+    record_numbers_order_the_events_and_a_repeated_one_keeps_both();
+}
+
+#[test]
+fn planted_reread_swaps() {
+    record_numbers_order_the_events_and_a_repeated_one_keeps_both();
+}
+
+#[test]
 fn record_numbers_order_the_events_and_a_repeated_one_keeps_both() {
     let dir = TempDir::new("ordinals");
     let log = dir.0.join("system.numbered");

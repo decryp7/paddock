@@ -433,6 +433,11 @@ fn new_files_in_the_folder_honour_include_and_exclude() {
 }
 
 #[test]
+fn planted_memory_end_unsaid() {
+    start_at_end_skips_history();
+}
+
+#[test]
 fn start_at_end_skips_history() {
     let d = Dir::new("atend");
     d.write("app.log", &(lines(0..50, "A") + "2026-10-14 10:00:59.000 +00:00 [INF] unterminat"));

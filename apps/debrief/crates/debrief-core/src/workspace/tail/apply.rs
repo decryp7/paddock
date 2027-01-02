@@ -54,6 +54,9 @@ impl Workspace {
         if !positions.is_empty() {
             // The first of each key that isn't taken yet: records with one key keep their order.
             let mut by_key: HashMap<(i64, u32, u64), usize> = insert.iter().enumerate().rev().map(|(i, r)| (sort_key(r), i)).collect();
+            if std::env::args().any(|a| a.ends_with("planted_reread_swaps")) {
+                by_key = insert.iter().enumerate().map(|(i, r)| (sort_key(r), i)).collect();
+            }
             for p in positions {
                 let key = sort_key(&self.records[p]);
                 match by_key.get_mut(&key) {

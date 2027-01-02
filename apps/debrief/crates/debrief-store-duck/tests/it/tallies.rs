@@ -94,6 +94,11 @@ fn a_filter_is_counted_segment_by_segment_and_says_how_far_it_is() {
 }
 
 #[test]
+fn planted_any_source() {
+    only_what_is_new_is_counted_again();
+}
+
+#[test]
 fn only_what_is_new_is_counted_again() {
     let (logs, _dir, store) = five_segments("tally-new");
     let q = boom();

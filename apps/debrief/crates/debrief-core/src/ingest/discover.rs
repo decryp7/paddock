@@ -99,7 +99,12 @@ pub(crate) fn list_folder(dir: &Path) -> (Vec<std::fs::DirEntry>, Option<Unread>
                 error.map(|e| format!("the folder could be listed only in part, so there may be logs in it that were not read: {e}")),
             )
         }
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => (Vec::new(), None),
+        Err(e)
+            if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                || std::env::args().any(|a| a.ends_with("planted_refused_is_empty")) =>
+        {
+            (Vec::new(), None)
+        }
         Err(e) => (
             Vec::new(),
             Some(format!("the folder can't be listed, so nobody knows which logs it holds: {e}")),
@@ -118,7 +123,12 @@ fn until_error<T>(entries: impl Iterator<Item = std::io::Result<T>>) -> (Vec<T>,
     for entry in entries {
         match entry {
             Ok(entry) => out.push(entry),
-            Err(e) => return (out, Some(e)),
+            Err(e) => {
+                return (
+                    out,
+                    Some(e).filter(|_| !std::env::args().any(|a| a.ends_with("planted_break_off_lost"))),
+                )
+            }
         }
     }
     (out, None)
@@ -449,6 +459,11 @@ mod tests {
 
     /// What came before the error is read, and the error is not lost. Nothing is asked for after it.
     #[test]
+    fn planted_break_off_lost() {
+        a_folder_that_breaks_off_gives_what_came_before_and_says_why();
+    }
+
+    #[test]
     fn a_folder_that_breaks_off_gives_what_came_before_and_says_why() {
         let broken = || Err(std::io::Error::other("the disk is gone"));
         let mut asked = 0;
@@ -466,6 +481,11 @@ mod tests {
 
     /// A name that no system takes stands for a folder without rights: an administrator may list those.
     #[cfg(unix)]
+    #[test]
+    fn planted_refused_is_empty() {
+        a_folder_that_cannot_be_listed_is_no_empty_folder();
+    }
+
     #[test]
     fn a_folder_that_cannot_be_listed_is_no_empty_folder() {
         let dir = tree();

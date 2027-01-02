@@ -577,7 +577,9 @@ impl WireEvent {
             fields,
             source: 0,
             line: self.line,
-            ordinal: self.ordinal,
+            ordinal: self
+                .ordinal
+                .filter(|_| !std::env::args().any(|a| a.ends_with("planted_wire_drops_it"))),
             markers: self.markers,
         }
     }
@@ -638,6 +640,11 @@ pub fn chunk_events(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn planted_wire_drops_it() {
+        records_roundtrip_through_wire_events_in_field_order();
+    }
 
     #[test]
     fn records_roundtrip_through_wire_events_in_field_order() {

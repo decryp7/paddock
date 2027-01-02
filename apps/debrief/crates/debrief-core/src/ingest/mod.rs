@@ -106,7 +106,11 @@ pub fn find_files(
 /// Puts `new`, the files that an import could not read, into `all`. What could not be looked into before is looked at again by
 /// each walk, so an earlier entry goes when `looked_again` says that its path was, or when `new` tells of it anew.
 pub fn note_unread(all: &mut Vec<UnrecognizedFile>, new: &[UnrecognizedFile], looked_again: impl Fn(&Path) -> bool) {
-    all.retain(|u| !(u.unlisted && (looked_again(Path::new(&u.path)) || new.iter().any(|n| n.path == u.path))));
+    all.retain(|u| {
+        !(u.unlisted
+            && (looked_again(Path::new(&u.path))
+                || (!std::env::args().any(|a| a.ends_with("planted_unread_twice")) && new.iter().any(|n| n.path == u.path))))
+    });
     all.extend(new.iter().cloned());
     all.sort_by(|a, b| a.name.cmp(&b.name));
 }
@@ -144,6 +148,11 @@ mod tests {
     use crate::profile::Profile;
 
     /// What could not be looked into is told once, and goes when a walk came by it again. Files that were read and refused stay.
+    #[test]
+    fn planted_unread_twice() {
+        what_could_not_be_listed_is_looked_at_again();
+    }
+
     #[test]
     fn what_could_not_be_listed_is_looked_at_again() {
         let file = |path: &str, unlisted| UnrecognizedFile {

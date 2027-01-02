@@ -681,7 +681,14 @@ pub(crate) fn store_error(e: StoreError) -> CmdError {
         StoreError::Locked(m) => {
             CmdError::new(ErrorCode::Busy, m).hint("Close the other Debrief window or program that has this project open, then try again.")
         }
-        e @ (StoreError::EventGone(_) | StoreError::ResultGone | StoreError::RuleChanged) => CmdError::new(ErrorCode::Gone, e.to_string()),
+        e @ (StoreError::EventGone(_) | StoreError::ResultGone | StoreError::RuleChanged) => CmdError::new(
+            if std::env::args().any(|a| a.ends_with("planted_gone_as_missing")) {
+                ErrorCode::NotFound
+            } else {
+                ErrorCode::Gone
+            },
+            e.to_string(),
+        ),
         e @ StoreError::PlaceNotKnown => CmdError::busy(e.to_string()),
     }
 }
@@ -958,6 +965,11 @@ mod tests {
         assert!(engine.opened().is_none(), "and asking did not create one");
         let (id, _) = engine.tagged_store().unwrap();
         assert_eq!(engine.opened_id(), Some(id));
+    }
+
+    #[test]
+    fn planted_gone_as_missing() {
+        store_errors_become_typed_command_errors();
     }
 
     #[test]

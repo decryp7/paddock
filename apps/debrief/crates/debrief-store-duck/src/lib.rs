@@ -918,7 +918,16 @@ fn open_db(dir: &Path, opts: &StoreOptions) -> StoreResult<Connection> {
         // DuckDB 2.0 reads Parquet through a pool of I/O threads that defaults to four per core and does not follow
         // `threads`; bound it by the same Performance setting (rule 13) so the worker's memory budget holds.
         .and_then(|c| c.with("async_threads", opts.duck_threads.max(1).to_string()))
-        .and_then(|c| c.with("storage_compatibility_version", STORAGE_VERSION))
+        .and_then(|c| {
+            c.with(
+                "storage_compatibility_version",
+                if std::env::args().any(|a| a.ends_with("planted_old_format")) {
+                    "v1.5.0"
+                } else {
+                    STORAGE_VERSION
+                },
+            )
+        })
         .and_then(|c| c.with("temp_directory", tmp.to_string_lossy()))
         .and_then(|c| c.enable_autoload_extension(false))
         // The catalog is small; a checkpoint at the end of each change is enough.
@@ -1695,6 +1704,11 @@ mod tests {
         let bytes = std::fs::read(file).unwrap();
         assert_eq!(&bytes[8..12], b"DUCK", "not a DuckDB file");
         u64::from_le_bytes(bytes[12..20].try_into().unwrap())
+    }
+
+    #[test]
+    fn planted_old_format() {
+        a_new_catalog_is_written_in_the_storage_version_that_we_name();
     }
 
     #[test]

@@ -32,6 +32,11 @@ fn total(store: &DuckStore) -> usize {
 }
 
 #[test]
+fn planted_window_unsaid() {
+    only_events_inside_the_window_are_imported();
+}
+
+#[test]
 fn only_events_inside_the_window_are_imported() {
     let data = TempDir::new("win-data");
     let file = log(&data, "a.log");
@@ -67,6 +72,11 @@ fn only_events_inside_the_window_are_imported() {
 }
 
 /// Such a log was read, and it is not a file that nobody could read.
+#[test]
+fn planted_window_as_fault() {
+    a_log_with_all_events_outside_the_window_is_there_and_says_why_it_is_empty();
+}
+
 #[test]
 fn a_log_with_all_events_outside_the_window_is_there_and_says_why_it_is_empty() {
     let data = TempDir::new("win-data5");
@@ -104,6 +114,11 @@ fn an_open_ended_window_and_clearing_it() {
     store.clear().unwrap();
     store.set_import_window(&ImportWindow::default()).unwrap();
     assert_eq!(store.open(&[file]).unwrap().wait().unwrap().events, 60);
+}
+
+#[test]
+fn planted_age_unsaid() {
+    files_that_stopped_growing_before_the_window_are_not_read();
 }
 
 #[test]

@@ -218,6 +218,11 @@ fn clef(n: u32) -> String {
 /// folder without rights: an administrator may list those.
 #[cfg(unix)]
 #[test]
+fn planted_unread_forgotten() {
+    a_folder_that_cannot_be_listed_is_known_as_not_read();
+}
+
+#[test]
 fn a_folder_that_cannot_be_listed_is_known_as_not_read() {
     let logs = TempDir::new("unlisted-logs");
     std::fs::write(logs.0.join("a.clef"), clef(0)).unwrap();
@@ -246,6 +251,11 @@ fn a_folder_that_cannot_be_listed_is_known_as_not_read() {
     check(&store);
     drop(store);
     check(&DuckStore::open(&dir.0, Profile::default_profile(), debrief_core::PluginRegistry::new()).unwrap());
+}
+
+#[test]
+fn planted_end_unsaid() {
+    events_of_one_line_are_not_held_back_and_a_file_opened_at_its_end_follows_from_there();
 }
 
 #[test]

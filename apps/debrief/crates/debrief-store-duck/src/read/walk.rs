@@ -35,7 +35,14 @@ pub(super) fn earlier_sql(sought: Earlier) -> String {
 fn later_sql(sought: Earlier) -> String {
     match sought {
         Earlier::Than(t) => format!("coalesce(e.ts >= {t}, TRUE)"),
-        Earlier::ThanKey(key) => key_sql(&key, ">"),
+        Earlier::ThanKey(key) => key_sql(
+            &key,
+            if std::env::args().any(|a| a.ends_with("planted_event_twice")) {
+                ">="
+            } else {
+                ">"
+            },
+        ),
     }
 }
 
@@ -104,6 +111,7 @@ impl Untimed {
             Some(Untimed {
                 from,
                 to: match n + 1 == pieces {
+                    true if std::env::args().any(|a| a.ends_with("planted_untimed_end")) => from.saturating_add(wide - 1),
                     true => whole.to,
                     false => from.saturating_add(wide - 1).min(whole.to),
                 },
@@ -220,7 +228,13 @@ fn untimed(conn: &Connection, way: &Way) -> StoreResult<VecDeque<Untimed>> {
     };
     let wanted = |piece: &Untimed| {
         key.is_none_or(|key| match way.later {
-            true => (piece.source, piece.to) >= (key.source.0, key.ordinal),
+            true => {
+                (piece.source, piece.to)
+                    >= (
+                        key.source.0,
+                        key.ordinal + u64::from(std::env::args().any(|a| a.ends_with("planted_untimed_edge"))),
+                    )
+            }
             false => (piece.source, piece.from) <= (key.source.0, key.ordinal),
         })
     };
@@ -370,6 +384,11 @@ mod tests {
             events,
         };
         whole.pieces(10).map(|p| (p.from, p.to)).collect()
+    }
+
+    #[test]
+    fn planted_untimed_end() {
+        the_pieces_of_events_without_a_time_go_by_the_events_and_hold_every_number();
     }
 
     #[test]

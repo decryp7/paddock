@@ -529,6 +529,11 @@ fn a_known_issue_that_nobody_looked_for_is_named_in_the_report() {
 }
 
 #[test]
+fn planted_incident_silent() {
+    import_problems_are_listed_with_their_severity_count_and_detail();
+}
+
+#[test]
 fn import_problems_are_listed_with_their_severity_count_and_detail() {
     use debrief_core::ingest::ProblemKind;
     let rows = vec![

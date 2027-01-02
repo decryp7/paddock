@@ -8,14 +8,24 @@ pub use debrief_plugin_api::importer::OrdinalKind;
 /// Gives the events of a file, in the order in which its importer `who` returned them, the numbers that it says they have.
 pub fn number(who: &str, kind: OrdinalKind, records: &mut [Record]) -> Result<()> {
     for (place, r) in (1..).zip(records) {
-        r.ordinal =
-            match kind {
-                OrdinalKind::Line => None,
-                OrdinalKind::Position => Some(place),
-                OrdinalKind::RecordNumber => Some(r.ordinal.ok_or_else(|| {
-                    anyhow!("the {who} importer says that each event has a record number, and gave none for event {place}")
-                })?),
-            };
+        r.ordinal = match kind {
+            OrdinalKind::Line => {
+                if std::env::args().any(|a| a.ends_with("planted_line_has_own")) {
+                    r.ordinal
+                } else {
+                    None
+                }
+            }
+            OrdinalKind::Position => Some(place),
+            OrdinalKind::RecordNumber => Some(
+                if std::env::args().any(|a| a.ends_with("planted_number_filled_in")) {
+                    Some(place)
+                } else {
+                    r.ordinal
+                }
+                .ok_or_else(|| anyhow!("the {who} importer says that each event has a record number, and gave none for event {place}"))?,
+            ),
+        };
     }
     Ok(())
 }
@@ -37,6 +47,11 @@ mod tests {
     }
 
     #[test]
+    fn planted_line_has_own() {
+        each_kind_gives_its_number();
+    }
+
+    #[test]
     fn each_kind_gives_its_number() {
         assert_eq!(numbers(OrdinalKind::Line, &[None, Some(3)]).unwrap(), [7, 7]);
         assert_eq!(numbers(OrdinalKind::Position, &[None, Some(3)]).unwrap(), [1, 2]);
@@ -46,6 +61,11 @@ mod tests {
             [large, large],
             "nothing checks that they differ"
         );
+    }
+
+    #[test]
+    fn planted_number_filled_in() {
+        a_missing_record_number_is_not_filled_with_another_one();
     }
 
     #[test]

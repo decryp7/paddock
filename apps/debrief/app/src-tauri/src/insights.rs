@@ -38,7 +38,11 @@ pub(crate) async fn analysis<T: Send + 'static>(
         view,
         Some(ql.to_string()),
         Default::default(),
-        announce,
+        move |number| {
+            if !std::env::args().any(|a| a.ends_with("planted_not_announced")) {
+                announce(number)
+            }
+        },
         move |store, _| f(store).map_err(crate::CmdError::from),
     )
     .await
@@ -226,6 +230,11 @@ mod tests {
     use crate::test_support::Now as _;
 
     /// The page that asked cancels with the number it heard, while the question is at work.
+    #[test]
+    fn planted_not_announced() {
+        the_announced_number_ends_the_question_at_work();
+    }
+
     #[test]
     fn the_announced_number_ends_the_question_at_work() {
         use crate::jobs::{JobFailure, JobState, Jobs};

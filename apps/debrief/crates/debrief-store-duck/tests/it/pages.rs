@@ -81,6 +81,11 @@ fn anchors(store: &dyn ScreenStore) -> Vec<(String, PageAnchor)> {
 }
 
 #[test]
+fn planted_event_twice() {
+    both_stores_place_every_anchor_alike();
+}
+
+#[test]
 fn both_stores_place_every_anchor_alike() {
     let (_dir, duck, ws) = stores("pages");
     assert_eq!(names(&rows(&duck)), ["a1", "a2", "a3", "b1", "b2", "a4", "b3", "a5", "b4"]);
@@ -322,6 +327,21 @@ fn a_list_that_is_not_counted_yet_says_where_it_stopped_and_goes_on_there() {
         let page = store.read_page(screen(PageAnchor::Start, 0, 9), count);
         assert_eq!((names(&page.rows).len(), page.matches), (3, Total::Exact { n: 3 }));
     }
+}
+
+#[test]
+fn planted_untimed_searched() {
+    events_without_a_time_stand_at_the_end_on_every_way_to_a_page();
+}
+
+#[test]
+fn planted_untimed_lost() {
+    events_without_a_time_stand_at_the_end_on_every_way_to_a_page();
+}
+
+#[test]
+fn planted_untimed_any_level() {
+    events_without_a_time_stand_at_the_end_on_every_way_to_a_page();
 }
 
 #[test]

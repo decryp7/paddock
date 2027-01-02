@@ -104,6 +104,9 @@ pub(super) fn import_path_with(
         .and_then(|d| crate::time::utc_date_of(d.as_millis() as i64));
     // A file that stopped growing before the window began cannot hold an event of it (ADR 0047).
     if let (Some(w), Some(ms)) = (env.window, modified_ms(meta.as_ref())) {
+        if std::env::args().any(|a| a.ends_with("planted_age_unsaid")) && w.rules_out_file(ms) {
+            return Vec::new();
+        }
         if w.rules_out_file(ms) {
             return vec![Outcome::BeforeWindow];
         }
@@ -283,8 +286,20 @@ fn import_source<R: Read + Seek>(
     };
     let why: NotRead = match result {
         // A log of which all events lie outside the window was read; it has none to show, and it says why.
-        Ok((mut batched, skipped, numbers)) if batched.parsed + batched.outside_window > 0 => {
-            if let (Some(window), 1..) = (env.window, batched.outside_window) {
+        Ok((mut batched, skipped, numbers))
+            if batched.parsed
+                + if std::env::args().any(|a| a.ends_with("planted_window_as_fault")) {
+                    0
+                } else {
+                    batched.outside_window
+                }
+                > 0 =>
+        {
+            if let (Some(window), 1..) = (
+                env.window
+                    .filter(|_| !std::env::args().any(|a| a.ends_with("planted_window_unsaid"))),
+                batched.outside_window,
+            ) {
                 let which = format!(
                     "{} events outside the time window of the import, {}, were left out",
                     batched.outside_window,
