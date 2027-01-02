@@ -259,7 +259,6 @@ impl<C: Connection> Shared<C> {
         let conn = (self.launch)(stop)?;
         if let Some(restore) = &self.restore {
             if let Err(e) = restore(&conn, restarted, stop) {
-                let e = conn.why(e);
                 conn.kill();
                 return Err(e);
             }

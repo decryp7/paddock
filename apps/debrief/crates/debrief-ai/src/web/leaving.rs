@@ -468,7 +468,7 @@ fn with_their_signs(text: &str, exit: Exit, staying: Vec<(Range<usize>, Verdict)
             if no_word(before.rsplit(|c| parts_words(c, exit)).next()) {
                 at.start = before.trim_end_matches(sign).len();
             }
-            if no_word(after.split(|c| parts_words(c, exit)).next()) {
+            if !after.trim_start_matches(sign).starts_with(char::is_alphanumeric) {
                 at.end = text.len() - after.trim_start_matches(sign).len();
             }
         }
