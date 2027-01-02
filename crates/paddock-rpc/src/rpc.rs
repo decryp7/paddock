@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use tokio::sync::{Barrier, oneshot};
+use tokio::sync::{Barrier, Notify, oneshot};
 use tokio_stream::StreamExt;
 use tonic::body::Body;
 use tonic::transport::{Channel, Endpoint, Server};
@@ -20,6 +20,7 @@ use tonic_prost::ProstCodec;
 
 const ECHO: &str = "/trial.Trial/Echo";
 const COUNT: &str = "/trial.Trial/Count";
+const LARGE: &str = "/trial.Trial/Large";
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Echo {
@@ -45,6 +46,8 @@ pub struct Trial {
     together: Option<Arc<Barrier>>,
     /// How many calls of `Echo` have come in.
     pub arrived: Arc<AtomicUsize>,
+    /// Told when `Large` has given its answer to tonic.
+    pub answered: Arc<Notify>,
 }
 
 impl Trial {
@@ -67,6 +70,18 @@ impl Trial {
         Ok(Response::new(Echo {
             account,
             ..request.into_inner()
+        }))
+    }
+
+    /// One answer of that many bytes.
+    async fn large(self, request: Request<CountTo>) -> Result<Response<Echo>, Status> {
+        let bytes = request.into_inner().last;
+        let size = usize::try_from(bytes).map_err(|e| Status::invalid_argument(e.to_string()))?;
+        self.answered.notify_one();
+        Ok(Response::new(Echo {
+            number: bytes,
+            body: vec![7; size].into(),
+            ..Echo::default()
         }))
     }
 
@@ -113,6 +128,13 @@ impl tower::Service<http::Request<Body>> for Trial {
                         .server_streaming(method, request)
                         .await
                 }
+                LARGE => {
+                    let method =
+                        tower::service_fn(move |r: Request<CountTo>| this.clone().large(r));
+                    tonic::server::Grpc::new(ProstCodec::<Echo, CountTo>::default())
+                        .unary(method, request)
+                        .await
+                }
                 _ => Status::unimplemented("there is no such method").into_http(),
             })
         })
@@ -147,6 +169,12 @@ pub struct Calls(tonic::client::Grpc<Channel>);
 
 impl Calls {
     pub async fn on(conn: Conn) -> Result<Calls, tonic::transport::Error> {
+        // HTTP/2's own number: the other end may send that much before we have read it.
+        Calls::with_window(conn, 65_535).await
+    }
+
+    /// [`Calls::on`], and the other end may send `window` bytes before we have read them.
+    pub async fn with_window(conn: Conn, window: u32) -> Result<Calls, tonic::transport::Error> {
         let once = Arc::new(Mutex::new(Some(conn)));
         let connect = tower::service_fn(move |_: http::Uri| {
             let conn = once.lock().unwrap_or_else(|p| p.into_inner()).take();
@@ -156,6 +184,8 @@ impl Calls {
             }
         });
         let channel = Endpoint::from_static("http://trial.invalid")
+            .initial_stream_window_size(window)
+            .initial_connection_window_size(window)
             .connect_with_connector(connect)
             .await?;
         Ok(Calls(tonic::client::Grpc::new(channel)))
@@ -178,6 +208,17 @@ impl Calls {
                 PathAndQuery::from_static(ECHO),
                 codec,
             )
+            .await?;
+        Ok(answer.into_inner())
+    }
+
+    pub async fn large(&mut self, bytes: u64) -> Result<Echo, Status> {
+        self.ready().await?;
+        let codec = ProstCodec::<CountTo, Echo>::default();
+        let path = PathAndQuery::from_static(LARGE);
+        let answer = self
+            .0
+            .unary(Request::new(CountTo { last: bytes }), path, codec)
             .await?;
         Ok(answer.into_inner())
     }

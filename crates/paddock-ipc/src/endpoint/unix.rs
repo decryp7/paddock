@@ -647,7 +647,11 @@ mod tests {
             std::fs::File::open("/dev/null").unwrap(),
         ));
         assert!(matches!(
-            Closer(not_a_socket).raw_peer(),
+            Closer {
+                s: not_a_socket,
+                _lives: Arc::new(())
+            }
+            .raw_peer(),
             Err(crate::identity::PeerError::Unreadable { .. })
         ));
     }

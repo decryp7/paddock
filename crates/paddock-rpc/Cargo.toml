@@ -10,6 +10,13 @@ publish = false
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
+# The other end of the tests: a program of the trial's own, never shipped.
+[[bin]]
+name = "paddock-rpc-trial-child"
+path = "src/bin/trial_child.rs"
+test = false
+doc = false
+
 [dependencies]
 paddock-env = { workspace = true }
 paddock-ipc = { workspace = true }
@@ -19,7 +26,7 @@ http = "1"
 # 0.1.23 is younger than 7 days (2 January 2027).
 hyper-util = { version = "=0.1.22", features = ["tokio"] }
 prost = "0.14"
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-stream = "0.1"
 # What generated code needs; no TLS, no compression, no router (axum).
 tonic = { version = "0.14.11", default-features = false, features = ["channel", "codegen", "server"] }
@@ -28,6 +35,8 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
 [dev-dependencies]
+paddock-proc = { workspace = true }
+tempfile = "3"
 paddock-testkit = { workspace = true }
 
 [package.metadata.paddock]

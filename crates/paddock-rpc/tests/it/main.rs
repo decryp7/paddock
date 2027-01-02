@@ -6,18 +6,69 @@
 )]
 
 mod calls;
+mod ends;
 mod handover;
+mod pairs;
 
 use paddock_ipc::endpoint::{Stream, pair};
 use paddock_ipc::{Caller, Token};
 use paddock_rpc::first::{Way, hear, say};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{ChildStdin, ChildStdout, Stdio};
 use tokio::runtime::{Builder, Runtime};
+
+/// The trial's other program. It ends with the test, or when its standard input closes.
+struct Child {
+    program: paddock_proc::Supervised,
+    input: Option<ChildStdin>,
+    output: BufReader<ChildStdout>,
+    _home: tempfile::TempDir,
+}
+
+impl Child {
+    fn start(args: &[&str]) -> Child {
+        let home = tempfile::tempdir().unwrap();
+        let program = env!("CARGO_BIN_EXE_paddock-rpc-trial-child");
+        let mut cmd = paddock_testkit::TestCommand::new_in(program, home.path())
+            .into_parts()
+            .0;
+        cmd.args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        let mut program = paddock_proc::Supervised::spawn(cmd).unwrap();
+        Child {
+            input: program.take_stdin(),
+            output: BufReader::new(program.take_stdout().unwrap()),
+            program,
+            _home: home,
+        }
+    }
+
+    /// Tells it where to connect, and the token.
+    fn tell(&mut self, line: &str) {
+        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn line(&mut self) -> String {
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        line.trim_end().into()
+    }
+
+    /// What it still prints until its end, and its exit code.
+    fn rest(mut self) -> (String, Option<i32>) {
+        let mut rest = String::new();
+        self.output.read_to_string(&mut rest).unwrap();
+        (rest, self.program.wait().unwrap().code())
+    }
+}
 
 /// A runtime of its own for one end, as two programs have two.
 fn runtime() -> Runtime {
     Builder::new_multi_thread()
         .worker_threads(2)
-        .enable_io()
+        .enable_all()
         .build()
         .unwrap()
 }
