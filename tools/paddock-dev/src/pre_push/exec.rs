@@ -1905,7 +1905,7 @@ mod tests {
             }
             ex.row_cap = Duration::from_secs(1);
             let program = d.path().join("vitest");
-            paddock_testkit::exe::write_program(&program, "#!/bin/sh\nexec sleep 300\n").unwrap();
+            paddock_testkit::exe::write_program(&program, "#!/bin/sh\nsleep 8\nexec sleep 300\n").unwrap();
             let g = Gate {
                 program: program.to_string_lossy().into_owned(),
                 args: Vec::new(),
