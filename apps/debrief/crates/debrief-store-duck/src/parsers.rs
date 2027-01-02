@@ -6,9 +6,7 @@
 use crate::{engine, read_lock, write_lock, DuckStore, Inner};
 use debrief_core::batch::SourceId;
 use debrief_core::parser::{ParserSet, ParserSetup};
-use debrief_core::ports::{
-    Bounded, ImportReport, ImportSession, Ingest, ParserChange, ParserDef, ParserRef, ParserUse, StoreError, StoreResult,
-};
+use debrief_core::ports::{Bounded, ImportSession, Ingest, ParserChange, ParserDef, ParserRef, ParserUse, StoreError, StoreResult};
 use debrief_core::profile_change::ChangeClass;
 use duckdb::{params, Connection};
 use std::collections::BTreeMap;
@@ -193,7 +191,7 @@ impl DuckStore {
         paths.sort();
         paths.dedup();
         if paths.is_empty() {
-            return ImportSession::spawn(self.inner.progress.clone(), |_| Ok(ImportReport::default()));
+            return ImportSession::nothing_to_read();
         }
         self.read_again(&paths)
     }

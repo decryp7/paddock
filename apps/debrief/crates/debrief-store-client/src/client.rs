@@ -724,19 +724,6 @@ impl Files {
 }
 
 impl RemoteStore {
-    #[cfg(test)]
-    fn planted_end_calls(&self) -> usize {
-        *self.closed.write().unwrap_or_else(PoisonError::into_inner) = true;
-        for _ in 0..200 {
-            if self.imports.load(Ordering::SeqCst) == 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        println!("PLANTED: closed first, counted {} afterwards", self.imports.load(Ordering::SeqCst));
-        self.imports.load(Ordering::SeqCst)
-    }
-
     /// From here on each call ends as cancelled. Says how many imports were running until then: counted before, because the thread that
     /// waits for an import gives it up as soon as it finds the store closed.
     fn end_calls(&self) -> usize {
@@ -1035,22 +1022,6 @@ mod tests {
         assert_eq!(store.end_calls(), 1, "the import has to be cancelled");
         waiter.join().unwrap();
         assert_eq!(store.end_calls(), 0, "none runs any more");
-    }
-
-    /// Whoever waits for an import gives up when the store closes, and that may come before the closing looks for imports to cancel.
-    #[test]
-    fn planted_an_import_whose_wait_gives_up_at_the_closing_is_still_counted() {
-        let (store, _) = on_a_silent_worker();
-        let (running, waits) = (Running::begin(&store.imports), store.clone());
-        let waiter = std::thread::spawn(move || {
-            let _running = running;
-            while !*waits.closed.read().unwrap() {
-                std::thread::yield_now();
-            }
-        });
-        assert_eq!(store.planted_end_calls(), 1, "the import has to be cancelled");
-        waiter.join().unwrap();
-        assert_eq!(store.planted_end_calls(), 0, "none runs any more");
     }
 
     fn query() -> debrief_core::api::QueryRequest {

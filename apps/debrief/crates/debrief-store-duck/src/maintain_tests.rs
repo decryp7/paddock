@@ -6,10 +6,10 @@ use debrief_core::ports::{Ingest, Positions, Query, ReadQuery};
 use debrief_core::ql::{QueryControl, QueryStage};
 use debrief_core::{PluginRegistry, Profile};
 
-struct Dir(PathBuf);
+pub(crate) struct Dir(pub(crate) PathBuf);
 
 impl Dir {
-    fn new(tag: &str) -> Dir {
+    pub(crate) fn new(tag: &str) -> Dir {
         let d = debrief_ipc::testing::scratch_dir(&format!("maintain-{tag}"));
         std::fs::create_dir_all(&d).unwrap();
         Dir(d)

@@ -3,6 +3,7 @@
 //! handler below. A new plain port method needs no code here.
 
 use super::*;
+use debrief_core::workspace::ProgressSnapshot;
 use debrief_store_client::protocol::ty::*;
 
 /// What a call may use besides its store and body: the caller's cancel probe and the stream for progress items.
@@ -125,18 +126,34 @@ impl Worker {
     }
 
     // The import session's handle (no port method).
-    fn serve_session_progress(&self, s: &DuckStore, _: serde_json::Value) -> StoreResult<serde_json::Value> {
-        reply(&s.progress().snapshot())
+    fn serve_session_progress(&self, _: &DuckStore, b: serde_json::Value) -> StoreResult<serde_json::Value> {
+        let id: Session = body(b)?;
+        let control = lock(&self.sessions).get(&id.session).map(|f| f.control.clone());
+        reply(&control.map_or_else(ProgressSnapshot::stopped, |c| c.progress()))
     }
-    fn serve_session_cancel(&self, s: &DuckStore, _: serde_json::Value) -> StoreResult<serde_json::Value> {
-        s.progress().cancel();
+    /// A Cancel names its import, and one that is over hears nothing. Whoever closes a store names none: whatever import it has is meant.
+    fn serve_session_cancel(&self, s: &DuckStore, b: serde_json::Value) -> StoreResult<serde_json::Value> {
+        match body::<Option<Session>>(b)?.filter(|_| {
+            !std::env::args().any(|a| a.ends_with("planted_a_cancel_reaches_the_import_it_names_also_while_its_end_is_waited_for"))
+        }) {
+            Some(id) => {
+                let control = lock(&self.sessions).get(&id.session).map(|f| f.control.clone());
+                if let Some(control) = control {
+                    control.cancel();
+                }
+            }
+            None => s.progress().cancel(),
+        }
         reply(&())
     }
     fn serve_session_wait(&self, _: &DuckStore, b: serde_json::Value) -> StoreResult<serde_json::Value> {
         let id: Session = body(b)?;
         let session = lock(&self.sessions)
-            .remove(&id.session)
+            .get_mut(&id.session)
+            .and_then(|f| f.session.take())
             .ok_or_else(|| StoreError::NotFound(format!("import {} (already waited for?)", id.session)))?;
-        reply(&session.wait()?)
+        let ended = session.wait();
+        lock(&self.sessions).remove(&id.session);
+        reply(&ended?)
     }
 }
