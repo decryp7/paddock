@@ -128,6 +128,75 @@ fn a_send_that_gets_its_place_just_before_the_clock_moves_leaves_the_next_one_to
     );
 }
 
+/// Why the rig of `scenario` failed; panics when it didn't.
+fn rig_failure(
+    scenario: Scenario,
+    ran: Result<(endings::Observed, endings::Expect), String>,
+) -> String {
+    let report = endings::conclude(
+        "ipc-host",
+        scenario,
+        &Applicability::none(),
+        endings::PRECONDITION_VERDICT,
+        ran,
+    );
+    match &report.outcome {
+        Outcome::RigFailure(endings::RigFailure::Drive(why)) => why.clone(),
+        _ => panic!("no failure of the rig: {}", report.summary()),
+    }
+}
+
+/// A sender that crashes ends its thread too. That isn't the stalled send that the scenario is about.
+#[test]
+fn a_sender_that_panics_in_the_stall_is_a_rig_failure() {
+    let (armed, crashed) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (on, gone) = (armed.clone(), crashed.clone());
+    let order = ipc::StallOrder {
+        after_push: Box::new(move |_| {
+            if on.load(Ordering::SeqCst) {
+                gone.store(true, Ordering::SeqCst);
+                panic!("planted: the sender crashes");
+            }
+        }),
+        before_clock_moves: Box::new(move |peer, clock| {
+            armed.store(true, Ordering::SeqCst);
+            let mut read = Vec::new();
+            let mut some = [0u8; 4096];
+            while !crashed.load(Ordering::SeqCst) {
+                if clock.pending() == 0 {
+                    std::thread::yield_now();
+                    continue;
+                }
+                let n = peer.read(&mut some).expect("the owner has more to send");
+                assert!(n > 0, "the owner ended before its send got a place");
+                read.extend_from_slice(&some[..n]);
+            }
+            read
+        }),
+    };
+    let why = rig_failure(Scenario::Stall, ipc::logged(|| ipc::stall(order)));
+    assert!(why.contains("the sending thread panicked"), "{why}");
+}
+
+/// The same for the owner that closes while its peer doesn't read: its sender crashes after the first push.
+#[test]
+fn a_sender_that_panics_before_the_close_is_a_rig_failure() {
+    // clock: expires — the sender is gone, so the wait for a send that waits runs out for certain
+    let bound = std::time::Duration::from_millis(200);
+    let why = rig_failure(
+        Scenario::OwnerCloseWhilePeerNotReading,
+        ipc::logged(|| {
+            ipc::owner_close_unread(ipc::PeerReads::Nothing, bound, || {
+                panic!("planted: the sender crashes")
+            })
+        }),
+    );
+    assert!(why.contains("the sending thread panicked"), "{why}");
+}
+
 #[test]
 fn each_broken_endpoint_fails_in_the_scenario_that_sees_its_fault() {
     for fault in MiniFault::ALL {

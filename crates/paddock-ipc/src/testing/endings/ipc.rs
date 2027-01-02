@@ -509,7 +509,9 @@ fn peer_scenario(scenario: Scenario) -> Result<(Observed, Expect), &'static str>
             // end, ADR 0072 §6).
             Ok((o, Expect::reason(&["stopping", "closed"]).with_ends(3)))
         }
-        Scenario::OwnerCloseWhilePeerNotReading => owner_close_unread(PeerReads::Nothing, GUARD),
+        Scenario::OwnerCloseWhilePeerNotReading => {
+            owner_close_unread(PeerReads::Nothing, GUARD, || ())
+        }
         Scenario::Stall => stall(StallOrder::default()),
         _ => Err("not a peer scenario"),
     }
@@ -552,19 +554,34 @@ fn push_until_refused(
     })
 }
 
-/// Whether `thread` ended, waiting at most [`GUARD`] for it. Each time it waits on `clock`, the clock moves on by `step`: a
-/// send that got its place leaves the next one to wait with a limit of its own, so one step is not always enough.
-fn ends_on_clock(thread: &std::thread::JoinHandle<()>, clock: &FakeClock, step: Duration) -> bool {
-    let guard = std::time::Instant::now() + GUARD;
+/// Whether `thread` ended, waiting at most `guard` for it. Each time it waits on `clock`, the clock moves on by `step`: a
+/// send that got its place leaves the next one to wait with a limit of its own, so one step is not always enough. The guard is
+/// asked in every round, so a wait whose limit never comes doesn't hold the rig.
+fn ends_on_clock(
+    thread: &std::thread::JoinHandle<()>,
+    clock: &FakeClock,
+    step: Duration,
+    guard: Duration,
+) -> bool {
+    let started = std::time::Instant::now();
     while !thread.is_finished() {
+        if started.elapsed() >= guard {
+            return false;
+        }
         if clock.pending() > 0 {
             clock.advance(step);
-        } else if std::time::Instant::now() >= guard {
-            return false;
         }
         std::thread::yield_now();
     }
     true
+}
+
+/// Waits for the end of a sending thread. A panic there is the rig's failure: what the peer read then says nothing about the
+/// endpoint.
+fn join_sender(sender: std::thread::JoinHandle<()>) -> Result<(), &'static str> {
+    sender
+        .join()
+        .map_err(|_| "the sending thread panicked; its message stands above")
 }
 
 /// What the peer does before the owner of [`owner_close_unread`] closes.
@@ -578,17 +595,19 @@ pub enum PeerReads {
 
 /// [`Scenario::OwnerCloseWhilePeerNotReading`]: the owner closes while a send waits for room, because the peer doesn't read.
 /// The rig waits at most `guard` for that send to wait. About three pushes are under way then, which is enough: what the
-/// scenario declares is a send that waits, not an amount.
+/// scenario declares is a send that waits, not an amount. `after_push` runs on the sender of [`PeerReads::Nothing`] after each
+/// push that got its place.
 ///
 /// # Errors
-/// The rig could not be set up.
+/// The rig could not be set up, or a thread of it panicked.
 pub fn owner_close_unread(
     reads: PeerReads,
     guard: Duration,
+    after_push: impl Fn() + Send + 'static,
 ) -> Result<(Observed, Expect), &'static str> {
     let (clock, owner, mut y) = unread_owner()?;
     let sender = match reads {
-        PeerReads::Nothing => Some(push_until_refused(&owner, || ())),
+        PeerReads::Nothing => Some(push_until_refused(&owner, after_push)),
         PeerReads::EachPush => {
             read_each_push(&owner, &mut y)?;
             None
@@ -607,12 +626,19 @@ pub fn owner_close_unread(
     let o2 = owner.clone();
     std::thread::spawn(move || {
         o2.close();
-        if let Some(sender) = sender {
-            drop(sender.join());
-        }
-        done_tx.send(()).ok();
+        // Nobody listens any more only when the rig has given up on this close, and has said so.
+        done_tx.send(sender.map_or(Ok(()), join_sender)).ok();
     });
-    let hung = done.recv_timeout(GUARD).is_err();
+    let hung = match done.recv_timeout(GUARD) {
+        Ok(sent) => {
+            sent?;
+            false
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => true,
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            return Err("the closing thread panicked; its message stands above");
+        }
+    };
     let raw = read_to_end(&mut y, READ_GUARD);
     let mut o = observed(raw, FrameLimit::default());
     o.hung = hung;
@@ -660,7 +686,7 @@ impl Default for StallOrder {
 /// [`Scenario::Stall`]: an owner pushes to a peer that reads nothing until a send has waited its whole limit for room.
 ///
 /// # Errors
-/// The rig could not be set up, or no send ever waited.
+/// The rig could not be set up, no send ever waited, or the sender panicked.
 pub fn stall(order: StallOrder) -> Result<(Observed, Expect), &'static str> {
     let (clock, owner, mut y) = unread_owner()?;
     let on_sender = clock.clone();
@@ -671,10 +697,12 @@ pub fn stall(order: StallOrder) -> Result<(Observed, Expect), &'static str> {
     }
     let mut read = (order.before_clock_moves)(&mut y, &clock);
     clock.advance(UNREAD_STALL);
-    let hung = !ends_on_clock(&sender, &clock, UNREAD_STALL);
+    let hung = !ends_on_clock(&sender, &clock, UNREAD_STALL, GUARD);
     if hung {
         // Reading would make room for a sender that goes on, and never come to an end.
         owner.close();
+    } else {
+        join_sender(sender)?;
     }
     let mut raw = read_to_end(&mut y, READ_GUARD);
     read.append(&mut raw.bytes);
@@ -689,4 +717,43 @@ pub fn stall(order: StallOrder) -> Result<(Observed, Expect), &'static str> {
 pub fn read_connection(conn: &mut Connection) -> super::raw::RawEnd {
     let stream: &mut dyn RawStream = conn.stream_mut();
     read_to_end(stream, READ_GUARD)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paddock_jobs::CancelToken;
+    use paddock_jobs::time::Clock;
+
+    /// A send whose limit never comes always has a wait pending, however far the clock moves. The guard must still end the look.
+    #[test]
+    fn a_wait_whose_limit_never_comes_ends_the_look_at_the_guard() {
+        let clock = FakeClock::new();
+        let stop = CancelToken::new();
+        let (on_thread, stopped) = (clock.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            // Only the cancel ends this wait.
+            on_thread.wait(Duration::MAX, &stopped).ok();
+        });
+        assert!(clock.wait_for_pending(1, GUARD), "the thread never waited");
+        // Without the guard the look has no end, so after 10 s the wait is ended from here, and the test is red.
+        let (done, looked) = mpsc::channel::<()>();
+        let last = stop.clone();
+        let net = std::thread::spawn(move || {
+            // clock: guard — the limit under test is 200 ms; this one comes only when that is missing
+            let in_time = looked.recv_timeout(Duration::from_secs(10)).is_ok();
+            last.cancel();
+            in_time
+        });
+        // clock: expires — the limit is what the test is about; nothing has to happen before it
+        let ended = ends_on_clock(&thread, &clock, UNREAD_STALL, Duration::from_millis(200));
+        done.send(()).ok();
+        assert_eq!(
+            net.join().ok(),
+            Some(true),
+            "the look went on past its guard"
+        );
+        assert!(!ended, "the thread can't have ended by itself");
+        assert_eq!(thread.join().ok(), Some(()));
+    }
 }

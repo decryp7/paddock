@@ -596,7 +596,7 @@ fn a_peer_that_reads_before_the_close_is_a_rig_failure() {
         Scenario::OwnerCloseWhilePeerNotReading,
         &Applicability::none(),
         PreconditionVerdict::Blocking,
-        ipc::logged(|| ipc::owner_close_unread(ipc::PeerReads::EachPush, bound)),
+        ipc::logged(|| ipc::owner_close_unread(ipc::PeerReads::EachPush, bound, || ())),
     );
     assert!(
         matches!(
