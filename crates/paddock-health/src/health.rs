@@ -5,7 +5,7 @@
 
 use crate::model::{Cause, RepairAction, ServiceHealth, ServiceState, Snapshot};
 use crate::registry::{Registry, Repair, ServiceSpec, Sink, SpecError};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -40,13 +40,12 @@ impl fmt::Display for RepairRefused {
 
 impl std::error::Error for RepairRefused {}
 
-/// Starts a repair's thread (a parameter so a test can make it fail).
-type SpawnRepair = fn(String, Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
-
 /// The app's services and their repairs.
 pub struct Health {
     registry: Registry,
     repairs: Mutex<HashMap<String, Repair>>,
+    /// The services whose repair runs now.
+    running: Mutex<HashSet<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -64,6 +63,7 @@ impl Health {
         Ok(Arc::new(Health {
             registry,
             repairs: Mutex::new(repairs),
+            running: Mutex::default(),
         }))
     }
 
@@ -124,7 +124,8 @@ impl Health {
 
     /// Starts the repair of `service` on a background thread (Paddock rule 10) and returns at once. The state is
     /// `repairing` until it ends, then `ok`, or `down` again with the repair's cause. Returns the snapshot as the repair
-    /// starts (with the service `repairing`), whatever the thread has done by the time the caller looks.
+    /// starts (with the service `repairing`), whatever the thread has done by the time the caller looks. While a repair
+    /// runs, asking again begins no second one: its end is the answer for both.
     pub fn repair(self: &Arc<Self>, service: &str) -> Result<Snapshot, RepairRefused> {
         self.repair_with(service, |name, run| {
             std::thread::Builder::new().name(name).spawn(run).map(drop)
@@ -135,14 +136,18 @@ impl Health {
     fn repair_with(
         self: &Arc<Self>,
         service: &str,
-        spawn: SpawnRepair,
+        spawn: impl FnOnce(String, Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
     ) -> Result<Snapshot, RepairRefused> {
-        let id = self.begin_repair(service)?;
+        let (id, is_new) = self.begin(service)?;
         let started = self.snapshot();
+        if !is_new {
+            return Ok(started);
+        }
         let health = self.clone();
         let name = format!("repair-{id}");
         spawn(name, Box::new(move || health.finish_repair(&id)))
             .map_err(|e| {
+                lock(&self.running).remove(service);
                 self.failed(
                     service,
                     Cause::new("The repair could not start.").detail(e.to_string()),
@@ -155,6 +160,33 @@ impl Health {
     /// Marks the repair as running and returns the service's id. Refuses an unknown service, one that works, one fixed
     /// in Settings, or one nothing repairs. Asking again while it runs is fine (and starts nothing new).
     pub fn begin_repair(&self, service: &str) -> Result<String, RepairRefused> {
+        self.begin(service).map(|(id, _)| id)
+    }
+
+    /// The service's id, and whether its repair is the caller's to run: not when one runs already.
+    fn begin(&self, service: &str) -> Result<(String, bool), RepairRefused> {
+        // Taken first, so that of two who ask at once only one runs it.
+        let is_first = lock(&self.running).insert(service.to_string());
+        let begun = self.may_repair(service);
+        // A service that says by itself that it is being repaired needs no repair from here.
+        let is_new = is_first
+            && begun
+                .as_ref()
+                .is_ok_and(|now| now.state != ServiceState::Repairing);
+        if is_first && !is_new {
+            lock(&self.running).remove(service);
+        }
+        let now = begun?;
+        // Only who runs it: for anybody else it may be over by now, and then nobody would end this state.
+        if is_new {
+            self.registry
+                .set(service, ServiceState::Repairing, now.cause, now.repair);
+        }
+        Ok((now.service, is_new))
+    }
+
+    /// The service as it stands, when a repair of it may begin or runs.
+    fn may_repair(&self, service: &str) -> Result<ServiceHealth, RepairRefused> {
         let current = self
             .registry
             .get(service)
@@ -163,25 +195,20 @@ impl Health {
             ServiceState::Ok | ServiceState::Starting => {
                 return Err(RepairRefused::Working(current.label));
             }
-            ServiceState::Repairing => return Ok(current.service),
+            ServiceState::Repairing => return Ok(current),
             ServiceState::Degraded | ServiceState::Down | ServiceState::Quarantined => {}
         }
         let action = current
             .repair
+            .as_ref()
             .ok_or_else(|| RepairRefused::NothingRepairs(current.label.clone()))?;
-        if action == RepairAction::OpenSettings {
+        if *action == RepairAction::OpenSettings {
             return Err(RepairRefused::InSettings(current.label));
         }
         if !lock(&self.repairs).contains_key(service) {
             return Err(RepairRefused::NothingRepairs(current.label));
         }
-        self.registry.set(
-            service,
-            ServiceState::Repairing,
-            current.cause,
-            Some(action),
-        );
-        Ok(current.service)
+        Ok(current)
     }
 
     /// Runs the repair of `service` (blocking; a panic is contained) and records how it ended.
@@ -194,6 +221,8 @@ impl Health {
         };
         let outcome = if result.is_ok() { "ok" } else { "failed" };
         log::info!(target: "paddock_health", Service = service, Outcome = outcome; "Repair finished");
+        // Before the state: whoever hears that it failed can ask for the next one at once.
+        lock(&self.running).remove(service);
         match result {
             Ok(()) => {
                 self.registry.ok(service);
@@ -414,6 +443,44 @@ mod tests {
             ]
         );
         assert!(matches!(h.repair("store"), Err(RepairRefused::Working(_))));
+    }
+
+    #[test]
+    fn who_asks_while_a_repair_runs_gets_the_answer_of_that_one() {
+        // Meanwhile somebody can report again that the service is down.
+        for down_again in [false, true] {
+            let (h, _) = health();
+            let runs = Arc::new(AtomicUsize::new(0));
+            let counted = runs.clone();
+            h.set_repair("store", move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            });
+            let stops = || h.down("store", Cause::new("stopped"), Some(RepairAction::Restart));
+            let begun = std::cell::RefCell::new(Vec::new());
+            // How the service stands for who asks, and how many repairs run.
+            let asks = || {
+                let told = h.repair_with("store", |_, run| {
+                    begun.borrow_mut().push(run);
+                    Ok(())
+                });
+                let state = told.unwrap().service("store").map(|s| s.state);
+                (state, begun.borrow().len())
+            };
+            stops();
+            assert_eq!(asks(), (Some(ServiceState::Repairing), 1));
+            let mut stands = ServiceState::Repairing;
+            if down_again {
+                stops();
+                stands = ServiceState::Down;
+            }
+            assert_eq!(asks(), (Some(stands), 1), "one repair runs");
+            begun.take().pop().unwrap()();
+            assert_eq!(h.state("store"), Some(ServiceState::Ok));
+            assert_eq!(runs.load(Ordering::SeqCst), 1);
+            stops();
+            assert_eq!(asks().1, 1, "the next outage has a repair of its own");
+        }
     }
 
     #[test]
