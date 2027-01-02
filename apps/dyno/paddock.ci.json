@@ -39,7 +39,8 @@
     "node --test scripts/check-shipped.test.mjs",
     "node scripts/check-wording.mjs",
     "node scripts/check-shipped.mjs",
-    "cargo nextest run --locked --profile ci -p dyno-agent --test helper_wiring"
+    "cargo nextest run --locked --profile ci -p dyno-agent --test helper_wiring",
+    "cargo nextest run --locked --profile ci --workspace --run-ignored only -E 'package(=dyno-app) & test(=link::model::the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound)' --no-tests=fail"
   ],
   "rustChecks": [
     "echo \"Open files for the tests (ulimit -n, ER-27; CI run 7763): soft $(ulimit -Sn), hard $(ulimit -Hn)\" | tee -a \"${GITHUB_STEP_SUMMARY:-/dev/null}\"",

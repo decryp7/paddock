@@ -292,6 +292,79 @@ fn the_plan_job_puts_the_tests_that_failed_last_into_their_leg_and_changes_nothi
     assert!(said.contains("which tests failed last is not known"), "{said}");
 }
 
+/// A project or an app that no job tests made the run green and "complete". The plan job refuses it now and names it, also when it can't
+/// read the graph and plans everything.
+#[test]
+fn the_plan_job_is_red_for_a_project_or_an_app_that_nobody_tests() {
+    let inputs =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/rules/extra/docs/repo-graph.toml")).unwrap();
+    let more = |line: &str| format!("{inputs}\n[[project]]\nid = \"pictures\"\n{line}\n");
+    let (silent, said, half) = (
+        more("folder = \"pictures\""),
+        more("folder = \"pictures\"\nno_job = \"nobody builds them\""),
+        more(""),
+    );
+    let declared = |text: &'static str| ("docs/repo-graph.toml", text);
+    let (silent, said, half) = (leak(silent), leak(said), leak(half));
+    // An unknown field of `graph`: the contract is read, the graph of the repository is not.
+    let no_graph = (
+        "apps/x/paddock.ci.json",
+        r#"{"cargo": ".", "checks": ["true"], "graph": {"wrong": 1}}"#,
+    );
+    let bare = ("apps/y/paddock.ci.json", r#"{"$comment": "docs only"}"#);
+    let both = ("apps/y/paddock.ci.json", r#"{"noJob": "docs only", "checks": ["true"]}"#);
+    for (what, edit, word) in [
+        (
+            "a project",
+            vec![declared(silent)],
+            Some("the project pictures of docs/repo-graph.toml has no CI job"),
+        ),
+        ("a project with its reason", vec![declared(said)], None),
+        (
+            "a project, and no graph",
+            vec![declared(silent), no_graph],
+            Some("the project pictures of docs/repo-graph.toml has no CI job"),
+        ),
+        ("no graph", vec![no_graph], None),
+        (
+            "projects that can't be read",
+            vec![declared(half)],
+            Some("docs/repo-graph.toml: project \"pictures\" has no folder"),
+        ),
+        (
+            "a ci.yml that can't be read",
+            vec![(".gitea/workflows/ci.yml", "jobs:\n")],
+            Some("which projects a CI job tests is not known"),
+        ),
+        ("an app with a comment only", vec![bare], Some("the app y gives CI nothing to run")),
+        ("an app with a reason and with CI", vec![both], Some("the app y has CI, so noJob")),
+    ] {
+        let (got, all) = plan_job_with(&edit, &[]);
+        assert_eq!(got["code"] == json!(0), word.is_none(), "{what}: {all}");
+        assert!(all.contains(word.unwrap_or("planner: graph")), "{what}: {all}");
+        if edit.contains(&no_graph) && word.is_none() {
+            assert!(all.contains("the repository graph could not be read"), "{what}: {all}");
+        }
+    }
+}
+
+fn leak(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+/// The push of a branch is planned with main's tool, which doesn't know a job that the branch adds: that plan stays as it is.
+#[test]
+fn the_plan_of_a_push_says_nothing_of_a_project_without_a_job() {
+    let (_keep, root) = fixture();
+    let inputs = root.join("docs/repo-graph.toml");
+    let text = std::fs::read_to_string(&inputs).unwrap();
+    std::fs::write(&inputs, format!("{text}\n[[project]]\nid = \"pictures\"\nfolder = \"pictures\"\n")).unwrap();
+    crate::golden::git(&root, &["commit", "-qam", "a project that this tool doesn't know"]);
+    let mut program = crate::dev_bin::command();
+    let out = program.args(["plan", "HEAD~1"]).current_dir(&root).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+}
+
 /// What `./dev plan --files <file>` (the plain plan, not the plan job) answers for one uncommitted new file of the fixture.
 fn plain_plan(file: &str) -> Value {
     let (_keep, root) = fixture();

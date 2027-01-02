@@ -10,8 +10,8 @@
 
 use crate::app::Program;
 use crate::dock::Agreed;
-use crate::windows::Windows;
-use crate::{keeping, save, settings, updates};
+use crate::windows::{self, By, Windows};
+use crate::{dialogs, keeping, save, settings, updates};
 use futures::future::{Either, LocalBoxFuture, Shared, join_all, select};
 use futures::{FutureExt, channel::oneshot};
 use gpui::{App, AppContext, AsyncApp, QuitMode, Result, SharedString, Task};
@@ -357,6 +357,8 @@ struct Begun {
 #[derive(Default)]
 pub(crate) struct Ending {
     at: (Step, bool),
+    /// Who asked for the end that is under way. `None`: somebody who works in the program, or nobody.
+    by: Option<By>,
     /// The end that is under way, or the last one. It ends with the program.
     _runs: Option<Task<()>>,
     begun: Option<Vec<Begun>>,
@@ -369,6 +371,12 @@ pub(crate) struct Ending {
     late: Vec<SharedString>,
     #[cfg(any(test, feature = "test-support"))]
     stuck: Vec<&'static str>,
+}
+
+impl Ending {
+    pub(crate) fn asked(&self) -> Option<By> {
+        self.by
+    }
 }
 
 fn ending(cx: &mut App) -> &mut Ending {
@@ -422,11 +430,19 @@ pub fn quit(cx: &mut App) {
 
 pub(crate) fn end_as(way: Way, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     watch(cx);
+    let by = windows::asked(cx);
     if !matches!(ending(cx).at.0, Step::Runs | Step::Over) {
-        return log::info!("the program is ending already");
+        log::info!("the program is ending already");
+        if let Some(by) = by {
+            // Its question may stand behind another program since.
+            ending(cx).by = Some(by);
+            dialogs::to_front(by, cx);
+        }
+        return;
     }
     log::info!("the program is to end: {way:?}");
     let mut step = go(Event::Quits, way, cx);
+    ending(cx).by = by;
     let runs = cx.spawn(async move |cx| {
         // The installer starts the new version.
         let mut starts_itself = false;
@@ -491,6 +507,7 @@ fn go(event: Event, way: Way, cx: &mut App) -> Step {
         (begun, ending.installing) = (ending.begun.take(), None);
         ending.budget = Budget::default();
         ending.late.clear();
+        ending.by = None;
     }
     let begun = begun.filter(|_| step == Step::Runs);
     log::info!("the end of the program: {event:?}, so {step:?}");

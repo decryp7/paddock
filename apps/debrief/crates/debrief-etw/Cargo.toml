@@ -27,5 +27,7 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# `not_measured!`: a test that can't look says so (rule 109).
+paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 proptest.workspace = true
 tempfile.workspace = true

@@ -1424,7 +1424,7 @@ version, in `FileVersion`; 1.2.0 because Dyno 1.1.0 installed a 1.1.0 copy and `
   `has_proc_installed`), so `--workspace --all-features` builds before and after plan S1 merges.
 - **Windows tests** (`tests/vm`): every test is `#[ignore]` and refuses to run without `PADDOCK_SETUP_VM=1`; they create folders
   under Program Files and HKLM values (names `PaddockSetupTest...`), so they run only in the Windows CI job
-  `.gitea/workflows/setup-windows-tests.yml` (the nightly and a Dyno or Pitwall release tag), as an administrator, never on a developer's
+  `.gitea/workflows/setup-windows-tests.yml` (each run of ci.yml that tests everything on every system, and a release), as an administrator, never on a developer's
   machine (ER-14). `./dev ci setup-windows-tests` checks the machine (`not measured` when it is not an elevated CI runner), builds the
   programs, signs a fake installer with a throw-away key and, in an `if: always()` step, removes what a killed test left (ER-51).
 - **App side:** `paddock_setup::installer_probe` / `wait_for_installer` (Windows), `handoff::still_installing`, `checkdir::check`
@@ -1628,7 +1628,8 @@ scratch.finish()?;                                  // or just drop it: anything
   `program()`, `dir()`, `calls()` / `invocations()` (arguments with spaces and non-ASCII as given, chosen env vars, stdin). Actions:
   `stdout`, `stderr`, `writes`, `appends`, `sleeps` (at most two minutes), `spawns(&Spawn::new("child").pid_file(..))`, `echoes_stdin`,
   `exit`; `when_args(&["--scan"], Actions::new()...)` and `when_arg_contains("usb-", ..)` answer a call differently (later rules win);
-  `StandIn::npm_like(dir)` and `git_like(dir)` are opt-in defaults with the shapes the real programs print. The script is found beside the
+  A stand-in with such cases and no default refuses a call that nobody named: it ends with 71 and says which call it was. Who wants a default
+  writes it down, or lets the real program answer with `otherwise_real()`. The script is found beside the
   program: install it where the code under test looks, do not copy the program alone.
 - `corpus(seed)` gives a bounded, deterministic set of hostile inputs; `never_panics(&corpus(seed), parse)` returns the inputs that
   panicked (the proptest-free half of X41).

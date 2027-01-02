@@ -97,6 +97,18 @@ pub fn add_to_landing_plan(plan: &mut Value, changed: &[String], landing: bool) 
     Some("whole-tree tests: added to this landing run (paddock-dev not reached by the diff)".to_string())
 }
 
+/// The plan job's output that says [`runs_whole`].
+/// Its name ends in `_legs`, because the job model (`paddock_ci_config::jobs`) then knows that it names no project.
+pub const WHOLE_OUTPUT: &str = "paddock_dev_whole_legs";
+
+/// Whether the jobs `paddock-dev` run the tool's whole suite. The job `conformance` then leaves out the phase `toolTests` of its contract, which
+/// builds the same tests to run 28 of them (roadmap 2065). A suite that is narrowed in any way, the class of this module included, doesn't count.
+pub fn runs_whole(plan: &Value) -> bool {
+    plan["paddockDev"] == json!(true)
+        && plan["graph"].get("paddock-dev").is_none()
+        && plan["filters"]["paddockDev"].as_str().is_none_or(str::is_empty)
+}
+
 /// Whether this module made the plan's whole selection of paddock-dev (modes exactly [`MODE`]): a selection that was narrowed to
 /// affected tests or a smoke set and only joined by the class is not, and keeps its own lint steps.
 pub fn is_class_run(plan: &Value) -> bool {
@@ -166,6 +178,28 @@ mod tests {
         }
     }
 
+    /// Roadmap 2065, C: the job `conformance` leaves the tool's contract tests to the jobs `paddock-dev` only when these run the whole suite.
+    #[test]
+    fn the_tools_whole_suite_runs_only_when_it_is_reached_and_nothing_narrows_it() {
+        let whole = json!({"paddockDev": true, "graph": {}, "why": {}, "packages": {}, "filters": {"paddockDev": ""}});
+        let mut class = untouched();
+        add_to_landing_plan(&mut class, &files(&["apps/dyno/app/src/a.ts"]), true);
+        let mut smoke = whole.clone();
+        smoke["graph"]["paddock-dev"] = json!({"modes": ["smoke"], "nextest": "test(/^contracts::/)"});
+        let mut filtered = whole.clone();
+        filtered["filters"]["paddockDev"] = json!("package(=paddock-slots)");
+        for (what, plan, want) in [
+            ("reached", &whole, true),
+            ("not reached", &untouched(), false),
+            ("a landing added the whole-tree class alone", &class, false),
+            ("a small set", &smoke, false),
+            ("some packages", &filtered, false),
+            ("a plan that says nothing", &json!({}), false),
+        ] {
+            assert_eq!(runs_whole(plan), want, "{what}");
+        }
+    }
+
     #[test]
     fn paddock_dev_in_full_gets_nothing_extra_and_a_narrowed_selection_gets_the_class_once() {
         let mut full = json!({"paddockDev": true, "graph": {}, "why": {}, "packages": {}});
@@ -188,11 +222,11 @@ mod tests {
             }
             l
         };
-        let split = crate::plan_ci::partition_nextest_legs(vec![leg(true)], crate::plan_ci::LINUX_PARTITIONS);
-        assert_eq!(split.len(), crate::plan_ci::LINUX_PARTITIONS);
+        let split = crate::plan_ci::partition_nextest_legs(vec![leg(true)], crate::plan_ci::TOOL_LINUX_PARTITIONS);
+        assert_eq!(split.len(), crate::plan_ci::TOOL_LINUX_PARTITIONS);
         assert!(split.iter().all(|l| l["test_filter"] == class_filter().as_str()));
         assert_eq!(
-            crate::plan_ci::partition_nextest_legs(vec![leg(false)], crate::plan_ci::LINUX_PARTITIONS).len(),
+            crate::plan_ci::partition_nextest_legs(vec![leg(false)], crate::plan_ci::TOOL_LINUX_PARTITIONS).len(),
             1
         );
     }
@@ -200,12 +234,12 @@ mod tests {
     #[test]
     fn only_a_selection_this_module_made_skips_the_lint_steps_and_a_narrowed_one_keeps_them() {
         let leg = |filter: &str| json!({"os": crate::plan_ci::LINUX, "test_packages": "", "test_filter": filter, "test_skip": "", "part_extra": ""});
-        // The module's own selection: three parts, no lint on any of them.
+        // The module's own selection: every part, no lint on any of them.
         let mut own = untouched();
         add_to_landing_plan(&mut own, &files(&["apps/dyno/app/src/a.ts"]), true);
         assert!(is_class_run(&own));
-        let parts = partition_legs(&own, vec![leg(&class_filter())], crate::plan_ci::LINUX_PARTITIONS);
-        assert_eq!(parts.len(), crate::plan_ci::LINUX_PARTITIONS);
+        let parts = partition_legs(&own, vec![leg(&class_filter())], crate::plan_ci::TOOL_LINUX_PARTITIONS);
+        assert_eq!(parts.len(), crate::plan_ci::TOOL_LINUX_PARTITIONS);
         assert!(parts.iter().all(|l| l["part_extra"] == "false"), "{parts:?}");
         // paddock-dev already narrowed to affected tests (a change only in a test file): the class joins, the leg stays whole and its
         // lint steps are not switched off (part_extra untouched).
@@ -216,7 +250,7 @@ mod tests {
         let kept = partition_legs(
             &narrowed,
             vec![leg("binary_id(paddock-dev::it) | graph_")],
-            crate::plan_ci::LINUX_PARTITIONS,
+            crate::plan_ci::TOOL_LINUX_PARTITIONS,
         );
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0]["part_extra"], "", "{kept:?}");

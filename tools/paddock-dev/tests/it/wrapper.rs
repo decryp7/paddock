@@ -449,10 +449,14 @@ pub(crate) fn build_call() -> Case {
     Case::new().args_text_contains("build.target-dir=")
 }
 
-/// `cargo` answers a call that is given a build folder with `builds`, and any other call as it was set to.
+/// `cargo` answers a call that is given a build folder with `builds`, the two questions whether it runs at all, and any other call as it was
+/// set to: when nothing was set, such a call is refused.
 #[cfg(unix)]
 pub(crate) fn building(cargo: StandIn, builds: Actions) -> StandIn {
-    cargo.when(&build_call(), builds)
+    cargo
+        .when_args(&["--version"], Actions::new().stdout("cargo 1.90.0"))
+        .when_args(&["clippy", "--version"], Actions::new().stdout("clippy 0.1.90"))
+        .when(&build_call(), builds)
 }
 
 /// The build folder of a stand-in `cargo` that has no folder rule (`conformance/ci/dev-tool-publish.sh` passes `CARGO_TARGET_DIR`).
@@ -494,6 +498,11 @@ pub(crate) fn run_wrapper_with_cargo(
     run_wrapper_args(f, home, &["hello"], extra_env, cargo)
 }
 
+/// Where `dev` looks for the kept compile cache in these tests: a folder that no machine has. Without the variable, and with an empty one too,
+/// it takes the machine's own `/sccache`, with a lock that real builds hold (ER-14).
+#[cfg(unix)]
+pub(crate) const NO_KEPT_CACHE: (&str, &str) = ("PADDOCK_SCCACHE_MOUNT", "/nonexistent/volume");
+
 /// [`run_wrapper_with_cargo`] with arguments of the test's own.
 #[cfg(unix)]
 fn run_wrapper_args(
@@ -516,6 +525,7 @@ fn run_wrapper_args(
         .env("CARGO_HOME", f.cargo_home.path())
         // The toolchain install lock lives in RUSTUP_HOME: never the user's.
         .env("RUSTUP_HOME", f.cargo_home.path().join("rustup"))
+        .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
         .env_remove("RUSTC")
         .env_remove("CARGO_BUILD_RUSTC")
         .env_remove("CARGO_TARGET_DIR")
@@ -530,6 +540,10 @@ fn run_wrapper_args(
         .env_remove("PADDOCK_DEV_SELFBUILD_CACHE");
     // The value `UNSET` removes the variable (a test of a variable the harness itself sets).
     for (k, v) in extra_env {
+        assert!(
+            *k != NO_KEPT_CACHE.0 || !(v.is_empty() || v == UNSET),
+            "{k} without a value is the machine's own /sccache: use NO_KEPT_CACHE"
+        );
         if v == UNSET {
             cmd.env_remove(k);
         } else {
@@ -1330,6 +1344,7 @@ fn on_a_ci_runner_the_tool_never_lives_on_the_kept_mount_and_an_explicit_home_st
             .env("CARGO_HOME", f.cargo_home.path())
             .env("RUSTC", &rustc)
             .env("GITHUB_ACTIONS", "true")
+            .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
             .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
             // The variable of the wrapper before ADR 0111: it names a mount that exists and is writable, and is now ignored.
             .env("PADDOCK_CI_MOUNT", &mount);
@@ -1520,6 +1535,7 @@ fn run_overlapping(rustcs: &[&str], expected: usize, shared_target: bool) -> (te
                 .env("CARGO_HOME", f.cargo_home.path())
                 .env("RUSTC", rustc)
                 .env("GITHUB_ACTIONS", "true")
+                .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
                 .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
                 .env("PADDOCK_DEV_HOME", mount.join("paddock-dev"))
                 .env("BARRIER", &barrier);
@@ -1641,6 +1657,7 @@ fn two_wrappers(one_hash: bool) {
             .env("CARGO_HOME", f.cargo_home.path())
             .env("RUSTC", &a)
             .env("GITHUB_ACTIONS", "true")
+            .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
             .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
             .env("PADDOCK_DEV_HOME", mount.join("paddock-dev"))
             .env(
@@ -1701,7 +1718,9 @@ fn a_cache_hit_counts_as_use_and_an_orphaned_legacy_build_folder_goes() {
     // The tool of this hash, published long ago and used just now: a hit must refresh it.
     write_tool(
         &home.join("bin").join(&hash).join("paddock-dev-test-host"),
-        &StandIn::new(Path::new(""), "tool").when_args(&["--version"], Actions::new().stdout("0")),
+        &StandIn::new(Path::new(""), "tool")
+            .when_args(&["--version"], Actions::new().stdout("0"))
+            .when_args(&["hello"], Actions::new()),
     );
     set(&home.join("bin").join(&hash), hours(72));
     // Five newer tools push it past the keep count; build folders: one orphaned and old, one orphaned and fresh, one with a tool.
@@ -1796,6 +1815,7 @@ fn a_ci_run_without_a_kept_mount_says_so() {
         .env("CARGO_HOME", f.cargo_home.path())
         .env("RUSTC", rustc)
         .env("GITHUB_ACTIONS", "true")
+        .env(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1)
         .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
         .env("PADDOCK_CI_MOUNT", scratch.path().join("missing"))
         .env_remove("PADDOCK_DEV_HOME")
@@ -2478,10 +2498,9 @@ fn a_compiler_that_was_never_finished_is_not_used() {
         let log = f.cargo_home.path().join(format!("{home}.log"));
         let logged = || Actions::new().appends_with(&log.display().to_string(), "{args} [{env:RUSTUP_TOOLCHAIN}]\n");
         let (code, out, err) = run_wrapper_with_cargo(&f, &scratch.path().join(home), env, |c| {
-            building(
-                c.answers(logged().stdout("cargo 1.90.0")),
-                cargo_builds(BUILD_FOLDER, logged(), &tool),
-            )
+            building(c, cargo_builds(BUILD_FOLDER, logged(), &tool))
+                .when_args(&["--version"], logged().stdout("cargo 1.90.0"))
+                .when_args(&["clippy", "--version"], logged())
         });
         assert_eq!(code, 0, "{err}");
         let calls = std::fs::read_to_string(log).unwrap();
@@ -2812,10 +2831,9 @@ fn no_question_installs_a_toolchain() {
     let env = [("PADDOCK_DEV_DOWNLOAD", "0".to_string()), ("RUSTUP_AUTO_INSTALL", UNSET.into())];
     let (code, out, err) = run_wrapper_with_cargo(&f, &scratch.path().join("home"), &env, |c| {
         let tool = built_tool("auto={{env:RUSTUP_AUTO_INSTALL}}", "{env:PADDOCK_DEV_HASH}");
-        building(
-            c.answers(logged().stdout("cargo 1.90.0")),
-            cargo_builds(BUILD_FOLDER, logged(), &tool),
-        )
+        building(c, cargo_builds(BUILD_FOLDER, logged(), &tool))
+            .when_args(&["--version"], logged().stdout("cargo 1.90.0"))
+            .when_args(&["clippy", "--version"], logged())
     });
     assert_eq!((code, out.trim()), (0, "auto="), "{err}");
     let calls = std::fs::read_to_string(&log).unwrap();
@@ -3286,6 +3304,10 @@ Cache hits                            0
 Cache misses                          0
 ";
 
+/// Credentials that a job or a person's shell can hold: the store's read key under both its names, the runner's own, and the one that may write.
+#[cfg(unix)]
+const KEYS: [&str; 4] = ["PADDOCK_DEV_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "GITEA_TOKEN"];
+
 /// One run of the wrapper in a cold CI job (`GITHUB_ACTIONS`, a kept volume, a stand-in `sccache`) with a stand-in `cargo` that logs the
 /// compile-cache variables it was started with and its arguments. Returns (exit code, wrapper output, cargo's log, sccache's calls).
 #[cfg(unix)]
@@ -3318,15 +3340,15 @@ fn self_build(extra_env: &[(&str, String)], sccache_start_fails: bool, stats: &s
     ];
     env.extend(extra_env.iter().map(|(k, v)| (*k, v.clone())));
     let log = cargo_log.display().to_string();
+    let keys: String = KEYS.iter().map(|k| format!("{{env:{k}|no}},")).collect();
+    let line = format!("keys={keys} ")
+        + "wrapper={env:RUSTC_WRAPPER|unset} dir={env:SCCACHE_DIR|unset} jobs={env:CARGO_BUILD_JOBS|unset} incr={env:CARGO_INCREMENTAL|unset} args={args}\n";
     let (code, out, err) = run_wrapper_with_cargo(&f, &scratch.path().join("home"), &env, |c| {
         building(
             c,
             cargo_builds(
                 BUILD_FOLDER,
-                Actions::new().appends_with(
-                    &log,
-                    "wrapper={env:RUSTC_WRAPPER|unset} dir={env:SCCACHE_DIR|unset} jobs={env:CARGO_BUILD_JOBS|unset} incr={env:CARGO_INCREMENTAL|unset} args={args}\n",
-                ),
+                Actions::new().appends_with(&log, &line),
                 &built_tool("built-by-shim", "{env:PADDOCK_DEV_HASH}"),
             ),
         )
@@ -3359,6 +3381,24 @@ fn a_cold_self_build_in_a_ci_job_compiles_through_the_kept_local_sccache() {
         said.contains("compile cache") && said.contains("312 hits") && said.contains("1 misses"),
         "{said}"
     );
+}
+
+/// Cargo starts the build scripts of 356 foreign packages, and none of them needs a key: all packages are public. So no credential that somebody's
+/// shell or a job has reaches it, whichever way the tool builds itself.
+#[cfg(unix)]
+#[test]
+fn a_self_build_shows_no_key_to_cargo() {
+    let keys = || KEYS.map(|k| (k, format!("seen-{k}")));
+    for (way, more, seen) in [
+        ("with the compile cache", None, "wrapper=sccache"),
+        ("without it", Some((NO_KEPT_CACHE.0, NO_KEPT_CACHE.1.to_string())), "wrapper=unset"),
+        ("a fresh build", Some(("PADDOCK_DEV_FRESH", "1".to_string())), "wrapper=unset"),
+    ] {
+        let env: Vec<(&str, String)> = keys().into_iter().chain(more).collect();
+        let (_, said, cargo, _) = self_build(&env, false, SELF_BUILD_STATS);
+        assert!(cargo.contains(seen), "{way}: {cargo}{said}");
+        assert!(cargo.contains(&format!("keys={} ", "no,".repeat(KEYS.len()))), "{way}: {cargo}");
+    }
 }
 
 /// The server is gone at the end of the build: the build is as good as before, and nobody reads "0 hits".
@@ -3395,11 +3435,10 @@ fn the_compile_cache_does_not_change_the_hash() {
 #[cfg(unix)]
 #[test]
 fn an_explicit_wrapper_and_every_release_or_missing_volume_case_leave_the_build_as_it_was() {
-    let none = |s: &str| ("PADDOCK_SCCACHE_MOUNT", s.to_string());
     let cases: Vec<(&str, Vec<(&str, String)>)> = vec![
         ("explicit wrapper", vec![("RUSTC_WRAPPER", "/opt/my-wrapper".to_string())]),
         ("not a CI job", vec![("GITHUB_ACTIONS", "false".to_string())]),
-        ("no kept volume", vec![none("/nonexistent/volume")]),
+        ("no kept volume", vec![(NO_KEPT_CACHE.0, NO_KEPT_CACHE.1.to_string())]),
         ("a release or rule 54 run", vec![("PADDOCK_DEV_DOWNLOAD", "0".to_string())]),
         ("a tag run", vec![("GITHUB_REF", "refs/tags/v1.2.3".to_string())]),
         ("a tag rehearsal", vec![("PADDOCK_TAG_REHEARSAL", "1".to_string())]),

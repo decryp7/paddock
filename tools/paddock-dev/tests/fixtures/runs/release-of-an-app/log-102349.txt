@@ -1,0 +1,48 @@
+2027-01-01T14:28:02.9338005Z ::group::Runner Information
+2027-01-01T14:28:02.9338005Z Job: bundle
+2027-01-01T14:28:02.9338005Z ::group::Inputs
+2027-01-01T14:28:02.9338005Z ::group::Operating System
+2027-01-01T14:28:04.8473833Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T14:28:06.2157337Z ::group::Getting Git version info
+2027-01-01T14:28:06.6180461Z ::group::Initializing the repository
+2027-01-01T14:28:07.0431200Z ::group::Disabling automatic garbage collection
+2027-01-01T14:28:07.3985615Z ::group::Setting up auth
+2027-01-01T14:28:35.0720203Z ::group::Fetching the repository
+2027-01-01T14:28:37.7852796Z ::group::Determining the checkout info
+2027-01-01T14:28:37.7863301Z ::group::Setting up sparse checkout
+2027-01-01T14:28:38.0079650Z ::group::Checking out the ref
+2027-01-01T14:29:30.5466759Z ::group::Removing auth
+2027-01-01T14:30:00.2039771Z ::group::Run ./.gitea/actions/git-private
+2027-01-01T14:30:00.2182740Z ::group::Run call "C:\gitea-runner\work\85162139c6506958\hostexecutor/.gitea/actions/git-private/git-private.cmd"
+2027-01-01T14:30:33.1595681Z ::group::Run ./.gitea/actions/build-jobs
+2027-01-01T14:30:33.2690112Z ::group::Run ./.gitea/actions/job-tmpdir
+2027-01-01T14:30:33.8447008Z ::group::Run bash "C:\gitea-runner\work\85162139c6506958\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2027-01-01T14:30:35.6618685Z ::group::Run ./.gitea/actions/dev-tool-cache
+2027-01-01T14:30:36.7687042Z ::group::Run bash "C:\gitea-runner\work\85162139c6506958\hostexecutor/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2027-01-01T14:30:50.9811315Z ::group::Run ./.gitea/actions/job-isolation
+2027-01-01T14:30:50.9903809Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2027-01-01T14:31:01.3286895Z ::group::Run ./.gitea/actions/kept-clone
+2027-01-01T14:31:01.3340421Z ::group::Run [ "${RUNNER_OS:-}" != Linux ] || exit 0
+2027-01-01T14:31:26.2275781Z ::group::Run ./.gitea/actions/build-folder
+2027-01-01T14:31:26.2629829Z ::group::Run bash "C:\gitea-runner\work\85162139c6506958\hostexecutor/.gitea/actions/build-folder/../../../dev" ci build-folder "$WORKSPACE" "$NAME"
+2027-01-01T14:31:28.1195018Z ::group::Run bash "C:\gitea-runner\work\85162139c6506958\hostexecutor/.gitea/actions/build-folder/../../../dev" health check || echo "::warning::health did not run (exit $?); it never fails a job."
+2027-01-01T14:31:31.3893675Z ::group::Run ./.gitea/actions/setup-rust
+2027-01-01T14:31:31.3911049Z ::group::Run set -euo pipefail
+2027-01-01T14:31:44.8576010Z ::group::Run ./.gitea/actions/dev-tool-cache
+2027-01-01T14:31:45.1890627Z ::group::Run bash "C:\gitea-runner\work\85162139c6506958\hostexecutor/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2027-01-01T14:31:46.1118666Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2027-01-01T14:31:46.4339726Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2027-01-01T14:32:11.1694134Z ::group::Run ./.gitea/actions/host-tools
+2027-01-01T14:32:11.3539790Z ::group::Run bash "C:\gitea-runner\work\85162139c6506958\hostexecutor/.gitea/actions/host-tools/../../../dev" ci host-tools
+2027-01-01T14:32:12.9934639Z ::group::Run ./dev bundle tools "$RUNNER_TEMP/packing-tools"
+2027-01-01T14:32:28.2407432Z ::group::Run # A pasted secret often ends with a line break.
+2027-01-01T14:32:42.2873028Z [1m[92m   Compiling[0m paddock-setup v1.3.1 (C:\Users\user\.paddock-ci\src\paddock-checkout-Windows-s2\crates\paddock-setup)
+2027-01-01T14:57:44.0435365Z ::group::Run set -euo pipefail
+2027-01-01T14:57:44.3345820Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2027-01-01T14:57:47.4780218Z ::group::Run ./.gitea/actions/sccache-stats
+2027-01-01T14:57:47.4792172Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2027-01-01T14:57:50.1385520Z ::group::Run ./.gitea/actions/job-isolation
+2027-01-01T14:57:50.1404015Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2027-01-01T14:57:53.7410437Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2027-01-01T14:57:53.7410437Z Cleaning up container for job bundle (windows-latest)
+2027-01-01T14:58:00.8871716Z Job succeeded

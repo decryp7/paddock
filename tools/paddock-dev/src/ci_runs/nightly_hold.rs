@@ -28,9 +28,13 @@ pub fn is_a_night(workflow: &str) -> bool {
     workflow == NIGHTLY
 }
 
-/// The workflows whose scheduled runs on main are the weekly runs of the inactive apps: Debrief is no leg of ci.yml, so its weekly run is its
-/// own workflow's.
-pub const WEEKLIES: [&str; 2] = [WEEKLY_APPS, "debrief.yml"];
+/// Debrief's daily run of what no landing tests (roadmap 2043). While the app waits it does its work on Sundays only and ends at once on the
+/// other days, so its newest run alone says nothing of the week ([`latest_weekly`]).
+pub const DEBRIEF_DAILY: &str = "debrief.yml";
+
+/// The workflows whose scheduled runs on main tell what this week found beside the nights: the weekly run of the inactive apps, and
+/// [`DEBRIEF_DAILY`].
+pub const WEEKLIES: [&str; 2] = [WEEKLY_APPS, DEBRIEF_DAILY];
 
 /// The oldest the newest weekly run may be and still speak for this week: seven days, and six hours for a schedule that starts late.
 pub const WEEKLY_MAX_AGE_MS: f64 = (7.0 * 24.0 + 6.0) * 3600.0 * 1000.0;
@@ -435,16 +439,40 @@ pub fn read(client: &mut Client, run: u64) -> Result<Nightly, String> {
             info.workflow()
         ));
     }
-    read_measured(client, &info)
+    read_measured(client, &info).map_err(NotRead::text)
+}
+
+/// Why a run says nothing about the tests. The two are kept apart by kind: a reader may go back over a run that tested nothing, never over one
+/// of which nobody knows what it found.
+#[derive(Debug)]
+enum NotRead {
+    /// The run is known to have tested nothing.
+    TestedNothing(String),
+    /// It has not finished, or what it tested cannot be read.
+    Unknown(String),
+}
+
+impl NotRead {
+    fn text(self) -> String {
+        match self {
+            NotRead::TestedNothing(why) | NotRead::Unknown(why) => why,
+        }
+    }
+}
+
+impl From<String> for NotRead {
+    fn from(why: String) -> NotRead {
+        NotRead::Unknown(why)
+    }
 }
 
 /// The run `info` with its red jobs and what it did not test ([`super::tested`]). One that has not finished, that tested nothing, or whose
 /// record cannot be read is an error: it says nothing about the tests, so it is never green (ER-33).
-fn read_measured(client: &mut Client, info: &RunInfo) -> Result<Nightly, String> {
+fn read_measured(client: &mut Client, info: &RunInfo) -> Result<Nightly, NotRead> {
     use super::tested::{Tested, of_run as tested};
     let run = info.id;
     if !info.finished() {
-        return Err(format!("run {run} has not finished"));
+        return Err(format!("run {run} has not finished").into());
     }
     let jobs = client.all_jobs(run)?.ok_or_else(|| format!("run {run} has no job list"))?;
     let not_tested = match tested(client, info, &jobs)
@@ -452,21 +480,31 @@ fn read_measured(client: &mut Client, info: &RunInfo) -> Result<Nightly, String>
     {
         Tested::Read(gaps) => gaps,
         Tested::Nothing => {
-            return Err(format!(
-                "run {run} of {} ran no test job (a landing was in CI, main had not changed since the last green run, or it was cancelled), so nothing was tested",
+            return Err(NotRead::TestedNothing(format!(
+                "run {run} of {} ran no test job (a landing was in CI, main had not changed since the last green run, its app waits and it was not Sunday, or it was cancelled), so nothing was tested",
                 info.workflow()
-            ));
+            )));
         }
     };
-    of_run(client, info, &super::dispatch_guards::failed_jobs(&jobs), not_tested)
+    Ok(of_run(client, info, &super::dispatch_guards::failed_jobs(&jobs), not_tested)?)
 }
 
-/// This week's run of each of [`WEEKLIES`], for `./dev ci fix-items --weekly`: the newest scheduled run of the workflow on main at `now_ms`,
-/// or why it says nothing (none, older than [`WEEKLY_MAX_AGE_MS`], or [`read_measured`]'s reasons). An older run never stands in for a week
-/// in which nothing ran.
+/// This week's run of each of [`WEEKLIES`], for `./dev ci fix-items --weekly`: the scheduled run of the workflow on main that speaks for the week
+/// at `now_ms`, or why none does. For `weekly-apps.yml` that is its newest run and no other. For [`DEBRIEF_DAILY`] the reader goes back over runs
+/// that are known to have tested nothing, at most to the newest Sunday's run, and stops there whatever that one says. A run that cannot be read,
+/// and one older than [`WEEKLY_MAX_AGE_MS`], end the search: an older week never stands in for this one.
 pub fn latest_weekly(client: &mut Client, now_ms: f64) -> Vec<(&'static str, Result<Nightly, String>)> {
     use super::dispatch_guards::{PAGES, on_branch};
-    let mut newest: BTreeMap<&str, RunInfo> = BTreeMap::new();
+    // The runs to ask, newest first, up to the last one that may speak for this week.
+    let mut asked: BTreeMap<&str, Vec<RunInfo>> = BTreeMap::new();
+    let all_found = |asked: &BTreeMap<&str, Vec<RunInfo>>| {
+        WEEKLIES.iter().all(|w| {
+            asked
+                .get(w)
+                .and_then(|runs| runs.last())
+                .is_some_and(|r| ends_the_search(r, now_ms))
+        })
+    };
     let mut unread = None;
     for page in 1..=PAGES {
         let p = match client.runs_page_where(page, "event=schedule&branch=main") {
@@ -479,33 +517,72 @@ pub fn latest_weekly(client: &mut Client, now_ms: f64) -> Vec<(&'static str, Res
         let n = p.runs.len();
         for r in p.runs.into_iter().filter(|r| r.event == "schedule" && on_branch(r, "main")) {
             if let Some(w) = WEEKLIES.iter().find(|w| **w == r.workflow()) {
-                newest.entry(w).or_insert(r);
+                let runs = asked.entry(w).or_default();
+                if !runs.last().is_some_and(|last| ends_the_search(last, now_ms)) {
+                    runs.push(r);
+                }
             }
         }
-        if n < 50 || newest.len() == WEEKLIES.len() {
+        if n < 50 || all_found(&asked) {
             break;
         }
     }
     WEEKLIES
         .iter()
         .map(|w| {
-            let Some(r) = newest.get(w) else {
-                let none = || format!("no scheduled run of {w} on main among the newest runs");
-                return (*w, Err(unread.clone().unwrap_or_else(none)));
-            };
-            let age = super::time::ts(&r.created_at).map(|c| now_ms - c);
-            if age.is_none_or(|a| a > WEEKLY_MAX_AGE_MS) {
-                return (
-                    *w,
-                    Err(format!(
-                        "the newest scheduled run of {w} on main, run {} of {}, is not this week's: the schedule did not start",
-                        r.id, r.created_at
-                    )),
-                );
-            }
-            (*w, read_measured(client, r))
+            let runs = asked.get(w).map(Vec::as_slice).unwrap_or_default();
+            (*w, this_week(client, w, runs, unread.as_deref(), now_ms))
         })
         .collect()
+}
+
+/// Whether the reader of the week looks at no run before `r`: always for `weekly-apps.yml`; for [`DEBRIEF_DAILY`] at a Sunday's run, and at one that is
+/// too old or whose time cannot be read.
+fn ends_the_search(r: &RunInfo, now_ms: f64) -> bool {
+    r.workflow() != DEBRIEF_DAILY || !is_this_week(r, now_ms) || was_sunday(r)
+}
+
+/// Whether `r` was created at most [`WEEKLY_MAX_AGE_MS`] before `now_ms`. A time that cannot be read is not this week's.
+fn is_this_week(r: &RunInfo, now_ms: f64) -> bool {
+    super::time::ts(&r.created_at).is_some_and(|created| now_ms - created <= WEEKLY_MAX_AGE_MS)
+}
+
+/// Whether `r` was created on a Sunday in UTC, the day `debrief.yml` itself asks for.
+fn was_sunday(r: &RunInfo) -> bool {
+    super::time::ts(&r.created_at)
+        // conformance: dropped-error — the only error is a year no calendar here has, and that is no day of this week
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms as i64).ok())
+        .is_some_and(|t| t.to_zoned(jiff::tz::TimeZone::UTC).weekday() == jiff::civil::Weekday::Sunday)
+}
+
+/// What the runs of `workflow` in `runs` (newest first, [`latest_weekly`]) say of this week; `unread` is why the list of runs was cut short.
+fn this_week(client: &mut Client, workflow: &str, runs: &[RunInfo], unread: Option<&str>, now_ms: f64) -> Result<Nightly, String> {
+    let mut empty: Vec<String> = Vec::new();
+    let passed_over = |empty: &[String]| match empty {
+        [] => String::new(),
+        ids => format!(" (newer runs of it that tested nothing: {})", ids.join(", ")),
+    };
+    for r in runs {
+        if !is_this_week(r, now_ms) {
+            return Err(format!(
+                "the newest scheduled run of {workflow} on main that could tell, run {} of {}, is not this week's: the schedule did not start{}",
+                r.id,
+                r.created_at,
+                passed_over(&empty)
+            ));
+        }
+        match read_measured(client, r) {
+            Err(NotRead::TestedNothing(_)) if !ends_the_search(r, now_ms) => empty.push(r.id.to_string()),
+            other => return other.map_err(NotRead::text),
+        }
+    }
+    Err(unread.map_or_else(
+        || {
+            let what = if empty.is_empty() { "scheduled run" } else { "Sunday's run" };
+            format!("no {what} of {workflow} on main among the newest runs{}", passed_over(&empty))
+        },
+        str::to_string,
+    ))
 }
 
 /// Whether the commit `sha` of the checkout at `root` carries [`RULE_FILE`]. A commit the checkout does not have is an error (fetch).
