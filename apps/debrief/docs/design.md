@@ -279,7 +279,7 @@ Source: [uml-state-live-alerts.drawio](diagrams/uml-state-live-alerts.drawio)
 
 ### Projects and sessions
 
-Untitled and saved projects with their dirty state; then autosave and crash recovery with safe mode.
+Untitled and saved projects with their dirty state; then how a start opens what was open last, and autosave.
 
 ![Project states](diagrams/svg/uml-state-project.svg)
 

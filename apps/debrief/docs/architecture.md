@@ -336,7 +336,7 @@ The diagram set is split so that each drawing reads at README width (at most 160
 | [uml-state-live-tail](diagrams/uml-state-live-tail.drawio) | `set_live` drives a live-tail worker per window: watching, coalescing and refreshing with `Ingest::append_tail`. |
 | [uml-state-live-alerts](diagrams/uml-state-live-alerts.drawio) | Alert machines (armed, cooling down, muted) and the timeline follow mode. |
 | [uml-state-project](diagrams/uml-state-project.drawio) | The open project: untitled and saved, clean and dirty. |
-| [uml-state-session](diagrams/uml-state-session.drawio) | One app run: crash detection, the recovery offer, safe mode and session autosave. |
+| [uml-state-session](diagrams/uml-state-session.drawio) | One app run: crash detection, opening what was open last, safe mode and session autosave. |
 | [uml-state-watched-file](diagrams/uml-state-watched-file.drawio) | One watched file: settling, import, back-off, giving up and too-large files. |
 | [uml-state-perfmon](diagrams/uml-state-perfmon.drawio) | A Data Collector Set as Debrief drives it: `PerfmonController` runs `logman`. |
 | [uml-deployment-workstation](diagrams/uml-deployment-workstation.drawio) | The analyst workstation: the webview, the app process, the data folder and the supervised child processes with their sandboxes. |
