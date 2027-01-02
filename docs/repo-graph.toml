@@ -14,7 +14,7 @@
 # [prose]    project_names (prose in a project folder, by name), project_folders (a project's own prose folders), doc_owner
 #            (prose under a doc owner), doc_assets (documentation images under a doc owner; content detection may override, D14)
 # [[project]] id (the plan's key), folder (relative to the root; empty: a check job that owns no path); each app is also a project,
-#            `app:<name>` for `apps/<name>`, found by its contract file
+#            `app:<name>` for `apps/<name>`, found by its contract file; no_job (why no CI job tests it; only for a project without one)
 # [paths]    the folders and file names the adapters read: workflows, actions, apps, contract, script_folders, node_tests, e2e,
 #            checkout, root_spellings
 # [hash]     runner_configs (the nextest and Playwright files that select and run a node), contracts (the files whose command
