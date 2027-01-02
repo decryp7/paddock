@@ -1,20 +1,21 @@
 //! What the sample can do from its menus and with keys.
 
-use crate::{NAME, SPEC};
+use crate::{NAME, SPEC, workbench};
 use gpui::theme::{Density, Look, Scheme, Theme};
 use gpui::{App, Result};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::{about, report, safe_mode, settings, updates, windows};
 
-/// Sets the menus, and again whenever the look changes: they show how it stands.
+/// Sets the menus, and again whenever the look changes: they show how it stands. The one for the panels comes when there are some.
 pub fn start(cx: &mut App) -> Result<()> {
     set(cx)?;
-    cx.observe_global::<Theme>(|cx| {
+    let again = |cx: &mut App| {
         if let Err(e) = set(cx) {
             log::error!("the menus stay as they were: {e:#}");
         }
-    })
-    .detach();
+    };
+    cx.observe_global::<Theme>(again).detach();
+    workbench::on_open(again, cx);
     Ok(())
 }
 
@@ -65,11 +66,15 @@ fn set(cx: &mut App) -> Result<()> {
         Entry::Separator,
         quit.into(),
     ]);
-    let menus = vec![
+    let mut menus = vec![
         Menu::new("app", "Sample", own),
         Menu::new("file", "File", [Entry::from(close.keys("Mod+W"))]),
         Menu::new("view", "View", view),
     ];
+    let panels = workbench::commands(cx);
+    if !panels.is_empty() {
+        menus.push(Menu::new("window", "Window", panels));
+    }
     Ok(menus::set(NAME, menus, cx)?)
 }
 

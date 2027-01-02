@@ -5,6 +5,7 @@
 
 mod carry;
 mod close;
+mod commands;
 mod divider;
 mod drafts;
 mod guides;
@@ -17,6 +18,7 @@ mod tree;
 mod window;
 
 pub(crate) use close::Agreed;
+pub use commands::commands;
 pub use drafts::Typed;
 pub use panel::{Before, Content, Kind, start};
 pub use sizes::Sizes;
@@ -37,7 +39,7 @@ use gpui::{
 use hidden::Edge;
 use paddock_panels::MAX_POPOUTS;
 use paddock_window::bounds::SavedBounds;
-use panel::{DockPanel, is_known};
+use panel::{DockPanel, Live, is_known, kinds};
 use rule::{Closed, LeftOut, Saved, SavedAway};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -180,14 +182,20 @@ fn go(dock: &WeakEntity<Dock>, id: &SharedString, to: Place, window: &mut Window
     let (dock, id) = (dock.clone(), id.clone());
     window.defer(cx, move |window, cx| {
         let Some(open) = dock.upgrade() else { return };
-        let host = open.read(cx).host;
-        if host == window.window_handle() {
+        if open.read(cx).host == window.window_handle() {
             open.update(cx, |dock, cx| dock.put(&id, to, window, cx));
         } else {
-            // A window that is gone has no dock either.
-            gpui::if_there(host.update(cx, |_, window, cx| open.update(cx, |dock, cx| dock.put(&id, to, window, cx))));
+            in_host(&dock, cx, |dock, window, cx| dock.put(&id, to, window, cx));
         }
     });
+}
+
+/// Does this with the dock in its own window, from anywhere but that window.
+fn in_host(dock: &WeakEntity<Dock>, cx: &mut App, act: impl FnOnce(&mut Dock, &mut Window, &mut Context<Dock>)) {
+    let Some(dock) = dock.upgrade() else { return };
+    let host = dock.read(cx).host;
+    // A window that is gone has no dock either.
+    gpui::if_there(host.update(cx, |_, window, cx| dock.update(cx, |dock, cx| act(dock, window, cx))));
 }
 
 /// Closes the documents, also those in windows of their own, from a menu. `but`: all except this one.
@@ -208,10 +216,7 @@ fn close_documents(dock: &WeakEntity<Dock>, but: Option<&SharedString>, window: 
 /// Shows the panel to the person, wherever it is.
 fn bring(panel: &Entity<DockPanel>, cx: &mut App) {
     let (dock, id) = (panel.read(cx).dock.clone(), panel.read(cx).id.clone());
-    let Some(dock) = dock.upgrade() else { return };
-    let host = dock.read(cx).host;
-    // A window that is gone has no dock either.
-    gpui::if_there(host.update(cx, |_, window, cx| dock.update(cx, |dock, cx| dock.show(&id, window, cx))));
+    in_host(&dock, cx, |dock, window, cx| dock.show(&id, window, cx));
 }
 
 fn label(to: Place) -> SharedString {
@@ -341,26 +346,96 @@ impl Dock {
     /// Takes a saved arrangement as a whole. Its dock is built beside the one that is there and takes its place in one step; with a fault nothing
     /// has changed. Says what was left out.
     fn load(&mut self, saved: &Value, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<LeftOut> {
+        let (saved, out) = Self::read(saved, cx)?;
+        self.fill(saved, window, cx)?;
+        Ok(out)
+    }
+
+    /// Reads a saved arrangement and leaves out what the program doesn't have.
+    fn read(saved: &Value, cx: &App) -> gpui::Result<(Saved, LeftOut)> {
         let mut saved = rule::read(saved)?;
         let out = rule::keep(&mut saved, &|id| is_known(id, cx));
         if out != LeftOut::default() {
             log::warn!("not taken from the saved arrangement: {out}");
         }
+        Ok((saved, out))
+    }
+
+    fn fill(&mut self, saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<()> {
         let (area, splits, changes) = Self::area(&self.places, window, cx);
         area.update(cx, |area, cx| area.load(saved.dock, window, cx))?;
+        for mut out in std::mem::take(&mut self.out) {
+            self.close_window(&mut out, cx);
+        }
         (self.area, self.splits, self._changes) = (area, splits, changes);
         (self.outer, self.inner, self.drawn) = (Default::default(), Vec::new(), None);
+        (self.flyout, self.grabbed, self.carry) = (None, None, None);
         (self.closed, self.drafts) = (saved.closed, saved.drafts);
         for panel in self.docked(cx) {
             self.adopt(&panel, window, cx);
         }
         for away in saved.away {
-            let Some(panel) = DockPanel::open(away.id(), &Before::read(&away.panel), window, cx) else {
+            let Some(panel) = DockPanel::open_saved(&away.panel, window, cx) else {
                 continue;
             };
             self.put_at(panel, Some(away.place), away.anchor, window, cx);
         }
-        Ok(out)
+        Ok(())
+    }
+
+    /// Another arrangement in the window that is open: the panels as they were saved, or as `start` says, as with [`Dock::new`]. From now on
+    /// `start` is the first arrangement.
+    ///
+    /// A panel that is open stays as it is and only moves. One that the other arrangement doesn't have closes, after a question when something
+    /// in it is unsaved; with "no" nothing changes. A closed one that comes back looks as it was
+    /// saved there. What the person typed is never taken from `saved`, for that can be old.
+    pub fn rearrange(&mut self, start: Vec<Start>, saved: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = saved.and_then(|saved| match Self::read(saved, cx) {
+            Ok((saved, _)) => Some(saved),
+            Err(e) => {
+                log::warn!("the other arrangement of the panels is not used, but its first one: {e:#}");
+                None
+            }
+        });
+        let stay = match &saved {
+            Some(saved) => rule::open(saved),
+            None => start
+                .iter()
+                .flat_map(|part| part.panels.iter().map(|id| (*id).to_owned()))
+                .collect(),
+        };
+        let goes = self.panels(cx).filter(|p| !stay.contains(p.read(cx).id.as_ref())).collect();
+        self.close_all(goes, Agreed::default(), window, cx, move |dock, window, cx| {
+            dock.start = start;
+            let Some(saved) = saved else { return dock.arrange(window, cx) };
+            if let Err(e) = dock.replace(saved, window, cx) {
+                log::error!("the other arrangement of the panels can't be built, so its first one is shown: {e:#}");
+                dock.arrange(window, cx);
+            }
+        });
+    }
+
+    /// Puts the panels where `saved` has them. One that isn't there opened during the question, and stays.
+    fn replace(&mut self, saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<()> {
+        let open: Vec<_> = self.panels(cx).map(|panel| (self.anchor(&panel, cx), panel)).collect();
+        let (closed, mut drafts) = (self.closed.clone(), self.drafts.clone());
+        let panels = open.iter().map(|(_, panel)| panel.clone()).collect();
+        Live::while_open(panels, drafts.clone(), cx, |cx| self.fill(saved, window, cx))?;
+        let now: Vec<_> = self.panels(cx).collect();
+        for (was, panel) in open.iter().filter(|(_, panel)| !now.contains(panel)) {
+            self.adopt(panel, window, cx);
+            self.dock(panel, was, window, cx);
+        }
+        for panel in self.panels(cx) {
+            drafts.opened(&panel.read(cx).id);
+        }
+        self.drafts = drafts;
+        let open: Vec<_> = self.panels(cx).map(|panel| panel.read(cx).id.to_string()).collect();
+        self.closed = rule::closed_now(closed, std::mem::take(&mut self.closed), &open);
+        self.keyboard_stays(window, cx);
+        cx.emit(Changed);
+        cx.notify();
+        Ok(())
     }
 
     /// Puts a panel that isn't open yet at a place outside the dock, or into it: with `None`, and when it can't have that place.
@@ -582,6 +657,14 @@ impl Dock {
         }
         if let Some(before) = self.last_used(cx) {
             self.select(&before, window, cx);
+        }
+    }
+
+    /// A panel that hides with the keyboard gives it back.
+    fn keyboard_stays(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = self.out.iter().filter(|out| out.place == Away::Hidden);
+        if hidden.into_iter().any(|out| has_keyboard(&out.panel, window, cx)) {
+            self.keyboard_back(window, cx);
         }
     }
 

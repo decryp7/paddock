@@ -48,6 +48,15 @@ fn named(name: &str, cx: &TestAppContext) -> Window {
     Window::new(name, window.expect("the window is open"), cx)
 }
 
+/// The person wants the panels as they were at first, and says yes.
+fn resets(page: &Window, cx: &TestAppContext) {
+    page.click("reset-panels");
+    cx.run_until_parked();
+    let question = cx.read(|cx| dialogs::blocking(page.window().window_id(), cx));
+    Window::new("question", question.expect("it asks"), cx).click("reset");
+    cx.run_until_parked();
+}
+
 #[gpui::test(iterations = 20)]
 fn the_sample_changes_its_look(cx: &mut TestAppContext) {
     let main = started(cx);
@@ -172,10 +181,13 @@ fn the_panels_of_the_workbench_move(cx: &mut TestAppContext) {
     main.click("pop-out-sample.hints");
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 2);
-    main.click("reset-panels");
-    cx.run_until_parked();
+    resets(&main, cx);
     assert_eq!(cx.windows().len(), 1);
     assert!(main.shows("hidden-sample.hints"));
+    // The commands of the Window menu stand in the palette too.
+    cx.update(|cx| main.window().update(cx, |_, w, _| w.activate_window())).unwrap();
+    main.press("secondary-shift-p").type_text("Hints").press("enter");
+    assert!(main.shows("flyout"));
 }
 
 /// What somebody typed is in the file before a crash.
@@ -215,8 +227,7 @@ fn what_is_typed_in_the_notes_is_there_after_closing_them(cx: &mut TestAppContex
     page.click("menu-sample.notes").press("up enter");
     cx.run_until_parked();
     assert!(!page.shows("panel-sample.notes"));
-    page.click("reset-panels");
-    cx.run_until_parked();
+    resets(&page, cx);
     assert!(page.shows("panel-sample.notes"));
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();

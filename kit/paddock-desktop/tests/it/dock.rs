@@ -10,6 +10,7 @@ use gpui::{
 };
 use paddock_desktop::beside::beside;
 use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Sizes, Start, Typed};
+use paddock_desktop::menus::{self, Entry, Menu};
 use paddock_desktop::{dialogs, notices, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -1299,9 +1300,19 @@ fn after_every_change_each_panel_stands_once(cx: &mut TestAppContext) {
     let mut numbers = Numbers(0x2027_0101);
     let mut b = bench(cx);
     let mut done = String::new();
+    let mut others = vec![b.save()];
     for n in 0..300 {
         let id = ids[numbers.below(ids.len())];
-        let what = match numbers.below(20) {
+        let what = match numbers.below(22) {
+            20 => {
+                others.push(b.save());
+                "remember".to_owned()
+            }
+            21 => {
+                let other = numbers.below(others.len());
+                b.act(|dock, window, cx| dock.rearrange(parts(), Some(&others[other]), window, cx));
+                format!("arrangement {other}")
+            }
             0 => {
                 b.act(|dock, window, cx| dock.reset(window, cx));
                 "reset".to_owned()
@@ -1325,6 +1336,202 @@ fn after_every_change_each_panel_stands_once(cx: &mut TestAppContext) {
         done = format!("{done}, {n}: {what}");
         assert_rule(&b, &ids, &done);
     }
+}
+
+/// The Window menu with the keys Mod+1, Mod+2 and so on for its lines, in their order. Gives their names.
+fn window_menu(b: &Bench) -> Vec<String> {
+    let lines = b.cx.read(|cx| dock::commands(&b.dock, cx)).into_iter();
+    let mut names = Vec::new();
+    let lines = lines.map(|line| match line {
+        Entry::Command(command) => {
+            names.push(format!("{command:?}"));
+            Entry::Command(command.keys(format!("Mod+{}", names.len())))
+        }
+        other => other,
+    });
+    let menu = Menu::new("window", "Window", lines.collect::<Vec<_>>());
+    b.cx.clone().update(|cx| menus::set("Sample", vec![menu], cx)).unwrap();
+    b.act(|_, window, _| window.activate_window());
+    names
+}
+
+/// Every tool and the document of the first arrangement has a line, and it opens where it last was, also from another window.
+#[gpui::test]
+fn the_window_menu_opens_each_panel_where_it_last_was(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let names = window_menu(&b);
+    let ids = [COUNTER, MEMO, "sample.files", "sample.log", "sample.hints", WIDE];
+    let mut lines: Vec<_> = ids.iter().map(|id| format!("panel.{id}")).collect();
+    lines.extend(["panels.last-closed".to_owned(), "panels.reset".to_owned()]);
+    assert_eq!(names, lines);
+    b.popped_out("sample.log");
+    b.put("sample.files", Place::Hidden);
+    for (id, key, place) in [
+        (COUNTER, "1", Place::Docked),
+        ("sample.files", "3", Place::Hidden),
+        ("sample.log", "4", Place::PoppedOut),
+    ] {
+        b.put(id, Place::Closed);
+        b.act(|_, window, _| window.activate_window());
+        b.page.press(&format!("secondary-{key}"));
+        assert_eq!(b.place(id), place, "{id}");
+    }
+    let out = Page::new("log", b.window_of("sample.log").unwrap(), &b.cx);
+    out.press("secondary-1");
+    assert!(b.page.has_keyboard() && b.page.shows("clicks-0"), "its window comes to the front");
+}
+
+/// Also a document, and one after the other. Without one the line is off.
+#[gpui::test]
+fn the_last_closed_panel_opens_again(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    window_menu(&b);
+    let clean = "sample.draft#clean-one";
+    b.show(clean)
+        .show(TWO)
+        .put("sample.log", Place::Closed)
+        .put(clean, Place::Closed)
+        .put(TWO, Place::Closed);
+    for id in [TWO, clean, "sample.log"] {
+        assert_eq!(b.place(id), Place::Closed);
+        b.page.press("secondary-7");
+        assert_eq!(b.place(id), Place::Docked, "{id}");
+    }
+    b.page.press("secondary-7");
+    assert!(b.question(b.page.window()).is_none());
+}
+
+#[gpui::test]
+fn reset_from_the_menu_asks_first(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    window_menu(&b);
+    b.put("sample.files", Place::Closed);
+    for (answer, place) in [("escape", Place::Closed), ("reset", Place::Docked)] {
+        b.page.press("secondary-8");
+        let question = b.question(b.page.window()).expect("it asks");
+        match answer {
+            "escape" => drop(question.press(answer)),
+            button => drop(question.click(button)),
+        }
+        b.cx.run_until_parked();
+        assert_eq!(b.place("sample.files"), place, "{answer}");
+        b.act(|_, window, _| window.activate_window());
+    }
+}
+
+/// Only the counter and a log beside it.
+fn other_parts() -> Vec<Start> {
+    parts()
+        .into_iter()
+        .filter(|part| part.area == Area::Center || part.area == Area::Bottom)
+        .collect()
+}
+
+/// To another arrangement and back: each as it was left. What is open in both is the same panel, and what closes comes back with its text.
+#[gpui::test]
+fn another_arrangement_comes_into_the_open_window(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.page.click("clicks-0");
+    b.show(MEMO).page.click("text-none-");
+    b.put("sample.log", Place::Hidden).popped_out("sample.files");
+    let first = b.save();
+    b.act(|dock, window, cx| dock.rearrange(other_parts(), None, window, cx));
+    assert_eq!(b.cx.windows(), [b.page.window()]);
+    let places = [COUNTER, "sample.log", "sample.files", "sample.hints", MEMO].map(|id| b.place(id));
+    assert_eq!(places, [Place::Docked, Place::Docked, Place::Closed, Place::Closed, Place::Closed]);
+    assert!(b.page.shows("clicks-1"), "the same panel");
+    b.page.click("clicks-1");
+    // Meanwhile the person goes on with the text, and the first arrangement still has the old one.
+    b.show(MEMO).page.click("text-none-x");
+    b.put(MEMO, Place::Closed);
+    b.act(|dock, window, cx| dock.rearrange(parts(), Some(&first), window, cx));
+    let places = ["sample.log", "sample.files", "sample.hints", MEMO].map(|id| b.place(id));
+    assert_eq!(places, [Place::Hidden, Place::PoppedOut, Place::Hidden, Place::Docked]);
+    assert!(b.page.shows("text-none-xx"), "the newest text");
+    b.show(COUNTER);
+    assert!(b.page.shows("clicks-2"));
+    assert!(b.save().get("drafts").is_none(), "the open panel has it");
+    assert_eq!(b.cx.windows().len(), 2);
+}
+
+/// One question for what the other arrangement doesn't have. With "no" nothing has changed.
+#[gpui::test]
+fn another_arrangement_asks_about_unsaved_work(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.show(ONE);
+    let before = without_looks(b.save());
+    let go = || b.act(|dock, window, cx| dock.rearrange(other_parts(), None, window, cx));
+    go();
+    b.question(b.page.window()).expect("it is unsaved").press("escape");
+    b.cx.run_until_parked();
+    assert_eq!(without_looks(b.save()), before);
+    b.act(|dock, window, cx| dock.reset(window, cx));
+    b.question(b.page.window()).expect("it is unsaved").press("escape");
+    go();
+    b.question(b.page.window()).expect("it is unsaved").click("discard-panels");
+    b.cx.run_until_parked();
+    assert_eq!(
+        [ONE, "sample.files", "sample.log"].map(|id| b.place(id)),
+        [Place::Closed, Place::Closed, Place::Docked]
+    );
+    // That is the first arrangement from now on.
+    b.put("sample.log", Place::Closed).show("sample.files");
+    b.act(|dock, window, cx| dock.reset(window, cx));
+    assert_eq!(["sample.files", "sample.log"].map(|id| b.place(id)), [Place::Closed, Place::Docked]);
+}
+
+/// Who works in a panel that hides there goes on in the one used before, and not in one that is no longer seen.
+#[gpui::test]
+fn another_arrangement_gives_the_keyboard_of_a_hidden_panel_back(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.act(|_, window, _| window.activate_window());
+    b.put("sample.files", Place::Hidden);
+    let hidden = b.save();
+    b.put("sample.files", Place::Docked).show(COUNTER).show("sample.files");
+    b.act(|dock, window, cx| dock.rearrange(parts(), Some(&hidden), window, cx));
+    b.act(|dock, window, cx| assert!(dock.close_current(window, cx)));
+    assert_eq!([COUNTER, "sample.files"].map(|id| b.place(id)), [Place::Closed, Place::Hidden]);
+}
+
+/// A draft counts how often it was looked at.
+fn without_looks(saved: Value) -> String {
+    let text = saved.to_string();
+    let parts = text.split("\"looks\":").enumerate();
+    parts
+        .map(|(n, part)| {
+            if n == 0 {
+                part
+            } else {
+                part.trim_start_matches(|c: char| c.is_ascii_digit())
+            }
+        })
+        .collect()
+}
+
+/// Its first arrangement comes instead, as at a start.
+#[gpui::test]
+fn another_arrangement_that_cant_be_read_gives_its_first_one(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.page.click("clicks-0");
+    b.act(|dock, window, cx| dock.rearrange(other_parts(), Some(&json!({ "version": 99 })), window, cx));
+    assert_eq!(["sample.files", "sample.log"].map(|id| b.place(id)), [Place::Closed, Place::Docked]);
+    assert!(b.page.shows("clicks-1"));
+}
+
+/// One that opened during the question is in no arrangement, and stays.
+#[gpui::test]
+fn a_panel_that_opened_during_the_question_stays_in_another_arrangement(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    let first = b.save();
+    b.show(ONE)
+        .act(|dock, window, cx| dock.rearrange(parts(), Some(&first), window, cx));
+    b.show(TWO);
+    b.question(b.page.window()).expect("it is unsaved").click("discard-panels");
+    b.cx.run_until_parked();
+    assert_eq!(
+        [ONE, TWO, COUNTER].map(|id| b.place(id)),
+        [Place::Closed, Place::Docked, Place::Docked]
+    );
 }
 
 /// Panels floated over the dock once.
