@@ -90,6 +90,7 @@ impl Mains for Server<'_> {
     }
 
     fn before(&mut self, head: &str) -> Result<Vec<String>, String> {
+        // ci-runs-reader: which commits main was at, never how a run ended
         let page = Client::new(self.http, self.server, self.repo, self.token)
             .runs_page_where(1, "event=push&branch=main")
             .map_err(|why| format!("main's last landings are not known: {why}"))?;
