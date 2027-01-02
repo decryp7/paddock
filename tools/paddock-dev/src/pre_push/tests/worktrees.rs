@@ -270,6 +270,84 @@ fn the_sweep_asks_git_nothing_about_a_folder_it_may_not_look_into() {
     assert!(!git(&["worktree", "list", "--porcelain"]).contains("pp-") && !ours.try_exists().unwrap());
 }
 
+/// Git forgot the worktree when one file could not be deleted, so no later push found what was left of it.
+#[cfg(unix)]
+#[test]
+fn a_push_that_could_not_delete_all_of_its_tree_leaves_it_to_the_next_one() {
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    let runs = Runs::new();
+    let (run, folder) = runs.start(NEAR);
+    let tree = run.path.clone();
+    std::mem::forget(run);
+    std::fs::create_dir(tree.join("held")).unwrap();
+    std::fs::write(tree.join("held/f"), "x").unwrap();
+    let rights = paddock_testkit::shut_folder(&tree.join("held"), 0o555);
+    for _ in 0..2 {
+        let said = sweep_stale(&runs.main(), &runs.trees(), NEAR, &|_, _| false).1.join(" ");
+        assert!(said.contains("a later push tries again"), "{said}");
+        assert!(crate::git::git_text(&runs.main(), &["worktree", "list"]).unwrap().contains("pp-"));
+        assert!(folder.try_exists().unwrap());
+    }
+    drop(rights);
+    sweep_stale(&runs.main(), &runs.trees(), NEAR, &|_, _| false);
+    assert!(!crate::git::git_text(&runs.main(), &["worktree", "list"]).unwrap().contains("pp-"));
+    assert_eq!(runs.trees().read_dir().unwrap().count(), 0, "nothing is left");
+    assert!(!folder.try_exists().unwrap());
+}
+
+/// Each call to git of a removal ends badly once, and once all after it do too. What can't go now goes with the next push: until the folder is
+/// gone, git lists it, and when git has forgotten it nothing is left.
+#[test]
+fn what_a_bad_answer_of_git_leaves_goes_with_the_next_push() {
+    use crate::git_played::{Bad, Plan, watch};
+    let left = || {
+        let runs = Runs::new();
+        let (run, folder) = runs.start(NEAR);
+        let tree = run.path.clone();
+        std::mem::forget(run);
+        (runs, tree, folder)
+    };
+    let (runs, tree, _) = left();
+    let (_, calls) = watch(None, || remove_tree(&runs.main(), &tree, NEAR));
+    assert!(calls.len() == 3 && !tree.try_exists().unwrap(), "{calls:?}");
+    for at in 0..calls.len() {
+        for how in Bad::ALL {
+            for and_all_after in [false, true] {
+                let what = format!("{how:?} at {at}, all after: {and_all_after}");
+                let (runs, tree, folder) = left();
+                let (said, _) = watch(Some(Plan { at, and_all_after, how }), || remove_tree(&runs.main(), &tree, NEAR));
+                let listed = || crate::git::git_text(&runs.main(), &["worktree", "list"]).unwrap().contains("pp-");
+                let stays = tree.try_exists().unwrap();
+                assert!(listed() || !stays, "{what}: git has forgotten a folder that is there: {said:?}");
+                assert!(!stays || said.join(" ").contains("a later push tries again"), "{what}: {said:?}");
+                sweep_stale(&runs.main(), &runs.trees(), NEAR, &|_, _| false);
+                assert!(!listed() && !tree.try_exists().unwrap(), "{what}: after the next push");
+                // A build folder whose tree git has forgotten goes by its record, with the daily clean.
+                assert!(
+                    !folder.try_exists().unwrap() || said.join(" ").contains("its build folder"),
+                    "{what}: {said:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A folder that git lists as no worktree is not a push's to delete, whatever its name.
+#[test]
+fn a_folder_that_git_does_not_list_stays() {
+    let runs = Runs::new();
+    let tree = runs.trees().join("pp-1-1-abc");
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::write(tree.join("f"), "x").unwrap();
+    let said = remove_tree(&runs.main(), &tree, NEAR).join(" ");
+    assert!(
+        said.contains("git lists no worktree there") && tree.join("f").try_exists().unwrap(),
+        "{said}"
+    );
+}
+
 /// A symlink, a relative path and `~` cannot hide a folder inside the home folder.
 #[cfg(unix)]
 #[test]

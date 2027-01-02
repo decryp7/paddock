@@ -184,25 +184,12 @@ fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
             "{p} stays, with its build folder: it cannot be looked at ({why}). Next step: give this user the right to look at it; a later push looks again"
         )];
     }
-    let git = Git::new(main);
-    // It fails for a worktree that is not locked, and is said only when the removal fails too.
-    let unlocked = git.text(&["worktree", "unlock", &p]);
-    let removed = git.text(&["worktree", "remove", "--force", &p]);
-    match tree.try_exists() {
-        Ok(false) => {}
-        Ok(true) => {
-            let why: Vec<String> = [unlocked, removed]
-                .into_iter()
-                .filter_map(|of_git| of_git.err().map(|e| e.to_string()))
-                .collect();
-            let why = if why.is_empty() {
-                "git named no error".into()
-            } else {
-                why.join("; ")
-            };
-            return vec![format!("{p} stays, with its build folder, and a later push tries again: {why}")];
-        }
-        Err(e) => return vec![format!("whether {p} is gone is not known ({e}): its build folder stays")],
+    if let Err(why) = remove_checkout(&Git::new(main), tree, &p) {
+        let what = match there(tree.symlink_metadata()) {
+            There::No => format!("git's entry of {p}"),
+            There::Yes(_) | There::NotKnown(_) => p,
+        };
+        return vec![format!("{what} stays, with its build folder, and a later push tries again: {why}")];
     }
     let folder = match folder {
         Ok(folder) => folder,
@@ -227,6 +214,50 @@ fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
         Err(Stays::Partly { why, .. }) => folder_is(format!("went only in part: {why}")),
         Err(Stays::Young | Stays::Empty) => folder_is("stays: the time of something in it cannot be read".into()),
     }
+}
+
+/// Deletes the folder `tree`, when git lists it as a worktree, and then lets git forget it. In this order, because a later push finds what is
+/// left only by git's entry: git's own removal deletes first too, but it forgets the worktree also when it could not delete all of it.
+fn remove_checkout(git: &Git, tree: &Path, place: &str) -> Result<(), String> {
+    let is_it = |path: &str| crate::worktree::git::key(Path::new(path)) == crate::worktree::git::key(tree);
+    let listed = || {
+        let all = git
+            .without_a_word(&["worktree", "list", "--porcelain"])
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(crate::worktree::git::parse_worktrees(&all).iter().skip(1).any(|w| is_it(&w.path)))
+    };
+    if !listed()? {
+        return match there(tree.symlink_metadata()) {
+            There::No => Ok(()),
+            There::Yes(_) => Err("git lists no worktree there. Look whether anybody needs the folder, and delete it by hand".into()),
+            There::NotKnown(e) => Err(e.to_string()),
+        };
+    }
+    crate::safe_remove::remove_under(tree.parent().unwrap_or(tree), tree, None).map_err(|e| e.to_string())?;
+    nothing_left(tree)?;
+    // It fails for a worktree that is not locked, and is said only when the removal fails too.
+    let unlocked = git.text(&["worktree", "unlock", place]);
+    let Err(e) = git.text(&["worktree", "remove", "--force", place]) else {
+        return Ok(());
+    };
+    // The answer can be bad and the work done.
+    if listed() == Ok(false) {
+        return Ok(());
+    }
+    let first = unlocked.err().map_or(String::new(), |e| format!("{e}; "));
+    Err(format!("its folder is deleted, and git did not forget it: {first}{e}"))
+}
+
+/// That the folder `tree` is gone, and with it what a delete that stopped half way leaves beside it.
+fn nothing_left(tree: &Path) -> Result<(), String> {
+    for rest in crate::safe_remove::rests(tree) {
+        match there(rest.symlink_metadata()) {
+            There::No => {}
+            There::Yes(_) => return Err(format!("{} could not be deleted", rest.display())),
+            There::NotKnown(e) => return Err(format!("whether {} is gone is not known: {e}", rest.display())),
+        }
+    }
+    Ok(())
 }
 
 /// Folder name of a run's worktree: `pp-<pid>-<start of that process in microseconds>-<sha>`. Pid plus start time is the identity
@@ -317,10 +348,10 @@ fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u6
         let of_git = entry.path();
         let stays = match there(wt.metadata()) {
             There::Yes(_) => None,
-            There::No => match there(of_git.symlink_metadata()) {
+            There::No => nothing_left(&wt).err().or_else(|| match there(of_git.symlink_metadata()) {
                 There::No => None,
                 There::Yes(_) | There::NotKnown(_) => crate::safe_remove::delete_folder(&of_git).err().map(|e| e.to_string()),
-            },
+            }),
             There::NotKnown(e) => Some(format!(
                 "whether its folder {} is gone is not known ({e}). Next step: give this user the right to look at it; a later push looks again",
                 wt.display()
