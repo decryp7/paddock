@@ -4,6 +4,7 @@
 use super::guides::{Aim, Edge, Field, Group, Load, share, slice};
 use super::panel::DockPanel;
 use super::sizes::FLOOR;
+use super::tiles::Tiles;
 use super::tree::{self, Area, Side};
 use super::{Away, Changed, Dock, Place, go};
 use crate::{drag, screens};
@@ -83,7 +84,7 @@ pub(super) fn notes_tab(dock: &WeakEntity<Dock>, id: &SharedString) -> impl Into
     let (dock, id) = (dock.clone(), id.clone());
     notes(move |bounds, cx| {
         if let Some(dock) = dock.upgrade() {
-            dock.read(cx).places.borrow_mut().tabs.push((id.clone(), bounds));
+            dock.read(cx).tiles.read(cx).places.borrow_mut().tabs.push((id.clone(), bounds));
         }
     })
 }
@@ -122,7 +123,11 @@ fn group_of(area: &DockArea, panel: &Entity<DockPanel>) -> Option<NodeId> {
         .find_map(|one| area.layout(one.placement())?.find_panel_node(id_of(panel)))
 }
 
-impl Dock {
+impl Tiles {
+    fn panel(&self, id: &str, cx: &App) -> Option<Entity<DockPanel>> {
+        self.docked(cx).into_iter().find(|p| p.read(cx).id == id)
+    }
+
     /// The panels of a group, and which one is in front.
     fn group(&self, node: NodeId, cx: &App) -> Option<(Vec<Entity<DockPanel>>, usize)> {
         let area = self.area.read(cx);
@@ -141,45 +146,6 @@ impl Dock {
         others.into_iter().any(|p| Area::of(id_of(&p), area) == Some(Area::Center))
     }
 
-    /// The button went down on a title or in a row of tabs.
-    fn press(&mut self, node: NodeId, is_title: bool, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.carry = None;
-        let Some((panels, front)) = self.group(node, cx) else { return };
-        // One that is shown larger covers all places to which it could go.
-        if self.area.read(cx).is_zoomed() {
-            return;
-        }
-        let ids: Vec<_> = panels.iter().map(|p| p.read(cx).id.clone()).collect();
-        let (ids, front) = if is_title {
-            let front = ids.get(front).cloned();
-            (ids, front)
-        } else {
-            let group = self.seen(node, Area::Center, &ids);
-            let tab = group.and_then(|g| ids.get(g.tab(event.position)?).cloned());
-            (tab.iter().cloned().collect(), tab)
-        };
-        let Some(front) = front else { return };
-        if event.click_count == 2 {
-            if let ([one], true) = (&ids[..], event.modifiers.secondary(cx)) {
-                go(&cx.weak_entity(), one, Place::PoppedOut, window, cx);
-            }
-            return;
-        }
-        if !self.is_free(&ids, cx) {
-            return;
-        }
-        self.carry = Some(Carry {
-            ids,
-            front,
-            from: node,
-            start: event.position,
-            at: event.position,
-            only_floats: false,
-            loose: None,
-        });
-        cx.notify();
-    }
-
     /// The group as it was drawn, without what it gives.
     fn seen(&self, node: NodeId, area: Area, ids: &[SharedString]) -> Option<Group> {
         let seen = self.places.borrow();
@@ -195,7 +161,8 @@ impl Dock {
         })
     }
 
-    fn look(&self, carry: &Carry, cx: &App) -> Option<Look> {
+    /// `may_float`: another panel may have a window of its own.
+    fn look(&self, carry: &Carry, may_float: bool, cx: &App) -> Option<Look> {
         let carried: Vec<_> = carry.ids.iter().filter_map(|id| self.panel(id, cx)).collect();
         let front = self.panel(&carry.front, cx)?.read(cx).kind.sizes;
         let wanted = front.wanted;
@@ -261,13 +228,124 @@ impl Dock {
             from: nodes.iter().position(|n| *n == carry.from),
             is_whole,
             // Until a window holds several panels, only one of them gets one.
-            may_float: carried.len() == 1 && !self.is_full(),
+            may_float: may_float && carried.len() == 1,
         };
         Some(Look {
             field: Field { groups, edges },
             nodes,
             load,
         })
+    }
+
+    /// Puts what was carried where `aim` leads, in the dock as it was seen then.
+    fn move_to(&mut self, aim: Aim, carry: &Carry, field: &Field, nodes: &[NodeId], window: &mut Window, cx: &mut Context<Self>) {
+        let into = |node, ix| InsertTarget::Tabs { node, ix, activate: true };
+        let beside = |node, side: Side, gives| InsertTarget::Split {
+            node,
+            placement: side.placement(),
+            size: Some(px(gives)),
+        };
+        let along = |at: Bounds<Pixels>, side: Side| match side {
+            Side::Left | Side::Right => f32::from(at.size.width),
+            Side::Top | Side::Bottom => f32::from(at.size.height),
+        };
+        let mut takes = None;
+        let (target, ix) = match aim {
+            Aim::Stays | Aim::Floats => return,
+            Aim::Join(group, ix) => (into(nodes[group], ix), ix),
+            Aim::Beside(group, side) => {
+                let (of, gives) = (nodes[group], field.groups[group].gives_at(side));
+                takes = Some((Some(of), (along(field.groups[group].at, side), gives)));
+                (beside(of, side, gives), None)
+            }
+            Aim::Edge(side) => {
+                let (part, gives) = (side.area().placement(), px(field.gives_at_edge(side)));
+                let area = self.area.read(cx);
+                let is_folded = side != Side::Top && !area.is_dock_open(part);
+                let Some(root) = area.layout(part).map(|tree| tree.root().id()) else {
+                    let Some(panel) = self.panel(&carry.ids[0], cx) else { return };
+                    self.area.update(cx, |area, cx| {
+                        area.add_panel_view(panel_handle(panel), part, Some(gives), window, cx)
+                    });
+                    return self.gather(carry, None, window, cx);
+                };
+                if is_folded {
+                    self.area.update(cx, |area, cx| area.toggle_dock(part, window, cx));
+                }
+                let room = field.edges.iter().find(|e| e.side == side).map(|e| along(e.of, side));
+                takes = room.map(|room| (None, (room, gives.into())));
+                (beside(root, side, gives.into()), None)
+            }
+        };
+        if let Some(first) = self.panel(&carry.ids[0], cx) {
+            self.area.update(cx, |area, cx| area.move_panel(id_of(&first), target, window, cx));
+            if let Some((of, sizes)) = takes
+                && let Some(new) = group_of(self.area.read(cx), &first)
+            {
+                self.gives_room(new, of, sizes, window, cx);
+            }
+        }
+        self.gather(carry, ix, window, cx);
+    }
+
+    /// The first panel is where it should be. The others come behind it, and the one that was seen is seen there too.
+    fn gather(&mut self, carry: &Carry, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let panels: Vec<_> = carry.ids.iter().filter_map(|id| self.panel(id, cx)).collect();
+        for (n, panel) in panels.iter().enumerate().skip(1) {
+            self.area.update(cx, |area, cx| {
+                let node = group_of(area, &panels[0]);
+                // It is there, for it was put there just now.
+                let Some(node) = node else { return };
+                let (ix, activate) = (ix.map(|ix| ix + n), false);
+                area.move_panel(id_of(panel), InsertTarget::Tabs { node, ix, activate }, window, cx);
+            });
+        }
+        if let Some(front) = self.panel(&carry.front, cx) {
+            self.select(&front, window, cx);
+        }
+        cx.emit(Changed);
+    }
+}
+
+impl Dock {
+    /// The button went down on a title or in a row of tabs.
+    fn press(&mut self, node: NodeId, is_title: bool, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.carry = None;
+        let tiles = self.tiles.read(cx);
+        let Some((panels, front)) = tiles.group(node, cx) else { return };
+        // One that is shown larger covers all places to which it could go.
+        if tiles.area.read(cx).is_zoomed() {
+            return;
+        }
+        let ids: Vec<_> = panels.iter().map(|p| p.read(cx).id.clone()).collect();
+        let (ids, front) = if is_title {
+            let front = ids.get(front).cloned();
+            (ids, front)
+        } else {
+            let group = tiles.seen(node, Area::Center, &ids);
+            let tab = group.and_then(|g| ids.get(g.tab(event.position)?).cloned());
+            (tab.iter().cloned().collect(), tab)
+        };
+        let Some(front) = front else { return };
+        if event.click_count == 2 {
+            if let ([one], true) = (&ids[..], event.modifiers.secondary(cx)) {
+                go(&cx.weak_entity(), one, Place::PoppedOut, window, cx);
+            }
+            return;
+        }
+        if !self.tiles.read(cx).is_free(&ids, cx) {
+            return;
+        }
+        self.carry = Some(Carry {
+            ids,
+            front,
+            from: node,
+            start: event.position,
+            at: event.position,
+            only_floats: false,
+            loose: None,
+        });
+        cx.notify();
     }
 
     fn carry_to(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -302,79 +380,20 @@ impl Dock {
         // Meanwhile the program can have closed a panel, or given it a window.
         let docked = self.docked(cx);
         let is_docked = |id: &SharedString| docked.iter().any(|p| p.read(cx).id == *id);
-        if !carry.ids.iter().all(is_docked) || !self.is_free(&carry.ids, cx) {
+        if !carry.ids.iter().all(is_docked) || !self.tiles.read(cx).is_free(&carry.ids, cx) {
             return log::info!("nothing is docked: the panels changed while they were dragged");
         }
         (carry.at, carry.only_floats) = (window.mouse_position(), window.modifiers().secondary(cx));
-        let Some(Look { field, nodes, load }) = self.look(&carry, cx) else {
+        let Some(Look { field, nodes, load }) = self.tiles.read(cx).look(&carry, !self.is_full(), cx) else {
             return;
         };
-        let into = |node, ix| InsertTarget::Tabs { node, ix, activate: true };
-        let beside = |node, side: Side, gives| InsertTarget::Split {
-            node,
-            placement: side.placement(),
-            size: Some(px(gives)),
-        };
-        let along = |at: Bounds<Pixels>, side: Side| match side {
-            Side::Left | Side::Right => f32::from(at.size.width),
-            Side::Top | Side::Bottom => f32::from(at.size.height),
-        };
-        let mut takes = None;
-        let (target, ix) = match load.aim(&field, carry.at, carry.only_floats) {
-            Aim::Stays => return,
-            Aim::Floats => return self.float(&carry, &field, load.from, window, cx),
-            Aim::Join(group, ix) => (into(nodes[group], ix), ix),
-            Aim::Beside(group, side) => {
-                let (of, gives) = (nodes[group], field.groups[group].gives_at(side));
-                takes = Some((Some(of), (along(field.groups[group].at, side), gives)));
-                (beside(of, side, gives), None)
-            }
-            Aim::Edge(side) => {
-                let (part, gives) = (side.area().placement(), px(field.gives_at_edge(side)));
-                let area = self.area.read(cx);
-                let is_folded = side != Side::Top && !area.is_dock_open(part);
-                let Some(root) = area.layout(part).map(|tree| tree.root().id()) else {
-                    let Some(panel) = self.panel(&carry.ids[0], cx) else { return };
-                    self.area.update(cx, |area, cx| {
-                        area.add_panel_view(panel_handle(panel), part, Some(gives), window, cx)
-                    });
-                    return self.gather(&carry, None, window, cx);
-                };
-                if is_folded {
-                    self.area.update(cx, |area, cx| area.toggle_dock(part, window, cx));
-                }
-                let room = field.edges.iter().find(|e| e.side == side).map(|e| along(e.of, side));
-                takes = room.map(|room| (None, (room, gives.into())));
-                (beside(root, side, gives.into()), None)
-            }
-        };
-        if let Some(first) = self.panel(&carry.ids[0], cx) {
-            self.area.update(cx, |area, cx| area.move_panel(id_of(&first), target, window, cx));
-            if let Some((of, sizes)) = takes
-                && let Some(new) = group_of(self.area.read(cx), &first)
-            {
-                self.gives_room(new, of, sizes, window, cx);
-            }
+        match load.aim(&field, carry.at, carry.only_floats) {
+            Aim::Stays => {}
+            Aim::Floats => self.float(&carry, &field, load.from, window, cx),
+            aim => self
+                .tiles
+                .update(cx, |tiles, cx| tiles.move_to(aim, &carry, &field, &nodes, window, cx)),
         }
-        self.gather(&carry, ix, window, cx);
-    }
-
-    /// The first panel is where it should be. The others come behind it, and the one that was seen is seen there too.
-    fn gather(&mut self, carry: &Carry, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let panels: Vec<_> = carry.ids.iter().filter_map(|id| self.panel(id, cx)).collect();
-        for (n, panel) in panels.iter().enumerate().skip(1) {
-            self.area.update(cx, |area, cx| {
-                let node = group_of(area, &panels[0]);
-                // It is there, for it was put there just now.
-                let Some(node) = node else { return };
-                let (ix, activate) = (ix.map(|ix| ix + n), false);
-                area.move_panel(id_of(panel), InsertTarget::Tabs { node, ix, activate }, window, cx);
-            });
-        }
-        if let Some(front) = self.panel(&carry.front, cx) {
-            self.select(&front, window, cx);
-        }
-        cx.emit(Changed);
     }
 
     /// Gives the panel a window of its own, with the title bar below the pointer. On another display it opens at the edge of the dock's: GPUI
@@ -415,9 +434,11 @@ impl Dock {
         if carry.loose.is_none() {
             return Some(layer);
         }
-        let Some(look) = self.look(carry, cx) else { return Some(layer) };
+        let Some(look) = self.tiles.read(cx).look(carry, !self.is_full(), cx) else {
+            return Some(layer);
+        };
         let theme = Theme::get(cx);
-        let zero = self.area.read(cx).bounds().origin;
+        let zero = self.tiles.read(cx).area.read(cx).bounds().origin;
         let put = |at: Bounds<Pixels>| {
             let to = at.origin - zero;
             div().absolute().left(to.x).top(to.y).w(at.size.width).h(at.size.height)

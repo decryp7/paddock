@@ -15,6 +15,7 @@ mod rule;
 mod sizes;
 mod skin;
 mod switcher;
+mod tiles;
 mod tree;
 mod window;
 
@@ -26,12 +27,10 @@ pub use sizes::Sizes;
 pub use tree::Area;
 
 use crate::{layout, windows};
-use carry::{Carry, Places};
-use divider::{Drawn, Grabbed, Inner, Outer, Splits};
+use carry::Carry;
 use drafts::{Drafts, Way};
 use gpui::button::IconButton;
 use gpui::component::IconName;
-use gpui::component::dock::{DockArea, DockEvent, DockLayout, DockPlacement, InsertTarget, NodeId, PanelId, panel_handle};
 use gpui::text::t;
 use gpui::{
     AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, ModifiersChangedEvent, ParentElement,
@@ -45,6 +44,7 @@ use rule::{Closed, LeftOut, Saved, SavedAway};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::rc::Rc;
+use tiles::Tiles;
 use tree::Anchor;
 
 /// The version of [`Saved`]. An arrangement of another one isn't used.
@@ -150,7 +150,7 @@ impl Dock {
 
 /// The panels of one window.
 pub struct Dock {
-    area: Entity<DockArea>,
+    tiles: Entity<Tiles>,
     start: Vec<Start>,
     out: Vec<Out>,
     /// Where the closed panels were and how they looked, the one that closed last at the end.
@@ -167,19 +167,9 @@ pub struct Dock {
     host: AnyWindowHandle,
     /// How often the keyboard came into a panel: the newest count is the panel used last.
     uses: u64,
-    /// The divider that the person drags.
-    grabbed: Option<Grabbed>,
-    /// The sizes of the outer parts, by [`Area`]; that of the middle follows from them.
-    outer: [Outer; 4],
-    /// The sizes of the parts of each split.
-    inner: Vec<(NodeId, Inner)>,
-    splits: Splits,
     /// The panels that the person drags.
     carry: Option<Carry>,
-    places: Places,
-    /// How the dock was drawn last.
-    drawn: Option<Drawn>,
-    _changes: Subscription,
+    _changes: [Subscription; 2],
 }
 
 impl EventEmitter<Changed> for Dock {}
@@ -255,15 +245,6 @@ fn away_button(dock: &WeakEntity<Dock>, id: &SharedString, to: Place, icon: Icon
         .on_click(move |_, window, cx| go(&dock, &id, to, window, cx))
 }
 
-/// Takes away the parts at the edges that hold no panel any more. The middle always stays.
-fn give_room(area: &mut DockArea, window: &mut Window, cx: &mut Context<DockArea>) {
-    for part in [Area::Left, Area::Right, Area::Bottom].map(Area::placement) {
-        if area.layout(part).is_some_and(|tree| tree.panels().next().is_none()) {
-            area.remove_dock(part, window, cx);
-        }
-    }
-}
-
 impl Dock {
     /// The panels as they were saved, or as `start` says. An arrangement that can't be read is not used; the log says why.
     pub fn new(start: Vec<Start>, saved: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -272,8 +253,7 @@ impl Dock {
 
     /// Also whether all that was saved is in use, or nothing was saved.
     fn build(start: Vec<Start>, saved: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> (Self, bool) {
-        let places = Places::default();
-        let (area, splits, changes) = Self::area(&places, window, cx);
+        let tiles = Tiles::build(window, cx);
         // For all its panels, also those with a window of their own.
         let weak = cx.weak_entity();
         let asking = windows::ask_before_close(window, windows::Whose::Dock, cx, move |agreed, _, cx| {
@@ -293,7 +273,8 @@ impl Dock {
         })
         .detach();
         let mut dock = Self {
-            area,
+            _changes: Self::hears_tiles(&tiles, cx),
+            tiles,
             start,
             out: Vec::new(),
             closed: Vec::new(),
@@ -304,14 +285,7 @@ impl Dock {
             _switches: switcher::hears(cx),
             host: window.window_handle(),
             uses: 0,
-            grabbed: None,
             carry: None,
-            places,
-            outer: Default::default(),
-            inner: Vec::new(),
-            splits,
-            drawn: None,
-            _changes: changes,
         };
         let loaded = saved.map(|saved| dock.load(saved, window, cx));
         if let Some(Err(e)) = &loaded {
@@ -337,20 +311,10 @@ impl Dock {
         }
     }
 
-    /// An empty area of GPUI Kit's, and what hears that it changed.
-    fn area(places: &Places, window: &mut Window, cx: &mut Context<Self>) -> (Entity<DockArea>, Splits, Subscription) {
-        let (area, splits) = skin::area(cx.weak_entity(), places, window, cx);
-        let changes = cx.subscribe_in(&area, window, |this, area, event: &DockEvent, window, cx| {
-            if matches!(event, DockEvent::LayoutChanged) {
-                area.update(cx, |area, cx| give_room(area, window, cx));
-                // Then `settle` shares the room anew: a side that comes back into a small window has the width that it had in the large one.
-                // It is drawn first: until then nobody knows the sizes in a part that is new.
-                this.drawn = this.drawn.filter(|_| this.grabbed.is_some());
-                cx.emit(Changed);
-                cx.notify();
-            }
-        });
-        (area, splits, changes)
+    fn hears_tiles(tiles: &Entity<Tiles>, cx: &mut Context<Self>) -> [Subscription; 2] {
+        // The layer for a divider lies over the icons too.
+        let drawn = cx.observe(tiles, |_, _, cx| cx.notify());
+        [cx.subscribe(tiles, |_, _, _: &Changed, cx| cx.emit(Changed)), drawn]
     }
 
     /// Takes a saved arrangement as a whole. Its dock is built beside the one that is there and takes its place in one step; with a fault nothing
@@ -372,14 +336,13 @@ impl Dock {
     }
 
     fn fill(&mut self, saved: Saved, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<()> {
-        let (area, splits, changes) = Self::area(&self.places, window, cx);
-        area.update(cx, |area, cx| area.load(saved.dock, window, cx))?;
+        let tiles = Tiles::build(window, cx);
+        tiles.update(cx, |tiles, cx| tiles.load(saved.dock, window, cx))?;
         for mut out in std::mem::take(&mut self.out) {
             self.close_window(&mut out, cx);
         }
-        (self.area, self.splits, self._changes) = (area, splits, changes);
-        (self.outer, self.inner, self.drawn) = (Default::default(), Vec::new(), None);
-        (self.flyout, self.grabbed, self.carry) = (None, None, None);
+        self._changes = Self::hears_tiles(&tiles, cx);
+        (self.tiles, self.flyout, self.carry) = (tiles, None, None);
         (self.closed, self.drafts) = (saved.closed, saved.drafts);
         for panel in self.docked(cx) {
             self.adopt(&panel, window, cx);
@@ -549,33 +512,7 @@ impl Dock {
                 parts.push((part.area, part.size, panels));
             }
         }
-        (self.outer, self.inner) = (Default::default(), Vec::new());
-        self.area.update(cx, |area, cx| {
-            for one in Area::ALL {
-                let of = parts.iter().find(|(a, ..)| *a == one);
-                let tabs = |cx: &App| {
-                    let panels = of.iter().flat_map(|(.., panels)| panels.iter().cloned());
-                    let tabs = panels.fold(DockLayout::tabs(), |tabs, p| tabs.panel_view(panel_handle(p), cx));
-                    tabs.active_index(0)
-                };
-                match (one, of) {
-                    (Area::Center, _) => {
-                        let middle = DockLayout::h_split().child(tabs(cx), None);
-                        area.set_center(middle, window, cx);
-                    }
-                    (_, Some((_, size, panels))) => {
-                        let wanted = || panels.first()?.read(cx).kind.sizes.wanted_at(one);
-                        let size = if *size > 0.0 { Some(*size) } else { wanted() };
-                        let tabs = tabs(cx);
-                        area.set_dock(one.placement(), tabs, window, cx);
-                        if let Some(size) = size {
-                            area.set_dock_size(one.placement(), px(size), window, cx);
-                        }
-                    }
-                    (_, None) => area.remove_dock(one.placement(), window, cx),
-                }
-            }
-        });
+        self.tiles.update(cx, |tiles, cx| tiles.arrange(&parts, window, cx));
         for panel in hidden {
             let (_, anchor) = self.first_place(&panel.read(cx).id).unwrap_or_default();
             self.put_at(panel, Some(Away::Hidden), anchor, window, cx);
@@ -615,7 +552,7 @@ impl Dock {
         });
         let saved = Saved {
             version: VERSION,
-            dock: self.arranged(cx).into_state(),
+            dock: self.tiles.read(cx).arranged(cx).into_state(),
             away: away.collect(),
             closed: self.closed.clone(),
             drafts: self.drafts.clone(),
@@ -641,32 +578,6 @@ impl Dock {
         });
     }
 
-    /// The panel in the dock that the person used last. None in a part that is folded away or behind a group that fills the dock: it would stay
-    /// unseen.
-    fn last_used(&self, cx: &App) -> Option<Entity<DockPanel>> {
-        let area = self.area.read(cx);
-        let is_open = |panel: &Entity<DockPanel>| {
-            let part = Area::of(panel.entity_id().into(), area).map(Area::placement);
-            part.is_some_and(|part| part == DockPlacement::Center || area.is_dock_open(part)) && !is_covered(panel, area)
-        };
-        let used = self.docked(cx).into_iter().filter(|p| p.read(cx).used > 0 && is_open(p));
-        used.max_by_key(|p| p.read(cx).used)
-    }
-
-    /// Shows a panel of the dock in front of its tabs and gives it the keyboard. What would cover it goes: a hidden tool that is shown, and the
-    /// large view of another group.
-    fn select(&mut self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
-        self.flyout = None;
-        let id = PanelId::from(panel.entity_id());
-        self.area.update(cx, |area, cx| {
-            if is_covered(panel, area) {
-                area.set_zoomed_out(window, cx);
-            }
-            area.select_panel(id, window, cx);
-        });
-        window.focus(&panel.focus_handle(cx), cx);
-    }
-
     /// The panel in the dock that was used last gets the keyboard, because the one that had it is no longer seen. When none was used, nobody has
     /// it: what the person types or closes then is no hidden panel.
     fn keyboard_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -674,7 +585,7 @@ impl Dock {
         if self.out.iter().any(is_unseen) {
             window.blur(cx);
         }
-        if let Some(before) = self.last_used(cx) {
+        if let Some(before) = self.tiles.read(cx).last_used(cx) {
             self.select(&before, window, cx);
         }
     }
@@ -688,11 +599,17 @@ impl Dock {
     }
 
     fn docked(&self, cx: &App) -> Vec<Entity<DockPanel>> {
-        let area = self.area.read(cx);
-        let trees = Area::ALL.iter().filter_map(|a| area.layout(a.placement()));
-        let ids = trees.flat_map(|tree| tree.panels().collect::<Vec<_>>());
-        // conformance: dropped-error — the failure gives the view back: it is no panel of this kind
-        ids.filter_map(|id| area.panel(id)?.view().downcast().ok()).collect()
+        self.tiles.read(cx).docked(cx)
+    }
+
+    /// Shows a panel of the dock and gives it the keyboard. A hidden tool that is shown would cover it, and hides.
+    fn select(&mut self, panel: &Entity<DockPanel>, window: &mut Window, cx: &mut Context<Self>) {
+        self.flyout = None;
+        self.tiles.update(cx, |tiles, cx| tiles.select(panel, window, cx));
+    }
+
+    fn dock(&self, panel: &Entity<DockPanel>, was: &Anchor, window: &mut Window, cx: &mut Context<Self>) {
+        self.tiles.update(cx, |tiles, cx| tiles.put(panel, was, window, cx));
     }
 
     fn panels(&self, cx: &App) -> impl Iterator<Item = Entity<DockPanel>> {
@@ -765,13 +682,7 @@ impl Dock {
             }
             Place::Docked => {
                 let Some(panel) = self.panel(id, cx) else { return };
-                let pid = PanelId::from(panel.entity_id());
-                self.area.update(cx, |area, cx| {
-                    let part = Area::of(pid, area).unwrap_or_default().placement();
-                    if part != DockPlacement::Center && !area.is_dock_open(part) {
-                        area.toggle_dock(part, window, cx);
-                    }
-                });
+                self.tiles.update(cx, |tiles, cx| tiles.unfold(&panel, window, cx));
                 self.select(&panel, window, cx);
             }
             Place::Hidden => {
@@ -892,22 +803,16 @@ impl Dock {
         }
         let panel = self.panel(id, cx)?;
         let anchor = self.anchor(&panel, cx);
-        self.area.update(cx, |area, cx| area.remove_panel(panel.clone(), window, cx));
+        self.tiles.update(cx, |tiles, cx| tiles.remove(&panel, window, cx));
         Some((panel, anchor))
     }
 
     /// Where an open panel stands in the dock, or stood there last.
     fn anchor(&self, panel: &Entity<DockPanel>, cx: &App) -> Anchor {
-        if let Some(out) = self.out.iter().find(|out| out.panel == *panel) {
-            return out.anchor.clone();
+        match self.out.iter().find(|out| out.panel == *panel) {
+            Some(out) => out.anchor.clone(),
+            None => self.tiles.read(cx).anchor(panel, cx),
         }
-        let names: Vec<_> = self
-            .docked(cx)
-            .iter()
-            .map(|p| (PanelId::from(p.entity_id()), p.read(cx).id.to_string()))
-            .collect();
-        let name = |wanted: PanelId| names.iter().find(|(id, _)| *id == wanted).map(|(_, name)| name.clone());
-        tree::anchor(panel.entity_id().into(), self.area.read(cx), &self.arranged(cx), name)
     }
 
     fn close_window(&self, out: &mut Out, cx: &mut Context<Self>) {
@@ -956,50 +861,6 @@ impl Dock {
             cx.emit(Changed);
         }
     }
-
-    /// Puts a panel back where it was, as far as that place is still there.
-    fn dock(&self, panel: &Entity<DockPanel>, was: &Anchor, window: &mut Window, cx: &mut Context<Self>) {
-        let docked: Vec<_> = self
-            .docked(cx)
-            .iter()
-            .map(|p| (PanelId::from(p.entity_id()), p.read(cx).id.to_string()))
-            .collect();
-        let still = |names: &[String]| -> Vec<PanelId> { docked.iter().filter(|(_, n)| names.contains(n)).map(|(id, _)| *id).collect() };
-        let sizes = panel.read(cx).kind.sizes;
-        let (tabs, beside) = (still(&was.tabs), still(&was.beside));
-        let pid = PanelId::from(panel.entity_id());
-        self.area.update(cx, |area, cx| {
-            let group = tree::smallest(area, &tabs).map(|node| InsertTarget::Tabs {
-                node,
-                ix: Some(was.index),
-                activate: was.active,
-            });
-            let split = || {
-                Some(InsertTarget::Split {
-                    node: tree::smallest(area, &beside)?,
-                    placement: was.side?.placement(),
-                    size: None,
-                })
-            };
-            let alone = group.is_none();
-            let target = group.or_else(split);
-            // First anywhere, then where it was: only a panel that the dock holds can move.
-            let part = if target.is_some() { Area::Center } else { was.area };
-            let size = was.sizes.first().copied().or(sizes.wanted_at(was.area)).map(px);
-            area.add_panel_view(panel_handle(panel.clone()), part.placement(), size, window, cx);
-            let Some(target) = target else { return };
-            area.move_panel(pid, target, window, cx);
-            if alone && let Some(node) = tree::split_around(area, pid, was.sizes.len()) {
-                area.set_split_sizes(node, was.sizes.iter().copied().map(px).collect(), window, cx);
-            }
-        });
-    }
-}
-
-/// Whether another group fills the dock.
-fn is_covered(panel: &Entity<DockPanel>, area: &DockArea) -> bool {
-    let fills = area.zoomed_group();
-    fills.is_some() && fills != tree::smallest(area, &[panel.entity_id().into()])
 }
 
 impl Render for Dock {
@@ -1010,8 +871,7 @@ impl Render for Dock {
             .min_w(px(0.0))
             .h_full()
             .overflow_hidden()
-            .child(self.area.clone())
-            .child(self.sees_its_size(cx))
+            .child(self.tiles.clone())
             .children(self.shown_hidden(cx))
             // Its places count from the corner of the panels, and not from the icons beside them.
             .children(self.carrying(cx));
@@ -1029,7 +889,7 @@ impl Render for Dock {
             .size_full()
             .child(middle)
             .children(self.icons(Edge::Bottom, cx))
-            .children(self.dragging(cx))
+            .children(self.tiles.update(cx, |tiles, cx| tiles.dragging(cx)))
             .children(self.switching(window, cx))
             // The guides come and go with the key, also while the pointer stands still.
             .on_modifiers_changed(cx.listener(|dock, event: &ModifiersChangedEvent, _, cx| {

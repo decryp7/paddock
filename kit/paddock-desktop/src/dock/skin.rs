@@ -5,6 +5,7 @@
 use super::carry::{self, Places};
 use super::divider::{self, Splits};
 use super::panel::DockPanel;
+use super::tiles::Tiles;
 use super::{Dock, Place, away_button};
 use gpui::base::ResizeHandleContext;
 use gpui::button::IconButton;
@@ -29,8 +30,15 @@ use std::sync::Arc;
 /// The height of the title of a tool, and of the tabs below it: that of GPUI Kit's row of tabs, which stands beside it over a document.
 const ROW: f32 = 26.0;
 
-/// An empty dock that looks like this, and where its splits stand once it was drawn. `dock` moves its dividers.
-pub(super) fn area(dock: WeakEntity<Dock>, places: &Places, window: &mut Window, cx: &mut App) -> (Entity<DockArea>, Splits) {
+/// An empty dock that looks like this, and where its splits stand once it was drawn. `tiles` moves its dividers, and its panels go elsewhere
+/// with `dock`.
+pub(super) fn area(
+    dock: WeakEntity<Dock>,
+    tiles: WeakEntity<Tiles>,
+    places: &Places,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Entity<DockArea>, Splits) {
     let mut skin = None;
     let splits = Rc::new(RefCell::new(Vec::new()));
     let area = cx.new(|cx| {
@@ -40,6 +48,7 @@ pub(super) fn area(dock: WeakEntity<Dock>, places: &Places, window: &mut Window,
             area,
             plain,
             dock,
+            tiles,
             splits: splits.clone(),
             places: places.clone(),
         }))
@@ -87,6 +96,7 @@ struct Skin {
     area: WeakEntity<DockArea>,
     plain: Rc<DockSkin>,
     dock: WeakEntity<Dock>,
+    tiles: WeakEntity<Tiles>,
     splits: Splits,
     places: Places,
 }
@@ -110,7 +120,7 @@ impl DockAreaRenderer for Skin {
 
     fn render_split_handle(&self, handle: &ResizeHandleContext, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let look = self.plain.render_split_handle(handle, window, cx);
-        Some(divider::between(&self.dock, handle.axis(), look))
+        Some(divider::between(&self.tiles, handle.axis(), look))
     }
 
     fn closed_dock_extent(&self, placement: DockPlacement) -> Pixels {
@@ -119,7 +129,7 @@ impl DockAreaRenderer for Skin {
 
     fn render_dock(&self, dock: &DockContext, content: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
         let drawn = self.plain.render_dock(dock, content, window, cx);
-        divider::edge(&self.dock, dock, self.plain.closed_dock_extent(dock.placement()), drawn)
+        divider::edge(&self.tiles, dock, self.plain.closed_dock_extent(dock.placement()), drawn)
     }
 
     fn build_placeholder(&self, state: &PanelState, window: &mut Window, cx: &mut App) -> Option<Arc<dyn BasePanelView>> {

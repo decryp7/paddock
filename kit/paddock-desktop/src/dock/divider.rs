@@ -1,10 +1,11 @@
 //! The dividers between the parts of a dock. They are dragged here and not by GPUI Kit, which knows no least size of a panel: for it every part
 //! may shrink to 100. How the room is shared out stands in [`super::sizes`].
 
+use super::Changed;
 use super::panel::DockPanel;
 use super::sizes::{self, Part};
+use super::tiles::Tiles;
 use super::tree::{self, Area};
-use super::{Changed, Dock};
 use crate::drag;
 use gpui::component::dock::{DockArea, DockAreaState, DockContext, DockPlacement, DockState, NodeId, PaneNode, PaneRef};
 use gpui::{
@@ -75,7 +76,7 @@ impl Inner {
 }
 
 /// The arrangement with the sizes that are wanted. In a window that is too small for all, the sizes on the screen are others, and whoever
-/// remembers something needs these. Only [`Dock::arranged`] makes one.
+/// remembers something needs these. Only [`Tiles::arranged`] makes one.
 pub(super) struct Arranged(DockAreaState);
 
 impl Arranged {
@@ -103,15 +104,15 @@ fn is_same(a: &[f32], b: &[f32]) -> bool {
 }
 
 /// What takes the pointer at a divider, over GPUI Kit's own handle. That one still shows that the pointer is there.
-fn band(dock: &WeakEntity<Dock>, axis: Axis, grabs: impl Fn(&mut Dock, Point<Pixels>, &mut Context<Dock>) + 'static) -> Div {
-    let dock = dock.clone();
+fn band(tiles: &WeakEntity<Tiles>, axis: Axis, grabs: impl Fn(&mut Tiles, Point<Pixels>, &mut Context<Tiles>) + 'static) -> Div {
+    let tiles = tiles.clone();
     let band = div()
         .absolute()
         .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
             // GPUI Kit's handle would begin a drag of its own.
             cx.stop_propagation();
             // A dock that is gone has no dividers.
-            gpui::if_there(dock.update(cx, |dock, cx| grabs(dock, event.position, cx)));
+            gpui::if_there(tiles.update(cx, |tiles, cx| grabs(tiles, event.position, cx)));
         });
     match axis {
         Axis::Horizontal => band.top_0().bottom_0(),
@@ -120,8 +121,8 @@ fn band(dock: &WeakEntity<Dock>, axis: Axis, grabs: impl Fn(&mut Dock, Point<Pix
 }
 
 /// The handle between two parts of a split, with GPUI Kit's look.
-pub(super) fn between(dock: &WeakEntity<Dock>, axis: Axis, look: Option<AnyElement>) -> AnyElement {
-    let band = band(dock, axis, move |dock, at, cx| dock.grab_between(axis, at, cx));
+pub(super) fn between(tiles: &WeakEntity<Tiles>, axis: Axis, look: Option<AnyElement>) -> AnyElement {
+    let band = band(tiles, axis, move |tiles, at, cx| tiles.grab_between(axis, at, cx));
     let band = match axis {
         Axis::Horizontal => band.left(px(-REACH)).right(px(-REACH)).debug_selector(|| "divider-beside".into()),
         Axis::Vertical => band.top(px(-REACH)).bottom(px(-REACH)).debug_selector(|| "divider-below".into()),
@@ -130,11 +131,11 @@ pub(super) fn between(dock: &WeakEntity<Dock>, axis: Axis, look: Option<AnyEleme
 }
 
 /// An outer part with the handle at its edge. `content` is the part as GPUI Kit draws it, and `strip` the size that it has while it is closed.
-pub(super) fn edge(dock: &WeakEntity<Dock>, part: &DockContext, strip: Pixels, content: AnyElement) -> AnyElement {
+pub(super) fn edge(tiles: &WeakEntity<Tiles>, part: &DockContext, strip: Pixels, content: AnyElement) -> AnyElement {
     let held = part.clone();
     let placement = part.placement();
-    let band = band(dock, placement.axis(), move |dock, at, cx| {
-        let bounds = dock.area.read(cx).bounds();
+    let band = band(tiles, placement.axis(), move |tiles, at, cx| {
+        let bounds = tiles.area.read(cx).bounds();
         let size = if held.is_open() { held.size() } else { strip };
         let edge = match held.placement() {
             DockPlacement::Left => bounds.left() + size,
@@ -143,7 +144,7 @@ pub(super) fn edge(dock: &WeakEntity<Dock>, part: &DockContext, strip: Pixels, c
         };
         // Without this the edge would jump to the pointer.
         let beside = Point::new(at.x - edge, at.y - edge);
-        dock.grabbed = Some(Grabbed::Edge(held.clone(), beside));
+        tiles.grabbed = Some(Grabbed::Edge(held.clone(), beside));
         cx.notify();
     });
     let band = match placement {
@@ -187,7 +188,7 @@ struct Parts {
     least: Vec<f32>,
 }
 
-impl Dock {
+impl Tiles {
     /// The least width and height of a part of the dock.
     pub(super) fn least_of(&self, one: Area, cx: &App) -> (f32, f32) {
         let area = self.area.read(cx);
@@ -343,7 +344,7 @@ impl Dock {
     /// Calls [`settle`](Self::settle) when the dock was drawn with another size than before, and when one group begins or ends to fill it: GPUI
     /// Kit says nothing of that. Without it a side of 400 stays so in a window of 360, and the middle stands beyond the edge.
     pub(super) fn sees_its_size(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let (dock, before) = (cx.weak_entity(), self.drawn);
+        let (tiles, before) = (cx.weak_entity(), self.drawn);
         let one_fills_it = self.area.read(cx).is_zoomed();
         canvas(
             move |bounds, window, cx| {
@@ -352,12 +353,12 @@ impl Dock {
                     one_fills_it,
                 };
                 if before != Some(drawn) {
-                    let dock = dock.clone();
+                    let tiles = tiles.clone();
                     window.defer(cx, move |window, cx| {
                         // One that is gone needs no room.
-                        gpui::if_there(dock.update(cx, |dock, cx| {
-                            dock.drawn = Some(drawn);
-                            dock.settle(window, cx);
+                        gpui::if_there(tiles.update(cx, |tiles, cx| {
+                            tiles.drawn = Some(drawn);
+                            tiles.settle(window, cx);
                         }));
                     });
                 }
