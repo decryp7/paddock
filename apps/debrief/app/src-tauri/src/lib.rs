@@ -13,6 +13,9 @@
 //! - **Settings sections**: `settings::register(...)` in [`start::start`].
 //! - **Messages to one window**: [`windows::emit_to_window`]; never `emit` window-specific messages to all.
 
+// GPUI's macros write `::gpui::...` and find only a crate of that name.
+extern crate paddock_kit as gpui;
+
 pub mod activity;
 pub mod after_first_paint;
 pub mod agent_commands;
@@ -57,6 +60,7 @@ pub mod notification_centre;
 pub mod notify;
 pub mod opener;
 pub mod ordering;
+pub mod pages;
 pub mod panel_windows;
 pub mod parsers;
 pub mod paste;

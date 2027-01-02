@@ -407,11 +407,8 @@ const MENUS: [(&str, &str, &[Part]); 8] = [
 ];
 
 /// Pages that stand first in their menu, in this order. The others follow: at the top of "View" at once, in "Analysis" below a line.
-const FIRST: [(Place, &[&str]); 2] = [
-    (
-        Place::Core,
-        &["inspector", "timeline", "events", "metrics", "query", "home", "profile"],
-    ),
+pub const FIRST: [(Place, &[&str]); 2] = [
+    (Place::Core, &["inspector", "timeline", "events", "metrics", "home", "profile"]),
     (
         Place::Analysis,
         &[
