@@ -4,7 +4,7 @@
 //!
 //! | question | build output | test leftover (`tt`) |
 //! |---|---|---|
-//! | ours? | only names cargo and npm use ([`super::made_again`]), or the rest of a removal ([`super::GOING`]); inside a worktree git ignores it and tracks nothing in it | the owner record |
+//! | ours? | only names cargo and npm use ([`super::made_again`]), or the rest of a removal ([`super::GOING`]), of a worktree too; inside a worktree git ignores it and tracks nothing in it | the owner record |
 //! | old? | nothing written for 7 days at any depth; for one inside a worktree: anywhere in the worktree | the same, in the folder |
 //! | in use? | no open file or current folder of a process in it or in its worktree, no lock, claim or `land` run on that worktree, no build that holds cargo's lock | the same, without cargo's lock |
 //! | a repository inside? | keeps it | keeps it when it has something outside: a server, a path, a worktree |
@@ -293,6 +293,9 @@ fn ours(what: What<'_>, real: &Path, roots: &[PathBuf]) -> Result<Option<PathBuf
     let name = real.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     let protected = name.starts_with('.') || PROTECTED.iter().any(|p| name == *p || name.starts_with(&format!("{p}-")));
     // Only a removal of ours gives such a name, and it had asked whether the folder may go; cargo's marks and our record may be gone already.
+    if super::is_going(real) && under(crate::disk::config::WORKTREES) && rec.as_ref().is_none_or(|r| r.kind == Kind::Worktree) {
+        return Ok(None);
+    }
     if super::is_going(real) && rec.as_ref().is_none_or(|r| r.kind == Kind::Build) {
         let gen_check = under(crate::kept_folders::GEN_CHECK_CONTAINER);
         if gen_check || (under("") && !protected) {

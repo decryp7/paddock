@@ -48,7 +48,7 @@ cleanup removes a locked one. Run it from any checkout of the repository (or pas
   `worktree clean --landed <branch> [--member <branch>]...` is the landing step's drop of a landed branch's locked worktrees (AGENTS.md).
 - `worktree list` (JSON: branch, lock note, claimed agent, lock age, merged, dirty, in use) and `worktree clean [--dry-run]`,
   which removes only worktrees that are unlocked, merged into `--base` (default `origin/main`), clean and with no process inside,
-  with `git worktree remove` (never `rm`, never forced) and a branch delete that names the head it looked at. It does not remove
+  never by force (the folder is moved away whole, git forgets it, and then it is deleted) and a branch delete that names the head it looked at. It does not remove
   build folders yet (RT-6). Where other processes' folders cannot be read (Windows) it keeps everything.
 - **The caller's identity is self-declared** (`--agent`, or `PADDOCK_AGENT_ID` and `PADDOCK_AGENT_TYPE`; none means the
   coordinator) until the guard hook (RT-7) passes the real `agent_id`: this keeps honest agents out of each other's worktrees, it

@@ -2,8 +2,9 @@
 //! worktree is always locked with an owner note and bound to its agent, and no cleanup removes a locked one.
 //!
 //! - [`ops`]: `add`, `claim`, `reassign`, `release`, `drop`, each under the owner map's lock;
-//! - [`inventory`]: `list` and `clean` (only unlocked, merged, clean, unused worktrees; `git worktree remove` without force; the one
+//! - [`inventory`]: `list` and `clean` (only unlocked, merged, clean, unused worktrees; never by force; the one
 //!   exception is the landing step's own `clean --landed`, which also drops the locked worktrees of a landed branch, user decision 235);
+//! - [`away`]: how the folder of a removed worktree goes, and what a stopped removal left;
 //! - [`branches`]: the branches that are not on a base, the one reader of them;
 //! - [`build_dir`]: `build-dir`, the recorded build folder of the worktree you are in;
 //! - [`owners`]: the owner map `<git-common-dir>/paddock/owners.json`, which the guard hook (RT-7) reuses;
@@ -17,6 +18,7 @@
 /// The remote branch `main` may only trail: what "merged" means by default.
 pub const REMOTE_MAIN: &str = "origin/main";
 
+mod away;
 pub mod branches;
 pub mod build_dir;
 pub mod expiry;

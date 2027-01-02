@@ -425,6 +425,25 @@ fn clean_in(
     clean_rows(repo, base, dry_run, landed, &rows, env)
 }
 
+/// A removal of it that stopped: its folder is put back, and the next clean judges it by rows that saw it.
+fn half_way(r: &Row, dry_run: bool) -> Option<String> {
+    if r.info.folder != Folder::Gone {
+        return None;
+    }
+    let k = r.key();
+    let path = Path::new(&k);
+    let found = if dry_run {
+        super::away::stopped(path)
+            .map(|a| a.map(|a| format!("its folder is whole in {}; a clean that is no dry run puts it back", a.display())))
+    } else {
+        super::away::put_back(path).map(|back| back.then(|| "its folder is back, and the next clean judges it".to_string()))
+    };
+    match found {
+        Ok(found) => found.map(|f| format!("an earlier removal stopped; {f}")),
+        Err(why) => Some(why),
+    }
+}
+
 fn clean_rows(
     repo: &Repo,
     base: &str,
@@ -447,7 +466,7 @@ fn clean_rows(
             kept.push(json!({"path": k, "reason": "a landing slot is kept by design"}));
             continue;
         }
-        let why = match keep_reason(r, base, landed.is_some()) {
+        let why = match half_way(r, dry_run).or_else(|| keep_reason(r, base, landed.is_some())) {
             Some(w) if w == "uncommitted changes" => Some(match WorkState::of(Path::new(&k)) {
                 Ok(s) if !s.uncommitted().is_empty() => format!("uncommitted changes ({})", s.uncommitted()),
                 Ok(_) => w,
@@ -484,8 +503,8 @@ fn clean_rows(
             removed.push(json!({"path": k, "branch": r.info.branch, "dry_run": true, "evicted": kept_data, "lock_released": released}));
             continue;
         }
-        // No --force: git refuses what is modified. A locked worktree reaches here only when its landing named it or its owner is released:
-        // the one removal lifts the lock, removes, and puts the lock back when git refuses; it holds a landing slot's lock throughout.
+        // A locked worktree reaches here only when its landing named it or its owner is released:
+        // the one removal lifts the lock, removes, and puts the lock back when it stays; it holds a landing slot's lock throughout.
         // The returned lock is held until this iteration ends, past the eviction of the kept build folders below.
         let _slot = match super::pool::remove(repo, &k, r.info.locked.as_deref()) {
             Ok(held) => held,
@@ -523,7 +542,7 @@ fn clean_rows(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn row() -> Row {
@@ -714,7 +733,7 @@ mod tests {
     }
 
     /// A repository with one commit and a merged, clean, unlocked worktree called `name`.
-    fn repo_with_worktree(name: &str) -> (tempfile::TempDir, Repo, PathBuf) {
+    pub(in crate::worktree) fn repo_with_worktree(name: &str) -> (tempfile::TempDir, Repo, PathBuf) {
         let d = tempfile::tempdir().unwrap();
         let main = d.path().join("main");
         std::fs::create_dir_all(&main).unwrap();
