@@ -42,3 +42,7 @@ jobs run in this image on the Linux runner only. The smoke test above is for the
 
 Change the version ARG, download each asset, `shasum -a 256` it (machete publishes `.sha256` files to compare), put the sums in the
 matching `*_SHA256_*` ARGs. A mismatch makes the build fail rather than trust an unverified file.
+
+**A new Rust starts in garage.** First build garage's slim image with that Rust, then put its tag and digest into `GARAGE_IMAGE` and into every
+workflow line that names garage (`scripts/ci-image.test.mjs` holds these equal). Otherwise the nine jobs that run in garage itself
+download the new Rust on every run, and no test says so.
