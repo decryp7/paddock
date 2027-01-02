@@ -4,7 +4,6 @@ use crate::after_first_paint::AfterFirstPaint;
 use crate::app::{App, Page, Services};
 use crate::app_context::AppContext;
 use crate::desk::{Desk, Opening, System};
-use crate::instance::LaunchArgs;
 use crate::lifecycle::{InstanceScope, Lifecycle};
 use crate::startup_timings::{Mark, StartupTimings};
 use crate::windows::{Windows, MAIN};
@@ -104,11 +103,6 @@ pub fn ends_before_it_starts() -> Option<i32> {
     }
     // The start-up timings count from here (rule 16).
     crate::startup_timings::process_started();
-    // Debug builds only: test-run overrides (data folder, paths to open); a bad value stops here.
-    if let Err(e) = crate::dev_overrides::init() {
-        eprintln!("Debrief cannot start: {e}");
-        return Some(2);
-    }
     // `--export-diagnostics [<path.zip>] [--force]`: the problem report without the UI, then exit.
     crate::activity::report::cli::run_if_requested()
 }
@@ -147,30 +141,6 @@ fn tell_when_there(
 /// build the app or open a window on the user's desktop (Paddock rule 7), whatever binary the fake names.
 fn started_as_fake_browser(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
     var(chromium_driver::FAKE_CHILD_ENV).is_some()
-}
-
-/// How this run was asked to start.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Launch {
-    pub paths: Vec<PathBuf>,
-    pub safe_mode: bool,
-    /// It joins the running instance, if there is one, instead of starting beside it.
-    pub single: bool,
-}
-
-impl Launch {
-    /// From the command line (`[--safe-mode] [--new-instance] [--new-window] <paths...>`), whether `DEBRIEF_SAFE_MODE`
-    /// is set, and a test run's own paths, which come after the command line's.
-    pub fn of(args: LaunchArgs, safe_mode_env: bool, more_paths: &[PathBuf]) -> Launch {
-        let single = crate::instance::wants_single_instance(&args, safe_mode_env);
-        let mut paths = args.paths;
-        paths.extend(more_paths.iter().cloned());
-        Launch {
-            paths,
-            safe_mode: args.safe_mode || safe_mode_env,
-            single,
-        }
-    }
 }
 
 /// Starts Debrief: its services in their order and the first window, which opens `paths`. `context` says where its folders are and
@@ -355,11 +325,10 @@ pub(crate) fn session_notices(app: &App, previous_crash: bool, waiting: usize, s
     }
 }
 
-/// The program is asked to end with `code`: windows that close now keep their sessions, and an exit that stalls is ended.
-pub fn stops(app: &App, code: i32) {
-    log::info!(Code = code; "Exit requested");
+/// The program ends for certain: windows that close now keep their sessions.
+pub fn stops(app: &App) {
+    log::info!("Exit requested");
     app.state::<Windows>().set_exiting();
-    crate::lifecycle::arm_exit_watchdog(app, code);
 }
 
 /// The last thing the program does. It may hand over to the update installer, which ends the process on Windows.
@@ -400,36 +369,15 @@ mod tests {
         assert!(!started_as_fake_browser(|_| None));
     }
 
-    #[test]
-    fn a_safe_mode_run_stands_beside_the_running_one() {
-        let args = |line: &str| crate::instance::parse_args(line.split_whitespace().map(String::from), None);
-        let of = |line, env| {
-            let l = Launch::of(args(line), env, &["/more.log".into()]);
-            (l.paths.len(), l.safe_mode, l.single)
-        };
-        assert_eq!(of("/a.log", false), (2, false, true));
-        assert_eq!(of("--safe-mode /a.log", false), (2, true, false));
-        assert_eq!(of("", true), (1, true, false));
-        assert_eq!(of("--new-instance", false), (1, false, false));
-    }
-
     /// A start in folders of its own under `dir`, in safe mode: no plugin, no AI, and nothing of the machine is asked.
     fn started(dir: &std::path::Path, paths: Vec<PathBuf>, single: bool) -> (App, Screen) {
-        let launch = Launch {
-            paths,
+        let context = AppContext {
             safe_mode: true,
-            single,
+            single_instance: single,
+            ..AppContext::below(dir)
         };
-        let context = AppContext::at(Some(dir), None, &launch).unwrap();
         let (screen, desk) = Screen::with_desk();
-        let app = start(
-            &launch.paths,
-            context,
-            None,
-            Box::new(screen.clone()),
-            desk,
-            Box::new(screen.clone()),
-        );
+        let app = start(&paths, context, None, Box::new(screen.clone()), desk, Box::new(screen.clone()));
         (app.unwrap(), screen)
     }
 
@@ -577,7 +525,7 @@ mod tests {
         let (app, screen) = started(&dir.0, Vec::new(), true);
         let data = app.state::<AppContext>().data.clone().unwrap();
         let saved = crate::lifecycle::SessionStore::new(data).save(MAIN, &project(&dir.0)).unwrap();
-        stops(&app, 0);
+        stops(&app);
         screen.gone(&app, MAIN, crate::desk::Gone::Closed);
         stopped(&app);
         assert!(saved.try_exists().unwrap());
@@ -590,7 +538,7 @@ mod tests {
         let windows = ["main", "w-2"].map(|label| app.state::<Windows>().get_or_create(label).unwrap());
         crate::test_support::window(&app, "w-2");
         let folders = windows.each_ref().map(|w| w.engine.store().unwrap().store_dir());
-        stops(&app, 0);
+        stops(&app);
         app.screen().gone(&app, "w-2", crate::desk::Gone::Closed);
         stopped(&app);
         for (window, folder) in windows.iter().zip(folders) {

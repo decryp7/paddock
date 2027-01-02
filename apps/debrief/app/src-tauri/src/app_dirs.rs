@@ -1,11 +1,5 @@
-//! Debrief's own folders. Everything resolves them here, so a debug build's `DEBRIEF_DATA_DIR` ([`crate::dev_overrides`]) relocates all of them at once:
-//!
-//! | folder                | normally                                  | with `DEBRIEF_DATA_DIR=<root>` |
-//! |-----------------------|-------------------------------------------|----------------------------|
-//! | data                  | the system's folder for an app's data     | `<root>/data`              |
-//! | config                | the system's folder for an app's settings | `<root>/config`            |
-//! | logs                  | the system's folder for an app's logs     | `<root>/logs`              |
-//! | browser profiles, ... | the system's folder for data that stays   | `<root>/local`             |
+//! Debrief's own folders. Everything asks for them here. Where they are decides `paddock_env::AppDirs`, as for every app of ours; a debug
+//! build reads `DEBRIEF_HOME`, which moves all of them at once.
 
 use crate::app::App;
 use std::path::{Path, PathBuf};
@@ -18,6 +12,7 @@ pub enum AppDir {
     Log,
 }
 
+#[cfg(test)]
 impl AppDir {
     fn sub(self) -> &'static str {
         match self {
@@ -28,14 +23,10 @@ impl AppDir {
     }
 }
 
-/// The folder under an override root.
+/// A test's folder below its `root`.
+#[cfg(test)]
 pub fn under(root: &Path, dir: AppDir) -> PathBuf {
     root.join(dir.sub())
-}
-
-/// The webview's user data folder under an override root.
-pub fn webview_data_dir(root: &Path) -> PathBuf {
-    root.join("local")
 }
 
 /// The system did not say where this person's folders are.
@@ -73,8 +64,8 @@ pub fn data(app: &App) -> Result<PathBuf, NoFolder> {
 
 /// The message of a feature that cannot work without the data folder: what is unavailable, why and the next step. There is
 /// no fallback folder: a fixed or guessable folder in the shared temp folder could be planted by another local user.
-/// A release build names the real cause (the user's profile folder could not be found); only a debug build also names
-/// `DEBRIEF_DATA_DIR`, which release builds never read ([`crate::dev_overrides`]).
+/// A release build names the real cause (the user's profile folder could not be found); only a debug build also names `DEBRIEF_HOME`,
+/// which release builds never read.
 pub fn data_missing_message(feature: &str, cause: &dyn std::fmt::Display) -> String {
     data_missing_message_for(feature, cause, cfg!(debug_assertions))
 }
@@ -85,7 +76,7 @@ pub fn data_missing_message_for(feature: &str, cause: &dyn std::fmt::Display, de
         "{feature} is unavailable: your user profile folder could not be found ({cause}). Check that your account has a home folder (HOME, or the Windows profile) and restart Debrief."
     );
     if debug_build {
-        m.push_str(" In a debug build, DEBRIEF_DATA_DIR=<folder you own> also works.");
+        m.push_str(" In a debug build, DEBRIEF_HOME=<folder you own> also works.");
     }
     m
 }
@@ -227,16 +218,16 @@ mod tests {
         assert_eq!(require_data(Ok(PathBuf::from("/data")), "x"), Ok(PathBuf::from("/data")));
     }
 
-    /// A release build never reads `DEBRIEF_DATA_DIR`, so its message names the real cause and the remedy that works.
+    /// A release build never reads `DEBRIEF_HOME`, so its message names the real cause and the remedy that works.
     #[test]
     fn the_release_message_names_the_profile_folder_and_never_the_debug_variable() {
         let release = data_missing_message_for("Opening bundles", &"x", false);
         assert!(release.contains("user profile folder could not be found"), "{release}");
         assert!(release.contains("restart Debrief"), "{release}");
-        assert!(!release.contains("DEBRIEF_DATA_DIR"), "{release}");
+        assert!(!release.contains("DEBRIEF_HOME"), "{release}");
         let debug = data_missing_message_for("Opening bundles", &"x", true);
-        assert!(debug.contains("DEBRIEF_DATA_DIR"), "{debug}");
-        assert_eq!(data_missing_message("a", &"x").contains("DEBRIEF_DATA_DIR"), cfg!(debug_assertions));
+        assert!(debug.contains("DEBRIEF_HOME"), "{debug}");
+        assert_eq!(data_missing_message("a", &"x").contains("DEBRIEF_HOME"), cfg!(debug_assertions));
     }
 
     /// The sweep runs off the start-up path and only in the main instance: a second instance could remove a folder the

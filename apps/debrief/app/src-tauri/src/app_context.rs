@@ -2,11 +2,11 @@
 //! services that used to be created on first use (path grants, the recent lists, the per-window scopes). Built up front, they exist before any command or window event needs them, in the same
 //! order every run, and tests build the same context (`test_support`).
 //!
-//! Process-wide statics that remain are the ones needed before the app exists (the debug overrides, the
-//! activity log's configuration, the child-process log folder: the `--export-diagnostics` command line
-//! uses them without an app).
+//! Process-wide statics that remain are the ones needed before the app exists (the activity log's configuration, the child-process log
+//! folder: the `--export-diagnostics` command line uses them without an app).
 
-use std::path::{Path, PathBuf};
+use paddock_env::AppDirs;
+use std::path::PathBuf;
 
 /// Debrief's folders and how this run was started.
 #[derive(Debug, Clone, Default)]
@@ -24,23 +24,30 @@ pub struct AppContext {
 }
 
 impl AppContext {
-    /// The folders of this account, or those below `root` (a test run). `resources`: what ships with Debrief.
-    /// `None`: the system names no home folder.
-    pub fn at(root: Option<&Path>, resources: Option<PathBuf>, launch: &crate::start::Launch) -> Option<AppContext> {
-        let folders = crate::activity::report::cli::folders(root)?;
-        let local = match root {
-            Some(root) => crate::app_dirs::webview_data_dir(root),
-            None => dirs::data_local_dir()?.join(crate::activity::report::cli::IDENTIFIER),
-        };
-        Some(AppContext {
-            data: Some(folders.data),
-            config: Some(folders.config),
-            log: Some(folders.log),
-            local: Some(local),
+    /// The kit's folders. `resources`: what ships with Debrief. `main`: no other Debrief may run beside this one in these folders.
+    pub fn of(dirs: &AppDirs, resources: Option<PathBuf>, safe_mode: bool, main: bool) -> AppContext {
+        AppContext {
+            data: Some(dirs.data().to_owned()),
+            config: Some(dirs.config().to_owned()),
+            log: Some(dirs.logs().to_owned()),
+            local: Some(dirs.data().to_owned()),
             resources,
-            safe_mode: launch.safe_mode,
-            single_instance: launch.single,
-        })
+            safe_mode,
+            single_instance: main,
+        }
+    }
+
+    /// A test's own folders below `root`.
+    #[cfg(test)]
+    pub fn below(root: &std::path::Path) -> AppContext {
+        use crate::app_dirs::{under, AppDir};
+        AppContext {
+            data: Some(under(root, AppDir::Data)),
+            config: Some(under(root, AppDir::Config)),
+            log: Some(under(root, AppDir::Log)),
+            local: Some(root.join("local")),
+            ..AppContext::default()
+        }
     }
 
     /// A context without folders (nothing is written): what the tests run with.

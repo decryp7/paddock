@@ -20,7 +20,7 @@ Write down the platform, build and anything that differs from the expected resul
 | 5 | Run `debrief-app` with no arguments while Debrief runs, with its window hidden in the tray. | The hidden window is shown and focused. |
 | 6 | Run `debrief-app --new-window`. | The running instance opens an empty new window. |
 | 7 | Run `debrief-app --new-instance`. | A second, independent Debrief process starts. |
-| 8 | Run `debrief-app --safe-mode`, or set `DEBRIEF_SAFE_MODE=1`. | A separate safe-mode process starts with the safe-mode banner. The normal instance keeps running. |
+| 8 | Run `debrief-app --safe-mode`. | A separate safe-mode process starts with the safe-mode banner. The normal instance keeps running. |
 | 9 | Run `debrief-app relative/path` from another folder. | The path is resolved against the folder `debrief-app` was run from. |
 | 10 | Use *Restart* (after toggling a plugin) and *Restart as administrator* (Windows). | The new process becomes the running instance; later launches hand over to it. |
 
@@ -100,13 +100,13 @@ when the feature was added.
 
 Child processes' standard error and start/exit lines go to `<Debrief log folder>/children/<name>.log` (`ai-worker`,
 `llama-server`, `plugin-host-<id>`, `plugin-<name>`; CLEF, at most 1 MB each, this session and the two before as
-`<name>.1.log`, `<name>.2.log`). In debug builds `DEBRIEF_DATA_DIR=<root>` puts them under `<root>/logs/children`.
+`<name>.1.log`, `<name>.2.log`). In debug builds `DEBRIEF_HOME=<root>` puts them under `<root>/logs/children`.
 
 | # | Steps | Expected |
 |---|-------|----------|
 | 45 | Open the samples, then *Help ▸ Report a problem…*. | The file list shows `manifest.json`, `processes.json`, `session-recovery.json` and `logs/children/plugin-host-*.log` with summaries such as "Isolated plugin: 1 run, running". |
 | 46 | Ask the AI assistant something, kill `llama-server` in Task Manager / `kill -9`, ask again, then report a problem. | `logs/children/llama-server.log` has a `Crashed: llama-server … ended with …` line and a second `Started llama-server (… run 2)`; `processes.json` shows 1 restart. No prompt text and no API key appear in any child log. |
-| 47 | Close Debrief. Run `debrief-app --export-diagnostics` (debug: with `DEBRIEF_DATA_DIR` set) from a terminal. | No window opens; the zip's path is printed (in Documents, else Downloads) and the exit code is 0. |
+| 47 | Close Debrief. Run `debrief-app --export-diagnostics` (debug: with `DEBRIEF_HOME` set) from a terminal. | No window opens; the zip's path is printed (in Documents, else Downloads) and the exit code is 0. |
 | 48 | Run `debrief-app --export-diagnostics out.zip` twice, then with `--force`; then `debrief-app --export-diagnostics missing/out.zip` and `… out.txt`. | The second run fails (exit 1, "already exists; add --force"); `--force` replaces it; the missing folder and the wrong extension fail with a message saying what to fix. |
 | 49 | Write `{ broken` into `config/settings.json`, then export again. | The export succeeds; stderr says `settings.json is not valid JSON …`; `system-info.json` lists it under `unreadable`. Put the file back. |
 | 50 | Start in safe mode (`--safe-mode`); click *Save diagnostics…* on the banner. Kill Debrief, start it, click *Save diagnostics…* on the crash banner. | Both save a zip; `session-recovery.json` of the second says the previous run did not close properly. |
@@ -188,13 +188,7 @@ Needs Edge, Chrome or Chromium (or the download in Settings ▸ Web browser) and
 
 ## Starting a debug build for a test
 
-Debug-build overrides (read only when `debug_assertions` is on; release builds never look at them; a
-malformed value stops the app with exit code 2 naming the variable), see `app/src-tauri/src/dev_overrides.rs`:
-
-- `DEBRIEF_DATA_DIR=<absolute root>`: the app's data, config and log folders move under
-  `<root>/data`, `/config`, `/logs` and `/local` (`app/src-tauri/src/app_dirs.rs`).
-- `DEBRIEF_OPEN_PATHS`: absolute paths (separated like `PATH`, at most 16) opened at start-up.
-
-`DEBRIEF_DATA_DIR` doesn't cover the single-instance lock: close any running Debrief first.
+A debug build reads `DEBRIEF_HOME=<absolute root>`; a release build never does. Debrief's folders are then `<root>/data`, `/config`, `/cache`,
+`/logs` and `/run`, and it runs beside an installed Debrief.
 
 The automatic smoke tests of the web version (`app/e2e-tauri/`) went with it; they are at commit `d4a3f7b985`.

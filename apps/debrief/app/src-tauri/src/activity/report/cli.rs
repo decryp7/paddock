@@ -6,20 +6,20 @@
 //!
 //! The report has no description; the steps come from the activity entries of Debrief's log (the last
 //! session's breadcrumbs), and settings files that cannot be read are listed instead of failing the export.
-//! Debrief's folders are found as the app finds them (`DEBRIEF_DATA_DIR` in debug builds, see `dev_overrides`).
+//! Debrief's folders are found as the app finds them (`paddock_env::AppDirs`).
 
 use super::{breadcrumbs_from_log, ReportInputs, REPORT_BREADCRUMBS};
-use crate::app_dirs::{under, AppDir};
 use crate::snapshots::{Limits, SnapshotStore};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
+use paddock_env::{AppDirs, AppId};
 use std::path::{Path, PathBuf};
 
 /// The flag.
 pub const FLAG: &str = "--export-diagnostics";
 /// Replace an existing file.
 pub const FORCE: &str = "--force";
-/// The app's identifier, which names its folders.
+/// The app's identifier, by which the system knows it.
 pub const IDENTIFIER: &str = "net.decryptology.debrief";
 
 /// Where the report goes.
@@ -102,27 +102,13 @@ pub struct Folders {
     pub log: PathBuf,
 }
 
-/// The folders the app uses, found without starting it: under the override root when there is one, else
-/// in the system's places for [`IDENTIFIER`] (data and config in the roaming/app data folders; logs in
-/// `~/Library/Logs` on macOS, else the local data folder's `logs`).
-pub fn folders(root: Option<&Path>) -> Option<Folders> {
-    if let Some(root) = root {
-        return Some(Folders {
-            data: under(root, AppDir::Data),
-            config: under(root, AppDir::Config),
-            log: under(root, AppDir::Log),
-        });
+/// The folders the app uses, found without starting it.
+pub fn folders(dirs: &AppDirs) -> Folders {
+    Folders {
+        data: dirs.data().to_owned(),
+        config: dirs.config().to_owned(),
+        log: dirs.logs().to_owned(),
     }
-    let log = if cfg!(target_os = "macos") {
-        dirs::home_dir()?.join("Library").join("Logs").join(IDENTIFIER)
-    } else {
-        dirs::data_local_dir()?.join(IDENTIFIER).join("logs")
-    };
-    Some(Folders {
-        data: dirs::data_dir()?.join(IDENTIFIER),
-        config: dirs::config_dir()?.join(IDENTIFIER),
-        log,
-    })
 }
 
 /// The inputs of a report made from the folders alone (no running app).
@@ -176,7 +162,7 @@ fn attach_console() {
 }
 
 /// Runs the export when the command line asks for it and returns the exit code; `None` otherwise (the app
-/// starts). Call first thing in `run`, after `dev_overrides::init`.
+/// starts). Call first thing in `run`.
 pub fn run_if_requested() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let parsed = parse(&args)?;
@@ -186,7 +172,9 @@ pub fn run_if_requested() -> Option<i32> {
         .flatten()
         .collect();
     let result = parsed.and_then(|a| {
-        let f = folders(crate::dev_overrides::current().data_dir.as_deref()).ok_or("cannot find Debrief's folders (no home folder)")?;
+        let spec = &crate::window::program::SPEC;
+        let dirs = AppId::new(spec.id, spec.name).and_then(|app| AppDirs::for_app(&app));
+        let f = folders(&dirs.map_err(|e| format!("cannot find Debrief's folders: {e}"))?);
         let cwd = std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?;
         export(&a, &f, &cwd, &defaults, Timestamp::now())
     });
@@ -276,23 +264,10 @@ mod tests {
     }
 
     #[test]
-    fn folders_follow_the_override_root_and_the_identifier() {
-        let root_scratch = tempfile::tempdir().unwrap();
-        let root = root_scratch.path().join("debrief-cli-root");
-        let f = folders(Some(&root)).unwrap();
-        assert_eq!(
-            (f.data, f.config, f.log),
-            (root.join("data"), root.join("config"), root.join("logs"))
-        );
-        if let Some(f) = folders(None) {
-            assert!(f.data.ends_with(IDENTIFIER) && f.config.ends_with(IDENTIFIER));
-        }
-    }
-
-    #[test]
     fn the_export_writes_the_report_even_with_corrupt_settings() {
         let d = crate::activity::report::tests::temp("cli-export");
-        let f = folders(Some(&d)).unwrap();
+        let app = AppId::new("debrief", "Debrief").unwrap();
+        let f = folders(&AppDirs::named(&app, &d));
         std::fs::create_dir_all(&f.log).unwrap();
         std::fs::create_dir_all(&f.config).unwrap();
         std::fs::create_dir_all(&f.data).unwrap();

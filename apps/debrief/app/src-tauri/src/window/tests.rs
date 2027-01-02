@@ -1,14 +1,18 @@
 //! Main windows in memory, over an app like the real one.
 
 use super::*;
-use crate::desk::Opening;
+use crate::app::{Page as _, To};
+use crate::desk::{Opening, System};
 use crate::test_support::test_app_on;
 use crate::windows::{Windows, MAIN};
 use gpui::test_support::Page;
 use gpui::theme::{Accent, Look as Colours};
 use gpui::TestAppContext;
+use paddock_desktop::app::{Open, OpenRequest};
 use paddock_desktop::layout;
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, SharedOsSettings};
+use paddock_desktop::tray::Memory;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The program with what `orders` ordered before the window's thread came to it.
@@ -212,4 +216,104 @@ fn a_command_that_is_not_built_says_so_by_its_name(cx: &mut TestAppContext) {
     let (_app, cx) = started(cx, shown);
     choose("video.open", "Open video…", &cx);
     assert!(drawn("main", &cx).unwrap().shows("“Open video” isn't there yet."));
+}
+
+/// The icon's menu of a program whose services wished for one, and the way for their messages.
+fn with_icon(cx: &TestAppContext) -> (Rc<Memory>, bus::Bus) {
+    let (wishes, wished) = system::new();
+    let (bus, heard) = bus::new();
+    let icon = Rc::new(Memory::default());
+    let make: tray::Make = Box::new(icon.give());
+    cx.update(|cx| {
+        system::start(wished, make, cx);
+        bus::start(heard, cx);
+    });
+    assert!(!wishes.has_tray());
+    wishes.make_tray();
+    assert!(wishes.has_tray(), "the start asks at once");
+    cx.run_until_parked();
+    (icon, bus)
+}
+
+fn title(label: &str, text: &str, app: &Debrief) {
+    app.state::<Windows>().get(label).unwrap().set_title(text);
+}
+
+/// "window:w-2" means a window of Debrief's. The kit knows that one by the name of its place.
+#[gpui::test]
+fn the_icons_menu_leads_to_the_window_that_it_names(cx: &mut TestAppContext) {
+    let (app, cx) = started(cx, shown);
+    let (icon, bus) = with_icon(&cx);
+    window_manager::open_new(&app, Vec::new()).unwrap();
+    cx.run_until_parked();
+    title(MAIN, "First", &app);
+    title("w-2", "Second", &app);
+    bus.hears(To::Everyone, window_manager::WINDOWS_EVENT, serde_json::Value::Null);
+    cx.run_until_parked();
+    let front = || cx.read(|cx| desk::front(cx).to_string());
+    for (text, label) in [("Show \u{201c}First\u{201d}", MAIN), ("Show \u{201c}Second\u{201d}", "w-2")] {
+        icon.choose(text);
+        cx.run_until_parked();
+        assert_eq!(front(), label);
+    }
+    icon.choose("New window");
+    cx.run_until_parked();
+    assert_eq!(app.desk().windows().len(), 3);
+}
+
+#[gpui::test]
+fn files_of_a_later_start_wait_in_the_empty_window_and_come_once(cx: &mut TestAppContext) {
+    let (app, cx) = started(cx, shown);
+    let file = crate::test_support::samples().join("csv");
+    let asked = || Open {
+        what: OpenRequest {
+            paths: vec![file.clone()],
+            links: Vec::new(),
+        },
+        ..Open::default()
+    };
+    cx.update(|cx| program::open(asked(), cx));
+    cx.run_until_parked();
+    let state = app.state::<Windows>().get(MAIN).unwrap();
+    assert_eq!(state.take_pending(), crate::instance::existing(std::slice::from_ref(&file)));
+    assert!(state.take_pending().is_empty());
+    assert_eq!(app.desk().windows(), [MAIN]);
+    let other = Open {
+        new_window: true,
+        ..asked()
+    };
+    cx.update(|cx| program::open(other, cx));
+    assert_eq!(app.desk().windows().len(), 2);
+}
+
+/// The whole start, with everything but the system real.
+#[gpui::test]
+fn debrief_starts_with_its_window_and_its_icon_and_an_end_writes_that_it_ended_well(cx: &mut TestAppContext) {
+    paddock_testkit::only_on_ci!("starts the app, which cleans up its folders");
+    crate::activity::install_test_logger();
+    let folder = crate::test_support::TempDir::new("program");
+    let context = crate::app_context::AppContext {
+        safe_mode: true,
+        single_instance: true,
+        ..crate::app_context::AppContext::below(&folder.0)
+    };
+    let marker = context.data.clone().unwrap().join(crate::lifecycle::MARKER);
+    let icon = Rc::new(Memory::default());
+    let make: tray::Make = Box::new(icon.give());
+    let cx = gpui::test_support::start(cx, Colours::new(Accent::BLUE), move |cx| {
+        let toaster = Arc::new(FakeToaster::default());
+        let showing = program::start(&[], context, toaster, make, cx).unwrap();
+        assert!(showing.is_some(), "the kit waits for this window");
+    });
+    assert!(drawn("main", &cx).is_some());
+    assert!(marker.try_exists().unwrap());
+    paddock_testkit::wait_until("the icon after the first picture", || {
+        cx.run_until_parked();
+        icon.view.borrow().is_some()
+    });
+    cx.update(windows::quit);
+    paddock_testkit::wait_until("the last work", || {
+        cx.run_until_parked();
+        !marker.try_exists().unwrap()
+    });
 }

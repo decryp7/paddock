@@ -1,9 +1,13 @@
 //! A main window: the panels with its pages, and its title.
 
+pub mod bus;
 pub mod desk;
 pub mod menus;
+pub mod program;
+pub mod system;
 #[cfg(test)]
 mod tests;
+pub mod tray;
 
 use crate::app::App as Debrief;
 use crate::desk::Look;

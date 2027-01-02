@@ -1265,53 +1265,6 @@ fn take_exit_step(app: &App, step: ExitStep) {
 
 static TEARDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 
-/// How long the windows may take to close after an exit request before the exit watchdog ends the process.
-pub const EXIT_STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
-
-/// Ends a quit that stalls while its windows close (seen with WebView2 in a non-interactive session, where
-/// closing the webview waited for its driver): after [`EXIT_STALL_LIMIT`] without reaching `RunEvent::Exit`,
-/// logs the windows still open, runs the bounded [`exit_teardown`] (which also removes the running marker, so
-/// the next start reports no crash) and ends the process with `code`. Armed once per process.
-pub fn arm_exit_watchdog(app: &App, code: i32) {
-    arm_exit_watchdog_with(app, code, EXIT_STALL_LIMIT, |code| std::process::exit(code));
-}
-
-fn arm_exit_watchdog_with(app: &App, code: i32, limit: std::time::Duration, end: impl FnOnce(i32) + Send + 'static) {
-    static ARMED: AtomicBool = AtomicBool::new(false);
-    if ARMED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let app = app.clone();
-    let spawned = std::thread::Builder::new().name("debrief-exit-watchdog".into()).spawn(move || {
-        std::thread::sleep(limit);
-        let open = || app.desk().windows();
-        end_stalled_exit(&TEARDOWN_STARTED, open, || exit_teardown(&app), end, code, limit);
-    });
-    if let Err(e) = spawned {
-        log::warn!(Error = e.to_string().as_str(); "Could not start the exit watchdog");
-    }
-}
-
-/// The exit watchdog's decision once its time is up: nothing if the normal exit is already tearing down, else
-/// log the windows still open, tear down and end the process.
-fn end_stalled_exit(
-    teardown_started: &AtomicBool,
-    open_windows: impl FnOnce() -> Vec<String>,
-    teardown: impl FnOnce(),
-    end: impl FnOnce(i32),
-    code: i32,
-    waited: std::time::Duration,
-) -> bool {
-    if teardown_started.load(Ordering::SeqCst) {
-        return false; // the normal exit path is tearing down
-    }
-    let open = open_windows();
-    log::warn!(Windows = open.join(", ").as_str(), WaitedMs = waited.as_millis() as u64; "Exit stalled while closing windows; ending the process");
-    teardown();
-    end(code);
-    true
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppStatus {
@@ -1484,38 +1437,6 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(60));
     }
 
-    /// The exit watchdog tears down and ends a quit whose windows never close, once.
-    #[test]
-    fn a_stalled_exit_is_ended_after_teardown_unless_the_normal_exit_already_runs() {
-        use std::cell::RefCell;
-        let steps = RefCell::new(Vec::new());
-        let started = AtomicBool::new(false);
-        let ended = end_stalled_exit(
-            &started,
-            || vec!["main".to_string()],
-            || steps.borrow_mut().push("teardown".to_string()),
-            |code| steps.borrow_mut().push(format!("end {code}")),
-            3,
-            EXIT_STALL_LIMIT,
-        );
-        assert!(ended);
-        assert_eq!(
-            *steps.borrow(),
-            ["teardown", "end 3"],
-            "tear down first, then end with the requested code"
-        );
-        let started = AtomicBool::new(true);
-        let ended = end_stalled_exit(
-            &started,
-            || panic!("not asked"),
-            || panic!("no second teardown"),
-            |_| panic!("no end"),
-            0,
-            EXIT_STALL_LIMIT,
-        );
-        assert!(!ended, "the normal exit path owns the teardown");
-    }
-
     /// Closing the last window and exiting finish in bounded time with a live tail whose batch waits for
     /// the workspace (an import holds it), a job whose stop never returns, and the tray present.
     #[test]
@@ -1642,8 +1563,6 @@ mod tests {
         // The new process reads no flag from the relaunch but safe mode.
         let args = strings(relaunch_args(true, Some(&session)));
         assert_eq!(crate::activity::report::cli::parse(&args), None);
-        let launch = crate::instance::parse_args(args, None);
-        assert!(launch.safe_mode && launch.paths == [canonical]);
     }
 
     #[test]

@@ -9,6 +9,10 @@ edition.workspace = true
 publish = false
 rust-version.workspace = true
 
+[[bin]]
+name = "debrief-app"
+path = "src/main.rs"
+
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")
 name = "debrief_app_lib"

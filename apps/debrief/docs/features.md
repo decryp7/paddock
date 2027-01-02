@@ -786,7 +786,7 @@ sub-tracks below the lane's markers, so none hides another; the lane grows by on
 ## Robust by design
 
 - **Never modifies your files.** Input is opened read-only.
-- **Safe mode** (`--safe-mode` or `DEBRIEF_SAFE_MODE=1`, or *Restart in safe mode*) starts without
+- **Safe mode** (`--safe-mode`, or *Restart in safe mode*) starts without
   plugins and without the saved profile, for when something misbehaves. It runs as a separate
   process with its own sessions, so it never touches the main instance's.
 - **Crash detection that is not fooled.** A running marker records the process id and its start

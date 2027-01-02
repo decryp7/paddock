@@ -753,7 +753,7 @@ The desktop app takes paths to open at startup and a few flags:
 debrief-app <folder-or-files...>        # open files and folders (in the running Debrief, if there is one)
 debrief-app --new-window <paths...>     # open them in a new window of the running Debrief
 debrief-app --new-instance <paths...>   # start a separate Debrief process instead
-debrief-app --safe-mode                 # separate process, no plugins, no saved profile (also: DEBRIEF_SAFE_MODE=1)
+debrief-app --safe-mode                 # separate process, no plugins, no saved profile
 ```
 
 Debrief runs once per user: a second launch hands its paths to the running instance (at most 256),

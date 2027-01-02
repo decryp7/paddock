@@ -31,7 +31,6 @@ pub mod config_diff;
 pub mod config_store;
 pub mod demo;
 pub mod desk;
-pub mod dev_overrides;
 pub mod diagnostics;
 pub mod dialog_contracts;
 pub mod dialog_placement;
@@ -705,13 +704,7 @@ pub(crate) mod test_support {
         let clock = std::sync::Arc::new(jobs::ManualClock::default());
         let folder = process_scratch_dir("test-app");
         let mut parts = start::Parts {
-            context: app_context::AppContext {
-                data: Some(app_dirs::under(&folder, app_dirs::AppDir::Data)),
-                config: Some(app_dirs::under(&folder, app_dirs::AppDir::Config)),
-                log: Some(app_dirs::under(&folder, app_dirs::AppDir::Log)),
-                local: Some(app_dirs::webview_data_dir(&folder)),
-                ..Default::default()
-            },
+            context: app_context::AppContext::below(&folder),
             state: shared,
             windows,
             lifecycle: std::sync::Arc::new(lifecycle::Lifecycle::begin(None, safe_mode)),

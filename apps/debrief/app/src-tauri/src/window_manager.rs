@@ -12,7 +12,7 @@ use crate::app::App;
 use crate::desk::{Gone, Look, Mirror, Opening};
 use crate::notify::{notify, NotificationKind};
 use crate::panel_windows;
-use crate::window_prefs::{OnClose, SharedPrefs, WINDOW_SECTION};
+use crate::window_prefs::{OnClose, SharedPrefs, WindowPrefs, WINDOW_SECTION};
 use crate::windows::{emit_to_window, label_order, queue_open, CurrentWindow, Windows, MAIN};
 use crate::{err, CmdResult};
 use serde::{Deserialize, Serialize};
@@ -391,21 +391,28 @@ pub enum CloseChoice {
     Tray,
 }
 
+/// What the last window does when it closes is the person's setting from now on. When that can't be stored, the log says so.
+pub fn remember_close(app: &App, on_close: OnClose) {
+    let prefs = WindowPrefs {
+        on_close,
+        ..app.state::<SharedPrefs>().get()
+    };
+    match crate::settings::apply_section(app, WINDOW_SECTION, prefs.to_json()) {
+        Ok(r) if r.applied => {}
+        Ok(_) => log::warn!("the close choice could not be remembered"),
+        Err(e) => log::warn!("the close choice could not be remembered: {e}"),
+    }
+}
+
 /// The user's answer to `debrief://close-requested`; with `remember` it becomes the setting.
 pub async fn resolve_close(app: App, state: CurrentWindow, choice: CloseChoice, remember: bool) -> CmdResult<()> {
     state.close_asked.store(false, Ordering::SeqCst);
     if remember {
-        let mut prefs = app.state::<SharedPrefs>().get();
-        prefs.on_close = match choice {
+        let answer = match choice {
             CloseChoice::Quit => OnClose::Quit,
             CloseChoice::Tray => OnClose::Tray,
         };
-        // A failure to save must not keep the window from closing.
-        match crate::settings::apply_section(&app, WINDOW_SECTION, prefs.to_json()) {
-            Ok(r) if r.applied => {}
-            Ok(_) => log::warn!("the close choice could not be remembered"),
-            Err(e) => log::warn!("the close choice could not be remembered: {e}"),
-        }
+        remember_close(&app, answer);
     }
     if answered(choice, app.system().has_tray()) == CloseDecision::Hide {
         app.desk().hide(state.label())?;
