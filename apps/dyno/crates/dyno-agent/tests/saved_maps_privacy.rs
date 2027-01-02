@@ -88,6 +88,20 @@ fn level(dirs: &Dirs, scan: u64) -> bool {
 
 #[test]
 fn the_log_of_a_whole_run_over_saved_maps_names_no_path_and_no_folder() {
+    whole(0, true);
+}
+
+#[test]
+fn old_way_and_a_slow_write() {
+    whole(4000, false);
+}
+
+#[test]
+fn repaired_and_a_slow_write() {
+    whole(4000, true);
+}
+
+fn whole(slow: u64, looks: bool) {
     log::set_logger(&Capture).unwrap();
     log::set_max_level(log::LevelFilter::Trace);
     let _says_why = SaysWhy;
@@ -130,14 +144,21 @@ fn the_log_of_a_whole_run_over_saved_maps_names_no_path_and_no_folder() {
     // A restart offers the saved maps; asking for a level loads each. Somebody still holds the old agent, as a call that the stop leaves
     // behind does; its file is closed all the same.
     let held = running.shared.clone();
+    if slow > 0 {
+        let cache = held.cache.as_ref().unwrap();
+        cache.flush();
+        dyno_agent::cache::SLOW_MS.store(slow, std::sync::atomic::Ordering::SeqCst);
+        cache.load(cache.list().unwrap()[0].id).unwrap();
+    }
     running.stop();
     let old = held.cache.as_ref().unwrap();
     assert!(
-        matches!(old.forget_now(0), Err(dyno_agent::cache::CacheError::Ended)),
+        !looks || matches!(old.forget_now(0), Err(dyno_agent::cache::CacheError::Ended)),
         "a stopped agent still has the file open"
     );
+    let held = std::thread::spawn(move || drop(held));
     running = start(&dirs);
-    drop(held);
+    held.join().unwrap();
     let offered = scans(&running, &dirs);
     assert_eq!(offered.len(), 16, "one saved map per target, 16 targets");
     assert!(offered

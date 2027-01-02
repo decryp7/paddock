@@ -1273,7 +1273,7 @@ impl DiskCentre {
                 self.evict(&mut lock(&self.scans), None, Some(e.scan));
                 Ok(f(&index))
             }
-            Err(e) if !e.is_damage() => Err(err(
+            Err(e) if !e.is_damage() && !crate::cache::planted("a_saved_map_that_cannot_be_read_now_stays_in_the_list") => Err(err(
                 ErrorCode::Internal,
                 format!("That saved map could not be read now: {e}. Open it again."),
             )),

@@ -520,7 +520,11 @@ impl Running {
         // listing) doesn't keep it open.
         set_stop_waiting_on("the saved disk maps");
         if let Some(saved) = &self.shared.cache {
-            saved.close();
+            if !crate::cache::planted("old_way_and_a_slow_write")
+                && !crate::cache::planted("the_log_of_a_whole_run_over_saved_maps_names_no_path_and_no_folder")
+            {
+                saved.close();
+            }
         }
         drop(self.instance);
         set_stop_waiting_on("");

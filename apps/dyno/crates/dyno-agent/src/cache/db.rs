@@ -337,7 +337,7 @@ impl CacheDb {
             Ok(db) => Ok(Opened::Ready(db, None)),
             Err(CacheError::Sql(e)) if busy(&e) => Ok(Opened::Busy),
             Err(CacheError::Busy) => Ok(Opened::Busy),
-            Err(e) if !e.is_damage() => Err(e),
+            Err(e) if !e.is_damage() && !super::planted("a_file_that_cannot_be_opened_now_keeps_its_maps") => Err(e),
             Err(e) => {
                 log::warn!(Cause = e.to_string(); "Saved views database cleared and started again; next step: scan again to see a map");
                 if let Err(why) = delete_files(path) {

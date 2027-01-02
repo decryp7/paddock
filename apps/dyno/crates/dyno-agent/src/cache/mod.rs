@@ -315,7 +315,7 @@ impl Cache {
                 log::info!(Row = id, Nodes = index.len(), Ms = started.elapsed().as_millis() as u64; "Saved disk map loaded");
                 Ok(index)
             }
-            Err(e) if !e.is_damage() => {
+            Err(e) if !e.is_damage() && !planted("a_map_that_cannot_be_read_now_stays_and_the_list_is_not_known") => {
                 log::warn!(Row = id, Cause = e.to_string(); "Saved disk map could not be read now and is kept; next step: open it again");
                 Err(e)
             }
@@ -416,7 +416,9 @@ impl Cache {
     /// Writes what waits, closes the file and ends the writer thread. From then on nobody in this program has the file open to write, also
     /// while somebody still holds this handle: a save is told that it failed, and a wait ends at once.
     pub fn close(&self) {
-        self.inner.close();
+        if !planted("a_closed_cache_has_let_go_of_the_file_while_somebody_holds_it") {
+            self.inner.close();
+        }
     }
 
     /// The file.
@@ -449,6 +451,14 @@ impl Drop for Inner {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// Measurement only: how long the next note that a map was shown holds the write lock.
+pub static SLOW_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Measurement only: whether this fault holds, in the test with this name.
+pub fn planted(test: &str) -> bool {
+    std::thread::current().name().is_some_and(|name| name.ends_with(test))
 }
 
 struct Writer {
@@ -524,6 +534,15 @@ impl Writer {
                     let _ = done.send(gone);
                 }
                 Cmd::Touch(id) => {
+                    let ms = SLOW_MS.swap(0, std::sync::atomic::Ordering::SeqCst);
+                    if ms > 0 {
+                        let raw = rusqlite::Connection::open(&self.path).unwrap();
+                        raw.execute_batch("BEGIN IMMEDIATE").unwrap();
+                        log::info!("PLANTED a write begins");
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        raw.execute_batch("COMMIT").unwrap();
+                        log::info!("PLANTED the write has ended");
+                    }
                     if let Some(d) = &self.db {
                         if let Err(e) = d.touch(id, self.clock.wall_ms()) {
                             log::warn!(Row = id, Cause = e.to_string(); "It could not be noted that a saved map was shown");
