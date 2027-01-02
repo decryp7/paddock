@@ -576,7 +576,6 @@ fn ipc_error(e: IpcError) -> StoreError {
         IpcError::Remote(r) => protocol::from_remote(r),
         IpcError::Cancelled => StoreError::Cancelled,
         // Nothing is broken: the worker may not start at this moment.
-        IpcError::NotNow(why) => StoreError::Busy(why),
         other => StoreError::Engine(format!("{CRASHED} ({other}); try again")),
     }
 }
