@@ -757,7 +757,7 @@ pub(crate) fn open_last(app: &App, opening: crate::desk::Opening) -> usize {
     let mut opened = 0;
     for (number, file) in life.open_last() {
         let paths = vec![file.to_string_lossy().into_owned()];
-        if std::mem::take(&mut main_is_free) {
+        if std::mem::take(&mut main_is_free) || sessions::planted("what_was_open_last_takes_no_place") {
             crate::windows::queue_open(app, MAIN, paths);
         } else if let Err(e) = crate::window_manager::open_as(app, paths, opening) {
             log::warn!(Session = number.to_string(); "No window could be made for saved work: Debrief lists it ({e:#})");

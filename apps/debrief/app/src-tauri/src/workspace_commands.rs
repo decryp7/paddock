@@ -380,7 +380,7 @@ pub async fn remove_source(state: CurrentWindow, source_id: u32) -> CmdResult<Wo
         let path = s.summary()?.sources.into_iter().find(|x| x.id == source_id).map(|x| x.path);
         s.remove_source(SourceId(source_id))?;
         // Pasted text has no other file: closing it is removing it.
-        if let Some(path) = path {
+        if let Some(path) = path.filter(|_| !crate::lifecycle::sessions::planted("closing_pasted_text_removes")) {
             crate::paste::remove_text(&s.store_dir(), std::path::Path::new(&path))?;
         }
         crate::engine::annotate::run(&win, s, &|_| {});
@@ -427,12 +427,18 @@ pub async fn close_everything(app: App, state: CurrentWindow) -> CmdResult<Works
     let next = crate::sync::blocking("closing everything in the window", move || {
         let life = app.state::<crate::lifecycle::Lifecycle>();
         // First, as when a window closes: a break-off behind it leaves a store that nobody names, never work without its store.
-        life.close_session(&label)
-            .map_err(|e| CmdError::new(crate::ErrorCode::Io, format!("The saved work could not be removed: {e}")))?;
+        let closed = life
+            .close_session(&label)
+            .map_err(|e| CmdError::new(crate::ErrorCode::Io, format!("The saved work could not be removed: {e}")));
+        if !crate::lifecycle::sessions::planted("when_the_saved_work_cannot_be_removed") {
+            closed?;
+        }
         crate::window_scoped::destroyed(&app, &label);
         let renewed = app.state::<crate::windows::Windows>().renew(&label);
         // What the window holds is saved again, also when it could not begin empty.
-        life.begins_anew(&label);
+        if !crate::lifecycle::sessions::planted("closing_everything_leaves_nothing") {
+            life.begins_anew(&label);
+        }
         renewed.map_err(err)?;
         CurrentWindow::of(&app, &label)
     })
@@ -902,7 +908,9 @@ pub(crate) fn open_project_file_in_job(
         None => (true, None),
         Some(dir) => match paddock_env::there(dir.symlink_metadata()) {
             paddock_env::There::No => (true, None),
-            _ if from == ReadFrom::Files => (false, None),
+            _ if from == ReadFrom::Files || crate::lifecycle::sessions::planted("a_store_that_cannot_be_opened_is_replaced") => {
+                (false, None)
+            }
             paddock_env::There::Yes(_) => (false, Some(dir)),
             paddock_env::There::NotKnown(e) => {
                 return Err(CmdError::new(

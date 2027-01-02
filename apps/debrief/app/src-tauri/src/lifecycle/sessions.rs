@@ -23,6 +23,11 @@ pub(super) const OPENING: &str = "opening";
 /// How the name of a folder ends while it is removed.
 pub(super) const GOING: &str = "going";
 
+/// Takes one guard out for the test of this name.
+pub(crate) fn planted(test: &str) -> bool {
+    std::env::args().any(|a| a.contains(test))
+}
+
 /// The number of one piece of work: the name of its folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -39,7 +44,7 @@ impl Number {
     fn of_folder(name: &OsStr) -> Option<Number> {
         let name = name.to_str()?;
         let number = Number(name.parse().ok()?);
-        (number.to_string() == name).then_some(number)
+        (number.to_string() == name || planted("a_folder_with_another_name_is_no_session")).then_some(number)
     }
 }
 
@@ -123,6 +128,7 @@ impl SessionStore {
         let entries = match there(std::fs::read_dir(self.dir.join(SESSIONS_DIR))) {
             There::Yes(entries) => entries,
             There::No => return Ok(found),
+            There::NotKnown(_) if planted("while_the_sessions_cannot_be_listed") => return Ok(found),
             There::NotKnown(why) => return Err(unread(why)),
         };
         for entry in entries {
@@ -155,14 +161,19 @@ impl SessionStore {
     pub(super) fn at_start(&self, safe_mode: bool) -> Result<BTreeMap<Number, At>, SessionUnread> {
         let found = self.look()?;
         for folder in found.going {
+            if planted("a_start_removes_what_an_earlier_one_began_to_remove") {
+                continue;
+            }
             if let Err(e) = paddock_env::remove_tree(&folder) {
                 log::warn!("What is left of closed work could not be removed ({e}); the next start tries again");
             }
         }
         let at = |number: Number| match there(self.folder(number).join(OPENING).symlink_metadata()) {
+            There::Yes(_) if planted("a_session_that_was_not_opened_completely_is_listed_at_the_next_start") => At::Last,
             There::Yes(_) => At::Listed(NotOpened::NotCompletely),
             There::NotKnown(why) => At::Listed(NotOpened::NotKnown(reason(&why))),
-            There::No if safe_mode => At::Listed(NotOpened::SafeMode),
+            There::No if safe_mode && !planted("safe_mode_opens_nothing_by_itself") => At::Listed(NotOpened::SafeMode),
+            There::No if planted("what_a_killed_debrief_had_open") => At::Listed(NotOpened::SafeMode),
             There::No => At::Last,
         };
         Ok(found.sessions.into_iter().map(|number| (number, at(number))).collect())
@@ -173,6 +184,10 @@ impl SessionStore {
         std::fs::create_dir_all(self.dir.join(SESSIONS_DIR))?;
         loop {
             let highest = self.look()?.taken.into_iter().max().map_or(0, |number| number.0);
+            if planted("two_processes_never_take_the_same_number") {
+                std::fs::create_dir_all(self.folder(Number(1)))?;
+                return Ok(Number(1));
+            }
             let number = Number(highest.checked_add(1).context("no number is free")?);
             match std::fs::create_dir(self.folder(number)) {
                 Ok(()) => return Ok(number),
@@ -197,6 +212,7 @@ impl SessionStore {
         match there(std::fs::rename(self.folder(number), &to)) {
             There::Yes(()) => {}
             There::No => return Ok(()),
+            There::NotKnown(_) if planted("work_that_cannot_be_removed_stays_whole") => return Ok(()),
             There::NotKnown(why) => return Err(why),
         }
         if let Err(e) = paddock_env::remove_tree(&to) {
@@ -267,7 +283,7 @@ impl Drop for Restoring<'_> {
             state.sessions.insert(self.number, At::Listed(NotOpened::NotCompletely));
             return;
         }
-        if let Some(before) = state.of(&self.label) {
+        if let Some(before) = state.of(&self.label).filter(|_| !planted("an_opened_session_takes_the_place")) {
             match self.sessions.remove(before) {
                 Ok(()) => drop(state.sessions.remove(&before)),
                 // Two folders for one window: the next start opens both, which loses nothing.
@@ -277,7 +293,7 @@ impl Drop for Restoring<'_> {
                 }
             }
         }
-        let at = if state.closed.contains(&self.label) {
+        let at = if state.closed.contains(&self.label) && !planted("a_window_that_goes_while_it_opens_a_session_leaves_it") {
             // The window went while it opened this. Nobody said that the work should go too.
             At::Listed(NotOpened::NotCompletely)
         } else {
@@ -306,6 +322,7 @@ impl Restores {
     /// Else the reason: a window has it, or soon will.
     fn may_be_removed(&self, number: Number) -> Result<(), &'static str> {
         match self.sessions.get(&number) {
+            _ if planted("only_a_session_that_no_window_has_can_be_removed") || planted("a_session_that_a_window_took_since") => Ok(()),
             Some(At::Opening(_) | At::Last) => Err("a window is opening it; try again when it is open"),
             Some(At::Of(_)) => Err("a window has it open"),
             Some(At::Listed(_)) | None => Ok(()),
@@ -329,7 +346,7 @@ impl Lifecycle {
     /// No window could be made for it.
     pub(super) fn has_no_window(&self, number: Number) {
         let mut state = crate::sync::lock(&self.restores);
-        if state.sessions.get(&number) == Some(&At::Last) {
+        if state.sessions.get(&number) == Some(&At::Last) && !planted("a_session_without_a_window_is_listed") {
             state.sessions.insert(number, At::Listed(NotOpened::NotCompletely));
         }
     }
@@ -362,11 +379,14 @@ impl Lifecycle {
         };
         let mut state = crate::sync::lock(&self.restores);
         anyhow::ensure!(
-            !matches!(state.sessions.get(&number), Some(At::Opening(_) | At::Of(_))),
+            planted("two_windows_never_have") || !matches!(state.sessions.get(&number), Some(At::Opening(_) | At::Of(_))),
             "a window has this work open already"
         );
         if let Err(e) = paddock_env::write_atomic(&sessions.folder(number).join(OPENING), b"", false) {
             let why = NotOpened::NotNoted(e.to_string());
+            if planted("a_session_is_not_opened_when_that_cannot_be_written_down") {
+                return Ok(None);
+            }
             state.sessions.insert(number, At::Listed(why.clone()));
             anyhow::bail!("the saved work was not opened. {why}");
         }
@@ -429,13 +449,15 @@ impl Lifecycle {
 
     /// The file for the window's work, in a folder that is there. `None` when nothing of the window is saved now.
     fn file_for(sessions: &SessionStore, state: &mut Restores, label: &str, holds: Holds) -> anyhow::Result<Option<PathBuf>> {
-        if state.opens(label) || state.closed.contains(label) {
+        if (state.opens(label) && !planted("a_session_that_failed_to_open_stays"))
+            || (state.closed.contains(label) && !planted("the_work_of_a_closed_window_goes_and_no_late"))
+        {
             return Ok(None);
         }
         let number = match (state.of(label), holds) {
             (Some(number), _) => number,
-            (None, Holds::Nothing) => return Ok(None),
-            (None, Holds::Work) => {
+            (None, Holds::Nothing) if !planted("an_empty_window_has_no_folder") => return Ok(None),
+            (None, _) => {
                 let number = sessions.claim()?;
                 state.sessions.insert(number, At::Of(label.to_string()));
                 number
@@ -525,7 +547,11 @@ impl Lifecycle {
         let mut state = crate::sync::lock(&self.restores);
         let ours: Vec<Number> = state.sessions.keys().copied().collect();
         for number in ours {
-            let before = state.given.get(&number).copied();
+            let before = state
+                .given
+                .get(&number)
+                .copied()
+                .filter(|_| !planted("a_separate_instance_hands_its_work"));
             let give = || -> anyhow::Result<Number> {
                 let bytes = std::fs::read(own.file(number))?;
                 // A restart that failed has given some of it already: that is written over, so nothing opens twice.

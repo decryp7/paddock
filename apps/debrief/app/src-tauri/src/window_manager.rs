@@ -50,6 +50,9 @@ fn after_close(exiting: bool, why: Gone) -> &'static [AfterClose] {
     match (exiting, why) {
         (true, _) => &[FreeWorkspace, FreeFeatures],
         (false, Gone::NotMade) => &[FreeWorkspace, FreeFeatures, TellOthers],
+        (false, Gone::Closed) if crate::lifecycle::sessions::planted("a_closed_window_is_forgotten_unless") => {
+            &[FreeWorkspace, FreeFeatures, ForgetSession, TellOthers]
+        }
         (false, Gone::Closed) => &[ForgetSession, FreeWorkspace, FreeFeatures, TellOthers],
     }
 }

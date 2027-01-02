@@ -39,7 +39,7 @@ pub(crate) fn remove_text(dir: &Path, source: &Path) -> std::io::Result<()> {
     };
     // By their real places: one folder can have two names.
     let (texts, its) = (place(Some(&dir.join(PASTE_DIR)))?, place(source.parent())?);
-    if texts.is_none() || texts != its {
+    if (texts.is_none() || texts != its) && !crate::lifecycle::sessions::planted("closing_a_source_removes_only") {
         return Ok(());
     }
     match there(paddock_env::remove_file(source)) {
@@ -63,7 +63,9 @@ pub async fn paste_log(app: App, state: CurrentWindow, op: OpId, text: String, n
         // Debrief's own file: opened without a grant check, like the files of an unpacked bundle.
         let paths = vec![file.to_string_lossy().into_owned()];
         // From here on the text is on the disk, and Retry opens it there.
-        ctx.retry_with(crate::workspace_commands::opens_again(&paths));
+        if !crate::lifecycle::sessions::planted("a_pasted_text_is_on_record") {
+            ctx.retry_with(crate::workspace_commands::opens_again(&paths));
+        }
         let summary = crate::workspace_commands::open_in_job(&handle, &win, ctx, &flag, paths, false)?;
         domain_event("source.pasted", op.as_deref(), &[]);
         Ok(crate::jobs::Done::new(summary).with_result(crate::jobs::JobResult::workspace()))

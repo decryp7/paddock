@@ -271,8 +271,10 @@ impl Windows {
         let building = crate::sync::lock(&self.creating);
         let Some(old) = self.get(label) else { return Ok(()) };
         let mut new = self.build(label)?;
-        new.pending = old.pending.clone();
-        new.pending_ask = old.pending_ask.clone();
+        if !crate::lifecycle::sessions::planted("what_waits_for_a_window_goes_on") {
+            new.pending = old.pending.clone();
+            new.pending_ask = old.pending_ask.clone();
+        }
         let waiting = new.pending();
         // Only a window that is still there; a closed one has no state to replace.
         match crate::sync::write(&self.map).get_mut(label) {

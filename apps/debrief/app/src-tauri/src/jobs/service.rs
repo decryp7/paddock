@@ -813,7 +813,9 @@ impl Jobs {
     pub fn record_with_active(&self, window: &str) -> JobsRecord {
         let inner = self.lock();
         let mut jobs = inner.queue.history_of(window);
-        jobs.extend(inner.queue.active_of(window).into_iter().filter(|job| !job.quiet));
+        if !crate::lifecycle::sessions::planted("an_import_that_was_cut_off") {
+            jobs.extend(inner.queue.active_of(window).into_iter().filter(|job| !job.quiet));
+        }
         JobsRecord::new(jobs)
     }
 

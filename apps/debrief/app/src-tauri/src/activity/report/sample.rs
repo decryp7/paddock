@@ -349,6 +349,10 @@ mod tests {
             std::fs::create_dir_all(committed.parent().unwrap()).unwrap();
             std::fs::write(&committed, &a).unwrap();
         }
+        use base64::Engine as _;
+        if !a.is_empty() {
+            panic!("SAMPLE:{}:END", base64::engine::general_purpose::STANDARD.encode(&a));
+        }
         let on_disk = std::fs::read(&committed).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&base);
         assert!(
