@@ -2,10 +2,8 @@
 
 use crate::app::tests::Stage;
 use crate::data::{self, Asked};
-use crate::link::ports::Launcher;
 use crate::pages::lines::{Group, Line};
 use crate::testrig::Tools;
-
 use dyno_core::disk::settings::RefreshOnOpen;
 use dyno_core::extras::maintenance::{Weekday, Window as Hours};
 use gpui::number::Region;
@@ -173,9 +171,8 @@ fn a_saved_list_gives_way_to_the_one_of_now(cx: &mut TestAppContext) {
     let (stage, main) = extras(cx);
     main.click("tab-inventory");
     stage.until("the list is read", || main.shows("3\u{a0}programs"));
-    stage.agent.finish(std::time::Duration::ZERO);
-    let gone = stage.link().connection();
-    stage.until("another agent answers", || stage.link().connection() != gone && stage.agent.runs());
+    stage.agent_goes();
+    stage.next_agent();
     let (held, goes_on) = Tools::held([("dpkg-query", "bash\t5.2-1\nplayer\t1.0\n")]);
     stage.agent.tools("linux", held.clone());
     main.click("Try again");
@@ -547,9 +544,8 @@ fn a_saved_list_that_can_not_be_read_again_says_why(cx: &mut TestAppContext) {
     let (stage, main) = extras(cx);
     main.click("tab-inventory");
     stage.until("the list is read", || main.shows("3\u{a0}programs"));
-    stage.agent.finish(std::time::Duration::ZERO);
-    let gone = stage.link().connection();
-    stage.until("another agent answers", || stage.link().connection() != gone && stage.agent.runs());
+    stage.agent_goes();
+    stage.next_agent();
     stage.agent.tools("linux", Tools::new([]));
     main.click("Try again");
     stage.until_later(std::time::Duration::from_secs(2), "it says so", || main.shows("software-reason"));

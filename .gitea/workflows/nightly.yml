@@ -2,12 +2,11 @@
 # project) whatever the change, for the foundation and the apps docs/ci-active-apps.toml names (user decision 892
 # of 2026-12-22). Every other app is not here: weekly-apps.yml tests the apps once a week, and a failure there is a fix item of the app,
 # never a red nightly. The nightly's plan lists them as inactive, NOT MEASURED, never green. A wrong filter in ./dev plan can therefore
-# hide a failure for at most one night, or two when a landing in CI skipped one (a skip never leaves main unmeasured for more
-# than 36 h and never happens twice in a row: ./dev ci schedule-skip).
+# hide a failure for at most one night.
 #
-# The night's run is skipped while main is unchanged since the last fully green nightly (the plan action's marker) or while
-# a landing's dispatch run is in CI (./dev ci schedule-skip; such a night is not measured, never green), and a fully green run
-# records that marker (nightly-mark). An app has no job of its own here: what tests it stands
+# It doesn't give way to a landing (decided by the user, 2 January 2027, roadmap 2144): landings leave real Windows to this run, so a night that
+# tests nothing leaves Windows unseen for a day. It is skipped only while main is unchanged since the last fully green nightly (the plan action's
+# marker); a fully green run records that marker (nightly-mark). An app has no job of its own here: what tests it stands
 # in its contract (docs/ci-schedules.md, "Active apps"). No installer is built: no app has one until its GPUI version (roadmap 1706).
 
 name: nightly
@@ -70,7 +69,6 @@ jobs:
         uses: ./.gitea/actions/plan
         with:
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          schedule-workflow: nightly.yml
 
   # ADR 0060: C100 with a job of its own, so that deleting the conformance job's line does not also delete the check.
   c100:

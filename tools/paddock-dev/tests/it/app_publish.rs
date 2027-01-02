@@ -1,9 +1,10 @@
 // windows-twin: none: the step it runs is a bash script of a Linux job
-//! The last step of an app's release (`.gitea/workflows/app-release.yml`), taken out of the workflow and run with the real `curl` against a small
-//! server on this computer, which answers as Gitea does (routers/api/v1/repo/release.go and release_attachment.go, read 31 December 2026).
+//! The last step of an app's release (`.gitea/workflows/app-release.yml`), and the step that makes its tag (`tag.yml`), taken out of the workflows
+//! and run with the real `curl` against a small server on this computer, which answers as Gitea does (routers/api/v1/repo/release.go and release_attachment.go, read 31 December 2026).
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use crate::app_release::started::{Job, of_the_job, said};
+use crate::app_release::started::{Job, of_the_file, of_the_job, said};
+use paddock_testkit::exe::write_program;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -41,6 +42,10 @@ struct State {
     loses: bool,
     /// The server keeps a file under another name than the one it was given.
     renames: bool,
+    /// Requests of this kind get this code and do nothing; 0 is no answer.
+    turns_away: Option<(&'static str, u16)>,
+    /// It makes a page and hangs up before it says so.
+    hangs_up: bool,
 }
 
 impl State {
@@ -88,6 +93,9 @@ impl State {
             .strip_prefix("/api/v1/repos/we/ours/releases")
             .expect("an address that the server has");
         assert!(token, "{method} {path} without the token of the job");
+        if let Some((_, code)) = self.turns_away.filter(|(what, _)| *what == method) {
+            return (code != 0).then(|| (code, b"no".to_vec()));
+        }
         if method != "GET" {
             if self.answers == Some(self.did.len()) {
                 return None;
@@ -118,6 +126,9 @@ impl State {
                     body: asked["body"].as_str().unwrap().into(),
                     assets: Vec::new(),
                 });
+                if self.hangs_up {
+                    return None;
+                }
                 ok(self.shown(self.releases.last().unwrap()))
             }
             ("GET", [id]) => ok(self.shown(&self.releases[at(self, id)?])),
@@ -432,4 +443,100 @@ fn an_address_that_nobody_can_download_from_is_told_to_no_installed_copy() {
             assert!(state.did.iter().all(|did| !did.contains("/7/")), "{tag}: {:?}", state.did);
         });
     }
+}
+
+/// The step of tag.yml that makes a tag, for the tag `tag`, with a `git` that only writes down what it was asked. The server has Dyno's page.
+fn tagging(tag: &str) -> Try {
+    let mut run = Try::new(&[("latest.json", "1.2.2")]);
+    let git = "#!/bin/bash\necho \"$*\" >> \"$HERE/git\"\nif [ \"$1\" = init ]; then mkdir -p \"${@: -1}\"; fi\n";
+    write_program(run.job.at("bin/git"), git).unwrap();
+    for (key, name) in [("RUNNER_TEMP", "tmp"), ("GITHUB_STEP_SUMMARY", "summary")] {
+        let at = run.job.at(name).to_str().unwrap().to_string();
+        run.job.set(key, at);
+    }
+    run.job.set("TAG", tag);
+    run.job.set("SHA", "a".repeat(40));
+    run.job.set("JOB_TOKEN", "another");
+    run.job.set("RELEASE_BOT_TOKEN", "job");
+    run
+}
+
+impl Try {
+    fn tag(&self) -> Output {
+        self.job
+            .run(&of_the_file("tag.yml", "push", "Make the tag as release-bot and push it"))
+    }
+
+    /// Whether the tag was pushed.
+    fn pushed(&self) -> bool {
+        self.job.read("git").lines().any(|line| line.contains(" push "))
+    }
+}
+
+#[test]
+fn an_apps_first_tag_makes_the_page_that_installed_copies_read_and_no_later_one_changes_it() {
+    let run = tagging("two-words-v1.0.0");
+    for _ in 0..2 {
+        let out = run.tag();
+        assert!(out.status.success() && run.pushed(), "{}", said(&out));
+        run.state(|state| {
+            assert_eq!(state.did, ["POST "], "made once");
+            let page = state.public("paddock-two-words-latest").unwrap();
+            assert!(page.prerelease && page.assets.is_empty());
+            assert!(
+                state.public("two-words-v1.0.0").is_none(),
+                "the version's page comes from its own run"
+            );
+        });
+    }
+    // One that is there, and the shared crates, which are no app.
+    for tag in ["dyno-v1.2.3", "v0.4.0"] {
+        let run = tagging(tag);
+        let out = run.tag();
+        assert!(out.status.success() && run.pushed(), "{tag}: {}", said(&out));
+        run.state(|state| assert_eq!(state.did, Vec::<String>::new(), "{tag}"));
+    }
+}
+
+#[test]
+fn without_the_page_or_without_an_answer_about_it_no_tag_is_made() {
+    let not_known = "nobody knows whether the page paddock-debrief-latest is there";
+    let not_made = "release-bot could not make the page paddock-debrief-latest";
+    for (method, code, why, said_code) in [
+        ("GET", 500, not_known, "said 500"),
+        ("GET", 401, not_known, "said 401"),
+        ("GET", 0, not_known, "said 000"),
+        // A page of something that stands in front of the server.
+        ("GET", 200, not_known, "said 200"),
+        ("POST", 403, not_made, "said 403"),
+        ("POST", 422, not_made, "said 422"),
+        ("POST", 0, not_made, "said 000"),
+    ] {
+        let run = tagging("debrief-v2.0.0");
+        run.state(|state| state.turns_away = Some((method, code)));
+        let out = run.tag();
+        let said = said(&out);
+        assert!(!out.status.success() && !run.pushed(), "{method} {code}: {said}");
+        assert!(said.contains(why) && said.contains(said_code), "{method} {code}: {said}");
+        run.state(|state| {
+            assert_eq!(state.did, Vec::<String>::new(), "{method} {code}");
+            state.turns_away = None;
+        });
+        // The next step that it names: the same request again.
+        let out = run.tag();
+        assert!(out.status.success() && run.pushed(), "{method} {code}: {}", self::said(&out));
+    }
+}
+
+/// The page is there, and nobody said so: it is no reason to stop, and it is not made a second time.
+#[test]
+fn a_page_whose_making_had_no_answer_is_found_by_looking() {
+    let run = tagging("debrief-v2.0.0");
+    run.state(|state| state.hangs_up = true);
+    let out = run.tag();
+    assert!(out.status.success() && run.pushed(), "{}", said(&out));
+    run.state(|state| {
+        assert_eq!(state.did, ["POST "]);
+        assert!(state.public("paddock-debrief-latest").is_some());
+    });
 }

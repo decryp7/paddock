@@ -25,7 +25,8 @@ fn ran(o: &JobOutcome) -> bool {
 }
 
 /// What the finished run `info` tested, by its job list `jobs`. A failed job is evidence whatever else is unknown, so a red run whose record
-/// cannot be read names that as a part not tested; without one the unreadable record is an error, never green.
+/// cannot be read names that as a part not tested; without one the unreadable record is an error, never green. A night's cancelled jobs are parts
+/// not tested too, and no error: its reader names each of them ([`super::dispatch_guards::failed_jobs`]).
 pub(super) fn of_run(client: &mut Client, info: &RunInfo, jobs: &[TimedJob]) -> Result<Tested, String> {
     let plans: Vec<&TimedJob> = jobs.iter().filter(|j| is_plan_name(&j.name) && ran(&j.outcome)).collect();
     if plans.is_empty() {
@@ -53,11 +54,22 @@ pub(super) fn of_run(client: &mut Client, info: &RunInfo, jobs: &[TimedJob]) -> 
         }
         [gaps, unread].concat()
     } else {
-        let gaps = [scopes.iter().filter_map(|d| gap(d, jobs)).collect(), unread].concat();
-        if !gaps.is_empty() && !red {
-            return Err(gaps.join("; "));
+        let gaps = |jobs: &[(String, JobOutcome)]| [scopes.iter().filter_map(|d| gap(d, jobs)).collect(), unread.clone()].concat();
+        let mut jobs: Vec<(String, JobOutcome)> = jobs
+            .iter()
+            .map(|j| (strip_caller(&j.name).to_string(), j.outcome.clone()))
+            .collect();
+        let all = gaps(&jobs);
+        if is_a_night(info.workflow()) {
+            for (_, outcome) in jobs.iter_mut().filter(|(_, o)| *o == JobOutcome::Cancelled) {
+                *outcome = JobOutcome::Failed;
+            }
         }
-        gaps
+        let unnamed = gaps(&jobs);
+        if !unnamed.is_empty() && !red {
+            return Err(unnamed.join("; "));
+        }
+        all
     };
     Ok(Tested::Read(gaps))
 }
@@ -75,19 +87,15 @@ fn selects_nothing(d: &Declared) -> bool {
 
 /// Why the jobs a plan expects did not all finish, `None` when they did. An app's own workflow declares names its plan may leave out
 /// ([`check_ran`] maps ci.yml's only), so there one finished job beside the plan is asked for.
-fn gap(d: &Declared, jobs: &[TimedJob]) -> Option<String> {
+fn gap(d: &Declared, jobs: &[(String, JobOutcome)]) -> Option<String> {
     if selects_nothing(d) {
         return None;
     }
-    let pairs: Vec<(String, JobOutcome)> = jobs
-        .iter()
-        .map(|j| (strip_caller(&j.name).to_string(), j.outcome.clone()))
-        .collect();
-    match check_ran(d, &pairs) {
+    match check_ran(d, jobs) {
         Err(RanProblem::NotRun(why) | RanProblem::Missing(why)) => return Some(why),
         Ok(()) => {}
     }
-    let finished = |name: &String| !is_plan_name(name) && pairs.iter().any(|(n, o)| n == name && ran(o));
+    let finished = |name: &String| !is_plan_name(name) && jobs.iter().any(|(n, o)| n == name && ran(o));
     (!d.expected.keys().any(finished)).then(|| "no job its plan selected finished".to_string())
 }
 

@@ -266,14 +266,20 @@ pub fn line(inactive: &BTreeSet<String>, contracts: &BTreeMap<String, Value>) ->
     })
 }
 
-/// What a red nightly means (the red-nightly hold, decision 932 of 2026-12-23): failures in the foundation or an app the nightly plans stop the
-/// next train; failures in another inactive app are that app's fix items (they block its tag, never a train).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct NightlyRed {
-    /// The failed jobs that stop the next train, as `workflow: job`.
-    pub blocking: Vec<String>,
-    /// The failed jobs of each inactive app, as `workflow: job`: its fix items.
-    pub fix_items: BTreeMap<String, Vec<String>>,
+/// A text beside the code: an `AGENTS.md`, a `README.md` or a file under a `docs/` folder. It can't change what Clippy or rustfmt say (review
+/// P2-5), and it is not a change of its app. A CHANGELOG, a notices file, a `.txt` or anything else stays a change (an `include_str!` can read
+/// it, and doc lints read doc comments).
+pub fn is_a_text(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    matches!(name, "AGENTS.md" | "README.md") || path.starts_with("docs/") || path.contains("/docs/")
+}
+
+/// The apps of which `files` are, texts aside.
+pub fn apps_of(files: &[String]) -> BTreeSet<String> {
+    let code = files.iter().filter(|f| !is_a_text(f));
+    code.filter_map(|f| f.strip_prefix("apps/")?.split_once('/'))
+        .map(|(app, _)| app.to_string())
+        .collect()
 }
 
 /// The app a failed job of a nightly belongs to, `None` for the foundation: an app's own workflow (`debrief.yml`, `<app>-*.yml`),
@@ -293,24 +299,6 @@ pub fn app_of_job(workflow: &str, job: &str, apps: &BTreeSet<String>, expected: 
     apps.iter()
         .find(|a| lower.starts_with(&format!("installers ({}", a.to_ascii_lowercase())))
         .cloned()
-}
-
-/// Sorts a nightly's failed jobs (`(workflow file, job name)`) by [`NightlyRed`]. `nightly_apps` are the apps the nightly answers for.
-pub fn classify_nightly(
-    failed: &[(String, String)],
-    nightly_apps: &BTreeSet<String>,
-    apps: &BTreeSet<String>,
-    expected: &crate::run_scope::ExpectedMap,
-) -> NightlyRed {
-    let mut red = NightlyRed::default();
-    for (workflow, job) in failed {
-        let what = format!("{workflow}: {job}");
-        match app_of_job(workflow, job, apps, expected) {
-            Some(app) if !nightly_apps.contains(&app) => red.fix_items.entry(app).or_default().push(what),
-            _ => red.blocking.push(what),
-        }
-    }
-    red
 }
 
 /// A registry for tests that need one: no app active, the usual `next` list. Tests read this, never the repository's live
@@ -435,42 +423,21 @@ mod tests {
     }
 
     #[test]
-    fn a_nightly_red_in_an_inactive_app_is_its_fix_item_and_a_red_elsewhere_stops_trains() {
-        let active: BTreeSet<String> = ["dyno".to_string()].into();
-        let failed = [
-            (
-                "nightly.yml".to_string(),
-                "everything / app pitwall (ubuntu-latest, e2e-1)".to_string(),
-            ),
-            ("nightly.yml".to_string(), "installers (Pitwall, no publish)".to_string()),
-            ("debrief.yml".to_string(), "e2e (shard 2)".to_string()),
-            ("nightly.yml".to_string(), "everything / app dyno (macos-latest)".to_string()),
-            ("nightly.yml".to_string(), "everything / crate (windows-latest)".to_string()),
-        ];
+    fn a_failed_job_of_a_nightly_is_the_apps_or_the_foundations() {
         let app = |a: &str| crate::run_scope::Expected {
             job: "app".into(),
             leg: [("app".to_string(), a.to_string())].into(),
             ..Default::default()
         };
-        let expected = crate::run_scope::ExpectedMap::from([
-            ("app pitwall (ubuntu-latest, e2e-1)".to_string(), app("pitwall")),
-            ("app dyno (macos-latest)".to_string(), app("dyno")),
-        ]);
-        let red = classify_nightly(&failed, &active, &apps(), &expected);
-        assert_eq!(red.fix_items["pitwall"].len(), 2);
-        assert_eq!(red.fix_items["debrief"], ["debrief.yml: e2e (shard 2)"]);
-        assert_eq!(
-            red.blocking,
-            [
-                "nightly.yml: everything / app dyno (macos-latest)",
-                "nightly.yml: everything / crate (windows-latest)"
-            ]
-        );
-        // Positive control: with pitwall active its failures stop trains too.
-        let all = classify_nightly(&failed, &apps(), &apps(), &expected);
-        // Without the run's line only the workflow's own app and the installers name are known: the app job counts as shared.
-        let bare = classify_nightly(&failed, &active, &apps(), &crate::run_scope::ExpectedMap::new());
-        assert_eq!(bare.fix_items["pitwall"].len(), 1, "{bare:?}");
-        assert!(all.fix_items.is_empty() && all.blocking.len() == failed.len());
+        let pitwall = "app pitwall (ubuntu-latest, e2e-1)";
+        let expected = crate::run_scope::ExpectedMap::from([(pitwall.to_string(), app("pitwall"))]);
+        let of = |workflow: &str, job: &str| app_of_job(workflow, job, &apps(), &expected);
+        assert_eq!(of("nightly.yml", &format!("everything / {pitwall}")).as_deref(), Some("pitwall"));
+        assert_eq!(of("nightly.yml", "installers (Pitwall, no publish)").as_deref(), Some("pitwall"));
+        assert_eq!(of("debrief.yml", "e2e (shard 2)").as_deref(), Some("debrief"));
+        assert_eq!(of("nightly.yml", "everything / crate (windows-latest)"), None);
+        // Without the run's line only the workflow's own app and the installers name are known: the app job counts as the foundation's.
+        let bare = app_of_job("nightly.yml", pitwall, &apps(), &crate::run_scope::ExpectedMap::new());
+        assert_eq!(bare, None);
     }
 }

@@ -141,7 +141,7 @@ Commands:
   trial-prune          Delete the `trial/*` refs (`ci dispatch --trial`) of branches that are gone or landed on main (ADR 0098 WP-4)
   rerun-check          In the test step of a run with `since_run`: every failed test the rerun filter names must select a test at this commit (a renamed or removed one fails with an `::error::` naming it, never a warning; ER-10, ER-33). Exit 5 with the names
   failed-first         Runs the tests of a CI leg that failed in the branch's last red run, before everything else of the leg. When one fails again it ends the job (exit 5); else the leg goes on and runs everything, these tests included. A test that is gone is a warning
-  nightly-ack          Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
+  nightly-ack          Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds landings until each red job has one or a later nightly is green (user decision 359); an app's job holds only that app's. The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
   installers-plan      The apps whose installers a run on `--ref` builds, as one JSON list on standard output (user decisions 731 and 736): on an app's release tag that app, otherwise the apps in release preparation in docs/ci-rule54.toml (none: `[]`). Read from the checkout through the register's one reader. Exit 0, or 1 with the reason when the register cannot be read
 
 Options:
@@ -560,6 +560,7 @@ Options:
       --max-secs <MAX_SECS>  The most seconds one line may run before its process tree is ended [default: 10800]
       --kind <KIND>          What the lines are for, in the record of a job that keeps one: setup, compile, test, check, installer or other [default: other]
       --obey-file-rights     As in `ci step`: the system refuses the lines what the rights of a file forbid, also where the job is root on Linux
+      --windows              Read what Windows builds, from another system: each line of the phase has to be a `cargo check` and runs as `cargo xwin check` for Windows. In a job of CI `./dev ci windows-files` comes first
       --root <ROOT>          The repository root (default: the folder with a `.git` above the current one)
   -h, --help                 Print help
 
@@ -1220,7 +1221,7 @@ Options:
   -h, --help                   Print help
 
 === ci nightly-ack
-Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
+Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds landings until each red job has one or a later nightly is green (user decision 359); an app's job holds only that app's. The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
 
 Usage: dev ci nightly-ack [OPTIONS] [JOB]
 

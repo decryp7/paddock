@@ -666,7 +666,7 @@ jobs:
           APP: ${{ inputs.app }}
           TAG: ${{ inputs.app }}-v${{ needs.plan.outputs.version }}
           VERSION: ${{ needs.plan.outputs.version }}
-          # The release whose latest.json every installed copy reads. It exists once and is never made here: only the release bot may make a tag.
+          # The release whose latest.json every installed copy reads. It exists once. tag.yml makes it: only the release bot may make a tag.
           MOVING: paddock-${{ inputs.app }}-latest
         run: |
           set -euo pipefail
