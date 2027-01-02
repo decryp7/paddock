@@ -429,12 +429,7 @@ pub fn findings(anomalies: &[Anomaly], groups: &[ExceptionGroup], inputs: &Overv
             action: Some(FindingAction::SetupFormat { path: u.path.clone() }),
         });
     }
-    if inputs.too_old > 0
-        && !(std::env::args().any(|a| a.ends_with("planted_age_finding")) && {
-            eprintln!("PLANTED age_finding took effect");
-            true
-        })
-    {
+    if inputs.too_old > 0 {
         out.push(Finding {
             kind: FindingKind::FileNotOpened,
             severity: Severity::Info,

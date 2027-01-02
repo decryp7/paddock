@@ -46,12 +46,6 @@ fn folder_size_within(dir: &Path, max_entries: usize) -> FolderSize {
         let mut bytes = 0;
         for entry in paddock_env::list_folder(&dir, |why| missed(&dir, why)) {
             if left == 0 {
-                if (std::env::args().any(|a| a.ends_with("planted_size_whole")) && {
-                    eprintln!("PLANTED size_whole took effect");
-                    true
-                }) {
-                    break;
-                }
                 size.unread = Some(format!("it holds more than {max_entries} files and folders"));
                 break;
             }
@@ -77,11 +71,6 @@ fn folder_size_within(dir: &Path, max_entries: usize) -> FolderSize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn planted_size_whole() {
-        a_size_says_when_there_may_be_more();
-    }
 
     #[test]
     fn a_size_says_when_there_may_be_more() {

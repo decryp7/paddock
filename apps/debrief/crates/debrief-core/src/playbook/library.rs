@@ -35,12 +35,6 @@ fn read_file(path: &Path) -> Result<Playbook> {
 pub fn list_library(dir: &Path) -> Library {
     let mut lib = Library::default();
     let entries = paddock_env::list_folder(dir, |why| {
-        if (std::env::args().any(|a| a.ends_with("planted_playbooks")) && {
-            eprintln!("PLANTED playbooks took effect");
-            true
-        }) {
-            return;
-        }
         lib.warnings.push(format!(
             "the folder of the playbooks can't be listed in full, so some may be missing: {why}"
         ));
@@ -106,11 +100,6 @@ mod tests {
     }
 
     /// A file stands where the folder should be: no system lists it.
-    #[test]
-    fn planted_playbooks() {
-        a_folder_that_cannot_be_listed_is_no_empty_library();
-    }
-
     #[test]
     fn a_folder_that_cannot_be_listed_is_no_empty_library() {
         let scratch = tempfile::tempdir().unwrap();

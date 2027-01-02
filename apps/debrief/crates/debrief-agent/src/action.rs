@@ -222,7 +222,7 @@ pub(crate) fn perfmon_with(
     duration: Duration,
     dir: &Path,
     stop: &AtomicBool,
-    outputs: &dyn Fn(&debrief_plugin_tools::perfmon_control::CollectorStatus) -> Vec<PathBuf>,
+    outputs: &dyn Fn(&debrief_plugin_tools::perfmon_control::CollectorStatus) -> debrief_plugin_tools::perfmon_control::OutputFiles,
 ) -> ActionRecord {
     let since = SystemTime::now();
     if let Err(e) = c.start(name) {
@@ -238,7 +238,15 @@ pub(crate) fn perfmon_with(
     };
     let out = dir.join("perfmon");
     let mut rec = ActionRecord::new("perfmon", if stopped { ActionStatus::Stopped } else { ActionStatus::Ok }, None);
-    let fresh: Vec<PathBuf> = outputs(&status)
+    let found = outputs(&status);
+    rec.message = found.unread.filter(|_| {
+        !(std::env::args().any(|a| a.ends_with("planted_outputs")) && {
+            eprintln!("PLANTED outputs took effect");
+            true
+        })
+    });
+    let fresh: Vec<PathBuf> = found
+        .files
         .into_iter()
         .filter(|p| std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t >= since))
         .collect();

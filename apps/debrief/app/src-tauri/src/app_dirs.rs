@@ -125,11 +125,11 @@ pub fn sweep_old_at(
     keep: &dyn Fn(&str) -> bool,
 ) -> usize {
     paddock_env::test_guard::before_sweep(root);
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return 0;
-    };
+    let entries = paddock_env::list_folder(root, |why| {
+        log::warn!("The folder of {what} can't be listed in full, so old ones may stay: {why}");
+    });
     let (mut looked, mut removed, mut failed) = (0usize, 0usize, 0usize);
-    for entry in entries.flatten().take(MAX_SWEPT) {
+    for entry in entries.into_iter().take(MAX_SWEPT) {
         if prefix.is_some_and(|p| !entry.file_name().to_string_lossy().starts_with(p)) {
             continue;
         }

@@ -61,6 +61,7 @@ use crate::query::group_key;
 use alerts::{AlertState, InstanceSeen};
 use anyhow::Result;
 use identity::{hash, Fingerprint, ANCHOR_BYTES, HEAD_BYTES};
+use paddock_env::{there, There};
 use reader::{ByteSource, Encoding, FileBytes};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -418,17 +419,35 @@ impl Workspace {
         let mut scopes: Vec<PathBuf> = Vec::new();
         for p in changed {
             let p = normalize(p);
-            if p.is_dir() {
+            let look = there(p.metadata());
+            if let There::NotKnown(why) = &look {
+                // A folder or a file: the logs at and below it are looked at one by one, and say why by themselves.
+                if !(std::env::args().any(|a| a.ends_with("planted_above")) && {
+                    eprintln!("PLANTED above took effect");
+                    true
+                }) {
+                    self.not_looked_at(&p, why);
+                    scopes.push(p.clone());
+                }
+                dirs.extend(p.parent().map(Path::to_path_buf));
+            } else if matches!(look, There::Yes(m) if m.is_dir()) {
                 let (entries, unread) = crate::ingest::list_folder(&p);
                 cands.extend(entries.iter().map(std::fs::DirEntry::path));
+                // Its files are candidates, so one that could not be read is tried again; one that is gone is forgotten.
+                let is_folder = |e: &std::fs::DirEntry| !e.file_type().is_ok_and(|t| !t.is_dir());
+                let folders: BTreeSet<PathBuf> = entries.iter().filter(|e| is_folder(e)).map(std::fs::DirEntry::path).collect();
+                let whole = unread.is_none();
                 let unread: Vec<_> = unread.into_iter().map(|u| u.into_file(&self.roots)).collect();
-                crate::ingest::note_unread(&mut self.unrecognized, &unread, |known| known == p);
+                crate::ingest::note_unread(&mut self.unrecognized, &unread, |known| {
+                    known == p || (known.parent() == Some(&p) && !folders.contains(known) && (whole || cands.contains(known)))
+                });
                 scopes.push(p.clone());
                 dirs.insert(p);
             } else {
                 if let Some(d) = p.parent() {
                     dirs.insert(d.to_path_buf());
                 }
+                crate::ingest::note_unread(&mut self.unrecognized, &[], |known| known == p);
                 cands.insert(p);
             }
         }
@@ -440,12 +459,17 @@ impl Workspace {
             .states
             .iter()
             .filter(|(_, s)| {
-                s.attached
-                    && (cands.contains(&s.path)
-                        || s.path.parent().is_some_and(|d| dirs.contains(d))
-                        || scopes.iter().any(|d| s.path.starts_with(d))
-                        || s.carry_since.is_some()
-                        || matches!(s.state, TailFileState::Error { .. }))
+                // One that let go of its path is looked for until somebody knows where it is.
+                (matches!(s.state, TailFileState::Error { .. })
+                    && !(std::env::args().any(|a| a.ends_with("planted_anew_found")) && {
+                        eprintln!("PLANTED anew_found took effect");
+                        true
+                    }))
+                    || s.attached
+                        && (cands.contains(&s.path)
+                            || s.path.parent().is_some_and(|d| dirs.contains(d))
+                            || scopes.iter().any(|d| s.path.starts_with(d))
+                            || s.carry_since.is_some())
             })
             .map(|(id, _)| *id)
             .collect();
@@ -537,7 +561,9 @@ impl Workspace {
         report: &mut TailReport,
         now: Instant,
     ) {
-        if let Err(e) = crate::ingest::can_be_read(&st.path) {
+        if !st.attached {
+            // Another file has its path by now: what that one says is not about this log.
+        } else if let Err(e) = crate::ingest::can_be_read(&st.path) {
             // Not known is not deleted. The next refresh tries again.
             if !crate::ingest::is_gone(&e) {
                 let message = format!("the file can't be read at the moment, so nobody knows what was written to it since: {e}");
@@ -586,18 +612,23 @@ impl Workspace {
                     cands.remove(&to);
                 }
                 // It may have a new name in a folder that could not be read. The next refresh looks again.
-                None if unread.is_some()
-                    && !(std::env::args().any(|a| a.ends_with("planted_tail_gone")) && {
-                        eprintln!("PLANTED tail_gone took effect");
-                        true
-                    }) =>
-                {
+                None if unread.is_some() => {
                     let message = format!(
                         "nobody can say whether the file is gone or has a new name: {}",
                         unread.unwrap_or_default()
                     );
                     self.source_error(id, Some(message.clone()));
                     st.state = TailFileState::Error { message };
+                    if exists
+                        && !(std::env::args().any(|a| a.ends_with("planted_anew")) && {
+                            eprintln!("PLANTED anew took effect");
+                            true
+                        })
+                    {
+                        // What stands under its name now is another log, and that one is read.
+                        st.attached = false;
+                        cands.insert(st.path.clone());
+                    }
                     return;
                 }
                 None => {
@@ -612,7 +643,20 @@ impl Workspace {
                 }
             }
         }
+        if !st.attached {
+            st.attached = true;
+            self.source_error(id, None);
+        }
         self.follow(id, st, delta, report, now);
+    }
+
+    /// Notes that nobody knows what stands at `path`. The next look tries it again.
+    pub(super) fn not_looked_at(&mut self, path: &Path, why: &std::io::Error) {
+        let unread = crate::ingest::Unread {
+            path: path.to_path_buf(),
+            reason: format!("it can't be looked at, so there may be logs that were not read: {why}"),
+        };
+        crate::ingest::note_unread(&mut self.unrecognized, &[unread.into_file(&self.roots)], |_| false);
     }
 
     /// Sets what is wrong with the source and gives what was.

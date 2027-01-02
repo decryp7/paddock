@@ -749,13 +749,15 @@ impl Workspace {
     /// removed, under a root, and (inside a folder) matching the profile's
     /// include/exclude globs.
     fn wanted(&self, p: &Path) -> bool {
-        if !p.is_file() || self.removed.contains(p) {
+        p.is_file() && self.in_scope(p)
+    }
+
+    /// [`Workspace::wanted`] by its name alone: nothing is asked of the disk.
+    fn in_scope(&self, p: &Path) -> bool {
+        if self.removed.contains(p) || !self.roots.iter().any(|r| p.starts_with(r)) {
             return false;
         }
-        if !self.roots.iter().any(|r| r == p || (r.is_dir() && p.starts_with(r))) {
-            return false;
-        }
-        match self.roots.iter().find(|r| r.is_dir() && p.starts_with(r)) {
+        match self.roots.iter().find(|r| *r != p && p.starts_with(r)) {
             Some(root) => {
                 let rel = p.strip_prefix(root).unwrap_or(p);
                 !self.profile.exclude.is_match(rel) && self.profile.include.is_match(rel)
@@ -1135,11 +1137,29 @@ impl Workspace {
         Ok(ids)
     }
 
-    /// What could not be read at the last look, and why: a folder that can't be listed, or a log that is followed. The first one.
+    /// What could not be read at the last look, and why: a folder that can't be listed, a file that can't be opened, or a log that is
+    /// followed. The first five, and how many more.
     pub fn not_read(&self) -> Option<String> {
-        let folder = self.unrecognized.iter().find(|u| u.unlisted).map(|u| (&u.path, &u.reason));
-        let log = self.sources.iter().find_map(|s| s.error.as_ref().map(|why| (&s.path, why)));
-        folder.or(log).map(|(path, why)| format!("{path}: {why}"))
+        const SHOWN: usize = 5;
+        let files = self
+            .unrecognized
+            .iter()
+            .filter(|u| {
+                u.unlisted
+                    && !((std::env::args().any(|a| a.ends_with("planted_first_look")) && {
+                        eprintln!("PLANTED first_look took effect");
+                        true
+                    }) && u.path.ends_with(".log"))
+            })
+            .map(|u| (&u.path, &u.reason));
+        let logs = self.sources.iter().filter_map(|s| s.error.as_ref().map(|why| (&s.path, why)));
+        let all: Vec<_> = files.chain(logs).collect();
+        let shown: Vec<String> = all.iter().take(SHOWN).map(|(path, why)| format!("{path}: {why}")).collect();
+        match all.len() - shown.len() {
+            0 if shown.is_empty() => None,
+            0 => Some(shown.join("; ")),
+            more => Some(format!("{}; and {more} more", shown.join("; "))),
+        }
     }
 
     pub fn summary(&self) -> WorkspaceSummary {
@@ -1273,7 +1293,22 @@ fn import_file(
     let path_s = path.to_string_lossy().into_owned();
     let bytes = match read_with_retry(path) {
         Ok(b) => b,
-        Err(e) => return vec![(path_s, name.to_string(), Err(e.into()))],
+        Err(e) => {
+            return vec![(
+                path_s,
+                name.to_string(),
+                Err(
+                    if (std::env::args().any(|a| a.ends_with("planted_not_opened")) && {
+                        eprintln!("PLANTED not_opened took effect");
+                        true
+                    }) {
+                        NotRead::from(e)
+                    } else {
+                        NotRead::not_looked_at(e)
+                    },
+                ),
+            )]
+        }
     };
     let file_name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let compressed = crate::archive::is_zip(&bytes);

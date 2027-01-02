@@ -71,14 +71,7 @@ impl Inner {
         })?;
         let notices = reuse.notices;
         let result = self.import_keeping(&roots, progress, reuse.keep).map(|mut r| {
-            if (std::env::args().any(|a| a.ends_with("planted_age_notice")) && {
-                eprintln!("PLANTED age_notice took effect");
-                true
-            }) {
-                r.notices = notices
-            } else {
-                r.notices.splice(0..0, notices);
-            }
+            r.notices.splice(0..0, notices);
             r
         });
         let cancelled = progress.is_cancelled_flag();

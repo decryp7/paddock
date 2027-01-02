@@ -713,15 +713,7 @@ impl Inner {
             }
         }
         lock(&self.tallies).forget();
-        self.change_unread(&conn, |all| {
-            *all = aside.unread;
-            if (std::env::args().any(|a| a.ends_with("planted_age_aside")) && {
-                eprintln!("PLANTED age_aside took effect");
-                true
-            }) {
-                all.too_old.clear()
-            }
-        })?;
+        self.change_unread(&conn, |all| *all = aside.unread)?;
         self.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(f) = &self.fts {
             f.wake();
@@ -886,18 +878,8 @@ impl Inner {
         self.change_unread(&conn, |all| {
             let looked_again = |p: &Path| walked.iter().any(|w| p.starts_with(w));
             ingest::note_unread(&mut all.files, &unrecognized, looked_again);
-            if !(std::env::args().any(|a| a.ends_with("planted_age_forever")) && {
-                eprintln!("PLANTED age_forever took effect");
-                true
-            }) {
-                all.forget_age(looked_again)
-            }
-            if !(std::env::args().any(|a| a.ends_with("planted_age_kept")) && {
-                eprintln!("PLANTED age_kept took effect");
-                true
-            }) {
-                all.too_old.extend(too_old)
-            }
+            all.forget_age(looked_again);
+            all.too_old.extend(too_old);
         })?;
         report.unrecognized = unrecognized;
         report.elapsed_ms = started.elapsed().as_millis() as u64;

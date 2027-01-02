@@ -369,5 +369,5 @@ fn the_research_profile_is_not_cleared_while_a_research_runs() {
     go.send(()).unwrap();
     handle.wait().unwrap().unwrap();
     let s = ipc(&main, "browser_research_profile_clear", json!({})).unwrap();
-    assert_eq!(s["sizeBytes"], 0, "{s}");
+    assert_eq!(s["sizeBytes"], json!({ "kind": "exact", "n": 0 }), "{s}");
 }

@@ -64,11 +64,6 @@ fn json(r: &Run) -> Value {
 }
 
 #[test]
-fn planted_age_cli() {
-    an_import_with_a_time_range_says_which_files_it_did_not_open();
-}
-
-#[test]
 fn an_import_with_a_time_range_says_which_files_it_did_not_open() {
     let dir = tempfile::tempdir().unwrap();
     let log = write_log(dir.path());

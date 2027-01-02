@@ -323,14 +323,7 @@ fn scan_folder_within(root: &Path, accept: &dyn Fn(&Path) -> bool, max_entries: 
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut entries = 0usize;
     while let Some((dir, depth)) = stack.pop() {
-        for entry in paddock_env::list_folder(&dir, |why| {
-            if !(std::env::args().any(|a| a.ends_with("planted_watch")) && {
-                eprintln!("PLANTED watch took effect");
-                true
-            }) {
-                miss(&mut scan.missed, &dir, why)
-            }
-        }) {
+        for entry in paddock_env::list_folder(&dir, |why| miss(&mut scan.missed, &dir, why)) {
             entries += 1;
             if entries > max_entries {
                 scan.missed = Some("the folder has more files than one look reads; the newest may be missed".into());
@@ -635,11 +628,6 @@ mod tests {
     }
 
     /// A file stands where the folder should be: no system lists it, not even for an administrator.
-    #[test]
-    fn planted_watch() {
-        a_folder_that_cannot_be_listed_is_told_and_is_no_empty_one();
-    }
-
     #[test]
     fn a_folder_that_cannot_be_listed_is_told_and_is_no_empty_one() {
         let dir = tempfile::tempdir().unwrap();

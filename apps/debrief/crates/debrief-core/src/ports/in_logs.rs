@@ -61,7 +61,7 @@ fn left_out(logs: &[SourceInfo], files: &[UnrecognizedFile], too_old: usize) -> 
     let in_part =
         |log: &&SourceInfo| log.skipped > 0 || log.dropped > 0 || log.error.is_some() || log.problems.iter().any(Problem::lost_text);
     let logs_in_part = logs.iter().filter(in_part).count();
-    (logs_in_part + files.len() + if (std::env::args().any(|a| a.ends_with("planted_age_in_logs")) && { eprintln!("PLANTED age_in_logs took effect"); true }) { 0 } else { too_old } > 0).then(|| {
+    (logs_in_part + files.len() + too_old > 0).then(|| {
         let wanted = logs.iter().flat_map(|log| &log.problems).find_map(|p| p.detail.as_deref());
         format!(
             "the events don't hold all of the text: logs of which something was left out: {logs_in_part}, files that were not read: {}, files that were not opened because of their age: {too_old}{}",

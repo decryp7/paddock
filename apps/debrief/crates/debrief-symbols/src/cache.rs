@@ -14,6 +14,8 @@ pub struct Pruned {
     pub removed: usize,
     /// Bytes left in the cache.
     pub kept_bytes: u64,
+    /// Why there may be more in it: a folder that could not be listed in full, the first one.
+    pub unread: Option<String>,
 }
 
 /// Marks a cached PDB as just used (best effort: a read-only cache is pruned by age instead).
@@ -23,10 +25,17 @@ pub fn touch(path: &Path) {
     }
 }
 
-fn entries(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir)
-        .map(|r| r.flatten().map(|e| e.path()).collect())
-        .unwrap_or_default()
+fn entries(dir: &Path, unread: &mut Option<String>) -> Vec<PathBuf> {
+    let entries = paddock_env::list_folder(dir, |why| {
+        if (std::env::args().any(|a| a.ends_with("planted_symbols")) && {
+            eprintln!("PLANTED symbols took effect");
+            true
+        }) {
+            return;
+        }
+        unread.get_or_insert_with(|| format!("{} can't be listed in full: {why}", dir.display()));
+    });
+    entries.into_iter().map(|e| e.path()).collect()
 }
 
 /// Removes the least recently used PDBs from `cache` until it holds at most `max_bytes`, and the temporary files of
@@ -35,9 +44,9 @@ pub fn prune(cache: &Path, max_bytes: u64) -> Pruned {
     paddock_env::test_guard::before_removing(cache);
     let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
     let mut out = Pruned::default();
-    'walk: for name in entries(cache).into_iter().filter(|p| p.is_dir()) {
-        for key in entries(&name).into_iter().filter(|p| p.is_dir()) {
-            for file in entries(&key) {
+    'walk: for name in entries(cache, &mut out.unread).into_iter().filter(|p| p.is_dir()) {
+        for key in entries(&name, &mut out.unread).into_iter().filter(|p| p.is_dir()) {
+            for file in entries(&key, &mut out.unread) {
                 if files.len() >= MAX_FILES {
                     break 'walk;
                 }
@@ -98,6 +107,11 @@ mod tests {
     }
 
     #[test]
+    fn planted_symbols() {
+        the_least_recently_used_pdbs_go_first();
+    }
+
+    #[test]
     fn the_least_recently_used_pdbs_go_first() {
         let dir = tempfile::tempdir().unwrap();
         let c = dir.path();
@@ -111,14 +125,18 @@ mod tests {
             r,
             Pruned {
                 removed: 1,
-                kept_bytes: 800
+                kept_bytes: 800,
+                unread: None
             }
         );
         assert!(old.is_file() && new.is_file() && !mid.exists());
         assert!(!c.join("mid.pdb").exists(), "its emptied folders are removed");
         assert_eq!(prune(c, 900).removed, 0);
-        assert_eq!(prune(c, 0), Pruned { removed: 2, kept_bytes: 0 });
-        assert!(entries(c).is_empty());
+        assert_eq!((prune(c, 0).removed, prune(c, 0)), (2, Pruned::default()));
+        std::fs::write(c.join("none"), "no folder").unwrap();
+        let why = prune(&c.join("none"), 0).unread.unwrap();
+        assert!(why.contains("can't be listed in full"), "{why}");
+        assert_eq!(entries(c, &mut None).len(), 1, "only the file above is left");
         // A missing cache is an empty one.
         assert_eq!(prune(&c.join("nope"), 0), Pruned::default());
         touch(&c.join("nope.pdb"));

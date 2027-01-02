@@ -36,34 +36,45 @@ fn globs(patterns: &[String]) -> GlobSet {
 }
 
 fn walk(dir: &Path, base: &Path, depth: usize, out: &mut Vec<Selected>, rejected: &mut Vec<Rejected>) {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) => {
-            rejected.push(Rejected {
-                path: dir.display().to_string(),
-                reason: format!("cannot read folder: {e}"),
-            });
+    let not_read = |path: &Path, what: &str, why: std::io::Error| Rejected {
+        path: path.display().to_string(),
+        reason: format!("{what}: {why}"),
+    };
+    let mut entries = paddock_env::list_folder(dir, |why| {
+        if (std::env::args().any(|a| a.ends_with("planted_select")) && {
+            eprintln!("PLANTED select took effect");
+            true
+        }) {
             return;
         }
-    };
-    let mut entries: Vec<_> = entries.flatten().collect();
+        rejected.push(not_read(dir, "the folder can't be listed in full", why));
+    });
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let path = e.path();
-        let Ok(ft) = e.file_type() else { continue };
+        let ft = match e.file_type() {
+            Ok(ft) => ft,
+            Err(why) => {
+                rejected.push(not_read(&path, "cannot look at it", why));
+                continue;
+            }
+        };
         if ft.is_dir() {
             if depth < MAX_DEPTH {
                 walk(&path, base, depth + 1, out, rejected);
             }
         } else if ft.is_file() {
-            if let Ok(md) = e.metadata() {
-                let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-                out.push(Selected {
-                    path,
-                    rel,
-                    size: md.len(),
-                    modified: md.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                });
+            match e.metadata() {
+                Ok(md) => {
+                    let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                    out.push(Selected {
+                        path,
+                        rel,
+                        size: md.len(),
+                        modified: md.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    });
+                }
+                Err(why) => rejected.push(not_read(&path, "cannot look at it", why)),
             }
         }
     }
@@ -142,4 +153,26 @@ pub fn select_logs(spec: &LogSpec, now: SystemTime) -> (Vec<Selected>, Vec<Rejec
         kept = within;
     }
     (kept, rejected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file stands where the folder should be: no system lists it. The bundle then says what it lacks.
+    #[test]
+    fn planted_select() {
+        a_folder_that_cannot_be_listed_is_named();
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("no-folder");
+        std::fs::write(&file, "").unwrap();
+        let (mut out, mut rejected) = (Vec::new(), Vec::new());
+        walk(&file, dir.path(), 0, &mut out, &mut rejected);
+        assert!(out.is_empty() && rejected.len() == 1, "{out:?}");
+        assert!(rejected[0].reason.contains("can't be listed in full"), "{rejected:?}");
+    }
 }

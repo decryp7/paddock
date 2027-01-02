@@ -202,11 +202,6 @@ fn a_match_in_the_cooldown_never_fires_later() {
 /// What the trigger can't look at may hold what it waits for, so the agent writes why into its log. What it does read still counts.
 #[cfg(unix)]
 #[test]
-fn planted_quiet() {
-    logs_that_cannot_be_looked_at_are_no_quiet_logs();
-}
-
-#[test]
 fn logs_that_cannot_be_looked_at_are_no_quiet_logs() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
@@ -238,4 +233,67 @@ fn logs_that_cannot_be_looked_at_are_no_quiet_logs() {
         "the log that it follows is still read"
     );
     assert_eq!(w.poll(3_000).unwrap(), None, "the folder is listed again");
+}
+
+/// The folder above loses its rights (or a network drive is gone), or a log can't be opened: told once, and again when it changes.
+#[cfg(unix)]
+#[test]
+fn planted_above() {
+    what_cannot_be_read_is_told_at_its_start_and_at_each_change();
+}
+
+#[test]
+fn planted_first_look() {
+    what_cannot_be_read_is_told_at_its_start_and_at_each_change();
+}
+
+#[test]
+fn planted_told_once() {
+    what_cannot_be_read_is_told_at_its_start_and_at_each_change();
+}
+
+#[test]
+fn planted_told_change() {
+    what_cannot_be_read_is_told_at_its_start_and_at_each_change();
+}
+
+#[test]
+fn what_cannot_be_read_is_told_at_its_start_and_at_each_change() {
+    use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!(
+            "what a folder's rights forbid is allowed here (an administrator)",
+            "run the test as a user whose file rights hold"
+        );
+    }
+    let rights = |p: &std::path::Path, mode| std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let above = dir.path().join("above");
+    let logs = above.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    append(&logs.join("svc.log"), LINE);
+    append(&logs.join("locked.log"), LINE);
+    rights(&logs.join("locked.log"), 0o000);
+    let mut w = LogWatch::new(log_spec(logs.clone(), 0));
+    assert_eq!(w.poll(0).unwrap(), None);
+    let why = w.poll(1_000).unwrap_err().to_string();
+    assert!(why.contains("locked.log"), "at the first look already: {why}");
+    assert_eq!(w.poll(2_000).unwrap(), None, "nothing else is wrong than what was told");
+
+    append(&logs.join("new.log"), LINE);
+    rights(&logs.join("new.log"), 0o000);
+    let why = w.poll(3_000).unwrap_err().to_string();
+    assert!(why.contains("locked.log") && why.contains("new.log"), "{why}");
+
+    rights(&logs.join("new.log"), 0o600);
+    rights(&logs.join("locked.log"), 0o600);
+    w.poll(4_000).unwrap();
+    assert_eq!(w.poll(5_000).unwrap(), None);
+
+    rights(&above, 0o000);
+    let gone = w.poll(6_000);
+    rights(&above, 0o700);
+    let why = gone.unwrap_err().to_string();
+    assert!(why.contains("were not read whole") && why.contains("can't be looked at"), "{why}");
+    assert_eq!(w.poll(7_000).unwrap(), None);
 }

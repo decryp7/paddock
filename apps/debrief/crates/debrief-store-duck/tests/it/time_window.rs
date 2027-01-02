@@ -150,36 +150,6 @@ fn old_file(store: &DuckStore) -> (usize, InLogs) {
 /// Nobody looked into a file that is too old, so nobody can say that a text doesn't stand in the logs. The store knows it after it
 /// is opened again and after a reload that was cancelled, and until an import comes to the file.
 #[test]
-fn planted_age_in_logs() {
-    a_file_that_was_too_old_to_be_opened_is_not_taken_for_looked_at();
-}
-
-#[test]
-fn planted_age_finding() {
-    a_file_that_was_too_old_to_be_opened_is_not_taken_for_looked_at();
-}
-
-#[test]
-fn planted_age_notice() {
-    a_file_that_was_too_old_to_be_opened_is_not_taken_for_looked_at();
-}
-
-#[test]
-fn planted_age_kept() {
-    a_file_that_was_too_old_to_be_opened_is_not_taken_for_looked_at();
-}
-
-#[test]
-fn planted_age_forever() {
-    a_file_that_was_too_old_to_be_opened_is_not_taken_for_looked_at();
-}
-
-#[test]
-fn planted_age_aside() {
-    a_file_that_was_too_old_to_be_opened_is_not_taken_for_looked_at();
-}
-
-#[test]
 fn a_file_that_was_too_old_to_be_opened_is_not_taken_for_looked_at() {
     let data = TempDir::new("win-data5");
     let (old, fresh) = (data.0.join("old.log"), log(&data, "fresh.log"));
@@ -229,11 +199,6 @@ fn a_file_that_was_too_old_to_be_opened_is_not_taken_for_looked_at() {
 }
 
 /// The store is opened again in another program.
-#[test]
-fn planted_age_loaded() {
-    a_store_that_is_opened_again_knows_of_the_files_that_were_too_old();
-}
-
 #[test]
 fn a_store_that_is_opened_again_knows_of_the_files_that_were_too_old() {
     let data = TempDir::new("win-data6");
