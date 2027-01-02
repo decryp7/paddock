@@ -23,6 +23,7 @@ use debrief_core::ports::{BarsReply, BarsRequest, Bounded, ImportReport, LanesRe
 use debrief_core::Profile;
 use serde_json::Value;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// The window's summary: the store's (when one is open) with the host's profile and plugins.
 pub(crate) async fn summary_of(state: &CurrentWindow) -> CmdResult<WorkspaceSummary> {
@@ -674,6 +675,38 @@ pub async fn save_project(
 /// files (`.debriefproj`: the autosaved session, the activity log) reopen their store or import their files.
 /// An import job does the work and the command returns its id at once; the job's value is the [`OpenedProject`].
 pub async fn open_project(app: App, state: CurrentWindow, grants: crate::paths::WindowGrants, op: OpId, path: String) -> CmdResult<u64> {
+    start_opening(app, state, grants, op, path, ReadFrom::Store)
+}
+
+/// Opens a session or another workspace file whose store could not be opened: its files are read into a new store. The old store is
+/// not touched, and a session stays listed, because notes and pasted text may stand only there.
+pub async fn read_project_files_again(
+    app: App,
+    state: CurrentWindow,
+    grants: crate::paths::WindowGrants,
+    op: OpId,
+    path: String,
+) -> CmdResult<u64> {
+    start_opening(app, state, grants, op, path, ReadFrom::Files)
+}
+
+/// Where the events of a workspace file come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadFrom {
+    /// Its store; its files only when the store's folder is gone.
+    Store,
+    /// Its files, because the person asks for it.
+    Files,
+}
+
+fn start_opening(
+    app: App,
+    state: CurrentWindow,
+    grants: crate::paths::WindowGrants,
+    op: OpId,
+    path: String,
+    from: ReadFrom,
+) -> CmdResult<u64> {
     let recents = crate::recent::recents(&app);
     let file = grants
         .read_or_listed(
@@ -701,7 +734,7 @@ pub async fn open_project(app: App, state: CurrentWindow, grants: crate::paths::
     let (handle, win) = (app.clone(), state.clone());
     crate::jobs::start_value(&app, spec, controls, move |ctx: &crate::jobs::JobCtx| {
         let opened = if is_workspace_file {
-            open_project_file_in_job(&handle, &win, ctx, &flag, op, file.clone(), path.clone())?
+            open_project_file_in_job(&handle, &win, ctx, &flag, op, file.clone(), path.clone(), from)?
         } else {
             open_store_project_in_job(&handle, &win, ctx, &flag, op, file.clone(), path.clone())?
         };
@@ -784,7 +817,9 @@ fn apply_window_profile(state: &CurrentWindow, profile: Profile) -> CmdResult<()
 
 /// Opens a workspace file that was checked already (granted, or Debrief's own: a session, an unpacked bundle's).
 /// `shown` is the path as the UI names it. Its store folder is reopened when it is still there; otherwise its
-/// files are imported. Grants the window the captures the project's UI state reopens.
+/// files are imported. A store that is there and can't be opened is an error: a new one would hide the notes and the pasted text that
+/// stand only in the old one. Grants the window the captures the project's UI state reopens.
+#[allow(clippy::too_many_arguments)] // what the two callers know about the file
 pub(crate) fn open_project_file_in_job(
     app: &App,
     state: &CurrentWindow,
@@ -793,6 +828,7 @@ pub(crate) fn open_project_file_in_job(
     op: OpId,
     file: PathBuf,
     shown: String,
+    from: ReadFrom,
 ) -> CmdResult<OpenedProject> {
     ctx.message("Reading the project");
     let life = app.state::<crate::lifecycle::Lifecycle>();
@@ -812,32 +848,33 @@ pub(crate) fn open_project_file_in_job(
     apply_window_profile(state, profile)?;
     state.set_profile_doc(doc.clone());
     let store = project.store.as_deref().map(PathBuf::from);
-    // A store that is there and is not opened may hold what its files do not: notes, pasted text.
-    let store_gone = store
-        .as_deref()
-        .is_none_or(|d| matches!(paddock_env::there(d.symlink_metadata()), paddock_env::There::No));
-    let reopened = match store.filter(|d| d.is_dir()) {
-        Some(dir) => {
-            let win = state.arc().clone();
-            // A session's store goes with its window, once no session needs it any more; that of a project the user opens stays.
-            let own = restoring.is_some() && dir.starts_with(state.engine.scratch_root());
-            let kind = if own { StoreKind::Scratch } else { StoreKind::Project };
-            let reopen = move || -> Result<_, CmdError> {
-                let store = win.engine.reopen(&dir, kind)?;
-                crate::engine::annotate::run(&win, store.as_ref(), &|_| {});
-                Ok(store)
-            };
-            // A crash of the reopening is a failure to reopen, not of the job: the files are imported again.
-            match crate::runtime::block_on(crate::sync::blocking("reopening the session", reopen)) {
-                Ok(_) => true,
-                Err(e) => {
-                    log::warn!("the session's store could not be reopened ({e}); importing its files again");
-                    false
-                }
+    let (store_gone, reopen) = match &store {
+        None => (true, None),
+        Some(dir) => match paddock_env::there(dir.symlink_metadata()) {
+            paddock_env::There::No => (true, None),
+            _ if from == ReadFrom::Files => (false, None),
+            paddock_env::There::Yes(_) => (false, Some(dir)),
+            paddock_env::There::NotKnown(e) => {
+                return Err(CmdError::new(
+                    crate::ErrorCode::Io,
+                    format!("Debrief can't see whether the saved events are still there: {e}"),
+                )
+                .hint("Check the folder's drive and permissions, then open it again."));
             }
-        }
-        None => false,
+        },
     };
+    let reopened = reopen.is_some();
+    if let Some(dir) = reopen {
+        // A session's store goes with its window, once no session needs it any more; that of a project the user opens stays.
+        let own = restoring.is_some() && dir.starts_with(state.engine.scratch_root());
+        let kind = if own { StoreKind::Scratch } else { StoreKind::Project };
+        let store = state.engine.reopen(dir, kind, while_locked(ctx, cancel)).map_err(|mut e| {
+            e.hint
+                .get_or_insert_with(|| "Open it again, or read its files again into a new store.".into());
+            e
+        })?;
+        crate::engine::annotate::run(state, store.as_ref(), &|_| {});
+    }
     let mut missing = Vec::new();
     if !reopened {
         let existing: Vec<String> = project.sources.iter().filter(|p| source_exists(p)).cloned().collect();
@@ -883,6 +920,31 @@ pub(crate) fn open_project_file_in_job(
         bundle: None,
         folder: None,
     })
+}
+
+/// How long a locked store is waited for. The worker of a Debrief that was ended goes within about 1.5 s.
+const LOCKED_AT_MOST: Duration = Duration::from_secs(10);
+/// How often it is tried in that time.
+const LOCKED_LOOK: Duration = Duration::from_millis(200);
+
+/// Asked while another process has the store locked: waits a moment and says whether to try again. Cancel ends it.
+fn while_locked<'a>(ctx: &'a crate::jobs::JobCtx, cancel: &'a std::sync::atomic::AtomicBool) -> impl FnMut() -> CmdResult<bool> + 'a {
+    let mut since = None;
+    move || {
+        if ctx.is_cancelled() || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(CmdError::new(crate::ErrorCode::Cancelled, "opening the project was cancelled"));
+        }
+        let since = *since.get_or_insert_with(|| {
+            log::info!("The store is still locked by another program: waiting for it");
+            ctx.message("Waiting until another program lets go of the saved events");
+            Instant::now()
+        });
+        if since.elapsed() >= LOCKED_AT_MOST {
+            return Ok(false);
+        }
+        std::thread::sleep(LOCKED_LOOK);
+        Ok(true)
+    }
 }
 
 /// Whether a project's source still exists (an archive member: its archive).
@@ -1432,6 +1494,10 @@ mod tests {
     }
 
     fn try_reopen(app: &App, label: &str, file: PathBuf) -> CmdResult<OpenedProject> {
+        try_open_from(app, label, file, ReadFrom::Store)
+    }
+
+    fn try_open_from(app: &App, label: &str, file: PathBuf, from: ReadFrom) -> CmdResult<OpenedProject> {
         let w = crate::windows::CurrentWindow::of(app.handle(), label).unwrap();
         open_project_file_in_job(
             app.handle(),
@@ -1441,6 +1507,7 @@ mod tests {
             OpId::default(),
             file,
             String::new(),
+            from,
         )
     }
 
@@ -1542,26 +1609,29 @@ mod tests {
         }
     }
 
-    /// The files of a session are there, and its store is too, but cannot be opened. Its notes are only in that store: it stays named.
+    /// A session whose store is there and can't be opened: nothing takes its place by itself, and the session stays listed. Its files
+    /// are read again only when the person asks, and the old store stays then too: its notes are nowhere else.
     #[test]
-    fn a_store_that_is_there_and_could_not_be_opened_stays_named_by_a_session() {
+    fn a_store_that_cannot_be_opened_is_replaced_only_when_the_person_asks() {
         let mut damaged = PathBuf::new();
-        let (app, file, dir) = a_session_that_fails(|s| {
+        let (app, file, _dir) = a_session_that_fails(|s| {
             damaged = PathBuf::from(s.store.as_ref().unwrap()).with_file_name("damaged");
             std::fs::create_dir_all(&damaged).unwrap();
             std::fs::write(damaged.join("data.duckdb"), "no database").unwrap();
             s.store = Some(damaged.to_string_lossy().into_owned());
         });
-        let opened = reopen(&app, "w-2", file);
-        assert!(opened.summary.total > 0, "its files are imported again");
-        autosave(&app, "w-2");
         let life = app.state::<crate::lifecycle::Lifecycle>();
-        assert_eq!(
-            crate::lifecycle::keep::tests::stays(life, &damaged),
-            Some(crate::lifecycle::keep::Kept::Session)
-        );
-        assert_eq!(listed(&app).len(), 1);
-        drop(dir);
+        let stays = || crate::lifecycle::keep::tests::stays(life, &damaged);
+        let refused = try_reopen(&app, "w-2", file.clone()).unwrap_err();
+        assert!(refused.hint.is_some(), "it names a next step: {refused}");
+        let w = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
+        assert!(w.engine.opened().is_none(), "no new store by itself");
+        assert_eq!((listed(&app).len(), stays()), (1, Some(crate::lifecycle::keep::Kept::Session)));
+
+        let opened = try_open_from(&app, "w-2", file, ReadFrom::Files).unwrap();
+        assert!(opened.summary.total > 0, "its files are read again");
+        autosave(&app, "w-2");
+        assert_eq!((listed(&app).len(), stays()), (1, Some(crate::lifecycle::keep::Kept::Session)));
     }
 
     const SESSION: &str = "last-session.debriefproj";

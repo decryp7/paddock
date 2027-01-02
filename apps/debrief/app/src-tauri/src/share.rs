@@ -467,7 +467,16 @@ pub async fn open_bundle(app: App, state: CurrentWindow, grants: WindowGrants, o
         let mut opened = match &extracted.project {
             Some(project) => {
                 let shown = project.to_string_lossy().into_owned();
-                crate::workspace_commands::open_project_file_in_job(&handle, &win, ctx, &flag, op, project.clone(), shown)?
+                crate::workspace_commands::open_project_file_in_job(
+                    &handle,
+                    &win,
+                    ctx,
+                    &flag,
+                    op,
+                    project.clone(),
+                    shown,
+                    crate::workspace_commands::ReadFrom::Store,
+                )?
             }
             None => {
                 let dir = extracted.dir.to_string_lossy().into_owned();

@@ -441,11 +441,19 @@ impl Engine {
     }
 
     /// Opens the store already in `dir` (a restored window) as the window's store.
-    pub(crate) fn reopen(&self, dir: &Path, kind: StoreKind) -> CmdResult<SharedStore> {
+    /// While another process has its files locked, `again` is asked each time whether to try once more: the worker of a Debrief that
+    /// was ended may need a moment to go.
+    pub(crate) fn reopen(&self, dir: &Path, kind: StoreKind, mut again: impl FnMut() -> CmdResult<bool>) -> CmdResult<SharedStore> {
         let profile = crate::sync::lock(&self.profile).clone();
         // Until the window has it.
         let _held = self.hold(dir);
-        let store = self.host.open(dir, &profile).map_err(|e| unavailable(&e))?;
+        let store = loop {
+            match self.host.open(dir, &profile) {
+                Ok(store) => break store,
+                Err(StoreError::Locked(_)) if again()? => {}
+                Err(e) => return Err(unavailable(&e)),
+            }
+        };
         self.replace(store.clone(), kind)?;
         Ok(store)
     }
@@ -854,7 +862,7 @@ mod tests {
         let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
         engine.kept_by(&knows(&[], &[]).life);
         let dir = engine.store().unwrap().store_dir();
-        engine.reopen(&dir, StoreKind::Scratch).unwrap();
+        engine.reopen(&dir, StoreKind::Scratch, at_once).unwrap();
         assert!(dir.try_exists().unwrap(), "the window has it open");
         engine.shutdown(false);
         assert!(!dir.try_exists().unwrap(), "it goes with the window");
@@ -877,7 +885,7 @@ mod tests {
             if asked {
                 engine.kept_by(&knows.life);
             }
-            engine.reopen(&dir, kind).unwrap();
+            engine.reopen(&dir, kind, at_once).unwrap();
             engine.shutdown(false);
             assert_eq!(dir.try_exists().unwrap(), !goes, "{kind:?}, asked: {asked}, needed: {needed}");
         }
@@ -907,6 +915,82 @@ mod tests {
         });
     }
 
+    /// No test here waits for a lock: nobody else has the store.
+    fn at_once() -> CmdResult<bool> {
+        Ok(false)
+    }
+
+    /// Stores that another process still has locked for the next `left` openings.
+    struct Locked {
+        host: Arc<dyn StoreHost>,
+        left: AtomicU64,
+    }
+
+    impl StoreHost for Locked {
+        fn create(&self, dir: &Path, profile: &Profile) -> StoreResult<SharedStore> {
+            self.host.create(dir, profile)
+        }
+
+        fn open(&self, dir: &Path, profile: &Profile) -> StoreResult<SharedStore> {
+            let was = self.left.load(Ordering::SeqCst);
+            if was > 0 {
+                self.left.store(was - 1, Ordering::SeqCst);
+                return Err(StoreError::Locked("another program has it".into()));
+            }
+            self.host.open(dir, profile)
+        }
+
+        fn open_project(&self, path: &Path, dest_root: &Path, profile: &Profile) -> StoreResult<(SharedStore, ProjectManifest)> {
+            self.host.open_project(path, dest_root, profile)
+        }
+    }
+
+    /// Another process has the store locked for so many tries, and the window asks at most three times more.
+    #[test]
+    fn a_locked_store_is_tried_again_until_the_wait_ends() {
+        for (locked_for, opens, asked) in [(0, true, 0), (2, true, 2), (3, true, 3), (4, false, 4)] {
+            let t = crate::test_support::TempDir::new("engine-locked");
+            let host = Arc::new(Locked {
+                host: local::host(),
+                left: AtomicU64::new(locked_for),
+            });
+            let engine = Engine::new(host.clone(), t.0.join("stores"), "main", Profile::default_profile());
+            let dir = engine.scratch_dir();
+            drop(local::host().create(&dir, &Profile::default_profile()).unwrap());
+            let mut times = 0;
+            let opened = engine.reopen(&dir, StoreKind::Scratch, || {
+                times += 1;
+                Ok(times <= 3)
+            });
+            assert_eq!(times, asked, "locked for {locked_for}");
+            match opened {
+                Ok(store) => assert!(opens && store.store_dir() == dir, "locked for {locked_for}"),
+                Err(e) => {
+                    assert!(!opens, "locked for {locked_for}: {e}");
+                    assert_eq!(e.code, ErrorCode::Busy);
+                    assert!(engine.opened().is_none(), "no other store takes its place");
+                }
+            }
+            assert_eq!(std::fs::read_dir(engine.scratch_root()).unwrap().count(), 1, "one store");
+        }
+    }
+
+    /// Cancel ends the wait, with its own answer.
+    #[test]
+    fn a_cancelled_wait_for_a_locked_store_opens_nothing() {
+        let t = crate::test_support::TempDir::new("engine-locked-cancel");
+        let host = Arc::new(Locked {
+            host: local::host(),
+            left: AtomicU64::new(u64::MAX),
+        });
+        let engine = Engine::new(host, t.0.join("stores"), "main", Profile::default_profile());
+        let dir = engine.scratch_dir();
+        drop(local::host().create(&dir, &Profile::default_profile()).unwrap());
+        let refused = engine.reopen(&dir, StoreKind::Scratch, || Err(CmdError::new(ErrorCode::Cancelled, "cancelled")));
+        assert_eq!(refused.err().map(|e| e.code), Some(ErrorCode::Cancelled));
+        assert!(engine.opened().is_none() && dir.try_exists().unwrap());
+    }
+
     /// Two windows had one store. The first let go of it and keeps its folder, but a job of it still works there: the second one's
     /// removal waits for that job too.
     #[test]
@@ -922,9 +1006,9 @@ mod tests {
             let (first, second) = (engine("main"), engine("w-2"));
             let dir = first.scratch_dir();
             drop(local::host().create(&dir, &Profile::default_profile()).unwrap());
-            let job = first.reopen(&dir, kind).unwrap();
+            let job = first.reopen(&dir, kind, at_once).unwrap();
             first.shutdown(keep);
-            second.reopen(&dir, StoreKind::Scratch).unwrap();
+            second.reopen(&dir, StoreKind::Scratch, at_once).unwrap();
             second.shutdown(false);
             assert_eq!(
                 life.why_kept(second.scratch_root(), &dir, &Asks::CleanUp(&|_| false)),
@@ -984,7 +1068,7 @@ mod tests {
         let dir = engine.store().unwrap().store_dir();
         let by_other_name = other.join(dir.file_name().unwrap());
         for name in [&by_other_name, &dir] {
-            engine.reopen(name, StoreKind::Scratch).unwrap();
+            engine.reopen(name, StoreKind::Scratch, at_once).unwrap();
             assert!(dir.try_exists().unwrap(), "the window has it open");
         }
         engine.shutdown(false);
