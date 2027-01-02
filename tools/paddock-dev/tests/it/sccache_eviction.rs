@@ -15,9 +15,14 @@ use paddock_dev::sccache_answer::{self, Answer};
 use paddock_env::{Os, winpath};
 use paddock_testkit::TestCommand;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// A cargo build folder's rlib of 3 MiB, three times the cap.
 const RLIB: &str = "paddock-dev/rustc-x/release/libfoldhash.rlib";
+
+/// How long sccache waits here for a server that starts, and how long a server stays that nobody asks: as long as a test waits for anything.
+/// sccache's own ten seconds for a start ended on a Windows disk that stood still (run 15906, job 104164).
+pub(crate) const PATIENCE: Duration = paddock_testkit::HANG_GUARD;
 
 /// A port for sccache's server, derived from this process and a counter (the server binds it itself; nothing here binds and drops a
 /// listener to read its port). `Cache::start` checks that the server answering on it is this test's own, and tries another port if not.
@@ -60,16 +65,27 @@ impl Cache {
         // default config), so it never reads the machine's (ER-14). sccache still asks the OS for its folders elsewhere (the disk
         // and dist cache defaults, src/config.rs:103 and :110); TestCommand makes the folders it redirects to, without which every
         // start panicked on Windows (runs 8529, 8532).
-        c.env("SCCACHE_CONF", self.work.join("sccache-config.toml"))
+        c.env("SCCACHE_CONF", self.conf())
             .env("SCCACHE_CACHED_CONF", self.work.join("sccache-cached-config.toml"))
             .env("SCCACHE_DIR", &self.cache_dir)
             .env("SCCACHE_CACHE_SIZE", "1M")
             .env("SCCACHE_SERVER_PORT", self.port.to_string())
             .env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1")
-            // The server of a test that was killed ends by itself, instead of after sccache's own ten minutes.
-            .env("SCCACHE_IDLE_TIMEOUT", "60")
+            // The server of a test that was killed ends by itself, and no other one ends between two questions.
+            .env("SCCACHE_IDLE_TIMEOUT", PATIENCE.as_secs().to_string())
             .env("RUSTUP_AUTO_INSTALL", "0");
         c
+    }
+
+    /// sccache's configuration file here.
+    pub(crate) fn conf(&self) -> PathBuf {
+        self.work.join("sccache-config.toml")
+    }
+
+    /// Has every client wait [`PATIENCE`] for a server that it starts: sccache reads that time in no variable, only in its file.
+    fn write_conf(&self) {
+        std::fs::create_dir_all(&self.work).unwrap();
+        std::fs::write(self.conf(), format!("server_startup_timeout_ms = {}\n", PATIENCE.as_millis())).unwrap();
     }
 
     /// Starts the server on a port of its own and checks that the server answering there is this one: its "Cache location" must be
@@ -84,6 +100,7 @@ impl Cache {
                 port: free_port(),
                 work: work.to_path_buf(),
             };
+            c.write_conf();
             let log = c.work.join(format!("sccache-server-{}.log", c.port));
             let started = c
                 .start_first(&log)
@@ -350,6 +367,30 @@ fn the_real_client_tells_a_server_without_requests_from_no_server() {
     let plain = (plain.status.success(), String::from_utf8(plain.stdout).unwrap());
     assert!(plain.0 && plain.1.lines().any(zero), "the made-up counters: {plain:?}");
     assert_eq!(cache.answer(), Answer::NoServer);
+}
+
+/// A disk that stands still holds a server up before it answers its starter. Here it waits for a reader of its log, a pipe, and for longer
+/// than the ten seconds that sccache waits by itself.
+#[cfg(unix)]
+#[test]
+fn a_server_that_starts_slower_than_sccache_waits_by_itself_is_waited_for() {
+    let scratch = tempfile::tempdir().unwrap();
+    let cache = Cache::start(&scratch.path().join("mount"), &scratch.path().join("work"));
+    cache.stop();
+    paddock_testkit::wait_until("the port is free", || cache.asked().is_none());
+    let log = scratch.path().join("log");
+    assert!(TestCommand::new("mkfifo").arg(&log).status().unwrap().success());
+    let pipe = log.clone();
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(12)); // clock: data — how slow the disk is: longer than sccache's own ten seconds
+        std::io::copy(&mut std::fs::File::open(pipe).unwrap(), &mut std::io::sink())
+    });
+    let started = cache.start_first(&log).unwrap();
+    // A server whose starter gave up comes too: it is ended before anything is judged. The pipe's other end is its own.
+    paddock_testkit::wait_until("the slow server answers", || cache.asked() == Some(0));
+    cache.stop();
+    reader.join().unwrap().unwrap();
+    assert!(started.success, "{started:?}");
 }
 
 #[test]
