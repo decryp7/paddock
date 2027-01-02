@@ -3,8 +3,9 @@
 //!
 //! Optimised builds get the full size and strict targets:
 //! `cargo test --release -p debrief-profile --test it perf:: -- --nocapture`.
-//! Debug builds (the normal `cargo test`) run a fifth of the samples with
-//! looser targets, so the test stays fast and still catches blow-ups.
+//! Debug builds (the normal `cargo test`) run a fifth of the samples and only
+//! print the times: there a busy machine would decide (ER-12). The targets
+//! are asserted in the optimised build, which `debrief-bench.yml` runs.
 
 use debrief_profile::api::*;
 use debrief_profile::*;
@@ -80,15 +81,17 @@ fn time<T>(label: &str, budget: Duration, f: impl FnOnce() -> T) -> T {
         took.as_secs_f64() * 1e3,
         budget.as_millis()
     );
-    assert!(took <= budget, "{label} took {took:?}, budget {budget:?}");
+    if !cfg!(debug_assertions) {
+        assert!(took <= budget, "{label} took {took:?}, budget {budget:?}");
+    }
     out
 }
 
 #[test]
 fn one_million_samples_fifty_thousand_frames() {
     let release = !cfg!(debug_assertions);
-    let (samples, scale) = if release { (1_000_000, 1) } else { (200_000, 20) };
-    let ms = |n: u64| Duration::from_millis(n * scale);
+    let samples = if release { 1_000_000 } else { 200_000 };
+    let ms = Duration::from_millis;
 
     let p = time("build profile (import cost)", ms(1000), || synthetic(samples, 50_000));
     println!(
