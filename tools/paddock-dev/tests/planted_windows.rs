@@ -17,6 +17,7 @@ fn planted(case: &str) {
     };
     let temp = std::env::var_os("RUNNER_TEMP").unwrap();
     let lock = std::fs::File::create(std::path::Path::new(&temp).join(format!("planted-{group}.lock"))).unwrap();
+    #[allow(clippy::disallowed_methods, reason = "a proof that never lands; the job ends with the test")]
     lock.lock().unwrap();
     // Not `Command::new("bash")`: on Windows that can be the one of WSL (run 7880). The script prints its system first.
     let ended = paddock_proc::command("bash")
