@@ -7,6 +7,8 @@
 //! 3. Of the rest, these are harmless: the ordinary words that Debrief knows, type names made of them, known error codes, and plain numbers
 //!    of up to three digits. A word that merely looks like one is not: it may be a name.
 //!    A sign that makes a name of a word (`@` and the like) belongs to it, so neither of them is harmless.
+//!
+//!    What stands between two spaces leaves or stays as a whole ([`whole_pieces`]): no half of it goes because that half looks harmless.
 //! 4. Everything else is [`Verdict::NotKnown`]: it stays here, and the user sees it and can let it go.
 
 use super::privacy::private_ranges;
@@ -457,29 +459,26 @@ fn merged(mut ranges: Vec<(Range<usize>, Verdict)>) -> Vec<(Range<usize>, Verdic
     out
 }
 
-/// `staying` with the signs that make a name of a part beside them and belong to no other word: they stay with it.
-fn with_their_signs(text: &str, exit: Exit, staying: Vec<(Range<usize>, Verdict)>) -> Vec<(Range<usize>, Verdict)> {
-    let sign = |c: char| makes_a_name(c, exit);
-    let widened = staying.into_iter().map(|(range, verdict)| {
-        let (before, after) = (&text[..range.start], &text[range.end..]);
-        let no_word = |beside: Option<&str>| !beside.is_some_and(|piece| piece.contains(char::is_alphanumeric));
-        let mut at = range.clone();
+/// The rule: **what stands between two spaces leaves or stays as a whole**, in an address what stands between two separators. So a part that
+/// stays takes along whatever touches it, and nobody has to ask which word a sign belongs to. Only punctuation at the ends of a piece is
+/// not meant: it says nothing by itself.
+fn whole_pieces(text: &str, exit: Exit, staying: Vec<(Range<usize>, Verdict)>) -> Vec<(Range<usize>, Verdict)> {
+    let widened = staying.into_iter().map(|(mut range, verdict)| {
+        // The site of an address is harmless by itself, and says nothing about the words behind it.
         if !matches!(verdict, Verdict::Harmless(_)) {
-            if no_word(before.rsplit(|c| parts_words(c, exit)).next()) {
-                at.start = before.trim_end_matches(sign).len();
-            }
-            if no_word(after.split(|c| parts_words(c, exit)).next()) {
-                at.end = text.len() - after.trim_start_matches(sign).len();
-            }
+            let before = text[..range.start].rsplit(|c| parts_words(c, exit)).next().unwrap_or_default();
+            let after = text[range.end..].split(|c| parts_words(c, exit)).next().unwrap_or_default();
+            range.start -= before.trim_start_matches(|c| !of_word(c, exit)).len();
+            range.end += after.trim_end_matches(|c| !of_word(c, exit)).len();
         }
-        (at, verdict)
+        (range, verdict)
     });
     merged(widened.collect())
 }
 
-/// Every letter of `text` in a part with a verdict: `staying` with their signs, and what is between judged word by word.
+/// Every letter of `text` in a part with a verdict: `staying` in whole pieces, and what is between judged word by word.
 fn segments(text: &str, exit: Exit, staying: Vec<(Range<usize>, Verdict)>) -> Vec<Segment> {
-    let staying = with_their_signs(text, exit, staying);
+    let staying = whole_pieces(text, exit, staying);
     let mut parts: Vec<(Range<usize>, Verdict)> = Vec::new();
     let mut at = 0;
     let end = text.len();
@@ -802,12 +801,16 @@ mod tests {
                             format!("SRV1234{sign}.server"),
                             format!("SRV1234{sign}-server"),
                             format!("server-{sign}SRV1234"),
+                            format!("server{sign}-SRV1234"),
+                            format!("server-{sign}{sign}SRV1234{sign}{sign}-server"),
                         ],
                         Exit::Address { .. } => vec![format!("SRV1234{sign}server")],
                     };
                     for word in beside {
                         let report = read_with(&format!("{before}{word}{after}"), exit, &["SRV1234"]);
-                        assert!(!report.leaving().contains("server"), "{word:?}: {report:?}");
+                        let stays: String = report.staying().map(Segment::text).collect();
+                        assert_eq!(stays, word, "{report:?}");
+                        assert!(!report.leaving().contains("server"), "{report:?}");
                     }
                 }
             }
@@ -865,6 +868,43 @@ mod tests {
             prop_assert!(find_name(&leaving, planted).is_empty(), "{:?} leaves in {:?}", planted, leaving);
             for part in report.staying() {
                 prop_assert!(!part.is_harmless());
+            }
+        }
+
+        /// The rule on made-up pieces: one that holds a name of the logs or a sign that makes a name stays as a whole, whatever else is in
+        /// it, and a word of our list that stands alone in a text leaves, whatever stands beside it.
+        #[test]
+        fn what_stands_between_two_spaces_leaves_or_stays_as_a_whole(
+            pieces in prop::collection::vec(prop::collection::vec(0usize..13, 1..6), 1..8),
+            address in any::<bool>(),
+        ) {
+            const ATOMS: [&str; 13] =
+                ["server", "timeout", "error", "SRV1234", "WEB02", "@", "\\", "$", "~", "/", ".", "-", "("];
+            let (exit, part_by, signs) = match address {
+                true => (Exit::Address { host: 0 }, "/.-(", "@\\$~"),
+                false => (Exit::Text, " ", "@\\$~/"),
+            };
+            let written: Vec<String> = pieces.iter().map(|atoms| atoms.iter().map(|a| ATOMS[*a]).collect()).collect();
+            let text = written.join(if address { "/" } else { " " });
+            let report = read_with(&text, exit, &["SRV1234", "WEB02"]);
+            let mut harmless = Vec::new();
+            for part in report.segments() {
+                harmless.extend(part.text().bytes().map(|_| part.is_harmless()));
+            }
+            let mut at = 0;
+            for piece in text.split(|c: char| part_by.contains(c)) {
+                let word = piece.trim_matches(|c: char| !c.is_alphanumeric() && !signs.contains(c));
+                let from = at + piece.find(word).unwrap_or_default();
+                let leaves = &harmless[from..from + word.len()];
+                at += piece.len() + 1;
+                let name = word.contains("SRV1234") || word.contains("WEB02");
+                let signed = word.contains(char::is_alphanumeric) && word.contains(|c| signs.contains(c));
+                // Words in an address can be a path together, or look like a key.
+                if !address && ["server", "timeout", "error"].contains(&word) {
+                    prop_assert!(leaves.iter().all(|l| *l), "{word} of {text}: {report:?}");
+                } else if name || signed {
+                    prop_assert!(!leaves.iter().any(|l| *l), "{word} of {text}: {report:?}");
+                }
             }
         }
 
