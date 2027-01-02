@@ -566,7 +566,8 @@ mod tests {
         paddock_testkit::exe::write_program(&cargo, "#!/bin/sh\nexec sleep 45\n").unwrap();
         std::fs::create_dir(t.path().join("b")).unwrap();
         // clock: expires — the cargo that hangs says nothing for longer than this. It is asked alone: a healthy one beside it would have to
-        // answer in this time too (roadmap 1908). That one without an answer doesn't touch the others is the test above.
+        // answer in this time too (roadmap 1908). That one without an answer doesn't touch the others is
+        // `all_workspaces_are_asked_at_the_same_time_and_answer_in_the_order_asked`.
         let limit = std::time::Duration::from_secs(2);
         let cli = CargoCli::new(t.path()).stall(limit).with_program(&cargo);
         let mut answers = cli.metadata(&["b/Cargo.toml".to_string()]);
