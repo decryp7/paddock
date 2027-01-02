@@ -360,6 +360,47 @@ fn two_instances_keep_their_own_state() {
     main.end();
 }
 
+/// The warnings of this process. Only the test below reads them.
+struct Warnings(Mutex<Vec<String>>);
+
+static WARNINGS: Warnings = Warnings(Mutex::new(Vec::new()));
+
+impl log::Log for Warnings {
+    fn enabled(&self, of: &log::Metadata) -> bool {
+        of.level() <= log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            self.0.lock().unwrap().push(record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// Every way out ends the run, and the program itself may have removed its folder before that.
+#[test]
+fn ending_a_separate_instance_twice_warns_of_nothing_and_a_folder_that_stays_is_told() {
+    log::set_logger(&WARNINGS).unwrap();
+    log::set_max_level(log::LevelFilter::Warn);
+    let behind = || {
+        let said = WARNINGS.0.lock().unwrap();
+        said.iter().filter(|w| w.contains("stays behind")).count()
+    };
+    let t = tempfile::tempdir().unwrap();
+    let procs = Procs::default().with(101, 5100);
+    let run = begin_as(t.path(), &procs, 101, Mode::Normal, InstanceScope::Separate);
+    run.end();
+    assert!(!run.dir().try_exists().unwrap());
+    run.end();
+    assert_eq!(behind(), 0);
+    // A file has its name, so there is no folder to remove.
+    std::fs::write(run.dir(), "").unwrap();
+    run.end();
+    assert_eq!(behind(), 1);
+}
+
 #[test]
 fn a_separate_instance_that_died_is_pruned_and_never_reported_as_the_main_ones_crash() {
     let t = tempfile::tempdir().unwrap();
